@@ -4337,6 +4337,36 @@ suite('Sessions - SessionsList', () => {
 			assert.strictEqual(second.list.getItemRow({ section: second.sectionId })?.getAttribute('aria-expanded'), 'false');
 			second.list.dispose();
 		});
+
+		test('ignores non-boolean saved collapse entries and falls back to a valid legacy key', () => {
+			const workspaceResource = URI.parse('vscode-agent-host://stable-host/project');
+			const label = 'project [Host]';
+			const session = createSession('1', { workspaceLabel: label, workspaceResource });
+			const harness = createListHarness(disposables, [session]);
+			const storageService = harness.instantiationService.get(IStorageService);
+			const resourceStateId = `workspace:${workspaceResource.toString()}`;
+			storageService.store(
+				'sessionsListControl.sectionCollapseState',
+				JSON.stringify({ [resourceStateId]: 'false', [`workspace:${label}`]: true }),
+				StorageScope.PROFILE,
+				StorageTarget.USER,
+			);
+
+			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, harness.createContainer(), {
+				grouping: () => SessionsGrouping.Workspace,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+
+			assert.deepStrictEqual({
+				expanded: list.getItemRow({ section: `workspace:${label}` })?.getAttribute('aria-expanded'),
+				persisted: JSON.parse(storageService.get('sessionsListControl.sectionCollapseState', StorageScope.PROFILE)!),
+			}, {
+				expanded: 'false',
+				persisted: { [resourceStateId]: true },
+			});
+		});
 	});
 
 	suite('groupByWorkspaces', () => {
@@ -11338,12 +11368,13 @@ suite('Sessions - SessionsList', () => {
 			return text;
 		}
 
-		function renderSearch(sessions: ISession[], options: IListHarnessOptions | ((instantiationService: TestInstantiationService) => void) = {}, grouping = SessionsGrouping.Date, compact = false) {
+		function renderSearch(sessions: ISession[], options: IListHarnessOptions | ((instantiationService: TestInstantiationService) => void) = {}, grouping = SessionsGrouping.Date, compact = false, separateGroupsAndWorkspaces?: () => boolean) {
 			const harness = createListHarness(disposables, sessions, options);
 			const container = harness.createContainer(300, 800);
 			const findWidgetContainer = mainWindow.document.createElement('div');
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
 				grouping: () => grouping,
+				separateGroupsAndWorkspaces,
 				sorting: () => SessionsSorting.Created,
 				compact: () => compact,
 				findWidgetContainer,
@@ -11610,6 +11641,51 @@ suite('Sessions - SessionsList', () => {
 			], { groups: [perfGroup], sectionMemberships: new Map([['workspace:vscode', perfGroup.id]]) }, SessionsGrouping.Workspace);
 			try {
 				assert.deepStrictEqual(search('perf'), ['Perf work', 'vscode', '  Tune the startup']);
+			} finally {
+				await closeSearch();
+			}
+		});
+
+		test('updates a comparison caller\'s group-name search match when switching from separate rows to flat workspace layout', async () => {
+			let separate = true;
+			const caller = createSession('Tune the startup');
+			const attempt = createSession('Attempt A');
+			const comparisonGroup: ISessionGroup = { id: 'cmp-group', name: 'Compare: Startup', createdAt: 2 };
+			const comparison: ISessionComparison = {
+				id: 'cmp-1',
+				groupId: comparisonGroup.id,
+				title: 'Compare startup',
+				prompt: 'Compare startup',
+				createdAt: 2,
+				workspace: caller.workspace.get()!.folders[0].root,
+				originatingChatResource: caller.mainChat.get().resource,
+				participants: [{
+					id: 'participant-1',
+					role: SessionComparisonParticipantRole.Attempt,
+					harness: { providerId: 'test', sessionTypeId: 'copilot', label: 'Copilot' },
+					sessionResource: attempt.resource,
+				}],
+			};
+			const { list, rows, search, closeSearch } = renderSearch(
+				[caller, attempt],
+				{
+					groups: [perfGroup, comparisonGroup],
+					memberships: new Map([[attempt.sessionId, comparisonGroup.id]]),
+					sectionMemberships: new Map([['workspace:vscode', perfGroup.id]]),
+					comparisons: [comparison],
+				},
+				SessionsGrouping.Workspace,
+				false,
+				() => separate,
+			);
+			try {
+				const whileSeparate = search('perf');
+				separate = false;
+				list.refresh();
+				assert.deepStrictEqual({ whileSeparate, afterFlat: rows() }, {
+					whileSeparate: [],
+					afterFlat: ['Perf work', 'vscode', '  Tune the startup', 'Compare startup', '  Copilot'],
+				});
 			} finally {
 				await closeSearch();
 			}
