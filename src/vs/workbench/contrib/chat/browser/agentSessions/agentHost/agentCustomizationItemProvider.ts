@@ -521,8 +521,12 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 				: isUnderAnyRoot(workingDirectories, sessionCustomization.uri) ? AICustomizationSources.local : AICustomizationSources.user);
 			const isRemote = sessionCustomization.clientId !== undefined;
 			for (const child of this.toDirectoryItems(sessionCustomization, source, scope, isRemote, workingDirectories)) {
-				items.set(child.itemKey ?? child.uri.toString(), {
+				const key = child.itemKey ?? child.uri.toString();
+				// A plugin hook that won't run is also listed with its plugin; it keeps that plugin's grouping.
+				const pluginItem = child.type === PromptsType.hook ? items.get(key) : undefined;
+				items.set(key, {
 					...child,
+					...(pluginItem?.pluginUri ? { scope: pluginItem.scope, pluginUri: pluginItem.pluginUri, pluginLabel: pluginItem.pluginLabel, delivery: pluginItem.delivery } : {}),
 					status: toStatusString(sessionCustomization.load),
 					statusMessage: toStatusMessage(sessionCustomization.load),
 					enabled: sessionCustomization.enabled && child.enabled !== false,

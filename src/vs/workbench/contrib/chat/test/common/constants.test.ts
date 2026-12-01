@@ -252,7 +252,7 @@ suite('ChatConfiguration defaults', () => {
 	suite('enterprise policy diagnostics preserve existing rollout selection', () => {
 		const legacyRequirements = [
 			{ policy: 'ChatMCP', setting: 'chat.mcp.access', value: 'none', reportsGap: true },
-			{ policy: 'ChatHooks', setting: 'chat.useHooks', value: false, reportsGap: true },
+			{ policy: 'ChatHooks', setting: 'chat.useHooks', value: false, reportsGap: false },
 			{ policy: 'ChatPluginsEnabled', setting: 'chat.plugins.enabled', value: false, reportsGap: true },
 			{ policy: 'ChatToolsEligibleForAutoApproval', setting: 'chat.tools.eligibleForAutoApproval', value: { tool: false }, reportsGap: true },
 			{ policy: 'ChatAgentSandboxEnabled', setting: 'chat.agent.sandbox.enabled', value: 'on', reportsGap: false },
@@ -311,7 +311,7 @@ suite('ChatConfiguration defaults', () => {
 				visible: isVisibleEditorChatSessionType(localChatSessionType, configuration, sessions, localWorkspace),
 				localExperiment: configuration.getValue(ChatConfiguration.EditorLocalAgentEnabled),
 			}, {
-				reported: ['ChatHooks', 'ChatMCP'],
+				reported: ['ChatMCP'],
 				computed: SessionType.AgentHostCopilot,
 				resolved: { sessionType: SessionType.AgentHostCopilot, selectionReason: 'computedDefault' },
 				visible: false,
@@ -391,7 +391,7 @@ suite('ChatConfiguration defaults', () => {
 				before,
 				after: { sessionType: resolve(), gaps: getAgentHostPolicyGaps(configuration).map(gap => gap.policyName) },
 			}, {
-				before: { sessionType: SessionType.AgentHostCopilot, gaps: ['ChatHooks', 'ChatMCP'] },
+				before: { sessionType: SessionType.AgentHostCopilot, gaps: ['ChatMCP'] },
 				after: { sessionType: SessionType.AgentHostCopilot, gaps: [] },
 			});
 		});

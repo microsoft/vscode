@@ -49,6 +49,12 @@ export type SessionDiscoveredCustomization = DirectoryCustomization | ((PluginCu
 });
 
 /**
+ * Hook origins that sessions leave out when `chat.useHooks` is off: repository hooks through `enableRepositoryHooks`,
+ * user and plugin hooks through `enableHostHooks`. Policy hooks keep running.
+ */
+const turnedOffHookSources: ReadonlySet<string> = new Set(['repository', 'user', 'plugin']);
+
+/**
  * The kinds of customizations the agent host discovers from disk.
  *
  * Re-declared on the platform side so this module has no dependency on the
@@ -638,16 +644,18 @@ export class SessionCustomizationDiscovery extends Disposable {
 			]);
 			throwIfCancelled(token);
 			const mcpServers = mcpDiscovery.servers;
-			const pluginCustomizations = await this.toPluginCustomizations(client, [...agents, ...skills, ...rules, ...(hooks.discovered?.children ?? []), ...mcpServers], token, sessionPlugins);
+			// With `chat.useHooks` off, sessions leave out repository, user and plugin hooks; policy hooks still run.
+			const isTurnedOff = (hook: ChildCustomization) => !hooks.enabled && turnedOffHookSources.has(readCustomizationDiscoveryMeta(hook)?.source ?? '');
+			const discoveredHooks = (hooks.discovered?.children ?? []).map(hook => isTurnedOff(hook) ? { ...hook, enabled: false } : hook);
+			const pluginCustomizations = await this.toPluginCustomizations(client, [...agents, ...skills, ...rules, ...discoveredHooks, ...mcpServers], token, sessionPlugins);
 			const nestedMcpNames = new Set(pluginCustomizations.flatMap(plugin => plugin.children?.filter(child => child.type === CustomizationType.McpServer).map(child => child.name) ?? []));
 			const nestedHookIds = new Set(pluginCustomizations.flatMap(plugin => plugin.children?.filter(child => child.type === CustomizationType.Hook).map(child => child.id) ?? []));
-			// With `chat.useHooks` off, sessions leave out repository hooks; user, plugin, and policy hooks still run.
-			const isTurnedOff = (hook: ChildCustomization) => !hooks.enabled && readCustomizationDiscoveryMeta(hook)?.source === 'repository';
 			const remainingHooks = hooks.discovered && { ...hooks.discovered, children: hooks.discovered.children?.filter(hook => !nestedHookIds.has(hook.id) && !isTurnedOff(hook)) };
 			const notRunningFiles = [...hooks.untrusted, ...await this.discoverNotRunningAgentHookFiles(agents, hooks.enabled, token)];
+			// Plugin hooks that won't run are listed both with their plugin and here, so the reason reaches them.
 			const notRunningHooks = hooks.enabled
 				? this.toUntrustedHooksDirectory(notRunningFiles)
-				: this.toTurnedOffHooksDirectory([...(hooks.discovered?.children ?? []).filter(isTurnedOff), ...notRunningFiles.map(file => this.toNotRunningHookFile(file))]);
+				: this.toTurnedOffHooksDirectory([...discoveredHooks.filter(isTurnedOff), ...notRunningFiles.map(file => this.toNotRunningHookFile(file))]);
 			const isPluginChild = (customization: ChildCustomization) => readCustomizationDiscoveryMeta(customization)?.source === 'plugin';
 			const result: DirectoryCustomization[] = [];
 			await this.toDirectoryCustomizations(CustomizationType.Agent, agents.filter(agent => !isPluginChild(agent)), discoveredDirectories, result);
