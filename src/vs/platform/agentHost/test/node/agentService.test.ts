@@ -53,7 +53,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { AgentPermissionKind, AgentChatMigrationDeferred, AgentSession, type AgentChatMigrationResult, type AuthenticateParams, type IAgentResolveChatConfigParams, AgentWorkingDirectoryChangedError, GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, SubagentChatSignal, resolveAgentChatContext, resolveAgentChatOrigin, resolveSessionBackedStorage, type IAgent, type IAgentAdoptedWorktree, type IAgentChatAdoptionResult, type IAgentChatCanvasWatchHost, type IAgentChatContext, type IAgentChatDataChange, type IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChats, type IAgentCreateChatForkSource, type IAgentCreateChatOptions, type IAgentCreateChatRequestOptions, type IAgentCapabilities, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentCreateSessionResult, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentLegacyChat, type IAgentMaterializeChatEvent, type IAgentSessionMetadata, type IAgentSpawnChatEvent, fixedChatOwnerRef, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentChatHistoryChange, type IAgentWarmChatSelection } from '../../common/agent.js';
 import { AgentHostPrewarmSessionsSettingId, IConnectionTrackerService } from '../../common/agentService.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
-import { AgentHostActiveAgentTitleGenerationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostActiveAgentTitleGenerationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey, AgentHostGitTurnCheckpointsConfigKey } from '../../common/agentHostSchema.js';
 import { resolveTitleGenerationStrategy } from '../../common/titleGenerationConfiguration.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
@@ -139,7 +139,7 @@ import { parseSessionWorktreeFolders, WORKTREE_FOLDERS_KEY } from '../../node/sh
 import type { IAgentHostPullRequestResolver } from '../../node/shared/pullRequestResolver.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY, readSessionAdditionalWorktrees, writeSessionAdditionalWorktrees } from '../../node/shared/sessionAdditionalWorktrees.js';
 import { SessionArtifacts } from '../../node/shared/sessionArtifacts.js';
-import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, AuthenticateTargetKind, ContentEncoding, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, type IStateSnapshot } from '../../common/state/sessionProtocol.js';
+import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, AuthenticateTargetKind, ContentEncoding, isMcpServerAuthenticateTarget, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, type AuthenticateTarget, type IStateSnapshot } from '../../common/state/sessionProtocol.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { ArtifactIntegrationServerToolName, ArtifactServerToolName, SessionServerToolName } from '../../common/serverToolNames.js';
 import { setAgentMergeEnabledToolName } from '../../node/shared/agentMergeServerTools.js';
@@ -1789,7 +1789,7 @@ suite('AgentService (node dispatcher)', () => {
 				if (withMicrosoft) {
 					await scopedService.authenticate({
 						resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'microsoft-identity',
-						accountId: 'microsoft',
+						accountId: 'microsoft', idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 					});
 				}
 				const previous = source();
@@ -1805,7 +1805,7 @@ suite('AgentService (node dispatcher)', () => {
 					history, sends, microsoftIdentity: await microsoft.options.tokenProvider?.(request, cancellation),
 				}, {
 					history: ['desktop-for-local'], sends: ['desktop-for-local'],
-					microsoftIdentity: withMicrosoft ? { kind: 'identity', accountId: 'microsoft' } : { kind: 'unavailable' },
+					microsoftIdentity: withMicrosoft ? { kind: 'identity', accountId: 'microsoft', tenantId: 'tenant' } : { kind: 'unavailable' },
 				});
 			});
 		}
@@ -4387,15 +4387,6 @@ suite('AgentService (node dispatcher)', () => {
 			});
 			assert.ok(envelopes.some(e => e.action.type === ActionType.ChatResponsePart));
 		});
-	});
-
-	test('shutdown asks the git service to report its telemetry before the host flushes the collector', async () => {
-		const calls: string[] = [];
-		const gitService = createNoopGitService();
-		gitService.flushTelemetry = () => { calls.push('git telemetry flushed'); };
-		const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, nullSessionDataService, { _serviceBrand: undefined } as IProductService, gitService));
-		await localService.shutdown();
-		assert.deepStrictEqual(calls, ['git telemetry flushed']);
 	});
 
 	for (const operation of ['resolveSessionConfig', 'createSession'] as const) {
@@ -10066,6 +10057,7 @@ suite('AgentService (node dispatcher)', () => {
 			const git = createNoopGitService();
 			git.getRepositoryRoot = async directory => directory;
 			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, git));
+			getConfigurationService(svc).updateRootConfig({ [AgentHostGitTurnCheckpointsConfigKey]: true });
 			const agent = disposables.add(new MockAgent('copilot'));
 			registerTestAgentProvider(svc, agent);
 			const session = await svc.createSession({
@@ -26480,6 +26472,35 @@ suite('AgentService (node dispatcher)', () => {
 
 	suite('authenticate', () => {
 
+		test('serves a registered model source: its credential reaches the agent, and its models are published under it', async () => {
+			const agent = disposables.add(new MockAgent('copilot', { modelSourceRegistration: { formats: [{ format: 'example.test/source@1' }] } }));
+			const provider: IAgent = agent;
+			const served: (string | undefined)[][] = [];
+			provider.describeModelSource = () => ({ credentialResource: { resource: 'https://models.example.test/v1' } });
+			provider.setModelSources = sources => {
+				served.push(sources.map(source => source.credential));
+				agent.setModels(sources.map(source => ({ provider: 'copilot', id: `${source.id}/model`, name: 'Model', supportsVision: false, modelSourceId: source.id })));
+			};
+			registerTestAgentProvider(service, provider);
+			const stateManager = getStateManager(service);
+
+			service.dispatchModelSourceAction({ type: ActionType.RootModelSourceRegisterRequested, modelSourceId: 'source', provider: 'copilot', displayName: 'Example', registration: { format: 'example.test/source@1', definition: {} } }, 'client-1', 1);
+			const result = await service.authenticate({ resource: 'https://models.example.test/v1', token: 'secret', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'source' } });
+			const agentInfo = stateManager.rootState.agents.find(info => info.provider === 'copilot');
+
+			assert.deepStrictEqual({
+				result,
+				state: stateManager.rootState.modelSources?.[0].state,
+				served,
+				models: agentInfo?.models.map(model => ({ id: model.id, modelSourceId: model.modelSourceId })),
+			}, {
+				result: { authenticated: true },
+				state: { kind: 'ready' },
+				served: [[], ['secret']],
+				models: [{ id: 'source/model', modelSourceId: 'source' }],
+			});
+		});
+
 		test('waits for provider completion after canonical acceptance and isolates completion failure', async () => {
 			const provider: IAgent = copilotAgent;
 			const started = new DeferredPromise<void>();
@@ -26517,11 +26538,11 @@ suite('AgentService (node dispatcher)', () => {
 					},
 				],
 			});
-			const targets = ['top', 'child'].map(customizationId => ({ kind: AuthenticateTargetKind.McpServer, session: session.toString(), customizationId }));
+			const targets = ['top', 'child'].map(customizationId => ({ kind: AuthenticateTargetKind.McpServer as const, session: session.toString(), customizationId }));
 			const received: typeof targets = [];
 			const provider: IAgent = copilotAgent;
 			provider.handleAuthenticationToken = async params => {
-				if (params.target) {
+				if (isMcpServerAuthenticateTarget(params.target)) {
 					received.push(params.target);
 				}
 				return true;
@@ -26537,7 +26558,7 @@ suite('AgentService (node dispatcher)', () => {
 				{ ...targets[0], customizationId: 'missing' },
 				{ ...targets[0], customizationId: 'plugin' },
 				{ ...targets[0], kind: 'future' as AuthenticateTargetKind },
-			]) {
+			] as AuthenticateTarget[]) {
 				for (const authenticationScope of [undefined, scope]) {
 					await assert.rejects(service.authenticate({ resource: 'https://api.github.com', token: 'mcp-token', target }, authenticationScope), { code: JsonRpcErrorCodes.InvalidParams });
 				}

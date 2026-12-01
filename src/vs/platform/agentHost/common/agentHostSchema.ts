@@ -609,7 +609,7 @@ export const AgentHostMcpSamplingAllowedServersConfigKey = 'mcpSamplingAllowedSe
 /** Host-persisted per-server decisions for loading and using MCP-served skills. */
 export const AgentHostMcpSkillsServerApprovalsConfigKey = 'mcpSkillsServerApprovals';
 
-/** Host-persisted per-extension-identity decisions for privileged capabilities. */
+/** Host-persisted per-extension-identity decisions for starting extensions and reading sensitive environment variables. */
 export const AgentHostExtensionPermissionApprovalsConfigKey = 'extensionPermissionApprovals';
 
 /** Root config key forwarded from the renderer for Copilot connector discovery. */
@@ -725,8 +725,8 @@ export const AgentHostAhpJsonlLoggingEnabledConfigKey = 'ahpJsonlLoggingEnabled'
 /** Root config key controlling automatic pull request association for the checked-out branch. */
 export const AgentHostAutoAttachPullRequestsConfigKey = 'autoAttachPullRequests';
 
-/** Root config key controlling whether the host shares identical read-only git commands and caps how many run at once. */
-export const AgentHostGitCoalesceReadsConfigKey = 'gitCoalesceReads';
+/** Root config key controlling whether the host captures git checkpoints when a session starts and at the start and end of each turn. */
+export const AgentHostGitTurnCheckpointsConfigKey = 'gitTurnCheckpoints';
 
 /**
  * Root config key forwarded from the renderer's
@@ -1066,7 +1066,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostExtensionPermissionApprovalsConfigKey]: schemaProperty<Record<string, 'allow' | 'deny'>>({
 		type: 'object',
 		title: localize('agentHost.config.extensionPermissionApprovals.title', "Extension Permission Approvals"),
-		description: localize('agentHost.config.extensionPermissionApprovals.description', "Per-extension-identity decisions for letting Copilot extensions load with privileged capabilities, such as registering hooks, or read sensitive environment variables, in all sessions on this agent host. Identities include the extension name and the requested capabilities or variable names. Decisions about a project's extensions to read sensitive environment variables are never stored. Remove an entry to ask again."),
+		description: localize('agentHost.config.extensionPermissionApprovals.description', "Per-extension-identity decisions for letting Copilot extensions start, or read sensitive environment variables, in all sessions on this agent host. Identities are the extension name, followed by the requested variable names for environment variables. Decisions about a project's extensions to read sensitive environment variables are never stored. Remove an entry to ask again."),
 		additionalProperties: { type: 'string', title: localize('agentHost.config.extensionPermissionApprovals.entry', "Extension Permission Decision"), enum: ['allow', 'deny'] },
 		default: {},
 	}),
@@ -1178,10 +1178,10 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.autoAttachPullRequests.description', "Whether the Agent Host automatically discovers and associates a pull request for the currently checked-out branch. When disabled, only pull requests recorded as artifacts or explicitly associated by session actions are considered."),
 		default: true,
 	}),
-	[AgentHostGitCoalesceReadsConfigKey]: schemaProperty<boolean>({
+	[AgentHostGitTurnCheckpointsConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
-		title: localize('agentHost.config.gitCoalesceReads.title', "Share Git Reads"),
-		description: localize('agentHost.config.gitCoalesceReads.description', "Whether the Agent Host shares one process between identical read-only git commands that run at the same time, and limits how many read-only git commands run at once."),
+		title: localize('agentHost.config.gitTurnCheckpoints.title', "Git Turn Checkpoints"),
+		description: localize('agentHost.config.gitTurnCheckpoints.description', "Whether the Agent Host captures git checkpoints when a session starts and at the start and end of each turn."),
 		default: false,
 	}),
 	[ModelRouterEnabledConfigKey]: schemaProperty<boolean>({

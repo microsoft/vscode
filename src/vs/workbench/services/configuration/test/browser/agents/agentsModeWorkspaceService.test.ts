@@ -31,8 +31,7 @@ import { RemoteAgentService } from '../../../../remote/browser/remoteAgentServic
 import { IRemoteAgentService } from '../../../../remote/common/remoteAgentService.js';
 import { UserDataProfileService } from '../../../../userDataProfile/common/userDataProfileService.js';
 import { IUserDataProfileService } from '../../../../userDataProfile/common/userDataProfile.js';
-import { IAgentsModeWillChangeEvent } from '../../../../agentsMode/common/agentsMode.js';
-import { AGENTS_MODE_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
+import { AGENT_FIRST_ENABLED_SETTING, agentsModeEnabledConfiguration, AgentsModeWorkspaceService } from '../../../browser/agents/agentsModeWorkspaceService.js';
 import { WorkspaceService } from '../../../browser/configurationService.js';
 import { IConfigurationCache } from '../../../common/configuration.js';
 import { ConfigurationEditingError, ConfigurationEditingErrorCode } from '../../../common/configurationEditing.js';
@@ -166,15 +165,6 @@ suite('AgentsModeWorkspaceService', () => {
 		});
 	}));
 
-	test('reports going back into the mode with the workspace it left as resumed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		const events: IAgentsModeWillChangeEvent[] = [];
-		disposables.add(testObject.onWillChangeAgentsMode(e => events.push(e)));
-		await testObject.setAgentsMode(true);
-		await testObject.setAgentsMode(false);
-		await testObject.setAgentsMode(true, 'empty-window');
-		assert.deepStrictEqual(events, [{ active: true, resumed: false }, { active: false, resumed: false }, { active: true, resumed: true }]);
-	}));
-
 	test('keeps the editor scope apart from the mode scope, fires only on a change, and is about all sessions again on entering the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const events: string[] = [];
 		disposables.add(testObject.onDidChangeWorkbenchScope(scope => events.push(`scope:${scope?.path}`)));
@@ -263,7 +253,7 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual({ folders: testObject.getWorkspace().folders.map(f => f.uri.toString()), folderEvents }, { folders: [folder.toString()], folderEvents: [] });
 	}));
 
-	test('names the workspace in the mode after what its folders follow, fires on a change only, and ignores it outside the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+	test('names the workspace in the mode after what its folders follow, fires on a change only, ignores it outside the mode, and never names an empty window the Agents window', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const events: string[] = [];
 		disposables.add(testObject.onDidChangeWorkspaceName(() => events.push(testObject.getWorkspace().name ?? '')));
 		testObject.setWorkspaceName('ignored');
@@ -278,10 +268,12 @@ suite('AgentsModeWorkspaceService', () => {
 
 		assert.deepStrictEqual({ outsideMode, inMode, named, unnamed: testObject.getWorkspace().name, events }, {
 			outsideMode: undefined,
-			inMode: 'Agents Window',
+			// Without a name of its own, an empty window has none in the mode, as outside it
+			inMode: undefined,
 			named: 'VS Code Agent Host',
-			unnamed: 'Agents Window',
-			events: ['Agents Window', 'VS Code Agent Host', 'Agents Window'],
+			unnamed: undefined,
+			// Entering fires too, as the workbench state and workspace file change, though the name stays unset
+			events: ['', 'VS Code Agent Host', ''],
 		});
 	}));
 
@@ -388,6 +380,19 @@ suite('AgentsModeWorkspaceService', () => {
 		});
 	}));
 
+	test('a folder window in the mode is named by its folder while its folders have no name of their own, never by the Agents window', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const folderUri = joinPath(ROOT, 'repo');
+		const folderObject = await createWindowWithFolderSetting({ id: 'folder-window', uri: folderUri }, folderUri);
+
+		await folderObject.setAgentsMode(true);
+		const entered = folderObject.getWorkspace().name;
+		await folderObject.addFolders([{ uri: joinPath(ROOT, 'vscode') }, { uri: joinPath(ROOT, 'agent-host-protocol') }]);
+		folderObject.setWorkspaceName('VS Code Agent Host');
+		folderObject.setWorkspaceName(undefined);
+
+		assert.deepStrictEqual({ entered, unnamed: folderObject.getWorkspace().name }, { entered: 'repo', unnamed: 'repo' });
+	}));
+
 	test('a folder window that followed a chat into a worktree enters the mode with its folder\'s own location as its folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const folderUri = joinPath(ROOT, 'repo');
 		const worktree = joinPath(ROOT, 'repo.worktrees', 'first');
@@ -473,51 +478,35 @@ suite('AgentsModeWorkspaceService', () => {
 		assert.deepStrictEqual(events, ['default', 'markdown']);
 	}));
 
-	test('is only supported in local editor windows with a backup path, outside Stable, and the Agents mode setting on', () => {
+	test('is only supported in local editor windows with a backup path, outside Stable, whatever the Agents mode setting', () => {
 		const insider = { quality: 'insider' };
 		const local = { remoteAuthority: undefined, isExtensionDevelopment: false, isSessionsWindow: false };
-		const reads: string[] = [];
-		const settings = (values: Record<string, unknown>) => ({
-			getValue: <T>(key?: unknown, _overrides?: unknown) => { reads.push(key as string); return values[key as string] as T; },
-		});
-		const setting = (value: unknown) => settings({ [AGENTS_MODE_ENABLED_SETTING]: value });
 
-		const supported = {
-			enabled: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(true), true),
-			dev: AgentsModeWorkspaceService.supportsAgentsMode({ quality: undefined }, local, setting(true), true),
-			settingOff: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(false), true),
-			settingUnset: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(undefined), true),
-			settingTruthy: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting('true'), true),
-			noBackup: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, setting(true), false),
-			workspacesFilterOnly: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, settings({ 'sessions.list.workspacesFilter.enabled': true }), true),
-			remote: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, remoteAuthority: 'ssh-remote+host' }, setting(true), true),
-			extensionDevelopment: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isExtensionDevelopment: true }, setting(true), true),
-			agentsWindow: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isSessionsWindow: true }, setting(true), true),
-		};
-		reads.length = 0;
-		const stable = AgentsModeWorkspaceService.supportsAgentsMode({ quality: 'stable' }, local, setting(true), true);
-
-		assert.deepStrictEqual({ supported, stable, stableReads: reads }, {
-			supported: { enabled: true, dev: true, settingOff: false, settingUnset: false, settingTruthy: false, noBackup: false, workspacesFilterOnly: false, remote: false, extensionDevelopment: false, agentsWindow: false },
-			stable: false,
-			stableReads: [],
-		});
+		assert.deepStrictEqual({
+			insider: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, true),
+			dev: AgentsModeWorkspaceService.supportsAgentsMode({ quality: undefined }, local, true),
+			stable: AgentsModeWorkspaceService.supportsAgentsMode({ quality: 'stable' }, local, true),
+			noBackup: AgentsModeWorkspaceService.supportsAgentsMode(insider, local, false),
+			remote: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, remoteAuthority: 'ssh-remote+host' }, true),
+			extensionDevelopment: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isExtensionDevelopment: true }, true),
+			agentsWindow: AgentsModeWorkspaceService.supportsAgentsMode(insider, { ...local, isSessionsWindow: true }, true),
+		}, { insider: true, dev: true, stable: false, noBackup: false, remote: false, extensionDevelopment: false, agentsWindow: false });
 	});
 
 	test('the setting is not registered in Stable, and is registered in Insiders and dev builds', () => {
 		const registered = (quality: string | undefined) => {
 			configurationRegistry.deregisterConfigurations([agentsModeEnabledConfiguration]);
 			AgentsModeWorkspaceService.registerEnabledConfiguration(configurationRegistry, quality);
-			return configurationRegistry.getConfigurationProperties()[AGENTS_MODE_ENABLED_SETTING] !== undefined;
+			return configurationRegistry.getConfigurationProperties()[AGENT_FIRST_ENABLED_SETTING] !== undefined;
 		};
 
 		assert.deepStrictEqual({ stable: registered('stable'), insider: registered('insider'), dev: registered(undefined) }, { stable: false, insider: true, dev: true });
 	});
 
 	test('a window in a non-default profile reads the Agents mode setting from the default profile', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		await fileService.writeFile(applicationSettingsResource, VSBuffer.fromString(`{ "${AGENTS_MODE_ENABLED_SETTING}": true }`));
+		await fileService.writeFile(applicationSettingsResource, VSBuffer.fromString(`{ "${AGENT_FIRST_ENABLED_SETTING}": true }`));
 		await testObject.reloadConfiguration();
 
-		assert.strictEqual(AgentsModeWorkspaceService.supportsAgentsMode({ quality: 'insider' }, { remoteAuthority: undefined, isExtensionDevelopment: false, isSessionsWindow: false }, testObject, true), true);
+		assert.strictEqual(testObject.getValue(AGENT_FIRST_ENABLED_SETTING), true);
 	}));
 });

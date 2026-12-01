@@ -11,7 +11,7 @@ import { equals } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { isEqual } from '../../../../../base/common/resources.js';
-import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationData, IConfigurationOverrides, IConfigurationService, IConfigurationUpdateOptions, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationData, IConfigurationOverrides, IConfigurationUpdateOptions, IConfigurationUpdateOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { localize } from '../../../../../nls.js';
 import { Configuration as BaseConfiguration, ConfigurationChangeEvent } from '../../../../../platform/configuration/common/configurationModels.js';
@@ -34,28 +34,28 @@ import { AgentsWorkspaceContextService, IMountName } from './agentsWorkspaceCont
 import { IAgentsModeWillChangeEvent } from '../../../agentsMode/common/agentsMode.js';
 
 /**
- * Setting that opts local editor windows into Agents mode. Turning it on or off
- * fully takes effect in a window after it is reloaded. Until then, a window that
- * started with it on shows or hides the toggle entering the mode as it changes,
- * and a window in the mode keeps the toggle leaving it whatever the setting.
+ * Setting that puts every local editor window in Agents mode. Changing it enters
+ * or leaves the mode in every open window, without a reload.
  */
-export const AGENTS_MODE_ENABLED_SETTING = 'chat.agentsMode.enabled';
+export const AGENT_FIRST_ENABLED_SETTING = 'workbench.agentFirst.enabled';
 
 /**
- * Declares {@link AGENTS_MODE_ENABLED_SETTING}. Registered only by desktop editor
+ * Declares {@link AGENT_FIRST_ENABLED_SETTING}. Registered only by desktop editor
  * windows, through {@link AgentsModeWorkspaceService.registerEnabledConfiguration},
  * before they read it at startup, and never in Stable.
  */
 export const agentsModeEnabledConfiguration: IConfigurationNode = {
-	id: 'chat',
-	title: localize('chat.configurationTitle', "Chat"),
+	id: 'workbench',
+	title: localize('workbenchConfigurationTitle', "Workbench"),
 	properties: {
-		[AGENTS_MODE_ENABLED_SETTING]: {
+		[AGENT_FIRST_ENABLED_SETTING]: {
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
-			tags: ['experimental'],
-			description: localize('agentsMode.enabled', "Enable toggling Agents mode in a local editor window. A window with a folder or workspace gets its folders back when it leaves the mode. A change fully takes effect in a window after it is reloaded; until then, a window in Agents mode can still leave it."),
+			tags: ['preview'],
+			experiment: { mode: 'startup' },
+			title: localize('agentFirst.title', "Agent First"),
+			description: localize('agentFirst.enabled', "Controls whether the workbench is organised around agent sessions: each window shows the workspace of the session open in its chat, and the Chat view lists your sessions. Not available while AI features are disabled."),
 		}
 	}
 };
@@ -99,14 +99,14 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 
 	/**
 	 * Whether builds of the given quality offer Agents mode: not Stable, where
-	 * {@link AGENTS_MODE_ENABLED_SETTING} is neither registered nor read.
+	 * {@link AGENT_FIRST_ENABLED_SETTING} is neither registered nor read.
 	 */
 	static isAvailableInQuality(quality: string | undefined): boolean {
 		return quality !== 'stable';
 	}
 
 	/**
-	 * Registers {@link AGENTS_MODE_ENABLED_SETTING} in builds of the given quality that
+	 * Registers {@link AGENT_FIRST_ENABLED_SETTING} in builds of the given quality that
 	 * offer Agents mode. In Stable it is not registered, so it is neither shown in the
 	 * Settings editor nor suggested in settings.json.
 	 */
@@ -119,21 +119,19 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	/**
 	 * Whether a window's workspace and configuration service should be able to
 	 * switch into Agents mode: only local editor windows that have a backup folder,
-	 * in builds that offer the mode, and only when the user opted in with
-	 * {@link AGENTS_MODE_ENABLED_SETTING}.
+	 * in builds that offer the mode. They can, whatever {@link AGENT_FIRST_ENABLED_SETTING},
+	 * so that they follow the setting as it changes.
 	 */
 	static supportsAgentsMode(
 		productService: Pick<IProductService, 'quality'>,
 		environmentService: Pick<IWorkbenchEnvironmentService, 'remoteAuthority' | 'isExtensionDevelopment' | 'isSessionsWindow'>,
-		configurationService: Pick<IConfigurationService, 'getValue'>,
 		hasBackupPath: boolean,
 	): boolean {
 		return AgentsModeWorkspaceService.isAvailableInQuality(productService.quality)
 			&& !environmentService.remoteAuthority
 			&& !environmentService.isExtensionDevelopment
 			&& !environmentService.isSessionsWindow
-			&& hasBackupPath
-			&& configurationService.getValue(AGENTS_MODE_ENABLED_SETTING) === true;
+			&& hasBackupPath;
 	}
 
 	private readonly _onDidChangeConfiguration = this._register(new Emitter<IConfigurationChangeEvent>());
@@ -217,8 +215,7 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 	 * Enters or leaves Agents mode in place. Resolves once the switch
 	 * was applied and its change events were fired. When entering, the mode's
 	 * workspace takes `workspaceId`, by default the editor workspace's current id.
-	 * Passing `workspaceId` goes back into the mode the window just left, which
-	 * the will-change event reports as resumed.
+	 * Passing `workspaceId` goes back into the mode the window just left.
 	 */
 	setAgentsMode(enabled: boolean, workspaceId?: string): Promise<void> {
 		return this.switchQueue.queue(async () => {
@@ -228,10 +225,14 @@ export class AgentsModeWorkspaceService extends Disposable implements IEditableW
 			if (enabled) {
 				// The mode's workspace keeps the window's current id (it changes when the window enters a workspace), so its storage doesn't move.
 				// Its workspace file is the Agents window's, so consumers that expect a workspace to have one keep working; its settings are never read or written here.
-				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService);
+				// Without a name of its own for its folders, the workspace takes the window's name, never the Agents window's: a
+				// folder window is named by its folder, other windows have no name, as outside the mode
+				const editorFolders = this.editor.getWorkspace().folders;
+				const windowName = editorFolders.length === 1 ? editorFolders[0].name : null;
+				const workspace = this.agentsWorkspace.value = new AgentsWorkspaceContextService({ id: workspaceId ?? this.editor.getWorkspace().id, configPath: this.services.environmentService.agentSessionsWorkspace }, this.services.uriIdentityService, windowName);
 				this.agents.value = await this.createAgentsDelegates(workspace);
 			}
-			this._onWillChangeAgentsMode.fire({ active: enabled, resumed: enabled && workspaceId !== undefined });
+			this._onWillChangeAgentsMode.fire({ active: enabled });
 			this.switchDelegates(enabled);
 			if (!enabled) {
 				this.agents.clear();

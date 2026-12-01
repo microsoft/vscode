@@ -183,6 +183,19 @@ export interface ISessionShowMore {
 	readonly remainingCount: number;
 }
 
+/**
+ * The {@link ISessionShowMore.stateId} of the row at the end of the list that switches an Agents-mode window between its
+ * own workspace, whose name is its {@link ISessionShowMore.sectionLabel}, and all workspaces.
+ */
+export const OTHER_WORKSPACES_SHOW_MORE_ID = 'sessions.otherWorkspaces';
+
+/** The label of the row that switches an Agents-mode window between its own workspace and all workspaces. */
+export function getOtherWorkspacesShowMoreLabel(element: ISessionShowMore): string {
+	return element.mode === 'less'
+		? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
+		: localize('showAllWorkspaces', "Show All Workspaces");
+}
+
 /** Synthetic muted row shown when a section is empty. */
 export interface ISessionPlaceholder {
 	readonly placeholder: true;

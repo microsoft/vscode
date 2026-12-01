@@ -664,7 +664,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		// bound model had.
 		const inputText = widget.getInput();
 		const attachments = [...widget.attachmentModel.attachments];
-		const references = [...getDynamicVariablesForWidget(widget)];
+		const references = this._getDraftReferences(widget) ?? [];
 		this._bindingModel = true;
 		try {
 			widget.setModel(ref.object);
@@ -792,7 +792,9 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	}
 
 	private _getDraftReferences(widget: ChatWidget): IDynamicVariable[] | undefined {
-		const references = getDynamicVariablesForWidget(widget);
+		// The draft is restored before the widget's asynchronous model binding completes.
+		const inputReferences = widget.viewModel ? undefined : widget.getContrib<ChatDynamicVariableModel>(ChatDynamicVariableModel.ID)?.variables;
+		const references = inputReferences ? widget.input.inlineAttachments?.project(inputReferences)?.references ?? inputReferences : getDynamicVariablesForWidget(widget);
 		return references.length ? [...references] : undefined;
 	}
 
