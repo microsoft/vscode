@@ -35,6 +35,10 @@
 		background-color: var(--vscode-toolbar-hoverBackground);
 	}
 
+	.session-focus-composer .monaco-inputbox .monaco-action-bar {
+		top: 0;
+	}
+
 	.session-focus-choices {
 		flex-wrap: wrap;
 		margin-top: var(--vscode-spacing-size40);

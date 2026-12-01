@@ -276,6 +276,26 @@ suite('Inbox focus priorities', () => {
 		assert.deepStrictEqual([host.childElementCount, control.showManager.get()], [0, true]);
 	});
 
+	test('the composer disables save for blank titles and closing it discards the draft and restores focus', async () => {
+		const { model, instantiation } = await setupFocus();
+		const host = mainWindow.document.body.appendChild($('.monaco-workbench'));
+		store.add(toDisposable(() => host.remove()));
+		store.add(instantiation.createInstance(InboxFocusControl, host, upcastPartial<SessionsList>({ appliesScopeBarPick: () => false })));
+		const prompt = host.querySelector<HTMLElement>('[aria-label="Set a focus…"]')!;
+		prompt.click();
+		const input = host.querySelector('input')!;
+		const save = host.querySelector<HTMLElement>('[aria-label="Set Focus"]')!;
+		const disabled = () => save.getAttribute('aria-disabled') === 'true';
+		const states = [disabled()];
+		for (const text of ['Draft', '  ', 'Discard this']) {
+			input.value = text;
+			input.dispatchEvent(new InputEvent('input'));
+			states.push(disabled());
+		}
+		host.querySelector<HTMLElement>('[aria-label="Close Focus Input"]')!.click();
+		assert.deepStrictEqual([states, host.contains(input), mainWindow.document.activeElement === prompt, model.focuses.get()], [[true, false, true, false], false, true, []]);
+	});
+
 	test('a focus header retains its draft on recycle and offers the same edit and clear actions as time passes', () => runWithFakedTimers({ startTime: new Date(2026, 10, 1, 23, 59, 59).getTime() }, async () => {
 		const { model, instantiation } = await setupFocus();
 		await model.add({ text: 'Original' });

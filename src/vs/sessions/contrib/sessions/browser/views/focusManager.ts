@@ -203,8 +203,8 @@ export class FocusManager extends Disposable {
 			const focuses = this.model.focuses.read(reader);
 			this.pickers.scopes.read(reader);
 			hint.textContent = focuses.length
-				? localize('focus.reorderHint', "Highest priority first. Drag to reorder, or select a focus for more actions.")
-				: localize('focus.emptyList', "No focus priorities yet. Add a focus to get started.");
+				? localize('focus.reorderHint', "Focus groups linked sessions by priority in your Inbox. Drag to put your highest priority first, or select a focus to link sessions.")
+				: localize('focus.emptyList', "Focus groups linked sessions by priority in your Inbox. Add a focus for something you're working on.");
 			const hadFocus = DOM.isAncestorOfActiveElement(this.listContainer);
 			const oldIndex = this.list.getFocus()[0] ?? 0;
 			this.list.splice(0, this.list.length, focuses);

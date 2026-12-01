@@ -91,6 +91,7 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 				members: [
 					'readSessionsList',
 					'organizeSessionsList',
+					'sessionFocus',
 				],
 			}));
 

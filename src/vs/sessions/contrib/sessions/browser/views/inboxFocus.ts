@@ -9,7 +9,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { Button, ButtonWithIcon } from '../../../../../base/browser/ui/button/button.js';
 import { createInstantHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
-import { toAction } from '../../../../../base/common/actions.js';
+import { Action, toAction } from '../../../../../base/common/actions.js';
 import { CancellationToken, cancelOnDispose } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
@@ -155,6 +155,7 @@ export class InboxFocusControl extends Disposable implements IInboxFocusControl 
 				return;
 			}
 			saving = true;
+			setFocus.enabled = false;
 			try {
 				const workspace = pickers.scopes.get().find(item => item.workspace === scope.get())?.workspace;
 				await this.model.add({ text, workspace, reference });
@@ -163,12 +164,18 @@ export class InboxFocusControl extends Disposable implements IInboxFocusControl 
 				}
 			} finally {
 				saving = false;
+				if (!token.isCancellationRequested) {
+					setFocus.enabled = !!input.value.trim();
+				}
 			}
 		};
+		const setFocus = store.add(new Action('focus.set', localize('focus.set', "Set Focus"), ThemeIcon.asClassName(Codicon.check), false, () => this.run(submit())));
 		const input = store.add(new InputBox(form, undefined, {
 			inputBoxStyles: defaultInputBoxStyles, ariaLabel: placeholder, placeholder, tooltip: '',
-			actions: [toAction({ id: 'focus.set', label: localize('focus.set', "Set Focus"), class: ThemeIcon.asClassName(Codicon.check), run: () => this.run(submit()) })],
+			actions: [setFocus, toAction({ id: 'focus.closeComposer', label: localize('focus.closeComposer', "Close Focus Input"), class: ThemeIcon.asClassName(Codicon.close), run: cancel })],
 		}));
+		input.paddingRight = input.actionsWidth;
+		store.add(input.onDidChange(value => { setFocus.enabled = !saving && !!value.trim(); }));
 		store.add(DOM.addDisposableListener(form, DOM.EventType.KEY_DOWN, event => {
 			if (event.key === 'Escape' || (event.target === input.inputElement && event.key === 'Enter' && !event.isComposing)) {
 				DOM.EventHelper.stop(event, true);

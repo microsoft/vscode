@@ -121,7 +121,6 @@ export class SessionFocusToolContribution extends Disposable {
 					}));
 					focus.restorePreviousIdentities(sessions.getSessions());
 					reader.store.add(tools.registerTool(toolData, tool));
-					reader.store.add(tools.vscodeToolSet.addTool(toolData));
 				}
 			}));
 		}));

@@ -95,7 +95,7 @@ suite('ToolSetsContribution', () => {
 	test('ClientToolSetsContribution exposes Sessions List tools only in the Sessions window', () => {
 		const createContribution = (isSessionsWindow: boolean) => {
 			const toolsService = createToolsService();
-			for (const name of ['readSessionsList', 'organizeSessionsList']) {
+			for (const name of ['readSessionsList', 'organizeSessionsList', 'sessionFocus']) {
 				store.add(toolsService.registerToolData({ id: name, modelDescription: name, displayName: name, toolReferenceName: name, source: ToolDataSource.Internal }));
 			}
 			const workspaceService = new class extends mock<IAICustomizationWorkspaceService>() {
@@ -109,7 +109,7 @@ suite('ToolSetsContribution', () => {
 			sessionsMembers: Array.from(createContribution(true).getToolSet('vscode-sessions-list')?.getTools() ?? [], tool => tool.toolReferenceName),
 			coreHasSet: !!createContribution(false).getToolSet('vscode-sessions-list'),
 		}, {
-			sessionsMembers: ['readSessionsList', 'organizeSessionsList'],
+			sessionsMembers: ['readSessionsList', 'organizeSessionsList', 'sessionFocus'],
 			coreHasSet: false,
 		});
 	});
