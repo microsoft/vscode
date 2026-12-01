@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, observableFromEventOpts, observableValue } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
+import { IChatWidgetService } from '../../../chat/browser/chat.js';
 import { ISessionPorts, ISessionPortsProvider, ISessionPortsService } from '../../common/sessionPorts.js';
 
 /**
@@ -65,5 +68,19 @@ export class MainWindowSessionPortsService extends SessionPortsService {
 	constructor(@ISessionHostService sessionHostService: ISessionHostService) {
 		const session = getMainWindowHost(sessionHostService).session;
 		super(derived(reader => session.read(reader)?.resource));
+	}
+}
+
+/**
+ * The ports of the session in the chat that last had focus, for an editor window, whose chats can show sessions
+ * that no session host shows, such as those of the Chat view.
+ */
+export class FocusedChatSessionPortsService extends SessionPortsService {
+	constructor(@IChatWidgetService chatWidgetService: IChatWidgetService) {
+		// A subagent editor of a session has its own URI, but shares the ports of the session that owns it.
+		super(observableFromEventOpts({ equalsFn: isEqual }, chatWidgetService.onDidChangeFocusedSession, () => {
+			const resource = chatWidgetService.lastFocusedWidget?.viewModel?.sessionResource;
+			return resource && getAgentHostSessionResource(resource);
+		}));
 	}
 }

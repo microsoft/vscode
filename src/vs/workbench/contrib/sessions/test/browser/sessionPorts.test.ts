@@ -4,10 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Emitter } from '../../../../../base/common/event.js';
 import { constObservable, IReader, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { SessionPortsService } from '../../browser/sessionPorts/sessionPortsService.js';
+import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
+import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
+import { FocusedChatSessionPortsService, SessionPortsService } from '../../browser/sessionPorts/sessionPortsService.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, parseSessionPort, SessionPortOperationResult, SessionPortsState } from '../../common/sessionPorts.js';
 
 class TestSessionPorts implements ISessionPorts {
@@ -73,6 +77,46 @@ suite('SessionPortsService', () => {
 			fallback: { calls: ['refresh machine-b'], current: 'machine-b' },
 			noPorts: { calls: [], current: undefined },
 			closed: { calls: [], current: undefined },
+		});
+	});
+
+	test('in an editor window, follows the session of the chat that last had focus', () => {
+		const calls: string[] = [];
+		const sandbox = new TestSessionPorts('sandbox', calls);
+		const [sandboxChat, localChat] = ['sandbox-chat', 'local-chat'].map(name => URI.from({ scheme: 'test-session', path: `/${name}` }));
+		const focusedSessionChanged = store.add(new Emitter<void>());
+		let focused: URI | undefined;
+		const chatWidgetService = upcastPartial<IChatWidgetService>({
+			get lastFocusedWidget() {
+				const sessionResource = focused;
+				return sessionResource && upcastPartial<IChatWidget>({ viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource }) });
+			},
+			onDidChangeFocusedSession: focusedSessionChanged.event,
+		});
+		const service = store.add(new FocusedChatSessionPortsService(chatWidgetService));
+		store.add(service.registerProvider(testProvider(new Map([[sandboxChat, sandbox]]))));
+		const focus = (resource: URI | undefined) => {
+			focused = resource;
+			focusedSessionChanged.fire();
+			return { calls: calls.splice(0), current: service.current.get()?.id };
+		};
+
+		const initial = { calls: calls.splice(0), current: service.current.get()?.id };
+		const opened = focus(sandboxChat);
+		const sameSession = focus(URI.parse(sandboxChat.toString()));
+		const subagent = focus(sandboxChat.with({ query: `${CHAT_SUBAGENT_RESOURCE_QUERY_PARAM}=${encodeURIComponent('test-subagent:/child')}` }));
+		const otherChat = focus(localChat);
+		const back = focus(sandboxChat);
+		const removed = focus(undefined);
+
+		assert.deepStrictEqual({ initial, opened, sameSession, subagent, otherChat, back, removed }, {
+			initial: { calls: [], current: undefined },
+			opened: { calls: ['refresh sandbox'], current: 'sandbox' },
+			sameSession: { calls: [], current: 'sandbox' },
+			subagent: { calls: [], current: 'sandbox' },
+			otherChat: { calls: [], current: undefined },
+			back: { calls: ['refresh sandbox'], current: 'sandbox' },
+			removed: { calls: [], current: undefined },
 		});
 	});
 
