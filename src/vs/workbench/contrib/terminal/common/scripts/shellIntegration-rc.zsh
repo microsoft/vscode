@@ -171,13 +171,7 @@ __vsc_prompt_end() {
 }
 
 __vsc_update_cwd() {
-	builtin emulate -L zsh
-	builtin local value="$(__vsc_escape_value "${PWD}")" nonce=";$__vsc_nonce"
-	# Leave the nonce off if a C1 control in the value would end the sequence early and print the
-	# nonce as text. The escaper already hex-encodes the lower control characters.
-	builtin local LC_ALL=C
-	[[ "$value" == *$'\xc2'[$'\x80'-$'\x9f']* ]] && nonce=''
-	builtin printf '\e]633;P;Cwd=%s%s\a' "$value" "$nonce"
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "${PWD}")" "$__vsc_nonce"
 }
 
 __update_env_cache_aa() {

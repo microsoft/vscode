@@ -264,15 +264,7 @@ __vsc_update_cwd() {
 	else
 		__vsc_cwd="$PWD"
 	fi
-	builtin local value nonce=";$__vsc_nonce"
-	value="$(__vsc_escape_value "$__vsc_cwd")"
-	# Leave the nonce off if a character in the value would end the sequence early and print the
-	# nonce as text: a BEL, ESC, CAN or SUB that the fast escape path keeps, or a C1 control
-	builtin local LC_ALL=C
-	case "$value" in
-		*[$'\a\e\x18\x1a']*|*$'\xc2'[$'\x80'-$'\x9f']*) nonce='' ;;
-	esac
-	builtin printf '\e]633;P;Cwd=%s%s\a' "$value" "$nonce"
+	builtin printf '\e]633;P;Cwd=%s;%s\a' "$(__vsc_escape_value "$__vsc_cwd")" "$__vsc_nonce"
 }
 
 __updateEnvCacheAA() {
