@@ -3,7 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* A session's workspace title, as the Agents window's command center shows it: workspace icon and name, then the branch */
+/*
+ * A session's workspace title, as the Agents window's command center shows it: workspace icon and name, then the branch.
+ * The icon rule must stay more specific than `.codicon[class*='codicon-']`, which would otherwise set the icons' size and
+ * display depending on the order the stylesheets load in.
+ */
 .session-workspace-title {
 	display: flex;
 	align-items: center;
@@ -42,8 +46,8 @@
 	white-space: nowrap;
 }
 
-.session-workspace-title .agent-sessions-titlebar-workspace-icon,
-.session-workspace-title .agent-sessions-titlebar-branch-icon {
+.session-workspace-title .agent-sessions-titlebar-workspace-icon.codicon,
+.session-workspace-title .agent-sessions-titlebar-branch-icon.codicon {
 	display: flex;
 	align-items: center;
 	flex-shrink: 0;
