@@ -11,7 +11,7 @@ import { joinPath } from '../../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileChangeType, IFileService } from '../../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { NullFilesConfigurationService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
@@ -90,5 +90,42 @@ suite('Files - FilesFilter', () => {
 			exception: false,
 			ignoredFolder: true,
 		});
+	});
+
+	test('saving a repeatedly visited ignore file replaces its previous rules', async () => {
+		const { root, createItem, filter, fileService } = createFilter({}, true);
+		const ignoreFile = createItem(root, '.gitignore', false);
+		const file = createItem(root, 'test.txt', false);
+		fileService.setContent('test.txt');
+		const loaded = Event.toPromise(filter.onDidChange);
+		filter.filter(ignoreFile, TreeVisibility.Visible);
+		filter.filter(ignoreFile, TreeVisibility.Visible);
+		await loaded;
+		const before = filter.filter(file, TreeVisibility.Visible);
+
+		fileService.setContent('\nnode_modules');
+		const updated = Event.toPromise(filter.onDidChange);
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: ignoreFile.resource, type: FileChangeType.UPDATED }], false));
+		await updated;
+		assert.deepStrictEqual([before, filter.filter(file, TreeVisibility.Visible)], [false, true]);
+	});
+
+	test('a nested ignore file inherits rules discovered later and stops inheriting deleted rules', async () => {
+		const { root, createItem, filter, fileService } = createFilter({}, true);
+		const nested = createItem(root, 'Node_Modules', true);
+		const rootIgnore = createItem(root, '.gitignore', false);
+		const nestedIgnore = createItem(nested, '.gitignore', false);
+		const file = createItem(nested, 'test.txt', false);
+		const load = async (item: ExplorerItem, contents: string) => {
+			fileService.setContent(contents);
+			const changed = Event.toPromise(filter.onDidChange);
+			filter.filter(item, TreeVisibility.Visible);
+			await changed;
+		};
+		await load(nestedIgnore, '');
+		await load(rootIgnore, 'test.txt');
+		const before = filter.filter(file, TreeVisibility.Visible);
+		fileService.fireFileChanges(new FileChangesEvent([{ resource: rootIgnore.resource, type: FileChangeType.DELETED }], false));
+		assert.deepStrictEqual([before, filter.filter(file, TreeVisibility.Visible)], [false, true]);
 	});
 });
