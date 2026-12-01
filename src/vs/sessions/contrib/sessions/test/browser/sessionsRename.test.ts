@@ -48,7 +48,7 @@ import { SessionsChatAccessibilityHelp } from '../../../chat/browser/sessionsCha
 import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
-import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
+import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
 import { createListHarness, createTestSession, TestCommandService, TestSessionsManagementService } from './sessionsListTestUtils.js';
 import '../../browser/sessionsActions.js';
 import '../../browser/views/sessionsViewActions.js';
@@ -812,7 +812,7 @@ suite('Sessions rename', () => {
 			});
 		});
 
-		test('the separate Groups and Workspaces headers offer no group or workspace creation in their context menus where the window has the Group editor, whose toolbars do', () => {
+		test('the separate Groups and Workspaces headers offer no group or workspace creation in their context menus where the window has the Group editor, whose toolbars do, and the Chats header never offers a group', () => {
 			const headerMenu = (editorAvailable: boolean, sectionId: string) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
@@ -833,12 +833,12 @@ suite('Sessions rename', () => {
 			};
 
 			assert.deepStrictEqual({
-				editor: { groups: headerMenu(true, GROUPS_SECTION_ID), workspaces: headerMenu(true, WORKSPACES_SECTION_ID) },
+				editor: { groups: headerMenu(true, GROUPS_SECTION_ID), workspaces: headerMenu(true, WORKSPACES_SECTION_ID), chats: headerMenu(true, QUICK_CHATS_SECTION_ID) },
 				// Without the editor, the Groups header's context menu still creates a group inline
-				noEditor: { groups: headerMenu(false, GROUPS_SECTION_ID), workspaces: headerMenu(false, WORKSPACES_SECTION_ID) },
+				noEditor: { groups: headerMenu(false, GROUPS_SECTION_ID), workspaces: headerMenu(false, WORKSPACES_SECTION_ID), chats: headerMenu(false, QUICK_CHATS_SECTION_ID) },
 			}, {
-				editor: { groups: [], workspaces: [] },
-				noEditor: { groups: ['Create Group'], workspaces: ['Create Group'] },
+				editor: { groups: [], workspaces: [], chats: [] },
+				noEditor: { groups: ['Create Group'], workspaces: ['Create Group'], chats: [] },
 			});
 		});
 

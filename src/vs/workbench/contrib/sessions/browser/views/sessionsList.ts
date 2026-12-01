@@ -4838,8 +4838,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 				)]);
 			}
 		}
-		// The separate Groups and Workspaces headers offer creating in their toolbars, not their context menus
-		if (grouping !== SessionsGrouping.Inbox && !((section.id === GROUPS_SECTION_ID || section.id === WORKSPACES_SECTION_ID) && this.canOpenWorkspaceEditor())) {
+		// The separate Groups and Workspaces headers offer creating in their toolbars, not their context menus, and Chats holds no groups
+		if (grouping !== SessionsGrouping.Inbox && section.id !== QUICK_CHATS_SECTION_ID && !((section.id === GROUPS_SECTION_ID || section.id === WORKSPACES_SECTION_ID) && this.canOpenWorkspaceEditor())) {
 			organize.push(this.getCreateGroupAction());
 		}
 		groups.push(['2_organize', organize]);
