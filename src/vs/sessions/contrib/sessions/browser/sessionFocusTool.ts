@@ -16,9 +16,10 @@ import { IChatService } from '../../../../workbench/contrib/chat/common/chatServ
 import { ILanguageModelToolsService, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { SESSIONS_FOCUS_ENABLED_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ChatEntitlementContextKeys } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { ISessionFocusService } from './sessionFocus.js';
 
-const enabled = ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, ContextKeyExpr.equals(`config.${SESSIONS_FOCUS_ENABLED_SETTING}`, true))!;
+const enabled = ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, ChatEntitlementContextKeys.Setup.hidden.negate(), ContextKeyExpr.equals(`config.${SESSIONS_FOCUS_ENABLED_SETTING}`, true))!;
 const maxReasonLength = 200;
 const toolData: IToolData = {
 	id: 'vscode_sessionFocus',
@@ -59,8 +60,9 @@ export class SessionFocusTool implements IToolImpl {
 		}
 		const session = this.session(resource);
 		if (session) {
-			const title = match.groups?.title?.trim().toLowerCase();
-			const matches = this.focus.forSession(session).filter(f => !title || f.text.toLowerCase() === title);
+			const title = match.groups?.title;
+			const normalize = (value: string) => value.trim().replace(/\p{Sentence_Terminal}+$/u, '').trimEnd().toLowerCase();
+			const matches = this.focus.forSession(session).filter(f => title === undefined || normalize(f.text) === normalize(title));
 			if (matches.length === 1) {
 				await this.focus.setLink(matches[0].id, session, { kind: 'linked' });
 			} else if (matches.length || title) {
@@ -102,11 +104,13 @@ export class SessionFocusToolContribution extends Disposable {
 	) {
 		super();
 		const available = observableFromEvent(this, contextKeys.onDidChangeContext, () => contextKeys.contextMatchesRules(enabled));
+		this._register(sessions.onDidReplaceSession(({ from, to }) => focus.migrateSessionIdentities([{ from: from.sessionId, to }])));
 		this._register(autorun(reader => {
-			if (!available.read(reader)) {
+			const active = available.read(reader);
+			focus.setEnabled(active);
+			if (!active) {
 				return;
 			}
-			reader.store.add(sessions.onDidReplaceSession(({ from, to }) => focus.migrateSessionIdentities([{ from: from.sessionId, to }])));
 			reader.store.add(sessions.onDidChangeSessions(e => focus.restorePreviousIdentities([...e.added, ...e.changed])));
 			const tool = instantiation.createInstance(SessionFocusTool);
 			const hasFocus = focus.focuses.map(items => items.length > 0);

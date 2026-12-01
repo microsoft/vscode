@@ -17,7 +17,12 @@ import { SessionsTelemetryContribution } from './sessionsTelemetry.contribution.
 import { SessionsAccountTelemetryContribution } from './sessionsAccountTelemetry.js';
 import { NEW_SESSION_BUTTON_STYLE_SETTING, NEW_SESSION_BUTTON_STYLE_TREATMENT, NewSessionActionViewItemContribution, SessionConversationActionsContribution, SessionListActionsExperimentContribution } from './sessionsActions.js';
 import { SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
-import { AgentsInboxFocusView, FocusEditor, FocusEditorInput } from './views/inboxFocus.js';
+import { AgentsInboxFocusView, FocusEditor, FocusEditorInput, ShowManageInboxFocus } from './views/inboxFocus.js';
+import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
+import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../workbench/browser/editor.js';
 import { EditorExtensions } from '../../../../workbench/common/editor.js';
 import { AutomationsCustomViewContribution } from './views/automationsView.js';
@@ -96,6 +101,21 @@ Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane
 	[new SyncDescriptor(FocusEditorInput)],
 );
 
+registerAction2(class extends Action2 {
+	constructor() {
+		const when = ContextKeyExpr.and(ChatContextKeys.enabled, ShowManageInboxFocus);
+		super({
+			id: 'sessionsViewPane.manageFocus', title: localize2('focus.manage', "Manage Focus"), icon: Codicon.target,
+			precondition: when,
+			menu: [Menus.SidebarSessionsHeader, Menus.MobileSessionsListActions].map(id => ({ id, group: 'navigation', order: 11, when })),
+		});
+	}
+
+	override run(accessor: ServicesAccessor): void {
+		accessor.get(IViewsService).getActiveViewWithId<AgentsInboxFocusView>(SessionsViewId)?.manageFocus();
+	}
+});
+
 export const sessionsConfiguration = {
 	id: 'sessions',
 	properties: {
@@ -152,7 +172,7 @@ export const sessionsConfiguration = {
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			description: localize('sessions.focus.enabled', "Lets you keep personal focus priorities in a Markdown list. Agents in matching workspaces can suggest links for their own session. Linked sessions follow your focus order within each Inbox section, after requests waiting for confirmation."),
+			description: localize('sessions.focus.enabled', "Groups linked sessions under your personal focus priorities in the Inbox, after requests waiting for confirmation. You can edit priorities in Markdown. Agents in matching workspaces can suggest links for their own session."),
 		},
 		[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING],
 		[SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING]: sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING],

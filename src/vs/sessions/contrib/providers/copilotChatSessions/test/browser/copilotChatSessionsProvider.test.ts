@@ -5260,7 +5260,11 @@ suite('CopilotChatSessionsProvider', () => {
 		}
 
 		test('reveals the withheld sandbox session as it retires the placeholder', async () => {
-			const provisioned = provisionedSession();
+			let duringSend: string | undefined;
+			const provisioned = provisionedSession(async (_id, resource): Promise<ISession> => {
+				duringSend = provider.getSession(resource)?.sessionId;
+				return provisioned.session;
+			});
 			const { provider } = createSandboxProvider({ provision: async () => provisioned });
 			const sessionInfo = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
 			const session = provider.getSessionById(sessionInfo.sessionId)!;
@@ -5270,7 +5274,7 @@ suite('CopilotChatSessionsProvider', () => {
 			// otherwise both rows show for as long as the sandbox takes to wake.
 			await provider.sendRequest(sessionInfo.sessionId, session.mainChat.get().resource, { query: 'fix it' });
 
-			assert.deepStrictEqual(provisioned.published, ['sess-new']);
+			assert.deepStrictEqual([duringSend, provider.getSession(provisioned.session.mainChat.get().resource), provisioned.published], [sessionInfo.sessionId, undefined, ['sess-new']]);
 		});
 
 		test('a failed send still reveals the sandbox session it already provisioned', async () => {

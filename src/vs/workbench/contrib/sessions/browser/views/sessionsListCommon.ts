@@ -6,6 +6,8 @@
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
 import '../media/sessionsList.css';
 import '../media/disclosure.css';
+import { IMouseEvent } from '../../../../../base/browser/mouseEvent.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IReader } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -104,8 +106,19 @@ export enum SessionsSorting {
 	Updated = 'updated',
 }
 
+export const INBOX_FOCUS_SECTION_PREFIX = 'inbox:focus:';
+export const INBOX_EVERYTHING_ELSE_SECTION_ID = 'inbox:everythingElse';
+
+export interface IInboxFocusSection {
+	readonly id: string;
+	readonly label: string;
+	render(label: HTMLElement, toolbar: HTMLElement): IDisposable;
+	showContextMenu(anchor: HTMLElement | IMouseEvent): void;
+}
+
 export interface ISessionSection {
 	readonly id: string;
+	readonly focus?: IInboxFocusSection;
 	readonly collapseStateId?: string;
 	/** The collapse state when this section groups rows in the separate navigation list. */
 	readonly navigationCollapsed?: boolean;

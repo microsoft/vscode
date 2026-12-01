@@ -11953,6 +11953,7 @@ suite('Sessions - SessionsList', () => {
 				grouping: () => grouping,
 				sorting: () => presentation.sorting ?? SessionsSorting.Created,
 				getFocusPriority: presentation.getFocusPriority,
+				focusSections: presentation.getFocusPriority && constObservable(['First', 'Second', 'Third', 'Fourth'].map(label => ({ id: label, label, render: () => toDisposable(() => { }), showContextMenu: () => { } }))),
 				compact: () => presentation.compact ?? false,
 				findWidgetContainer: presentation.findWidgetContainer,
 				onSessionOpen: () => { },
@@ -12206,8 +12207,8 @@ suite('Sessions - SessionsList', () => {
 				attempt.status.set(SessionStatus.Completed, undefined);
 			}
 			list.update(true);
-			const rows = list.getTreeSnapshot().flatMap(node => node.type === 'section' && node.id === SessionInboxSection.ReadyForYou ? node.children.flatMap(row => row.type === 'session' ? [row.session.sessionId] : row.type === 'group' ? [row.id] : []) : []);
-			assert.deepStrictEqual(rows, ['waiting', 'highest', 'group:comparison-group', 'lower', 'newest']);
+			const sections = list.getTreeSnapshot().flatMap(node => node.type === 'section' && node.id.startsWith('inbox:') ? [[node.label, ...node.children.flatMap(row => row.type === 'session' ? [row.session.sessionId] : row.type === 'group' ? [row.id] : [])]] : []);
+			assert.deepStrictEqual(sections, [['Needs you', 'waiting'], ['First', 'highest'], ['Second', 'group:comparison-group'], ['Third', 'lower'], ['Everything else', 'newest']]);
 		});
 
 		test('comparison parent exposes saved model configurations in its hover and accessible label', () => {

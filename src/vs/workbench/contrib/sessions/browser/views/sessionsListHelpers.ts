@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
+import { INBOX_EVERYTHING_ELSE_SECTION_ID, INBOX_FOCUS_SECTION_PREFIX, IInboxFocusSection, SessionsGrouping, SessionsSorting, ISessionSection, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
 import { IReader } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
@@ -454,6 +454,7 @@ export function groupSessionsForList(
 	listedWorkspaceLabels: readonly string[] = [],
 	nowMs?: number,
 	getFocusRank?: (session: ISession) => number,
+	focuses?: readonly IInboxFocusSection[],
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -493,7 +494,7 @@ export function groupSessionsForList(
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
 			return groupByWorkspaces(regular, workspaces);
 		} else if (grouping === SessionsGrouping.Inbox) {
-			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, getFocusRank);
+			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder, getFocusRank, focuses);
 		} else if (grouping === SessionsGrouping.Workspace) {
 			return groupByWorkspace(regular, listedWorkspaceLabels);
 		} else if (grouping === SessionsGrouping.Repository) {
@@ -547,22 +548,41 @@ export function compareInboxRows(a: IInboxRowOrder, b: IInboxRowOrder, sorting: 
 	return a.priority - b.priority || b.time - a.time;
 }
 
+/** Focus groups change presentation, not the underlying triage state. */
+export function getInboxDisplaySectionId(section: SessionInboxSection, rank: number, focuses: readonly IInboxFocusSection[] | undefined): string {
+	if (!focuses?.length || (section !== SessionInboxSection.ReadyForYou && section !== SessionInboxSection.Working)) {
+		return section;
+	}
+	if (rank === -1) {
+		return SessionInboxSection.ReadyForYou;
+	}
+	const focus = focuses[rank];
+	return focus ? INBOX_FOCUS_SECTION_PREFIX + focus.id : INBOX_EVERYTHING_ELSE_SECTION_ID;
+}
+
 /** Buckets sessions into the Inbox sections the list renders, classifying each session once. */
-function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, getFocusRank?: (session: ISession) => number): ISessionSection[] {
-	const buckets = new Map<SessionInboxSection, ISession[]>(sessionInboxSections.map(id => [id, []]));
+function groupByInboxSection(sessions: ISession[], sorting: SessionsSorting, getInboxSection: (session: ISession) => SessionInboxSection, getInboxPriority: (session: ISession) => InboxNotificationPriority, priorityOrder: InboxPriorityOrder, getFocusRank?: (session: ISession) => number, focuses?: readonly IInboxFocusSection[]): ISessionSection[] {
+	const category = (id: typeof sessionInboxSections[number]): ISessionSection => ({ id, label: getSessionInboxSectionLabel(id), sessions: [] });
+	const sections: ISessionSection[] = focuses?.length ? [
+		{ id: SessionInboxSection.ReadyForYou, label: localize('inboxNeedsYou', "Needs you"), sessions: [] },
+		...focuses.map(focus => ({ id: INBOX_FOCUS_SECTION_PREFIX + focus.id, label: focus.label, focus, sessions: [] })),
+		{ id: INBOX_EVERYTHING_ELSE_SECTION_ID, label: localize('inboxEverythingElse', "Everything else"), sessions: [] },
+		category(SessionInboxSection.OnHold), category(SessionInboxSection.Acknowledged),
+	] : sessionInboxSections.map(category);
+	const buckets = new Map(sections.map(section => [section.id, section.sessions]));
 	const rows = new Map<ISession, IInboxRowOrder>();
 	for (const session of sessions) {
-		const bucket = buckets.get(getInboxSection(session));
+		const focusRank = getFocusRank?.(session) ?? Infinity;
+		const bucket = buckets.get(getInboxDisplaySectionId(getInboxSection(session), focusRank, focuses));
 		if (bucket) {
 			bucket.push(session);
-			rows.set(session, { focusRank: getFocusRank?.(session) ?? Infinity, needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
+			rows.set(session, { focusRank, needsInput: session.status.get() === SessionStatus.NeedsInput, priority: getInboxPriority(session), time: defaultSortKey(session, sorting) });
 		}
 	}
-	return sessionInboxSections.map(id => ({
-		id,
-		label: getSessionInboxSectionLabel(id),
-		sessions: buckets.get(id)!.sort((a, b) => compareInboxRows(rows.get(a)!, rows.get(b)!, sorting, priorityOrder)),
-	}));
+	for (const section of sections) {
+		section.sessions.sort((a, b) => compareInboxRows(rows.get(a)!, rows.get(b)!, sorting, priorityOrder));
+	}
+	return sections;
 }
 
 /** Where a session renders in Inbox mode, plus the inputs that decide its order there. */

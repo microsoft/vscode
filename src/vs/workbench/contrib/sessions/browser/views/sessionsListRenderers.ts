@@ -110,7 +110,7 @@ import { getChatCompletedStateIcon, getSessionCompletedStateIcon, ISessionAgentM
 import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { KeybindingLabel } from '../../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
 import { IPinnedCanvas, PinnedCanvasState } from '../pinnedCanvases.js';
-import { SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
+import { SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 
@@ -1833,12 +1833,12 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			// While searching, name the field the session matched in that its row and section headers don't show: in the
 			// details row, also while the session is active, or next to the title when the row has no details row.
 			const searchHint = this.rowConfig.getSearchHint?.(element, hasDetailsRow && !hideDetails && badgeLabel ? [badgeLabel] : []);
-			const focusHint = !hasDetailsRow && !searchHint ? this.rowConfig.getFocusMatch?.(element, reader) : undefined;
+			const focusHint = !searchHint ? this.rowConfig.getFocusMatch?.(element, reader) : undefined;
 			template.titleSearchHint.classList.toggle('visible', !!focusHint || (!!searchHint && !hasDetailsRow));
 			if (searchHint && !hasDetailsRow) {
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
 			} else if (focusHint) {
-				template.titleSearchHint.textContent = focusHint;
+				DOM.append(template.titleSearchHint, $('span.session-search-hint-label', undefined, focusHint));
 			}
 
 			// Compact quick chats have no details row.
@@ -2618,6 +2618,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		template.container.classList.remove('session-section-shortcut');
 		template.container.classList.remove('session-section-new-session');
 		template.container.classList.remove('session-section-customizations');
+		template.container.classList.toggle('session-inbox-focus', !!element.focus);
 		template.container.classList.remove('session-section-pinned-canvas', 'pending', 'unavailable');
 		template.container.classList.remove('active');
 		template.container.closest('.monaco-list-row')?.removeAttribute('aria-current');
@@ -2625,11 +2626,11 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		template.keybindingHint.classList.remove('visible');
 		template.keybindingLabel.set(undefined);
 		const shortcut = isShortcutSection(element.id);
-		template.toolbarContainer.style.display = shortcut || element.pendingItems ? 'none' : '';
+		template.toolbarContainer.style.display = shortcut || element.pendingItems || element.focus ? 'none' : '';
 		if (shortcut) {
 			template.container.classList.add('session-section-shortcut');
 			template.toolbar.context = undefined;
-		} else {
+		} else if (!element.focus) {
 			renderSessionHeaderToolbar(template, element, this.select);
 		}
 		if (element.id.startsWith('workspace:')) {
@@ -2720,7 +2721,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				element.workspace.color,
 			);
 		} else if (!element.pinnedCanvas) {
-			const defaultIcon = getSessionSectionIcon(element.id);
+			const defaultIcon = element.focus ? Codicon.target : getSessionSectionIcon(element.id);
 			const appearance = isSessionGroupingSection(element.id) ? this.getAppearance(element.id) : undefined;
 			const icon = appearance ? {
 				id: appearance.icon ?? defaultIcon?.id ?? Codicon.folder.id,
@@ -2739,8 +2740,13 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		}
 
 		template.label.textContent = element.label;
+		if (element.focus) {
+			const toolbar = DOM.append(template.container, $('.session-section-toolbar'));
+			template.elementDisposables.add(element.focus.render(template.label, toolbar));
+			template.elementDisposables.add(toDisposable(() => toolbar.remove()));
+		}
 		template.countLabel.style.display = '';
-		if (this.hideSectionCount && !element.pendingItems && !sessionInboxSections.some(id => id === element.id) || shortcut || element.id === CANVASES_SECTION_ID) {
+		if (this.hideSectionCount && !element.focus && !element.pendingItems && !element.id.startsWith('inbox:') || shortcut || element.id === CANVASES_SECTION_ID) {
 			template.countLabel.textContent = '';
 			template.count.style.display = 'none';
 		} else {
@@ -3410,6 +3416,10 @@ export class SessionsAccessibilityProvider {
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				label = localize('sessionItemTriageAria', "{0}, {1}", label, triage);
+			}
+			const focus = this.rowConfig.getFocusMatch?.(element, reader);
+			if (focus) {
+				label = localize('sessionItemFocusAria', "{0}, {1}", label, focus);
 			}
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (eligible) {

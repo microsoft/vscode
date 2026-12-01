@@ -19,6 +19,7 @@ import { IUserDataProfileService } from '../../../../workbench/services/userData
 interface IFocusLine {
 	readonly id: string;
 	readonly text: string;
+	readonly prefix: string;
 	readonly workspace?: string;
 	readonly line: number;
 	readonly end: number;
@@ -40,7 +41,7 @@ function parseLines(lines: string[]): IFocusLine[] {
 			}
 			continue;
 		}
-		const match = /^(?:[-*+]|\d+[.)])\s+(?:\[(?<checked>[ xX])\]\s+)?(?<text>.+?)\s*$/.exec(value)?.groups;
+		const match = /^(?<prefix>(?:[-*+]|\d+[.)])\s+(?:\[(?<checked>[ xX])\]\s+)?)(?<text>.+?)\s*$/.exec(value)?.groups;
 		if (!match || match.checked?.toLowerCase() === 'x') {
 			continue;
 		}
@@ -61,9 +62,15 @@ function parseLines(lines: string[]): IFocusLine[] {
 				end = next + 1;
 			}
 		}
-		items.push({ text, id, line, end, workspace: marker?.groups?.workspace && decodeURIComponent(marker.groups.workspace) });
+		items.push({ text, prefix: match.prefix, id, line, end, workspace: marker?.groups?.workspace && decodeURIComponent(marker.groups.workspace) });
 	}
 	return items;
+}
+
+function validateTitle(text: string): void {
+	if (!text.trim() || /[\r\n]/.test(text) || text.includes('<!-- focus:')) {
+		throw new Error(localize('focus.invalidTitle', "Enter a single-line focus without a focus ID marker."));
+	}
 }
 
 export class FocusDocument extends Disposable {
@@ -108,9 +115,13 @@ export class FocusDocument extends Disposable {
 	refresh(): Promise<void> {
 		return this.queue.queue(async () => {
 			try {
-				this.publish((await this.read())?.value.toString() ?? '');
+				const file = await this.read();
+				this.publish(file?.value.toString() ?? '');
 			} catch (error) {
-				this.publish('');
+				this.lastText = undefined;
+				if (!this._store.isDisposed) {
+					this.items.set([], undefined);
+				}
 				throw error;
 			}
 		});
@@ -158,9 +169,7 @@ export class FocusDocument extends Disposable {
 
 	add(text: string, id: string, workspace?: string): Promise<void> {
 		return this.change((lines, items) => {
-			if (!text.trim() || /[\r\n]/.test(text) || text.includes('<!-- focus:')) {
-				throw new Error(localize('focus.invalidTitle', "Enter a single-line focus without a focus ID marker."));
-			}
+			validateTitle(text);
 			const end = items.at(-1)?.end;
 			const start = /^# /.test(lines[0]) ? (lines[1] === '' ? 2 : 1) : 0;
 			const scope = workspace ? ` workspace:${encodeURIComponent(workspace)}` : '';
@@ -191,15 +200,21 @@ export class FocusDocument extends Disposable {
 		});
 	}
 
-	/** Give a hand-written bullet a persistent ID when a session first refers to it. */
-	identify(id: string): Promise<string | undefined> {
+	/** Preserve the original bullet syntax, scope marker and notes, giving a hand-written bullet a stable ID on its first edit. */
+	updateItem(id: string, title?: string): Promise<string | undefined> {
+		const stable = isUUID(id) ? id : generateUuid();
 		return this.change((lines, items) => {
 			const item = items.find(item => item.id === id);
-			if (!item || isUUID(id)) {
-				return item?.id;
+			if (!item) {
+				return undefined;
 			}
-			const stable = generateUuid();
-			lines[item.line] += ` <!-- focus:${stable} -->`;
+			if (title !== undefined) {
+				validateTitle(title);
+			}
+			const text = title?.trim() ?? item.text;
+			const protectCheckbox = /^\[[ xX]\](?:\s|$)/.test(text) && !item.prefix.includes('[');
+			const suffix = lines[item.line].slice(item.prefix.length + item.text.length);
+			lines[item.line] = `${item.prefix}${protectCheckbox ? '[ ] ' : ''}${text}${id === stable ? '' : ` <!-- focus:${stable} -->`}${suffix}`;
 			return stable;
 		});
 	}

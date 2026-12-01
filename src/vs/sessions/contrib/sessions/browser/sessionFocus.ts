@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, disposableObservableValue, IReader, observableFromEvent } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -59,20 +60,39 @@ function sharedPhrase(focus: string, value: string): string | undefined {
 
 export class SessionFocusService extends Disposable {
 	declare readonly _serviceBrand: undefined;
-	private readonly currentDocument;
-	get document(): FocusDocument { return this.currentDocument.get(); }
-	private loading: Promise<void>;
+	private readonly currentDocument = this._register(disposableObservableValue<FocusDocument | undefined>(this, undefined));
+	get document(): FocusDocument {
+		const document = this.currentDocument.get();
+		if (!document) {
+			throw new CancellationError();
+		}
+		return document;
+	}
+	private loading = Promise.resolve();
 	get ready(): Promise<void> { return this.loading; }
+	private readonly pendingLinks = new Set<{ session: ISession }>();
 	private readonly metadata;
-	private readonly sessions;
+	private readonly sessionsById;
 	readonly focuses = derived(this, reader => {
+		const document = this.currentDocument.read(reader);
+		if (!document) {
+			return [];
+		}
 		const metadata = this.metadata.read(reader);
-		return this.currentDocument.read(reader).items.read(reader).map(({ id, text, workspace }): ISessionFocus => {
+		return document.items.read(reader).map(({ id, text, workspace }): ISessionFocus => {
 			const reference = metadata[id]?.reference;
 			const activity = { ...metadata[id]?.activity };
+			if (workspace) {
+				for (const sessionId of Object.keys(activity)) {
+					const session = this.sessionsById.read(reader).get(sessionId);
+					if (session && !this.eligible({ workspace }, session, reader)) {
+						delete activity[sessionId];
+					}
+				}
+			}
 			if (reference) {
 				const key = getPullRequestUrlKey(reference.url);
-				for (const session of this.sessions.read(reader)) {
+				for (const session of this.sessionsById.read(reader).values()) {
 					const decision = activity[session.sessionId]?.kind;
 					if (decision === 'dismissed' || decision === 'linked' || !this.eligible({ workspace }, session, reader)) {
 						continue;
@@ -88,27 +108,41 @@ export class SessionFocusService extends Disposable {
 	});
 
 	constructor(
-		@IInstantiationService instantiation: IInstantiationService,
+		@IInstantiationService private readonly instantiation: IInstantiationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ISessionWorkspacesService private readonly workspaces: ISessionWorkspacesService,
 		@IUriIdentityService private readonly uriIdentity: IUriIdentityService,
-		@INotificationService notifications: INotificationService,
+		@INotificationService private readonly notifications: INotificationService,
 		@IUserDataProfileService profiles: IUserDataProfileService,
 		@ISessionsManagementService management: ISessionsManagementService,
 	) {
 		super();
-		this.sessions = observableFromEvent(this, management.onDidChangeSessions, () => management.getSessions());
+		this.sessionsById = observableFromEvent(this, management.onDidChangeSessions, () => new Map(management.getSessions().map(session => [session.sessionId, session])));
 		this.metadata = observableFromEvent(this, storageService.onDidChangeValue(StorageScope.PROFILE, storageKey, this._store), () => this.read());
-		this.currentDocument = this._register(disposableObservableValue(this, instantiation.createInstance(FocusDocument)));
-		this.loading = this.document.refresh().catch(error => notifications.error(error));
 		this._register(profiles.onDidChangeCurrentProfile(e => {
-			if (e.previous.id !== e.profile.id) {
-				const document = instantiation.createInstance(FocusDocument);
-				this.currentDocument.set(document, undefined);
-				this.loading = document.refresh().catch(error => notifications.error(error));
+			if (e.previous.id !== e.profile.id && this.currentDocument.get()) {
+				this.openDocument();
 				e.join(this.loading);
 			}
 		}));
+	}
+
+	setEnabled(enabled: boolean): void {
+		if (enabled && !this.currentDocument.get()) {
+			this.openDocument();
+		} else if (!enabled) {
+			this.currentDocument.set(undefined, undefined);
+		}
+	}
+
+	private openDocument(): void {
+		const document = this.instantiation.createInstance(FocusDocument);
+		this.currentDocument.set(document, undefined);
+		this.loading = document.refresh().catch(error => {
+			if (document === this.currentDocument.get()) {
+				this.notifications.error(error);
+			}
+		});
 	}
 
 	private read(): Record<string, IFocusMetadata> {
@@ -122,12 +156,12 @@ export class SessionFocusService extends Disposable {
 	async add({ text, workspace, reference }: IFocusDefinition): Promise<void> {
 		const document = this.document;
 		await this.ready;
-		if (document !== this.document) {
+		if (document !== this.currentDocument.get()) {
 			throw new Error(localize('focus.profileChanged', "The active profile changed. Select the focus again."));
 		}
 		const id = generateUuid();
 		await document.add(text, id, workspace);
-		if (reference && document === this.document) {
+		if (reference && document === this.currentDocument.get()) {
 			const metadata = this.read();
 			this.save({ ...metadata, [id]: { activity: metadata[id]?.activity ?? {}, reference } });
 		}
@@ -136,12 +170,25 @@ export class SessionFocusService extends Disposable {
 	async remove(id: string): Promise<boolean> {
 		const document = this.document;
 		const removed = await document.remove(id);
-		if (document === this.document) {
+		if (removed && document === this.currentDocument.get()) {
 			const metadata = this.read();
 			delete metadata[id];
 			this.save(metadata);
 		}
-		return removed && document === this.document;
+		return removed && document === this.currentDocument.get();
+	}
+
+	async rename(id: string, text: string): Promise<void> {
+		const document = this.document;
+		const stable = await document.updateItem(id, text);
+		if (!stable || document !== this.currentDocument.get()) {
+			throw new Error(localize('focus.changed', "The focus list changed. Select the focus again."));
+		}
+	}
+
+	private matchesWorkspace(scope: string, workspace: URI): boolean {
+		const canonical = (uri: URI) => this.workspaces.getWorkspace(uri)?.uri ?? uri;
+		return this.uriIdentity.extUri.isEqual(canonical(workspace), canonical(URI.parse(scope)));
 	}
 
 	private eligible(focus: Pick<IFocusDefinition, 'workspace'>, session: ISession, reader?: IReader): boolean {
@@ -151,8 +198,7 @@ export class SessionFocusService extends Disposable {
 		if (focus.workspace) {
 			const workspace = session.workspace.read(reader);
 			this.workspaces.workspaces.read(reader);
-			const canonical = (uri: URI) => this.workspaces.getWorkspace(uri)?.uri ?? uri;
-			if (!workspace?.workspaceConfig || !this.uriIdentity.extUri.isEqual(canonical(workspace.workspaceConfig.uri), canonical(URI.parse(focus.workspace)))) {
+			if (!workspace?.workspaceConfig || !this.matchesWorkspace(focus.workspace, workspace.workspaceConfig.uri)) {
 				return false;
 			}
 		}
@@ -170,51 +216,91 @@ export class SessionFocusService extends Disposable {
 
 	reason(session: ISession, reader?: IReader): string | undefined {
 		const matches = this.forSession(session, reader);
-		const linked = matches.find(f => f.activity[session.sessionId]?.kind === 'linked');
+		let branch: string | undefined;
+		let accepted: string | undefined;
+		let linked = false;
+		for (const focus of matches) {
+			const entry = focus.activity[session.sessionId];
+			if (entry?.kind !== 'linked') {
+				continue;
+			}
+			linked = true;
+			const evidence = this.referenceEvidence(focus, session, reader);
+			if (evidence?.kind === 'reference') {
+				return evidence.label;
+			}
+			branch ??= evidence?.label;
+			accepted ??= entry.reason;
+		}
+		if (linked) {
+			return branch ?? (accepted ? localize('focus.acceptedSuggestion', "Accepted suggestion: {0}", accepted) : localize('focus.linkedByYou', "Linked by you"));
+		}
 		const proposed = matches.find(f => f.activity[session.sessionId]?.kind === 'proposed');
-		return linked ? localize('focus.linkedTo', "Focus: {0}", linked.text) : proposed ? localize('focus.suggestedFor', "Suggested link to {0}: {1}", proposed.text, proposed.activity[session.sessionId].reason) : undefined;
+		return proposed ? localize('focus.suggestedFor', "Suggested link to {0}: {1}", proposed.text, proposed.activity[session.sessionId].reason) : undefined;
 	}
 
-	/** Evidence for the user choosing a session, not a link or an agent proposal. */
-	evidence(focus: ISessionFocus, session: ISession): string | undefined {
-		if (!this.eligible(focus, session) || focus.activity[session.sessionId]?.kind === 'dismissed') {
-			return undefined;
-		}
-		const workspace = session.workspace.get();
+	private referenceEvidence(focus: ISessionFocus, session: ISession, reader?: IReader): { kind: 'reference' | 'branch'; label: string } | undefined {
 		if (focus.reference) {
+			const workspace = session.workspace.read(reader);
 			const issue = focus.reference.kind === 'issue';
 			const ref = issue ? parseGitHubIssueUrl(focus.reference.url) : parseGitHubPullRequestUrl(focus.reference.url);
 			const matches = (other: typeof ref) => ref && other && ref.number === other.number && ref.owner.toLowerCase() === other.owner.toLowerCase() && ref.repo.toLowerCase() === other.repo.toLowerCase();
-			if (ref && (session.artifacts?.get()?.some(artifact => artifact.kind === (issue ? SessionArtifactKind.Issue : SessionArtifactKind.PullRequest) && matches(parseGitHubArtifactLink(artifact)))
+			if (ref && (session.artifacts?.read(reader)?.some(artifact => artifact.kind === (issue ? SessionArtifactKind.Issue : SessionArtifactKind.PullRequest) && matches(parseGitHubArtifactLink(artifact)))
 				|| workspace?.folders.some(folder => {
-					const info = folder.gitRepository?.gitHubInfo.get();
+					const info = folder.gitRepository?.gitHubInfo.read(reader);
 					return (issue ? info?.issues : getGitHubPullRequestRefs(info))?.some(matches);
 				}))) {
-				return localize('focus.reference', "Focus: references {0}/{1}#{2}", ref.owner, ref.repo, ref.number);
+				const label = issue
+					? localize('focus.issueReference', "Issue #{0} in {1}/{2}", ref.number, ref.owner, ref.repo)
+					: localize('focus.prReference', "PR #{0} in {1}/{2}", ref.number, ref.owner, ref.repo);
+				return { kind: 'reference', label };
 			}
-			const branch = focus.reference.branch;
+			const branch = !issue && focus.reference.branch;
 			if (branch && workspace?.folders.some(folder => {
 				const repo = getSessionFolderGitHubRepository(folder);
 				return repo && `${repo.owner}/${repo.repo}`.toLowerCase() === branch.repository.toLowerCase() && folder.gitRepository?.branchName === branch.name;
 			})) {
-				return localize('focus.branch', "Focus: on PR branch {0}", branch.name);
+				return { kind: 'branch', label: localize('focus.branch', "On PR branch {0}", branch.name) };
 			}
 		}
-		const title = sharedPhrase(focus.text, session.title.get());
-		if (title) {
-			return localize('focus.title', "Focus: title mentions \"{0}\"", title);
+		return undefined;
+	}
+
+	/** Evidence for the user choosing a session, not a link or an agent proposal. */
+	evidence(focus: ISessionFocus, session: ISession, reader?: IReader): string | undefined {
+		if (!this.eligible(focus, session, reader) || focus.activity[session.sessionId]?.kind === 'dismissed') {
+			return undefined;
 		}
-		const summary = sharedPhrase(focus.text, session.description.get()?.value ?? '');
-		return summary ? localize('focus.summary', "Focus: description mentions \"{0}\"", summary) : undefined;
+		const reference = this.referenceEvidence(focus, session, reader);
+		if (reference) {
+			return reference.label;
+		}
+		const title = sharedPhrase(focus.text, session.title.read(reader));
+		if (title) {
+			return localize('focus.title', "Title mentions \"{0}\"", title);
+		}
+		const summary = sharedPhrase(focus.text, session.description.read(reader)?.value ?? '');
+		return summary ? localize('focus.summary', "Description mentions \"{0}\"", summary) : undefined;
 	}
 
 	async setLink(id: string, session: ISession, decision: FocusDecision): Promise<boolean> {
 		if (!this.forSession(session).some(focus => focus.id === id)) {
 			return false;
 		}
-		const stable = isUUID(id) ? id : await this.document.identify(id);
+		const document = this.document;
+		let stable: string | undefined = id;
+		if (!isUUID(id)) {
+			const pending = { session };
+			this.pendingLinks.add(pending);
+			try {
+				stable = await document.updateItem(id);
+				session = pending.session;
+			} finally {
+				this.pendingLinks.delete(pending);
+			}
+		}
 		const focus = this.forSession(session).find(f => f.id === stable);
-		if (!focus) {
+		if (!focus || document !== this.currentDocument.get()) {
 			return false;
 		}
 		const previous = focus.activity[session.sessionId]?.kind;
@@ -222,8 +308,18 @@ export class SessionFocusService extends Disposable {
 			return false;
 		}
 		const metadata = this.read();
-		this.save({ ...metadata, [focus.id]: { ...metadata[focus.id], activity: { ...metadata[focus.id]?.activity, [session.sessionId]: { ...decision, title: session.title.get(), resource: session.resource.toString() } } } });
+		const reason = decision.kind === 'linked' ? focus.activity[session.sessionId]?.reason : undefined;
+		this.save({ ...metadata, [focus.id]: { ...metadata[focus.id], activity: { ...metadata[focus.id]?.activity, [session.sessionId]: { ...decision, ...(reason ? { reason } : {}), title: session.title.get(), resource: session.resource.toString() } } } });
 		return true;
+	}
+
+	unlink(id: string, sessionId: string): void {
+		const entry = this.focuses.get().find(focus => focus.id === id)?.activity[sessionId];
+		if (entry?.kind !== 'linked') {
+			throw new Error(localize('focus.linkChanged', "The focus or session changed. Select the session again."));
+		}
+		const metadata = this.read();
+		this.save({ ...metadata, [id]: { ...metadata[id], activity: { ...metadata[id]?.activity, [sessionId]: { kind: 'dismissed', title: entry.title, resource: entry.resource } } } });
 	}
 
 	restorePreviousIdentities(sessions: readonly ISession[]): void {
@@ -235,17 +331,27 @@ export class SessionFocusService extends Disposable {
 			return;
 		}
 		const metadata = this.read();
-		const focuses = this.focuses.get();
+		const items = this.currentDocument.get()?.items.get();
 		let changed = false;
 		for (const { from, to } of replacements) {
-			for (const current of focuses) {
-				const info = metadata[current.id];
-				if (from === to.sessionId || !info?.activity[from]) {
+			if (from === to.sessionId) {
+				continue;
+			}
+			for (const pending of this.pendingLinks) {
+				if (pending.session.sessionId === from) {
+					pending.session = to;
+				}
+			}
+			for (const [id, info] of Object.entries(metadata)) {
+				if (!info.activity[from]) {
 					continue;
 				}
 				const { [from]: previous, ...activity } = info.activity;
-				metadata[current.id] = {
-					...info, activity: !activity[to.sessionId] && this.eligible(current, to)
+				const current = items?.find(item => item.id === id);
+				const workspace = to.workspace.get()?.workspaceConfig;
+				const mismatch = current?.workspace && workspace && !this.matchesWorkspace(current.workspace, workspace.uri);
+				metadata[id] = {
+					...info, activity: !activity[to.sessionId] && !mismatch
 						? { ...activity, [to.sessionId]: { ...previous, title: to.title.get(), resource: to.resource.toString() } } : activity
 				};
 				changed = true;

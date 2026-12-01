@@ -14,12 +14,12 @@ import { IconLabel } from '../../../../../base/browser/ui/iconLabel/iconLabel.js
 import { IListRenderer, ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
 import { ElementsDragAndDropData } from '../../../../../base/browser/ui/list/listView.js';
 import { IAction, Separator, toAction } from '../../../../../base/common/actions.js';
-import { cancelOnDispose } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, cancelOnDispose } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Lazy } from '../../../../../base/common/lazy.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../../base/common/observable.js';
+import { autorun, derived } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
@@ -38,6 +38,7 @@ import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/c
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
+import { DEFAULT_EDITOR_ASSOCIATION } from '../../../../../workbench/common/editor.js';
 import { resolveGitHubRepositoryFromGitConfig } from '../../../../../workbench/contrib/sessions/browser/gitHubRepositoryResolver.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
@@ -56,8 +57,9 @@ function focusLabel(focus: ISessionFocus): string {
 
 export class FocusManager extends Disposable {
 	private readonly token = cancelOnDispose(this._store);
-	private readonly client: Lazy<GitHubApiClient>;
-	private readonly placement: { anchor: HTMLElement; anchorPosition: 'overlay' };
+	private readonly addButton: Button;
+	private readonly placement: FocusPickerPlacement;
+	private readonly pickers: FocusPickers;
 	private readonly list: WorkbenchList<ISessionFocus>;
 	private readonly listContainer: HTMLElement;
 	private readonly completing = new Set<string>();
@@ -67,10 +69,8 @@ export class FocusManager extends Disposable {
 		private readonly preferredWorkspace: string | undefined,
 		private readonly close: () => Promise<void>,
 		@ISessionFocusService private readonly model: ISessionFocusService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IFileService private readonly files: IFileService,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@IQuickInputService private readonly quickInput: IQuickInputService,
-		@ISessionWorkspacesService private readonly workspaces: ISessionWorkspacesService,
 		@ISessionsManagementService private readonly management: ISessionsManagementService,
 		@ISessionsService private readonly sessions: ISessionsService,
 		@INotificationService notifications: INotificationService,
@@ -83,24 +83,25 @@ export class FocusManager extends Disposable {
 		@ITelemetryService private readonly telemetry: ITelemetryService,
 	) {
 		super();
-		this.client = new Lazy(() => this._register(instantiationService.createInstance(GitHubApiClient)));
+		this.pickers = this._register(instantiationService.createInstance(FocusPickers));
 		const host = DOM.append(container, DOM.$('.session-focus-manager'));
 		this._register(toDisposable(() => host.remove()));
 		const tools = DOM.append(host, DOM.$('.session-focus-tools'));
-		const button = this._register(new Button(tools, defaultButtonStyles));
-		button.label = localize('focus.add', "Add Focus...");
+		this.addButton = this._register(new Button(tools, defaultButtonStyles));
+		this.addButton.label = localize('focus.add', "Add Focus...");
 		const markdown = this._register(new Button(tools, { ...defaultButtonStyles, secondary: true }));
 		markdown.label = localize('focus.editMarkdown', "Edit Focus Markdown");
 		const hint = DOM.append(host, DOM.$('p.session-focus-hint'));
 		this.listContainer = DOM.append(host, DOM.$('.session-focus-list'));
-		this.placement = { anchor: button.element, anchorPosition: 'overlay' };
+		this.placement = { anchor: tools, anchorPosition: 'overlay' };
 		const run = (action: Promise<void>) => action.catch(error => {
 			if (!isCancellationError(error)) {
 				notifications.error(error);
 			}
 		});
-		this._register(button.onDidClick(() => run(this.add())));
+		this._register(this.addButton.onDidClick(() => run(this.add())));
 		this._register(markdown.onDidClick(() => run(this.editMarkdown())));
+		const scopeLabel = (focus: ISessionFocus) => focus.workspace ? this.pickers.workspaceLabel(focus.workspace) : this.pickers.scopes.get()[0].label;
 		const hoverDelegate = this._register(createInstantHoverDelegate());
 		const rendered = new Map<ISessionFocus, { row: HTMLElement; actionBar: ActionBar; complete: IAction }>();
 		const renderTemplate = (container: HTMLElement) => {
@@ -116,7 +117,7 @@ export class FocusManager extends Disposable {
 			renderTemplate,
 			renderElement: (focus, index, { row, label, actions, actionBar }) => {
 				const text = focusLabel(focus);
-				label.setLabel(text, undefined, { title: text });
+				label.setLabel(text, scopeLabel(focus), { title: text });
 				const complete = toAction({
 					id: 'focus.complete', label: localize('focus.complete', "Mark as Done"),
 					tooltip: localize('focus.completeItem', "Mark {0} as done", focus.text), class: ThemeIcon.asClassName(Codicon.check),
@@ -136,7 +137,10 @@ export class FocusManager extends Disposable {
 			multipleSelectionSupport: false, horizontalScrolling: false, openOnSingleClick: true,
 			identityProvider: { getId: focus => focus.id },
 			keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: focus => focus.text },
-			accessibilityProvider: { getWidgetAriaLabel: () => localize('focus.priorities', "Focus priorities, highest first"), getAriaLabel: focusLabel },
+			accessibilityProvider: {
+				getWidgetAriaLabel: () => localize('focus.priorities', "Focus priorities, highest first"),
+				getAriaLabel: focus => localize('focus.labelWithScope', "{0}, {1}", focusLabel(focus), scopeLabel(focus)),
+			},
 			dnd: {
 				getDragURI: focus => focus.id,
 				getDragLabel: focuses => focuses[0]?.text,
@@ -197,6 +201,7 @@ export class FocusManager extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			const focuses = this.model.focuses.read(reader);
+			this.pickers.scopes.read(reader);
 			hint.textContent = focuses.length
 				? localize('focus.reorderHint', "Highest priority first. Drag to reorder, or select a focus for more actions.")
 				: localize('focus.emptyList', "No focus priorities yet. Add a focus to get started.");
@@ -214,7 +219,7 @@ export class FocusManager extends Disposable {
 					this.list.reveal(this.list.getFocus()[0]);
 					this.list.domFocus();
 				} else {
-					button.focus();
+					this.addButton.focus();
 				}
 			}
 		}));
@@ -225,7 +230,7 @@ export class FocusManager extends Disposable {
 	}
 
 	focus(): void {
-		this.placement.anchor.focus();
+		this.addButton.focus();
 	}
 
 	private async complete(focus: ISessionFocus, anchor: HTMLElement): Promise<void> {
@@ -265,7 +270,7 @@ export class FocusManager extends Disposable {
 		if (!this.token.isCancellationRequested) {
 			const resource = this.model.document.resource;
 			await this.close();
-			await this.editors.openEditor({ resource, options: { pinned: true } });
+			await this.editors.openEditor({ resource, options: { pinned: true, override: DEFAULT_EDITOR_ASSOCIATION.id } });
 		}
 	}
 
@@ -290,6 +295,9 @@ export class FocusManager extends Disposable {
 			navigation.push(toAction({ id: 'focus.openReference', label: localize('focus.openReference', "Open Focus Reference"), run: () => this.opener.open(url) }));
 		}
 		const links = [toAction({ id: 'focus.addSession', label: localize('focus.linkSessionMenu', "Add Session to Focus..."), run: () => this.pickSession(focus.id, false) })];
+		if (Object.values(focus.activity).some(entry => entry.kind === 'linked')) {
+			links.push(toAction({ id: 'focus.unlinkSession', label: localize('focus.unlinkSession', "Remove Session from Focus..."), run: () => this.linkedSessions(focus, true) }));
+		}
 		if (Object.values(focus.activity).some(entry => entry.kind === 'proposed')) {
 			links.push(toAction({ id: 'focus.review', label: localize('focus.review', "Review Suggested Links"), run: () => this.pickSession(focus.id, true) }));
 		}
@@ -308,50 +316,18 @@ export class FocusManager extends Disposable {
 		if (!value?.trim()) {
 			return;
 		}
-		const all = { label: localize('focus.all', "All Workspaces"), workspace: undefined };
-		const scopes: { label: string; workspace: string | undefined; description?: string }[] = [all];
-		if (this.workspaces.enabled.get()) {
-			for (const workspace of this.workspaces.workspaces.get()) {
-				if (hasWorkspaceFileExtension(workspace.uri) && !workspace.missing) {
-					scopes.push({ label: workspace.name, workspace: workspace.uri.toString(), description: workspace.uri.path });
-				}
-			}
-		}
-		const activeItem = scopes.find(item => item.workspace === this.preferredWorkspace);
-		const selected = scopes.length === 1 ? all : await this.quickInput.pick(scopes, { ...this.placement, title: localize('focus.scope', "Where Does This Focus Apply?"), activeItem: activeItem ?? all }, this.token);
+		const selected = await this.pickers.pickWorkspace(this.preferredWorkspace, this.placement, this.token);
 		if (selected && !this.token.isCancellationRequested) {
 			await this.model.add({ text: value.trim(), workspace: selected.workspace, reference });
 		}
 	}
 
 	private async fromReference(kind: 'issue' | 'pr'): Promise<void> {
-		const folder = await this.instantiationService.createInstance(SessionFolderQuickPick).pick({
-			...this.placement,
-			placeHolder: kind === 'issue' ? localize('focus.issueFolder', "Select a workspace folder to search for issues") : localize('focus.prFolder', "Select a workspace folder to search for pull requests"),
-		}, this.token);
-		if (!folder || this.token.isCancellationRequested) {
-			return;
+		const focus = await this.pickers.pickReference(kind, this.placement, this.token);
+		if (focus && !this.token.isCancellationRequested) {
+			await this.configure(focus.text, focus.reference);
 		}
-		const repo = getGitHubRepositoryOfRemoteFile(folder) ?? getGitHubRepositoryOfUrl(folder) ?? await resolveGitHubRepositoryFromGitConfig(this.files, folder, ['github.com']);
-		if (this.token.isCancellationRequested) {
-			return;
-		}
-		if (!repo) {
-			throw new Error(localize('focus.noGitHubRepository', "The selected folder has no github.com repository. Choose another folder or write a focus instead."));
-		}
-		const client = this.client.value;
-		if (client.enterpriseHost) {
-			throw new Error(localize('focus.host', "Using a github.com focus link requires a github.com account. You can write a focus instead."));
-		}
-		const selection = await pickFocusGitHubItem(this.quickInput, client, repo, kind, this.placement, this.token);
-		if (!selection || this.token.isCancellationRequested) {
-			return;
-		}
-		const pr = kind === 'pr' ? await client.withClient((client, token) => client.pullRequests.get(repo, selection.number, token, { caller: 'inboxFocus' }), this.token) : undefined;
-		if (!this.token.isCancellationRequested) {
-			const branch = pr?.head.repo ? { repository: pr.head.repo.full_name, name: pr.head.ref } : undefined;
-			await this.configure(selection.title, { url: selection.url, kind, branch });
-		}
+
 	}
 
 	private async pickSession(id: string, review: boolean): Promise<void> {
@@ -382,15 +358,82 @@ export class FocusManager extends Disposable {
 		}
 	}
 
-	private async linkedSessions(focus: ISessionFocus): Promise<void> {
-		const entries = Object.values(focus.activity).filter(entry => entry.kind === 'linked').map(entry => ({ label: entry.title, entry }));
+	private async linkedSessions(focus: ISessionFocus, unlink = false): Promise<void> {
+		const entries = Object.entries(focus.activity).filter(([, entry]) => entry.kind === 'linked').map(([id, entry]) => ({ label: entry.title, entry, id }));
 		const selected = await this.quickInput.pick(entries, {
 			...this.placement,
-			title: focus.text, placeHolder: localize('focus.inspect', "Open a linked session"),
+			title: focus.text, placeHolder: unlink ? localize('focus.chooseUnlink', "Choose a session to remove from this focus") : localize('focus.inspect', "Open a linked session"),
 		}, this.token);
 		if (selected && !this.token.isCancellationRequested) {
+			if (unlink) {
+				this.model.unlink(focus.id, selected.id);
+				return;
+			}
 			await this.close();
 			await this.sessions.openSession(URI.parse(selected.entry.resource));
 		}
+	}
+}
+
+type FocusPickerPlacement = { readonly anchor: HTMLElement; readonly anchorPosition: 'overlay' };
+
+/** The inline composer and manager offer the same scopes and repository-scoped GitHub search. */
+export class FocusPickers extends Disposable {
+	private readonly client = new Lazy(() => this._register(this.instantiationService.createInstance(GitHubApiClient)));
+	readonly scopes = derived(this, reader => {
+		const scopes: { label: string; workspace: string | undefined; description?: string }[] = [{ label: localize('focus.all', "All Workspaces"), workspace: undefined }];
+		if (this.workspaces.enabled.read(reader)) {
+			for (const workspace of this.workspaces.workspaces.read(reader)) {
+				if (hasWorkspaceFileExtension(workspace.uri) && !workspace.missing) {
+					scopes.push({ label: workspace.name, workspace: workspace.uri.toString(), description: workspace.uri.path });
+				}
+			}
+		}
+		return scopes;
+	});
+
+	constructor(
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IFileService private readonly files: IFileService,
+		@IQuickInputService private readonly quickInput: IQuickInputService,
+		@ISessionWorkspacesService private readonly workspaces: ISessionWorkspacesService,
+	) { super(); }
+
+	workspaceLabel(scope: string): string {
+		const uri = URI.parse(scope);
+		return this.workspaces.getWorkspace(uri)?.name ?? uri.path;
+	}
+
+	async pickWorkspace(preferred: string | undefined, placement: FocusPickerPlacement, token: CancellationToken) {
+		const scopes = this.scopes.get();
+		const activeItem = scopes.find(item => item.workspace === preferred) ?? scopes[0];
+		return scopes.length === 1 ? activeItem : this.quickInput.pick(scopes, { ...placement, title: localize('focus.scope', "Where Does This Focus Apply?"), activeItem }, token);
+	}
+
+	async pickReference(kind: 'issue' | 'pr', placement: FocusPickerPlacement, token: CancellationToken): Promise<IFocusDefinition | undefined> {
+		const folder = await this.instantiationService.createInstance(SessionFolderQuickPick).pick({
+			...placement,
+			placeHolder: kind === 'issue' ? localize('focus.issueFolder', "Select a workspace folder to search for issues") : localize('focus.prFolder', "Select a workspace folder to search for pull requests"),
+		}, token);
+		if (!folder || token.isCancellationRequested) {
+			return undefined;
+		}
+		const repo = getGitHubRepositoryOfRemoteFile(folder) ?? getGitHubRepositoryOfUrl(folder) ?? await resolveGitHubRepositoryFromGitConfig(this.files, folder, ['github.com']);
+		CancellationToken.throwIfCanceled(token);
+		if (!repo) {
+			throw new Error(localize('focus.noGitHubRepository', "The selected folder has no github.com repository. Choose another folder or write a focus instead."));
+		}
+		const client = this.client.value;
+		if (client.enterpriseHost) {
+			throw new Error(localize('focus.host', "Using a github.com focus link requires a github.com account. You can write a focus instead."));
+		}
+		const selection = await pickFocusGitHubItem(this.quickInput, client, repo, kind, placement, token);
+		if (!selection || token.isCancellationRequested) {
+			return undefined;
+		}
+		const pr = kind === 'pr' ? await client.withClient((client, t) => client.pullRequests.get(repo, selection.number, t, { caller: 'inboxFocus' }), token) : undefined;
+		CancellationToken.throwIfCanceled(token);
+		const branch = pr?.head.repo ? { repository: pr.head.repo.full_name, name: pr.head.ref } : undefined;
+		return { text: selection.title, reference: { url: selection.url, kind, branch } };
 	}
 }

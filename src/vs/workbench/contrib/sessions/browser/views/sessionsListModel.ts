@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
-import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { CANVASES_SECTION_ID, INBOX_EVERYTHING_ELSE_SECTION_ID, IInboxFocusSection, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getInboxDisplaySectionId, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -89,21 +89,16 @@ export function computeInboxPlacements(
 	focus?: ISessionsListModelInput['inboxFocus'],
 ): ReadonlyMap<string, IInboxPlacement> {
 	const placements = new Map<string, IInboxPlacement>();
-	const linked = new Map<string, number>();
-	if (focus) {
-		for (const session of sessions) {
-			const index = focus.priority(session, reader);
-			if (index !== undefined) {
-				linked.set(session.sessionId, index);
-			}
-		}
-	}
 	for (const session of sessions) {
 		const sessionAttention = attention.get(session.sessionId);
-		const focusRank = linked.size && focus?.hasConfirmation(session, reader) ? -1 : linked.get(session.sessionId) ?? Infinity;
+		const section = getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention);
+		const actionable = section === SessionInboxSection.ReadyForYou || section === SessionInboxSection.Working;
+		const focusRank = actionable && focus?.sections.length
+			? focus.hasConfirmation(session, reader) ? -1 : focus.priority(session, reader) ?? Infinity
+			: Infinity;
 		placements.set(session.sessionId, {
 			focusRank,
-			section: getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention),
+			section,
 			priority: getSessionInboxPriority(session, sessionAttention, reader),
 			updatedAt: session.updatedAt.read(reader).getTime(),
 		});
@@ -301,6 +296,7 @@ export interface ISessionsListModelInput {
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
 	readonly inboxFocus?: {
+		readonly sections: readonly IInboxFocusSection[];
 		priority(session: ISession, reader?: IReader): number | undefined;
 		hasConfirmation(session: ISession, reader?: IReader): boolean;
 	};
@@ -589,6 +585,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		listedWorkspaceLabels,
 		now,
 		getFocusRank,
+		input.inboxFocus?.sections,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -672,8 +669,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				: undefined;
 			const workspaceRow = listWorkspaces && workspaceRowUri ? createWorkspaceRow(workspaceRowUri, listWorkspaces) : undefined;
 			const workspaceRowId = workspaceRow?.id;
+			const comparisonInboxSection = inbox && (sessionInboxSections.find(id => comparisonSessions.some(session => getInboxSection(session) === id)) ?? (comparisonSessions.length === 0 ? SessionInboxSection.Working : undefined));
 			const groupingSectionId = inbox
-				? sessionInboxSections.find(id => comparisonSessions.some(session => getInboxSection(session) === id)) ?? (comparisonSessions.length === 0 ? SessionInboxSection.Working : undefined)
+				? comparisonInboxSection ? getInboxDisplaySectionId(comparisonInboxSection, Math.min(...comparisonSessions.map(getFocusRank)), input.inboxFocus?.sections) : undefined
 				: grouping === SessionsGrouping.Date && !(quickChatsInTimeGrouping && !comparison.workspace)
 					? dateSectionByEntryId.get(getSessionGroupSectionId(group.id))
 					: environment ? `${ENVIRONMENT_SECTION_PREFIX}${environment.id}` : !comparison.workspace ? QUICK_CHATS_SECTION_ID : repository ? getRepositorySectionId(repository) : `workspace:${workspaceLabel}`;
@@ -1005,7 +1003,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			defaultCollapsed = inbox
 				? savedCollapsed ? ObjectTreeElementCollapseState.PreserveOrCollapsed : ObjectTreeElementCollapseState.PreserveOrExpanded
 				: savedCollapsed;
-		} else if (hasInboxSessions && section.id !== SessionInboxSection.ReadyForYou) {
+		} else if (hasInboxSessions && section.id !== SessionInboxSection.ReadyForYou && !section.focus && section.id !== INBOX_EVERYTHING_ELSE_SECTION_ID) {
 			defaultCollapsed = inboxBecamePopulated ? ObjectTreeElementCollapseState.Collapsed : ObjectTreeElementCollapseState.PreserveOrCollapsed;
 		} else if (inbox && section.id === SessionInboxSection.Working) {
 			defaultCollapsed = previousSnapshot.hadInboxSessions ? ObjectTreeElementCollapseState.Expanded : ObjectTreeElementCollapseState.PreserveOrExpanded;
@@ -1184,12 +1182,12 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	let renderedMoreFolderSectionIds: ReadonlySet<string> = new Set();
 
 	if (inbox) {
-		for (const id of sessionInboxSections) {
-			const sourceSection = sections.find(section => section.id === id);
-			const section = sourceSection && hasFindPattern && matchesSearch
+		for (const sourceSection of sections.filter(section => section.id.startsWith('inbox:'))) {
+			const id = sourceSection.id;
+			const section = hasFindPattern && matchesSearch
 				? { ...sourceSection, sessions: sourceSection.sessions.filter(session => matchesSearch(session, searchContext)) }
 				: sourceSection;
-			if (section && (section.sessions.length > 0 || id === SessionInboxSection.ReadyForYou)) {
+			if (section.sessions.length > 0 || (!input.inboxFocus?.sections.length && id === SessionInboxSection.ReadyForYou)) {
 				let rendered = renderWorkspaceSection(section);
 				if (id === SessionInboxSection.ReadyForYou && section.sessions.length === 0) {
 					rendered = {

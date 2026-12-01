@@ -1135,6 +1135,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 	private readonly _inFlightCommits = new Set<string>();
 	private readonly _sandboxSends = new Set<string>();
 	private readonly _preparedSandboxes = new Map<string, ICloudSandboxProvisionedSession>();
+	private readonly _sendingSandboxChats = new Map<string, ISession>();
 	private readonly _repositoryPicker = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _sandboxCatalog = this._register(new MutableDisposable<CloudSandboxModels>());
 	private readonly _onDidChangeSandboxModels = this._register(new Emitter<void>());
@@ -1411,7 +1412,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 	getSession(resource: URI): ISession | undefined {
 		this._ensureSessionCache();
 		const chat = this._sessionCache.get(resource.toString());
-		return chat ? this._chatToSession(chat) : undefined;
+		return chat ? this._chatToSession(chat) : this._sendingSandboxChats.get(resource.toString());
 	}
 
 	// -- Session Lifecycle --
@@ -2214,6 +2215,10 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 			await this._carryModelToSandbox(provisioned, chat.resource, selectedModel, token);
 			// Preserve the prompt-derived title rather than the host's branch-name default.
 			await raceCancellationError(provisioned.provider.setInitialSessionTitle(provisioned.session.sessionId, session.title.get()), token);
+			// The first turn uses the backend chat while only the placeholder is published.
+			const chatKey = chat.resource.toString();
+			this._sendingSandboxChats.set(chatKey, placeholder);
+			store.add(toDisposable(() => this._sendingSandboxChats.delete(chatKey)));
 			const committed = await provisioned.provider.sendRequest(provisioned.session.sessionId, chat.resource, { ...options, sessionConfig });
 
 			// Retire only once the turn is dispatched; swapping earlier bounces the view home.

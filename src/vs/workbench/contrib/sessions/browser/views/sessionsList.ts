@@ -9,8 +9,8 @@ import '../media/disclosure.css';
 import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js';
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
-import { CANVASES_SECTION_ID, OTHER_WORKSPACES_SHOW_MORE_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
+import { CANVASES_SECTION_ID, INBOX_EVERYTHING_ELSE_SECTION_ID, INBOX_FOCUS_SECTION_PREFIX, IInboxFocusSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext } from './sessionsListCommon.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, getInboxDisplaySectionId, inboxPlacementsEqual, sessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
@@ -287,6 +287,7 @@ class SessionsListSearchFilter implements IFindFilter<SessionListItem> {
 interface ISessionsListControlOptions {
 	readonly getFocusMatch?: (session: ISession, reader?: IReader) => string | undefined;
 	readonly getFocusPriority?: (session: ISession, reader?: IReader) => number | undefined;
+	readonly focusSections?: IObservable<readonly IInboxFocusSection[]>;
 	readonly pendingSections?: IObservable<readonly IPendingSessionSection[]>;
 	readonly schedulingEnabled?: IObservable<boolean>;
 	readonly scheduledSessions?: IObservable<readonly IPendingSessionItem[]>;
@@ -1648,6 +1649,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.options.pendingSections) {
 			this._register(runOnChange(this.options.pendingSections, () => this.update()));
 		}
+		if (this.options.focusSections) {
+			this._register(runOnChange(this.options.focusSections, () => this.scheduleListUpdate()));
+		}
 		if (this.options.listsQuickChats) {
 			this._register(runOnChange(this.options.listsQuickChats, () => this.scheduleListUpdate()));
 		}
@@ -1931,6 +1935,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
 			inboxFocus: this.options.getFocusPriority && {
+				sections: this.options.focusSections?.get() ?? [],
 				priority: this.options.getFocusPriority,
 				hasConfirmation: (session, reader) => this.hasPendingInboxConfirmation(session, reader),
 			},
@@ -2369,7 +2374,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const rows = this.getVisibleSessionRows();
 		const sectionId = position.rows.get(position.id)?.topLevelRowId;
 		const isInboxSection = (id: string | undefined): boolean => id === SessionInboxSection.ReadyForYou
-			|| id === SessionInboxSection.Working || id === SessionInboxSection.OnHold;
+			|| id === SessionInboxSection.Working || id === SessionInboxSection.OnHold
+			|| id === INBOX_EVERYTHING_ELSE_SECTION_ID || !!id?.startsWith(INBOX_FOCUS_SECTION_PREFIX);
 		const stayInInbox = this.isInboxLayout() && isInboxSection(sectionId);
 		const hasLeft = (id: string): boolean => {
 			const row = rows.get(id);
@@ -2386,7 +2392,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const next = (stayInInbox && candidates.find(id => rows.get(id)?.topLevelRowId === sectionId)) || candidates[0];
 		const session = next && rows.get(next)?.session;
 		const element = session || (stayInInbox && sectionId
-			? this.findItem({ section: sectionId }) ?? this.findItem({ section: SessionInboxSection.ReadyForYou })
+			? this.findItem({ section: sectionId }) ?? this.getInboxFallbackHeader()
 			: undefined);
 		if (!element) {
 			return;
@@ -2451,7 +2457,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 		const focused = this.tree.getFocus().find((item): item is SessionListItem => !!item && this.isTreeItemVisible(item));
 		const nextInboxSession = this.getVisibleInboxSessions()[0];
-		const fallback = nextInboxSession ?? focused ?? this.findTreeElement((element): element is ISessionSection => isSessionSection(element) && element.id === SessionInboxSection.ReadyForYou);
+		const fallback = nextInboxSession ?? focused ?? this.getInboxFallbackHeader();
 		const nextSelection = visible.length ? visible : fallback ? [fallback] : [];
 		this.tree.setSelection(nextSelection);
 		if (!focused && nextSelection.length) {
@@ -2865,7 +2871,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 */
 	private getUngroupedSectionIds(session: ISession, listWorkspacesContext: Pick<ISessionsListSearchContext, 'listWorkspaces'> = this._renderSnapshot): readonly string[] {
 		if (this.options.grouping() === SessionsGrouping.Inbox) {
-			return [this.getInboxSection(session)];
+			const placement = this._renderSnapshot.inboxPlacements?.get(session.sessionId);
+			return [getInboxDisplaySectionId(placement?.section ?? this.getInboxSection(session), placement?.focusRank ?? Infinity, this.options.focusSections?.get())];
 		}
 		if (this.groupExternalSessions && session.isExternal?.get()) {
 			return [EXTERNAL_SESSIONS_SECTION_ID];
@@ -4731,6 +4738,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	private showSectionContextMenu(section: ISessionSection, anchor: ITreeContextMenuEvent<SessionListItem>['anchor']): void {
+		if (section.focus) {
+			section.focus.showContextMenu(anchor);
+			return;
+		}
 		const contextKeyService = this.contextKeyService.createOverlay([
 			[SessionSectionTypeContext.key, getSessionSectionType(section.id)],
 			[SessionSectionHasNonCloudRepositoryContext.key, section.sessions.some(session => session.workspace.get()?.folders.some(folder => folder.root.scheme !== GITHUB_REMOTE_FILE_SCHEME) ?? false)],
@@ -5114,11 +5125,15 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this.getVisibleSessions().filter(session => {
 			for (let parent = this.tree.getParentElement(session); parent; parent = this.tree.getParentElement(parent)) {
 				if (isSessionSection(parent)) {
-					return parent.id === SessionInboxSection.ReadyForYou;
+					return parent.id === SessionInboxSection.ReadyForYou || ((parent.focus !== undefined || parent.id === INBOX_EVERYTHING_ELSE_SECTION_ID) && this.getInboxSection(session) === SessionInboxSection.ReadyForYou);
 				}
 			}
 			return false;
 		});
+	}
+
+	private getInboxFallbackHeader(): ISessionSection | undefined {
+		return this.findTreeElement((element): element is ISessionSection => isSessionSection(element) && (element.id === SessionInboxSection.ReadyForYou || !!element.focus || element.id === INBOX_EVERYTHING_ELSE_SECTION_ID));
 	}
 
 	private advanceInboxAfterReplyOrApproval(resource: URI): void {
@@ -5152,7 +5167,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					}
 				}).catch(onUnexpectedError);
 			} else {
-				const inbox = this.findTreeElement((element): element is ISessionSection => isSessionSection(element) && element.id === SessionInboxSection.ReadyForYou);
+				const inbox = this.getInboxFallbackHeader();
 				if (inbox) {
 					this.tree.setSelection([]);
 					this.tree.setFocus([inbox]);
@@ -5266,9 +5281,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (!this.isInboxLayout() || session.isArchived.read(reader)) {
 			return undefined;
 		}
-		const triage = getSessionInboxDescription(this._sessionsListModelService.getInboxState(session, reader));
-		const match = this.options.getFocusMatch?.(session, reader);
-		return triage && match ? localize('inboxTriageAndFocus', "{0} · {1}", triage, match) : triage ?? match;
+		return getSessionInboxDescription(this._sessionsListModelService.getInboxState(session, reader));
 	}
 
 	isRenderedInCustomGroup(session: ISession): boolean {

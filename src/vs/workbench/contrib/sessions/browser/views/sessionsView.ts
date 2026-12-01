@@ -40,7 +40,7 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { SessionsList } from './sessionsList.js';
 import { IPendingSessionItem } from './pendingSessions.js';
-import { SessionsGrouping, SessionsSorting } from './sessionsListCommon.js';
+import { IInboxFocusSection, SessionsGrouping, SessionsSorting } from './sessionsListCommon.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
@@ -509,6 +509,7 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 }
 
 export interface IInboxFocusControl extends IDisposable {
+	sections(reader: IReader): readonly IInboxFocusSection[];
 	reason(session: ISession, reader?: IReader): string | undefined;
 	priority(session: ISession, reader?: IReader): number | undefined;
 }
@@ -762,6 +763,7 @@ export class SessionsView extends ViewPane {
 		const sessionsControl = this.sessionsControl = this._register(listInstantiationService.createInstance(SessionsList, this.sessionsControlContainer, {
 			getFocusMatch: this.observeInboxFocus && ((session, reader) => inboxFocus.read(reader)?.reason(session, reader)),
 			getFocusPriority: this.observeInboxFocus && ((session, reader) => inboxFocus.read(reader)?.priority(session, reader)),
+			focusSections: this.observeInboxFocus && derived(this, reader => inboxFocus.read(reader)?.sections(reader) ?? []),
 			pendingSections: derived(this, reader => {
 				const claimedDraftIds = this.scheduledChatsService.claimedDraftIds.read(reader);
 				const drafts = this.sessionDraftsService.sections.read(reader)

@@ -3,8 +3,76 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-.session-focus {
+.session-focus-placeholder {
 	flex-shrink: 0;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+
+	.session-focus-prompt-row:not([hidden]),
+	.session-focus-choices {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size40);
+	}
+
+	.session-focus-prompt-row .monaco-button {
+		justify-content: flex-start;
+		min-width: 0;
+		color: var(--vscode-input-placeholderForeground);
+		background-color: var(--vscode-input-background);
+		border-color: var(--vscode-input-border, transparent);
+		border-radius: var(--vscode-cornerRadius-small);
+	}
+
+	.session-focus-prompt-row .monaco-button span:not(.codicon),
+	.session-focus-choices .monaco-button-mdlabel {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.monaco-button:not(.disabled):hover {
+		background-color: var(--vscode-toolbar-hoverBackground);
+	}
+
+	.session-focus-choices {
+		flex-wrap: wrap;
+		margin-top: var(--vscode-spacing-size40);
+
+		.monaco-button {
+			flex-direction: row-reverse;
+			width: auto;
+			max-width: 100%;
+			color: var(--vscode-descriptionForeground);
+			border-color: transparent;
+		}
+
+		.codicon {
+			flex: none;
+		}
+	}
+}
+
+.session-section .session-focus-title {
+	cursor: text;
+}
+
+.session-section .session-focus-title.editing {
+	flex: 1;
+	overflow: visible;
+}
+
+.sessions-list-control.inbox-layout .session-section:not(.session-comparison-group) .session-section-label-container.session-focus-editing {
+	flex: 1;
+}
+
+.session-section-label-container.session-focus-editing ~ .session-section-toolbar.session-focus-header-tools {
+	display: none;
+}
+
+.session-focus-title-editor {
+	display: block;
+	min-width: 0;
 }
 
 .session-focus-pane {
