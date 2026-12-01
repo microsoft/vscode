@@ -74,7 +74,7 @@ export async function pickSessionViewQuery(
 		for (const workspace of host.getWorkspaceLabels()) {
 			candidates.push({ label: `ws:${workspace}`, insert: `ws:${workspace}`, iconClass: ThemeIcon.asClassName(Codicon.folder) });
 		}
-		for (const example of ['status:needs-input,error', 'status:working', 'is:unread', 'is:pinned', 'has:pr', 'pr:open', 'updated:<1d', 'updated:<3d', 'updated:>1w', 'harness:claude', 'env:cloud', 'OR']) {
+		for (const example of ['is:needs-me', 'status:needs-input,error', 'status:working', 'is:unread', 'is:pinned', 'has:pr', 'pr:open', 'updated:<1d', 'updated:<3d', 'updated:>1w', 'harness:claude', 'env:cloud', 'OR']) {
 			candidates.push({ label: example, insert: example, iconClass: ThemeIcon.asClassName(Codicon.filter) });
 		}
 		const matching = candidates

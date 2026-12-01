@@ -24,6 +24,7 @@ suite('sessionQuery', () => {
 			repository: 'microsoft/vscode',
 			status: 'done',
 			unread: false,
+			needsYou: false,
 			pinned: false,
 			archived: false,
 			quickChat: false,
@@ -39,7 +40,7 @@ suite('sessionQuery', () => {
 	}
 
 	const sessions = [
-		facts('flaky dnd test', { tags: ['sessions-list', 'tests'], priority: 1, status: 'needs-input', unread: true }),
+		facts('flaky dnd test', { tags: ['sessions-list', 'tests'], priority: 1, status: 'needs-input', unread: true, needsYou: true }),
 		facts('reconnect drops approvals', { tags: ['agent-host', 'bug'], priority: 0, status: 'working' }),
 		facts('release notes', { tags: ['release', 'docs'], priority: 2, workspace: 'vscode-docs', repository: 'microsoft/vscode-docs', pullRequestStates: ['open'] }),
 		facts('zsh prompt', { tags: ['personal'], priority: 3, workspace: 'dotfiles', repository: 'giuspepe/dotfiles', updatedAt: now - 20 * 24 * hour }),
@@ -60,6 +61,7 @@ suite('sessionQuery', () => {
 			notPersonal: query('-#personal has:priority'),
 			noPriority: query('priority:none'),
 			needsMe: query('status:needs-input,error OR is:unread'),
+			needsMeShorthand: query('is:needs-me'),
 			stale: query('updated:>1w'),
 			openPullRequests: query('pr:open'),
 			tagPrefix: query('#sessions*'),
@@ -72,6 +74,7 @@ suite('sessionQuery', () => {
 			notPersonal: ['flaky dnd test', 'reconnect drops approvals', 'release notes'],
 			noPriority: ['quick question'],
 			needsMe: ['flaky dnd test'],
+			needsMeShorthand: ['flaky dnd test'],
 			stale: ['zsh prompt'],
 			openPullRequests: ['release notes'],
 			tagPrefix: ['flaky dnd test'],

@@ -36,6 +36,8 @@ export interface ISessionQueryFacts {
 	readonly repository: string | undefined;
 	readonly status: SessionQueryStatus;
 	readonly unread: boolean;
+	/** Whether the session needs the user: a question, a failure or an unread result. */
+	readonly needsYou: boolean;
 	readonly pinned: boolean;
 	readonly archived: boolean;
 	readonly quickChat: boolean;
@@ -94,7 +96,7 @@ export const SESSION_QUERY_FIELDS: readonly { readonly name: string; readonly de
 	{ name: 'ws:', description: localize('query.workspace', "Workspace (folder) name"), examples: ['ws:vscode'] },
 	{ name: 'repo:', description: localize('query.repository', "GitHub repository"), examples: ['repo:microsoft/vscode'] },
 	{ name: 'status:', description: localize('query.status', "working, needs-input, done or error"), examples: ['status:needs-input,error'] },
-	{ name: 'is:', description: localize('query.is', "unread, pinned, archived, quick, working"), examples: ['is:unread', '-is:pinned'] },
+	{ name: 'is:', description: localize('query.is', "needs-me, unread, pinned, archived, quick, working"), examples: ['is:needs-me', 'is:unread', '-is:pinned'] },
 	{ name: 'has:', description: localize('query.has', "pr, changes, tags, priority"), examples: ['has:pr', '-has:tags'] },
 	{ name: 'pr:', description: localize('query.pr', "Pull request state: open, merged, closed"), examples: ['pr:open'] },
 	{ name: 'updated:', description: localize('query.updated', "Last update age, in m, h, d or w"), examples: ['updated:<3d', 'updated:>2w'] },
@@ -202,9 +204,9 @@ function validateClause(field: SessionQueryField, comparison: Comparison, values
 				? undefined
 				: localize('query.invalidStatus', "statuses are working, needs-input, done and error");
 		case 'is':
-			return values.every(value => ['unread', 'read', 'pinned', 'archived', 'quick', 'working', 'done'].includes(value))
+			return values.every(value => ['unread', 'read', 'pinned', 'archived', 'quick', 'working', 'done', 'needs-me', 'needs-you'].includes(value))
 				? undefined
-				: localize('query.invalidIs', "use is:unread, is:pinned, is:archived, is:quick or is:working");
+				: localize('query.invalidIs', "use is:needs-me, is:unread, is:pinned, is:archived, is:quick or is:working");
 		case 'has':
 			return values.every(value => ['pr', 'changes', 'tags', 'tag', 'priority'].includes(value))
 				? undefined
@@ -258,6 +260,7 @@ function matchesClause(clause: ISessionQueryClause, facts: ISessionQueryFacts, n
 			return values.some(value => {
 				switch (value) {
 					case 'unread': return facts.unread;
+					case 'needs-me': case 'needs-you': return facts.needsYou;
 					case 'read': return !facts.unread;
 					case 'pinned': return facts.pinned;
 					case 'archived': return facts.archived;

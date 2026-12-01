@@ -49,6 +49,7 @@ const file = process.argv[1];
 const defaults = {
 	"sessions.prototype.mockSessions.enabled": true,
 	"sessions.prototype.tagsAndViews.enabled": true,
+	"sessions.prototype.quietList.enabled": true,
 	"telemetry.telemetryLevel": "off",
 	"workbench.tips.enabled": false,
 };
