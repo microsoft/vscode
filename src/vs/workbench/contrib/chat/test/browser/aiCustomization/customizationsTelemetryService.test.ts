@@ -128,7 +128,7 @@ suite('CustomizationsTelemetryService', () => {
 			override readonly lastRequest = request;
 		}();
 		const reported: string[] = [];
-		disposables.add(new CustomizationsTelemetryContribution(new class extends mock<IChatService>() {
+		const contribution = disposables.add(new CustomizationsTelemetryContribution(new class extends mock<IChatService>() {
 			override readonly onDidAcceptRequest = requests.event;
 			override getSession(): IChatModel { return model; }
 		}(), new class extends mock<ICustomizationsTelemetryService>() {
@@ -137,10 +137,11 @@ suite('CustomizationsTelemetryService', () => {
 
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/disposed'), isNewSession: true });
 		disposed.fire();
-		const listening = { changes: changes.hasListeners(), disposed: disposed.hasListeners() };
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify the pending entry is released without exposing a test-only API.
+		const listening = { changes: changes.hasListeners(), disposed: disposed.hasListeners(), pending: contribution['_pendingReports'].size };
 		changes.fire({ kind: 'completedRequest', request });
 
-		assert.deepStrictEqual({ listening, reported }, { listening: { changes: false, disposed: false }, reported: [] });
+		assert.deepStrictEqual({ listening, reported }, { listening: { changes: false, disposed: false, pending: 0 }, reported: [] });
 	});
 
 	test('reports after the first accepted request for a new session completes', () => {
@@ -178,21 +179,28 @@ suite('CustomizationsTelemetryService', () => {
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: true });
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: false });
 		requests.fire({ chatSessionResource: URI.parse('agent-host-claude:/two'), isNewSession: true });
-		assert.deepStrictEqual(reported, []);
+		const reportedBeforeCompletion = [...reported];
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify pending entries without exposing a test-only API.
+		const pendingBeforeCompletion = contribution['_pendingReports'].size;
 
 		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
 		secondModelChanges.fire({ kind: 'completedRequest', request: secondRequest });
 		requests.fire({ chatSessionResource: URI.parse('agent-host-copilotcli:/one'), isNewSession: false });
 		firstModelChanges.fire({ kind: 'completedRequest', request: firstRequest });
 		const listening = [firstModelChanges, secondModelChanges, firstModelDisposed, secondModelDisposed].map(emitter => emitter.hasListeners());
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify pending entries without exposing a test-only API.
+		const pendingAfterCompletion = contribution['_pendingReports'].size;
 		contribution.dispose();
 		requests.dispose();
 		firstModelChanges.dispose();
 		secondModelChanges.dispose();
 
-		assert.deepStrictEqual({ reported, listening }, {
+		assert.deepStrictEqual({ reportedBeforeCompletion, pendingBeforeCompletion, reported, listening, pendingAfterCompletion }, {
+			reportedBeforeCompletion: [],
+			pendingBeforeCompletion: 2,
 			reported: ['agent-host-copilotcli:/one', 'agent-host-claude:/two'],
 			listening: [false, false, false, false],
+			pendingAfterCompletion: 0,
 		});
 	});
 });
