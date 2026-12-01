@@ -1430,38 +1430,91 @@ suite('ChangesViewService', () => {
 			});
 		});
 
-		test('scopes the Session Changes of a chat to its own folders, not those of the other chats of the session', () => {
-			const workspaceOf = (folders: ISessionFolder[]): ISessionWorkspace => ({ uri: folders[0].workingDirectory, label: folders[0].name, icon: Codicon.folder, folders, requiresWorkspaceTrust: true, isVirtualWorkspace: false });
-			const sessionChanges = [change('/work/api/a.ts'), change('/work/web/w.ts'), change('/work/docs/d.md'), change('/elsewhere/x.ts')];
-			const sessionChangeset = upcastPartial<ISessionChangeset>({ ...createChangeset([], { changes: constObservable(sessionChanges) }), id: SESSION_CHANGES_CHANGESET_ID, label: 'Session Changes' });
-			const chatIn = (id: string, workspace: ISessionWorkspace) => upcastPartial<IChat>({
+		/**
+		 * A session whose chats each work in their own folders: api, web with docs (in no repository), web's packages/ui
+		 * (a repository recorded for web) and a folder of another host at api's path. Like the host's chat workspaces, each
+		 * chat keeps all the session's repository records.
+		 */
+		function createChatsSession(sessionChangesetOf: (chat: string) => ISessionChangeset) {
+			const uncApi = URI.from({ scheme: Schemas.file, authority: 'server', path: '/work/api' });
+			const ui = URI.file('/work/web/packages/ui');
+			const repositories: ISessionRepository[] = [
+				{ root: api, folder: api, kind: SessionRepositoryKind.Folder },
+				{ root: web, folder: web, kind: SessionRepositoryKind.Folder },
+				{ root: ui, folder: web, kind: SessionRepositoryKind.Nested },
+				{ root: uncApi, folder: uncApi, kind: SessionRepositoryKind.Folder },
+			];
+			const workspaceOf = (folders: ISessionFolder[]): ISessionWorkspace => ({ uri: folders[0].workingDirectory, label: folders[0].name, icon: Codicon.folder, folders, repositories, requiresWorkspaceTrust: true, isVirtualWorkspace: false });
+			const chatIn = (id: string, folders: ISessionFolder[]) => upcastPartial<IChat>({
 				resource: URI.from({ scheme: 'test-chat', path: `/${id}` }),
 				changes: constObservable([]),
-				changesets: constObservable([sessionChangeset]),
-				workspace: constObservable(workspace),
+				changesets: constObservable([sessionChangesetOf(id)]),
+				workspace: constObservable(workspaceOf(folders)),
 			});
-			// Each chat of the session works in its own folder; the session's folders are those of all its chats, docs in no repository
-			const apiChat = chatIn('api', workspaceOf([folder(api, gitRepository(api, 'a'))]));
-			const multiFolderChat = chatIn('multi', workspaceOf([folder(web, gitRepository(web, 'w')), folder(docs)]));
-			const sessionWorkspace = workspaceOf([folder(api, gitRepository(api, 'a')), folder(web, gitRepository(web, 'w')), folder(docs)]);
+			const apiChat = chatIn('api', [folder(api, gitRepository(api, 'a'))]);
+			const multiFolderChat = chatIn('multi', [folder(web, gitRepository(web, 'w')), folder(docs)]);
+			const uncChat = chatIn('unc', [folder(uncApi, gitRepository(uncApi, 'u'))]);
+			const uiChat = chatIn('ui', [folder(ui, gitRepository(ui, 'ui'))]);
 			const activeChat = observableValue<IChat>('test.activeChat', apiChat);
-			const session = createSession('chats', { workspace: sessionWorkspace, activeChat, mainChat: constObservable(apiChat), chats: constObservable([apiChat, multiFolderChat]) });
+			const session = createSession('chats', {
+				workspace: workspaceOf([folder(api, gitRepository(api, 'a')), folder(web, gitRepository(web, 'w')), folder(docs), folder(ui, gitRepository(ui, 'ui')), folder(uncApi, gitRepository(uncApi, 'u'))]),
+				activeChat,
+				mainChat: constObservable(apiChat),
+				chats: constObservable([apiChat, multiFolderChat, uiChat, uncChat]),
+			});
 			const { service } = createHarness(session);
 			const summarizeActive = () => ({
 				repositories: service.activeSessionRepositoriesObs.get().map(repository => repository.name),
-				changes: service.activeSessionChangesObs.get().map(change => resourceOf(change).path),
+				changes: service.activeSessionChangesObs.get().map(change => resourceOf(change).toString()),
+				loading: service.activeSessionChangesetLoadingObs.get(),
 				selected: service.activeSessionRepositoryObs.get()?.name,
 			});
+			return { service, session, activeChat, apiChat, multiFolderChat, uiChat, uncChat, summarizeActive };
+		}
+		const sessionChanges = [
+			change('/work/api/a.ts'), change('/work/web/w.ts'), change('/work/web/packages/ui/u.ts'), change('/work/docs/d.md'), change('/elsewhere/x.ts'),
+			upcastPartial<ISessionFileChange>({ modifiedUri: URI.from({ scheme: Schemas.file, authority: 'server', path: '/work/api/z.ts' }), insertions: 1, deletions: 0 }),
+		];
+		const sessionChangesetWith = (options: Parameters<typeof createChangeset>[1]) => upcastPartial<ISessionChangeset>({ ...createChangeset([], { resource: URI.parse('changeset:/session'), ...options }), id: SESSION_CHANGES_CHANGESET_ID, label: 'Session Changes' });
+
+		test('scopes the Session Changes of a chat to its own folders, not those of the other chats of the session', () => {
+			const resolved = sessionChangesetWith({ changes: constObservable(sessionChanges) });
+			const { service, session, activeChat, multiFolderChat, uiChat, uncChat, summarizeActive } = createChatsSession(() => resolved);
 
 			const ofSingleFolderChat = summarizeActive();
 			activeChat.set(multiFolderChat, undefined);
 			// A folder in no repository is never picked, not even when chosen before
 			service.setRepository(docs, session, multiFolderChat);
 			const ofMultiFolderChat = summarizeActive();
+			activeChat.set(uiChat, undefined);
+			const ofNestedFolderChat = summarizeActive();
+			activeChat.set(uncChat, undefined);
+			const ofOtherHostChat = summarizeActive();
 
-			assert.deepStrictEqual({ ofSingleFolderChat, ofMultiFolderChat }, {
-				ofSingleFolderChat: { repositories: [], changes: ['/work/api/a.ts', '/elsewhere/x.ts'], selected: undefined },
-				ofMultiFolderChat: { repositories: ['web', 'docs'], changes: ['/work/web/w.ts', '/work/docs/d.md', '/elsewhere/x.ts'], selected: undefined },
+			assert.deepStrictEqual({ ofSingleFolderChat, ofMultiFolderChat, ofNestedFolderChat, ofOtherHostChat }, {
+				ofSingleFolderChat: { repositories: [], changes: ['file:///work/api/a.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				ofMultiFolderChat: { repositories: ['web', 'ui', 'docs'], changes: ['file:///work/web/w.ts', 'file:///work/docs/d.md', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				ofNestedFolderChat: { repositories: [], changes: ['file:///work/web/packages/ui/u.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				ofOtherHostChat: { repositories: [], changes: ['file:///elsewhere/x.ts', 'file://server/work/api/z.ts'], loading: false, selected: undefined },
+			});
+		});
+
+		test('scopes the Session Changes kept while another chat\'s Session Changes load to that chat\'s folders', () => {
+			// Each chat has its own Session Changes for the one of the session; the api chat's are resolved, the others' load
+			const { activeChat, multiFolderChat, apiChat, summarizeActive } = createChatsSession(chat => chat === 'api'
+				? sessionChangesetWith({ changes: constObservable(sessionChanges) })
+				: sessionChangesetWith({ isLoadingChanges: constObservable(true), changes: constObservable([]) }));
+
+			const ofApiChat = summarizeActive();
+			activeChat.set(multiFolderChat, undefined);
+			const ofLoadingMultiFolderChat = summarizeActive();
+			activeChat.set(apiChat, undefined);
+			const backInApiChat = summarizeActive();
+
+			assert.deepStrictEqual({ ofApiChat, ofLoadingMultiFolderChat, backInApiChat }, {
+				ofApiChat: { repositories: [], changes: ['file:///work/api/a.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				ofLoadingMultiFolderChat: { repositories: ['web', 'ui', 'docs'], changes: ['file:///work/web/w.ts', 'file:///work/docs/d.md', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
+				backInApiChat: { repositories: [], changes: ['file:///work/api/a.ts', 'file:///elsewhere/x.ts'], loading: false, selected: undefined },
 			});
 		});
 
