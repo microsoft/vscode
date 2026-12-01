@@ -70,6 +70,34 @@ suite('AgentHostSessionListStore - project root', () => {
 		};
 	}
 
+	test('matches a window\'s workspace by the workspace file its sessions record, not by shared folders: a folder window lists none of a workspace file, a workspace window only those of its own file', async () => {
+		const run = async (sessions: readonly IAgentSessionMetadata[], options: { readonly folders?: readonly string[]; readonly configuration?: string }) => {
+			const { matchProjectRoot, shown, settle } = createList(sessions, options);
+			await settle();
+			const byFolder = shown();
+			matchProjectRoot.set(true, undefined);
+			await settle();
+			return { byFolder, byProject: shown() };
+		};
+		const folderWindow = await run([
+			session('folder', '/work/vscode/src', '/work/vscode'),
+			// Created in a workspace file that includes the window's folder
+			session('workspace-of-folder', '/work/vscode/src', '/work/vscode', '/work/team.code-workspace'),
+		], { folders: ['/work/vscode'] });
+		const workspaceWindow = await run([
+			session('own-file', '/work/vscode/src', '/work/vscode', '/work/team.code-workspace'),
+			// Created in a member folder alone
+			session('member-folder', '/work/vscode/src', '/work/vscode'),
+			// Created in another workspace file that shares a folder
+			session('other-file', '/work/vscode/src', '/work/vscode', '/work/other.code-workspace'),
+		], { folders: ['/work/vscode', '/work/tools'], configuration: '/work/team.code-workspace' });
+
+		assert.deepStrictEqual({ folderWindow, workspaceWindow }, {
+			folderWindow: { byFolder: ['folder'], byProject: ['folder'] },
+			workspaceWindow: { byFolder: ['own-file'], byProject: ['own-file'] },
+		});
+	});
+
 	test('the new list owns scope over the complete inventory and restoring the legacy list narrows it again', async () => {
 		const { listAllSessions, matchProjectRoot, shown, settle, calls } = createList([
 			session('here', '/work/vscode/src', '/work/vscode'),

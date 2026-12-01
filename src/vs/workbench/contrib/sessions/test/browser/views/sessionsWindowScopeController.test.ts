@@ -24,7 +24,7 @@ import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys
 import { ChatConfiguration } from '../../../../chat/common/constants.js';
 import { SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../../common/sessionConfig.js';
 import { getInboxWorkspaceOptions, SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
-import { buildTestSession } from '../../common/testSessionBuilder.js';
+import { buildTestSession, getTestWorkspaceFile } from '../../common/testSessionBuilder.js';
 import { SessionsWindowScopeController } from '../../../browser/views/sessionsWindowScopeController.js';
 import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { IOpenNewSessionOptions, IOpenNewSessionResult, ISessionsService } from '../../../browser/sessionsService.js';
@@ -35,9 +35,10 @@ suite('SessionsWindowScopeController', () => {
 	type WindowKind = 'agents' | 'empty' | 'folder' | 'multiRoot';
 
 	/**
-	 * A window of `kind`, whose own folders are `windowFolders`, which turns into the Agents mode while it is in Agents mode.
+	 * A window of `kind`, whose own folders are `windowFolders`, of the `.code-workspace` file `windowWorkspaceFile` if any,
+	 * which turns into the Agents mode while it is in Agents mode.
 	 */
-	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = false, inboxEnabled = false, windowFolders = [] as URI[], restoredInMode = false, openViewOnEnter = false } = {}) {
+	function createScope({ chatEnabled = true, hidden = false, kind = 'agents' as WindowKind, enabled = false, inboxEnabled = false, windowFolders = [] as URI[], windowWorkspaceFile = undefined as URI | undefined, restoredInMode = false, openViewOnEnter = false } = {}) {
 		const folder = URI.file('/work/repo');
 		// Like the workbench workspace, each mode keeps its own scope
 		const scopes = new Map<WorkbenchMode, URI | undefined>([[WorkbenchMode.Editor, folder], [WorkbenchMode.Agents, folder]]);
@@ -81,7 +82,7 @@ suite('SessionsWindowScopeController', () => {
 		contextKeyService.createKey(ChatContextKeys.enabled.key, chatEnabled);
 		const sentiment = observableValue<IChatSentiment>('sentiment', { hidden });
 		const chatEntitlementService = upcastPartial<IChatEntitlementService>({ sentimentObs: sentiment, get sentiment() { return sentiment.get(); } });
-		const agentsModeService = upcastPartial<IAgentsModeService>({ windowFolders, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event });
+		const agentsModeService = upcastPartial<IAgentsModeService>({ windowFolders, getWindowWorkspace: () => windowWorkspaceFile && agentsMode.isActive ? { id: 'team', configPath: windowWorkspaceFile } : undefined, get isActive() { return agentsMode.isActive; }, onWillChange: agentsMode.onWillChange.event, onDidChange: agentsMode.onDidChange.event });
 		const storage = store.add(new InMemoryStorageService());
 		const logService = store.add(new NullLogService());
 		const sessionWorkspaces = new TestSessionWorkspacesService();
@@ -128,15 +129,15 @@ suite('SessionsWindowScopeController', () => {
 		});
 	});
 
-	test('late-created views fix the pick of folder and multi-root windows on their first folder, and leave empty windows and the editor scope alone', () => {
-		const run = (kind: WindowKind, windowFolders: URI[]) => {
-			const window = createScope({ kind, windowFolders, openViewOnEnter: true });
+	test('late-created views fix the pick of folder and multi-root windows on their own folder or workspace file, and leave empty windows and the editor scope alone', () => {
+		const run = (kind: WindowKind, windowFolders: URI[], windowWorkspaceFile?: URI) => {
+			const window = createScope({ kind, windowFolders, windowWorkspaceFile, openViewOnEnter: true });
 			window.filters().pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.file('/work/other')));
 			window.setAgentsMode(true);
 			const snapshot = () => {
 				const workspace = window.openedFilters?.inboxScope.workspace;
 				return {
-					pick: workspace && workspace !== 'none' ? workspace.label : workspace,
+					pick: workspace && workspace !== 'none' ? `${workspace.label}${workspace.workspaceRow ? ' (workspace)' : ''}` : workspace,
 					scope: window.workspace.getWorkbenchScope()?.path,
 					fixed: window.controller.scopePickFixed.get(),
 				};
@@ -147,12 +148,13 @@ suite('SessionsWindowScopeController', () => {
 		};
 		const app = URI.file('/work/app');
 		assert.deepStrictEqual({
-			workspace: run('multiRoot', [app, URI.file('/work/second')]),
+			workspace: run('multiRoot', [app, URI.file('/work/second')], URI.file('/work/team.code-workspace')),
 			folder: run('folder', [app]),
 			empty: run('empty', []),
 		}, {
+			// Its own workspace file, which scopes the window to its default folder
 			workspace: {
-				entered: { pick: 'app', scope: '/work/app', fixed: true },
+				entered: { pick: 'team (workspace)', scope: '/work/app', fixed: true },
 				left: { pick: 'other', scope: '/work/repo', fixed: false },
 			},
 			folder: {
@@ -385,6 +387,50 @@ suite('SessionsWindowScopeController', () => {
 			folder: { before: notScoped, entered: { offered: true, fixed: true, scope: '/work/app' }, all: { offered: true, fixed: true, scope: undefined }, own: { offered: true, fixed: true, scope: '/work/app' }, left: notScoped },
 			// An empty window has no folder of its own to switch from
 			empty: { before: notScoped, entered: notScoped, all: notScoped, own: notScoped, left: notScoped },
+		});
+	});
+
+	test('a multi-root window in Agents mode lists the sessions of its own workspace file only, all as the user switches to all workspaces, and its own again after', () => {
+		const sessions = [
+			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
+			// Of a member folder alone, and of another workspace file that shares the folder
+			buildTestSession({ id: 'folder', title: 'folder', workspace: 'app' }).session,
+			buildTestSession({ id: 'other', title: 'other', workspace: 'app', workspaceFile: 'other' }).session,
+		];
+		const { controller, filters, setAgentsMode, workspace } = createScope({ kind: 'multiRoot', windowFolders: [URI.file('/home/user/projects/app'), URI.file('/home/user/projects/tools')], windowWorkspaceFile: getTestWorkspaceFile('team') });
+		const bar = filters();
+		controller.setScopeBarFilters(bar);
+		const state = () => ({ listed: sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId), scope: workspace.getWorkbenchScope()?.path });
+		setAgentsMode(true);
+		const own = state();
+		controller.setShowAllWorkspaces(true);
+		const all = state();
+		controller.setShowAllWorkspaces(false);
+
+		assert.deepStrictEqual({ own, all, ownAgain: state() }, {
+			own: { listed: ['team'], scope: '/home/user/projects/app' },
+			all: { listed: ['team', 'folder', 'other'], scope: undefined },
+			ownAgain: { listed: ['team'], scope: '/home/user/projects/app' },
+		});
+	});
+
+	test('a folder window in Agents mode lists no session of a workspace file, also one that includes its folder, while the Agents window\'s own pick of the folder still does', () => {
+		const sessions = [
+			buildTestSession({ id: 'folder', title: 'folder', workspace: 'app' }).session,
+			buildTestSession({ id: 'team', title: 'team', workspace: 'app', workspaceFile: 'team' }).session,
+		];
+		const { controller, filters, setAgentsMode } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
+		const bar = filters();
+		controller.setScopeBarFilters(bar);
+		setAgentsMode(true);
+		const folderWindow = sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId);
+		// The Agents window, whose pick of the same folder the user makes and can change
+		const agentsWindow = filters();
+		agentsWindow.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.file('/home/user/projects/app')));
+
+		assert.deepStrictEqual({ folderWindow, agentsWindow: sessions.filter(session => agentsWindow.matchesInboxScope(session)).map(session => session.sessionId) }, {
+			folderWindow: ['folder'],
+			agentsWindow: ['folder', 'team'],
 		});
 	});
 

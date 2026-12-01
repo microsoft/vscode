@@ -34,6 +34,7 @@ export const IWorkspaceFolderRepositories = createDecorator<IWorkspaceFolderRepo
 export interface IWorkspaceFolderRepositories extends ISessionsListingScope {
 	readonly _serviceBrand: undefined;
 	readonly folders: IObservable<readonly URI[]>;
+	readonly workspaceFile: IObservable<URI | undefined>;
 	readonly repositories: IObservable<readonly URI[]>;
 	readonly gitHubRepositories: IObservable<readonly string[]>;
 }
@@ -53,6 +54,8 @@ export class WorkspaceFolderRepositories extends Disposable implements IWorkspac
 	declare readonly _serviceBrand: undefined;
 
 	readonly folders: IObservable<readonly URI[]>;
+	/** The window's `.code-workspace` file while it has {@link folders} in the scope, which then has only the sessions of that file. */
+	readonly workspaceFile: IObservable<URI | undefined>;
 
 	/** The git repositories its local folders are checkouts of, such as the main checkout of an open worktree, whose `origin` it reads. */
 	private readonly _repositories = observableValue<readonly URI[]>(this, []);
@@ -76,7 +79,9 @@ export class WorkspaceFolderRepositories extends Disposable implements IWorkspac
 		// Also as only the workbench state changes, such as the folder saved as a workspace, without a change of its folders,
 		// and as the workbench scope or mode changes: a workbench about all sessions has no scope or is in the Agents mode, its
 		// folders follow the focused session
-		this.folders = observableFromEvent(this, Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchState, _workspaceContextService.onDidChangeWorkbenchScope, _workspaceContextService.onDidChangeWorkbenchMode), () => this._getScopeFolders());
+		const scopeChanged = Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchState, _workspaceContextService.onDidChangeWorkbenchScope, _workspaceContextService.onDidChangeWorkbenchMode);
+		this.folders = observableFromEvent(this, scopeChanged, () => this._getScopeFolders());
+		this.workspaceFile = observableFromEvent(this, scopeChanged, () => this._getScopeFolders().length && this._workspaceContextService.getWorkbenchState() === WorkbenchState.WORKSPACE ? this._workspaceContextService.getWorkspace().configuration ?? undefined : undefined);
 		this._register(Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchMode)(() => void this._update()));
 		void this._update();
 	}

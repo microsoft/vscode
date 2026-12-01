@@ -7797,7 +7797,7 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
-		test('a folder location switch keeps a session with multi-root metadata listed too, and Save Workspace As drops the sessions of the primary location of the folder', async () => {
+		test('a folder location switch keeps the sessions of the folder listed, not one of a workspace file that includes it, and Save Workspace As lists only the sessions of that workspace file', async () => {
 			const { instantiationService, agentHostService } = createTestServices(disposables);
 
 			const primary = URI.file('/workspace/root');
@@ -7841,8 +7841,10 @@ suite('AgentHostChatContribution', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual({ atCheckout, savedAsWorkspace: labels() }, {
-				atCheckout: ['In the checkout', 'In the folder', 'Multi-root in the folder'],
-				savedAsWorkspace: ['In the folder'],
+				// A single-folder window has no session of a workspace file, also one that includes its folder
+				atCheckout: ['In the checkout', 'In the folder'],
+				// A workspace window has only the sessions of its own workspace file, which none of these records
+				savedAsWorkspace: [],
 			});
 		});
 
@@ -7959,11 +7961,12 @@ suite('AgentHostChatContribution', () => {
 				noFoldersRemaining,
 				workspaceFileChanged: listController.items.map(item => item.label),
 			}, {
-				initial: ['Matching workspace', 'Metadata-less'],
+				// Only the sessions of the window's own workspace file, never one without a workspace file by its folders
+				initial: ['Matching workspace'],
 				foldersChanged: ['Matching workspace'],
 				oneFolderRemaining: ['Matching workspace'],
-				noFoldersRemaining: ['Matching workspace', 'Metadata-less'],
-				workspaceFileChanged: ['Different workspace', 'Metadata-less'],
+				noFoldersRemaining: ['Matching workspace'],
+				workspaceFileChanged: ['Different workspace'],
 			});
 		});
 
@@ -8004,7 +8007,7 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(listController.items.map(item => item.label), ['Multi-root session', 'Metadata-less session']);
 		});
 
-		test('multi-root session is shown in a single-folder window that is one of its roots', async () => {
+		test('multi-root session is not shown in a single-folder window that is one of its roots', async () => {
 			const { instantiationService, agentHostService } = createTestServices(disposables);
 
 			const folder = URI.file('/workspace/a');
@@ -8040,7 +8043,8 @@ suite('AgentHostChatContribution', () => {
 			const listController = createSessionListController(disposables, instantiationService, agentHostService);
 			await listController.refresh(CancellationToken.None);
 
-			assert.deepStrictEqual(listController.items.map(item => item.label), ['Contains folder']);
+			// A single-folder window has no session of a workspace file, also one whose folders include its folder
+			assert.deepStrictEqual(listController.items.map(item => item.label), []);
 		});
 
 		test('only legacy CLI worktree sessions are shown in a window opened on their repository folder', async () => {

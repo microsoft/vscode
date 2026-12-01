@@ -363,6 +363,51 @@ suite('WorkspaceFolderRepositories', () => {
 		});
 	});
 
+	test('scopes to the window\'s workspace file only while it is a scoped workspace window, so its sessions are matched by the file they record', async () => {
+		let state = WorkbenchState.FOLDER;
+		let scope: URI | undefined = URI.file('/workspace');
+		let mode = WorkbenchMode.Editor;
+		const onDidChangeWorkbenchState = store.add(new Emitter<WorkbenchState>());
+		const onDidChangeWorkbenchScope = store.add(new Emitter<URI | undefined>());
+		const onDidChangeWorkbenchMode = store.add(new Emitter<WorkbenchMode>());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IFileService, createFileService({}).fileService);
+		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
+			onDidChangeWorkspaceFolders: Event.None,
+			onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
+			onDidChangeWorkbenchScope: onDidChangeWorkbenchScope.event,
+			onDidChangeWorkbenchMode: onDidChangeWorkbenchMode.event,
+			getWorkbenchMode: () => mode,
+			getWorkbenchState: () => state,
+			getWorkbenchScope: () => scope,
+			getWorkspace: () => upcastPartial<IWorkspace>(state === WorkbenchState.WORKSPACE
+				? { configuration: URI.file('/work/team.code-workspace'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/repo') })] }
+				: { uri: URI.file('/work/repo'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/repo') })] }),
+		}));
+		const repositories = store.add(instantiationService.createInstance(WorkspaceFolderRepositories));
+		const read = () => repositories.workspaceFile.get()?.path;
+
+		const folderWindow = read();
+		state = WorkbenchState.WORKSPACE;
+		onDidChangeWorkbenchState.fire(state);
+		const workspaceWindow = read();
+		scope = undefined;
+		onDidChangeWorkbenchScope.fire(scope);
+		const allSessions = read();
+		scope = URI.file('/workspace');
+		onDidChangeWorkbenchScope.fire(scope);
+		mode = WorkbenchMode.Agents;
+		onDidChangeWorkbenchMode.fire(mode);
+
+		assert.deepStrictEqual({ folderWindow, workspaceWindow, allSessions, agentsMode: read() }, {
+			folderWindow: undefined,
+			workspaceWindow: '/work/team.code-workspace',
+			allSessions: undefined,
+			agentsMode: undefined,
+		});
+	});
+
 	test('lists every session while the workbench is about all sessions or in the Agents mode, such as in Agents mode, and only its folders\' sessions again after', async () => {
 		let scope: URI | undefined = URI.file('/workspace');
 		let mode = WorkbenchMode.Editor;
