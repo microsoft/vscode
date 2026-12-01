@@ -3239,12 +3239,9 @@ suite('ChatListWidget', () => {
 		disposables.dispose();
 	});
 
-	// Regression test for the completed-response disclosure ("Completed N steps in ..."): expanding
-	// a collapsible while the transcript is scrolled to the very bottom used to auto-scroll to the
-	// new end, so the revealed content grew *upwards* and pushed the summary off the top of the
-	// viewport. The summary must stay put and the content must grow downwards instead.
-	test('expanding a collapsible at the bottom of the transcript keeps its header anchored', async () => {
-		const { disposables, model, container, widget } = createWidget({}, configurationService => {
+	/** A transcript scrolled to the bottom, whose last response ends in a collapsed completed-response disclosure. */
+	async function createCompletedDisclosureAtBottom(options: IChatListWidgetOptions = {}) {
+		const { disposables, model, container, widget } = createWidget(options, configurationService => {
 			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Off);
 		});
 
@@ -3286,6 +3283,15 @@ suite('ChatListWidget', () => {
 		assert.ok(disclosure, 'expected the last response to render a completed-response disclosure');
 		const summary = disclosure.querySelector<HTMLElement>('.completed-response-summary');
 		assert.ok(summary);
+		return { disposables, container, widget, disclosure, summary };
+	}
+
+	// Regression test for the completed-response disclosure ("Completed N steps in ..."): expanding
+	// a collapsible while the transcript is scrolled to the very bottom used to auto-scroll to the
+	// new end, so the revealed content grew *upwards* and pushed the summary off the top of the
+	// viewport. The summary must stay put and the content must grow downwards instead.
+	test('expanding a collapsible at the bottom of the transcript keeps its header anchored', async () => {
+		const { disposables, widget, disclosure, summary } = await createCompletedDisclosureAtBottom();
 
 		const wasAtBottom = widget.isScrolledToBottom;
 		const summaryTopBefore = summary.getBoundingClientRect().top;
@@ -3302,6 +3308,50 @@ suite('ChatListWidget', () => {
 			expanded: true,
 			summaryStayedAnchored: true,
 		}, `summary moved by ${summaryMovedBy}px`);
+
+		disposables.dispose();
+	});
+
+	test('expanding a collapsible at the bottom keeps its header anchored at a fractional device pixel ratio', async () => {
+		const pixelRatio = 1.5;
+		const { disposables, container, widget, disclosure, summary } = await createCompletedDisclosureAtBottom({ pixelRatio: { value: pixelRatio, onDidChange: Event.None } });
+		container.classList.add('interactive-list');
+		const rows = container.querySelector<HTMLElement>('.monaco-list-rows');
+		assert.ok(rows);
+		const scrollToEnd = async (height: number) => {
+			container.style.height = `${height}px`;
+			widget.layout(height, 500);
+			widget.scrollToEnd();
+			await waitForStableLayout(widget);
+		};
+		await scrollToEnd(300);
+		// At this ratio the list only moves its rows at an odd scroll position, as an even one is a
+		// whole number of device pixels. A viewport that is a pixel taller ends on the other.
+		if (widget.scrollTop % 2 === 0) {
+			await scrollToEnd(301);
+		}
+
+		const wasAtBottom = widget.isScrolledToBottom;
+		const rowsAlignment = Number.parseFloat(mainWindow.getComputedStyle(rows).marginTop);
+		const scrollTopBefore = widget.scrollTop;
+		const summaryTopBefore = summary.getBoundingClientRect().top;
+		summary.click();
+		await waitForStableLayout(widget);
+		const summaryMovedBy = summary.getBoundingClientRect().top - summaryTopBefore;
+
+		assert.deepStrictEqual({
+			wasAtBottom,
+			rowsWereMoved: rowsAlignment !== 0,
+			expanded: disclosure.open,
+			// The rows are only moved while the list is at the bottom, so the summary shifts by as much
+			// when the expansion takes it off the bottom. That is under a device pixel.
+			summaryStayedAnchored: Math.abs(summaryMovedBy) < 1 / pixelRatio,
+		}, {
+			wasAtBottom: true,
+			rowsWereMoved: true,
+			expanded: true,
+			summaryStayedAnchored: true,
+		}, `summary moved by ${summaryMovedBy}px, scrolled by ${widget.scrollTop - scrollTopBefore}px, rows were moved by ${rowsAlignment}px`);
 
 		disposables.dispose();
 	});

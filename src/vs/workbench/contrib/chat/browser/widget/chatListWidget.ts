@@ -138,8 +138,16 @@ export class UserToggleResizeState {
 	}
 }
 
+/**
+ * The scroll position, in whole pixels, that puts a target back where it was.
+ *
+ * The list truncates a scroll position, and the two tops can differ by slightly less than a whole
+ * number of pixels: layout places the distance the list moves its rows onto device pixels on a grid
+ * of its own, so taking that distance off a measured top leaves a remainder. Rounding keeps a
+ * position that comes out just short of a pixel from losing it.
+ */
 export function getAnchoredScrollTop(scrollTop: number, currentTargetTop: number, anchorTargetTop: number): number {
-	return scrollTop + currentTargetTop - anchorTargetTop;
+	return Math.round(scrollTop + currentTargetTop - anchorTargetTop);
 }
 
 /**
