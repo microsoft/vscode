@@ -10,6 +10,7 @@ import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { assertSnapshot } from '../../../../../base/test/common/snapshot.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MarkedKatexSupport } from '../../browser/markedKatexSupport.js';
+import { MarkedTermsExtension, termAttributeName, termDefinitionAttributeName, termOccurrenceAttributeName, TermTable } from '../../common/markedTermsExtension.js';
 
 
 suite('Markdown Katex Support Test', () => {
@@ -98,6 +99,41 @@ suite('Markdown Katex Support Test', () => {
 			allowedAttributes: config.allowedAttributes,
 		});
 		assert.deepStrictEqual([...element.querySelectorAll('span')].map(e => e.getAttribute('style')), ['top: 1px', '', 'position: relative; top: 1px']);
+	});
+
+	test('Should render terms in math and text without trusting KaTeX', async () => {
+		const terms = new TermTable();
+		const katex = await MarkedKatexSupport.loadExtension(getWindow(document), { transformLatex: latex => terms.prepareLatex(latex), transformHtml: html => terms.replaceMarkerColors(html) });
+		const rendered = store.add(renderMarkdown(new MarkdownString([
+			'[$p$]{#p} is $\\term{t}{t} = a^b$.',
+			'',
+			':::terms',
+			'p: p-value',
+			't: test statistic',
+			'b = $b$: exponent',
+			':::',
+		].join('\n')), {
+			sanitizerConfig: MarkedKatexSupport.getSanitizerOptions({
+				allowedTags: [...basicMarkupHtmlTags, 'div'],
+				allowedAttributes: [...defaultAllowedAttrs, termAttributeName, termDefinitionAttributeName, termOccurrenceAttributeName],
+			}),
+			markedExtensions: [katex, MarkedTermsExtension.extension(terms)],
+		}));
+		const occurrences = [...rendered.element.querySelectorAll(`.katex-html [${termOccurrenceAttributeName}]`)].map(e => {
+			const occurrence = terms.getOccurrence(Number(e.getAttribute(termOccurrenceAttributeName)));
+			return `${occurrence?.id}:${e.textContent}:${e.getAttribute('style') ?? ''}`;
+		});
+		assert.deepStrictEqual({
+			text: [...rendered.element.querySelectorAll(`[${termAttributeName}]`)].map(e => `${e.getAttribute(termAttributeName)}:${e.querySelector('.katex-html')?.textContent}`),
+			occurrences,
+			definitions: [...rendered.element.querySelectorAll(`[${termDefinitionAttributeName}]`)].map(e => `${e.getAttribute(termDefinitionAttributeName)}:${e.textContent}`),
+			latex: rendered.element.querySelectorAll('.vscode-katex-container')[1]?.getAttribute('data-latex'),
+		}, {
+			text: ['p:p'],
+			occurrences: ['t:t:', 'b:b:'],
+			definitions: ['p:p-value', 't:test statistic', 'b:exponent'],
+			latex: '\\term{t}{t} = a^b',
+		});
 	});
 
 	test('Should show math that fails to render as text, not as HTML', async () => {

@@ -16,7 +16,12 @@ export namespace MarkedKatexExtension {
 
 	// From https://github.com/UziTech/marked-katex-extension/blob/main/src/index.js
 	// From https://github.com/UziTech/marked-katex-extension/blob/main/src/index.js
-	export interface MarkedKatexOptions extends KatexOptions { }
+	export interface MarkedKatexOptions extends KatexOptions {
+		/** Rewrites the LaTeX before it is rendered. The original LaTeX is kept as the source to copy. */
+		readonly transformLatex?: (latex: string) => string;
+		/** Rewrites the HTML that KaTeX rendered, before it is sanitized. */
+		readonly transformHtml?: (html: string) => string;
+	}
 
 	const blockRule = /^(\${1,2})\n((?:\\[^]|[^\\])+?)\n\1(?:\n|$)/;
 
@@ -33,11 +38,13 @@ export namespace MarkedKatexExtension {
 		return (token: marked.Tokens.Generic) => {
 			let out: string;
 			try {
-				const html = katex.renderToString(token.text, {
-					...options,
+				const { transformLatex, transformHtml, ...katexOptions } = options;
+				const rendered = katex.renderToString(transformLatex ? transformLatex(token.text) : token.text, {
+					...katexOptions,
 					throwOnError: true,
 					displayMode: token.displayMode,
 				});
+				const html = transformHtml ? transformHtml(rendered) : rendered;
 
 				// Wrap in a container with attribute as a fallback for extracting the original LaTeX source
 				// This ensures we can always retrieve the source even if the annotation element is not present.
