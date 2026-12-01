@@ -296,7 +296,7 @@ function withWidgetMethods<T extends object, M extends string>(harness: T, metho
 	return harness as T & { [K in M]: (...args: unknown[]) => unknown };
 }
 /** The workspace picker's identity of a draft's workspace and a folder, as it resolves it with `providers`; no folder is selected. */
-function workspaceIdentity(providers: { getProviders(): readonly ISessionsProvider[]; getProvider(id: string): ISessionsProvider | undefined } = { getProviders: () => [], getProvider: () => undefined }): Pick<WorkspacePicker, 'isWorkspaceOfFolder'> {
+function workspaceIdentity(providers: Pick<ISessionsProvidersService, 'getProviders' | 'getProvider'> = { getProviders: () => [], getProvider: () => undefined }): Pick<WorkspacePicker, 'isWorkspaceOfFolder'> {
 	const history = new SessionWorkspacePickerHistory(upcastPartial<ISessionsProvidersService>(providers), upcastPartial<IUriIdentityService>({ extUri }), upcastPartial({}));
 	const picker = { uriIdentityService: { extUri }, sessionsProvidersService: providers, _workspaceHistory: history, _selectedResolved: undefined, _isSelectedFolder: () => false };
 	for (const method of ['isWorkspaceOfFolder', '_resolveFolder', '_getRepositoryIdForResolvedWorkspace', '_getRepositoryWorkspaceCandidates', '_getRepositoryId']) {
@@ -5465,7 +5465,10 @@ suite('NewChatWidget', () => {
 				folders: [{ root: folderUri, workingDirectory: folderUri, name: folderUri.path, description: undefined, gitRepository: ofRepository }],
 			}),
 		});
-		const identity = workspaceIdentity({ getProviders: () => [clones], getProvider: id => id === clones.id ? clones : undefined });
+		const { instantiationService } = createSessionViewTestServices(disposables);
+		const providers = disposables.add(instantiationService.createInstance(SessionsProvidersService));
+		disposables.add(providers.registerProvider(clones));
+		const identity = workspaceIdentity(providers);
 		const cases: { name: string; pick: IPreferredSessionType | undefined; servable: boolean; draft?: IActiveDraft }[] = [
 			{ name: 'pick matches the draft', pick: { providerId: 'agent-host', sessionTypeId: 'claude' }, servable: true },
 			{ name: 'pick names no provider, type matches', pick: { sessionTypeId: 'claude' }, servable: true },
