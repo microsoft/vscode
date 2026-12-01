@@ -696,9 +696,14 @@ export class Git {
 
 		// When VS Code is launched by git (ex: as `core.editor` during `git commit`), it
 		// inherits the temporary index file of that git command. Using it would make every
-		// repository look broken, so ignore it unless it is explicitly provided.
+		// repository look broken, so ignore it unless it is explicitly provided. Environment
+		// variable names are case-insensitive on Windows.
 		const processEnv = { ...process.env };
-		delete processEnv['GIT_INDEX_FILE'];
+		for (const key of Object.keys(processEnv)) {
+			if ((isWindows ? key.toUpperCase() : key) === 'GIT_INDEX_FILE') {
+				delete processEnv[key];
+			}
+		}
 
 		options.env = assign({}, processEnv, this.env, options.env || {}, {
 			VSCODE_GIT_COMMAND: args[0],
