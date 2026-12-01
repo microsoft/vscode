@@ -2302,6 +2302,53 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('a click on the New Session entry\'s split button starts the session as a click on the row does, also to the side, and only its dropdown opens a menu', async () => {
+			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: NEW_SESSION_ACTION_ID, title: 'New Session' }, group: '1_new', order: 0 }));
+			const menus: IContextMenuDelegate[] = [];
+			const harness = createListHarness(disposables, [createTestSession('Session').session], instantiationService => {
+				instantiationService.stub(IContextKeyService, disposables.add(new ContextKeyService(new TestConfigurationService())));
+				instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+				instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+			});
+			const container = harness.createContainer();
+			const navigationContainer = mainWindow.document.createElement('div');
+			const listContainer = mainWindow.document.createElement('div');
+			container.append(navigationContainer, listContainer);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				showNavigationShortcuts: () => true,
+				navigationContainer,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			// What the pointer hits at the middle of an element, as a click at that point does
+			const clickAt = (element: Element, modifiers: MouseEventInit = {}) => {
+				const { left, top, width, height } = element.getBoundingClientRect();
+				const target = mainWindow.document.elementFromPoint(left + width / 2, top + height / 2)!;
+				target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...modifiers }));
+				target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...modifiers }));
+				return target;
+			};
+			const label = navigationContainer.querySelector('.session-section-new-session-button .new-split-button > .action-label')!;
+			const chevron = navigationContainer.querySelector('.session-section-new-session-button .monaco-dropdown .action-label')!;
+
+			clickAt(label);
+			await timeout(0);
+			clickAt(label, { ctrlKey: !isMacintosh, metaKey: isMacintosh });
+			await timeout(0);
+			const chevronTarget = clickAt(chevron);
+			const commands = harness.commandService.calls.map(({ commandId, args }) => ({ commandId, args }));
+
+			assert.deepStrictEqual({ commands, chevronIsDropdown: !!chevronTarget.closest('.monaco-dropdown') }, {
+				commands: [
+					{ commandId: NEW_SESSION_ACTION_ID, args: [undefined] },
+					{ commandId: NEW_SESSION_ACTION_ID, args: [{ toSide: true }] },
+				],
+				chevronIsDropdown: true,
+			});
+		});
+
 		test('switches the navigation treatment without disturbing Find focus', async () => {
 			const commands: string[] = [];
 			const activeEditorChanged = disposables.add(new Emitter<void>());
