@@ -1,7 +1,7 @@
 # Spaces: Architecture Notes
 
-Status: MVP implemented and validated with the scripted lifecycle checks (24/24, see `docs/spaces-mvp-validation.md`), unit tests for `SpacesModel` and `SpacesMainService`, and manual dogfooding with two real Claude Code sessions (`docs/spaces-claude-validation-results.md`). These notes were written before implementation and updated with what was measured.
-Branch: `feature/workspace-spaces-mvp`. Base: Code OSS `1.139.0` (`bdadf2eb338`).
+Status: MVP implemented and validated on 2026-09-14 (macOS) with the scripted lifecycle checks (24/24, see `docs/spaces-mvp-validation.md`), unit tests for `SpacesModel` and `SpacesMainService`, and manual dogfooding with two real Claude Code sessions (`docs/spaces-claude-validation-results.md`). These notes were written before implementation and updated with what was measured. The scripted and manual checks have not been repeated since the branch was updated to a newer `main`.
+Branch: originally developed on `feature/workspace-spaces-mvp`. Base: Code OSS `1.139.0` (`bdadf2eb338`).
 
 All paths below are relative to `src/vs/`, and line numbers refer to the base commit.
 

@@ -197,7 +197,7 @@ Use your own repositories, or the ones created by `launch-validation.sh`.
 
 The step-by-step manual test, including exact prompts, pass and fail criteria, and limitations, is in `docs/spaces-claude-validation.md`. Record results with `docs/spaces-claude-validation-results-template.md`.
 
-It has **not** been run yet, because it requires your Claude account inside the fork. The scripted checks in section A cover the same mechanism for any extension: extension host PID, activation count, timers and terminals.
+One manual run with two real Claude sessions was recorded on 2026-09-14 on macOS. The results are in `docs/spaces-claude-validation-results.md`. That run used a local commit (`c779ef9bd63`) from before the branch was published, so the commit does not appear in the published history. It has not been repeated since this branch was updated to a newer `main`. The run requires a Claude account inside the fork. The scripted checks in section A cover the same mechanism for any extension: extension host PID, activation count, timers and terminals.
 
 ---
 

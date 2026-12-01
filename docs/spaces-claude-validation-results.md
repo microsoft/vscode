@@ -5,7 +5,7 @@ This is the first manual dogfooding run with the real Claude Code VS Code extens
 Date: 2026-09-14
 OS: macOS (windowed mode; see limitations for native fullscreen)
 Fork branch: `feature/workspace-spaces-mvp`
-Fork commit: `c779ef9bd63`
+Fork commit: `c779ef9bd63` (a local commit from before the branch was published; it does not appear in the published history)
 Claude extension version: not recorded
 Number of Spaces tested: 2
 Test folder A: `project-a` (a real repository, name replaced)
