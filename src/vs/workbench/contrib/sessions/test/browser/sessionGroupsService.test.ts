@@ -905,6 +905,22 @@ suite('SessionGroupsService', () => {
 		});
 	});
 
+	test('merges older profile state without adopting what the profile deleted, without losing bookkeeping, and skipping malformed groups', () => {
+		const deviceStorage = disposables.add(new InMemoryStorageService());
+		// The profile's older build adopted the synced groups and deleted them, which its ownership records.
+		deviceStorage.store('sessionsListControl.groups', JSON.stringify({ groups: [{ id: 'deleted', name: 'Deleted', createdAt: 1 }], membership: {} }), StorageScope.PROFILE, StorageTarget.USER);
+		deviceStorage.store('sessionsListControl.localGroups.ownedByDevice', true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		// Bookkeeping of this build, and of an older default-profile build after a downgrade.
+		deviceStorage.store('sessionsListControl.localGroups.bookkeeping', JSON.stringify({ groups: [], membership: {}, explicitlyUngroupedSessionIds: ['a'] }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		deviceStorage.store('sessionsListControl.localGroups', JSON.stringify({ groups: [null], membership: {}, explicitlyUngroupedSessionIds: ['b'] }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { groups } = loadDevice(deviceStorage);
+
+		assert.deepStrictEqual({
+			groups: groups.getGroups().map(group => group.name),
+			ungrouped: ['a', 'b'].map(sessionId => groups.isExplicitlyUngrouped(sessionId)),
+		}, { groups: [], ungrouped: [true, true] });
+	});
+
 	test('a window of another profile that adopts synced groups keeps a restored session ungrouped that a window of this profile saw archived', () => {
 		const deviceStorage = disposables.add(new InMemoryStorageService());
 		const creator = createSession('creator');

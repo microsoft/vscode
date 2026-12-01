@@ -384,6 +384,10 @@ function migrateSyncedGroupsState(syncedRaw: string, raw: string | undefined): I
 	return { value: JSON.stringify({ groups: [], membership: {}, ...local, [EXPLICITLY_UNGROUPED_FIELD]: ungrouped }), userMade: false };
 }
 
+function getValidGroups(state: Partial<ISerializedState> | undefined): ISessionGroup[] {
+	return Array.isArray(state?.groups) ? state.groups.filter((group: ISessionGroup | null | undefined): group is ISessionGroup => !!group && typeof group.id === 'string' && typeof group.name === 'string') : [];
+}
+
 function getRecord<T>(record: unknown): Record<string, T> {
 	return record && typeof record === 'object' ? record as Record<string, T> : {};
 }
@@ -398,9 +402,9 @@ function mergeGroupsState(profileRaw: string, raw: string | undefined): IMigrate
 	if (!profile) {
 		return { value: raw, userMade: isUserMadeGroupsState(device) };
 	}
-	const deviceGroups = Array.isArray(device?.groups) ? device.groups : [];
+	const deviceGroups = getValidGroups(device);
 	const deviceGroupIds = new Set(deviceGroups.map(group => group.id));
-	const profileGroups = Array.isArray(profile.groups) ? profile.groups.filter(group => !deviceGroupIds.has(group.id)) : [];
+	const profileGroups = getValidGroups(profile).filter(group => !deviceGroupIds.has(group.id));
 	const ungrouped = new Set([...getExplicitlyUngroupedSessionIds(device), ...getExplicitlyUngroupedSessionIds(profile)]);
 	const membership = { ...getRecord<string>(profile.membership), ...getRecord<string>(device?.membership) };
 	for (const sessionId of ungrouped) {

@@ -28,7 +28,8 @@ export interface IMigratedSessionsListState {
  * Before that, the state was user state under `legacySyncedKey`, which Settings Sync roamed
  * across devices. Until the device owns its state, each read combines the window's profile's
  * legacy value with the device's value through `migrate`, also when Settings Sync downloads the
- * legacy value after an earlier read. `migrate` and `merge` adopt a value that holds anything the
+ * legacy value after an earlier read, unless the profile owned its state in an older build.
+ * `migrate` and `merge` adopt a value that holds anything the
  * user made, which makes the device own its state, and may keep bookkeeping, which older builds
  * also stored alone, without doing so. Once the device owns its state, emptying that state does
  * not bring a previous value back. Previous values are left in place for older builds: removing
@@ -38,15 +39,14 @@ export interface IMigratedSessionsListState {
 export function readMachineSessionsListState(storageService: IStorageService, key: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState, merge: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
 	if (!storageService.getBoolean(getMergedProfileKey(key), StorageScope.PROFILE, false)) {
 		const profileValue = storageService.get(key, StorageScope.PROFILE);
-		const value = readDeviceValue(storageService, key);
-		if (profileValue !== undefined && profileValue !== value) {
-			const merged = merge(profileValue, value);
+		if (profileValue !== undefined && profileValue !== storageService.get(key, StorageScope.APPLICATION)) {
+			const merged = merge(profileValue, readDeviceValue(storageService, key, merge));
 			storeMachineSessionsListState(storageService, key, merged.value, merged.userMade);
 		}
 		storageService.store(getMergedProfileKey(key), true, StorageScope.PROFILE, StorageTarget.MACHINE);
 	}
-	const value = readDeviceValue(storageService, key);
-	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
+	const value = readDeviceValue(storageService, key, merge);
+	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false) || storageService.getBoolean(getOwnedKey(key), StorageScope.PROFILE, false)) {
 		return value;
 	}
 	const legacyValue = storageService.get(legacySyncedKey, StorageScope.PROFILE);
@@ -90,12 +90,14 @@ export function onDidChangeMachineSessionsListStateExternally(storageService: IS
 	), e => !!e.external, disposables);
 }
 
-/** The device's state. Until the device owns it, its bookkeeping, or what older builds of the default profile stored. */
-function readDeviceValue(storageService: IStorageService, key: string): string | undefined {
+/** The device's state. Until the device owns it, its bookkeeping combined with what older builds of the default profile stored. */
+function readDeviceValue(storageService: IStorageService, key: string, merge: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
+	const value = storageService.get(key, StorageScope.APPLICATION);
 	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
-		return storageService.get(key, StorageScope.APPLICATION);
+		return value;
 	}
-	return storageService.get(getBookkeepingKey(key), StorageScope.APPLICATION) ?? storageService.get(key, StorageScope.APPLICATION);
+	const bookkeeping = storageService.get(getBookkeepingKey(key), StorageScope.APPLICATION);
+	return value === undefined ? bookkeeping : merge(value, bookkeeping).value;
 }
 
 function getOwnedKey(key: string): string {
