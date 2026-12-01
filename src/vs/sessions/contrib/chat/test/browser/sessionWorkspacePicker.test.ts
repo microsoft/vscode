@@ -894,6 +894,20 @@ suite('WorkspacePicker - session folders', () => {
 		return { picker, supported, state, dialogs };
 	}
 
+	test('describes the selected workspace for its hover, and nothing before a pick or for No Workspace', async () => {
+		const { picker } = setupPicker();
+		const describe = () => picker.getSelectedLocationDescription();
+		const nothingPicked = describe();
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const workspace = describe();
+		picker.selectNoWorkspace();
+		assert.deepStrictEqual({ nothingPicked, workspace, noWorkspace: describe() }, {
+			nothingPicked: undefined,
+			workspace: 'Workspace Product: /agent-host/app, /agent-host/docs',
+			noWorkspace: undefined,
+		});
+	});
+
 	test('labels the folder dialog\'s button Add, with its mnemonic for the platform', async () => {
 		const { picker, dialogs } = setupPicker({ picked: undefined });
 		await picker.dispatchFolder(app, 'local-agent-host');
