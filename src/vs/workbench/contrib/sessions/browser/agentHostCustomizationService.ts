@@ -34,10 +34,20 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 		@INotificationService notificationService: INotificationService,
 	) {
 		super(instantiationService, logService, notificationService);
-		this._register(this._sessionsManagementService.onDidChangeSessions(e => {
-			for (const session of e.removed) {
-				this._disposeMcpDiagnostics(session.resource);
+		this._register(this._sessionsManagementService.onDidChangeSession(changes => {
+			for (const { kind, session } of changes) {
+				if (kind === 'removed') {
+					this._disposeMcpDiagnostics(session.resource);
+				}
 			}
+		}));
+		this._register(this._sessionsManagementService.onDidDiscardNewSession(session => this._disposeMcpDiagnostics(session.resource)));
+		this._register(this._sessionsManagementService.onDidReplaceNewDraftSession(({ from, to }) => {
+			if (!isEqual(from.resource, to.resource)) {
+				this._disposeMcpDiagnostics(from.resource);
+			}
+		}));
+		this._register(this._sessionsManagementService.onDidChangeSessions(() => {
 			this._fireCustomAgentsChanged();
 			this._fireCustomizationsChanged();
 		}));
