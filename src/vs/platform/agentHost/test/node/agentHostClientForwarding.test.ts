@@ -24,7 +24,7 @@ import { categorizeGitHost, categorizeProtocol, getClientForwardingSetup, parseG
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
-import { IClientForwardingHost, IClientForwardingHostCommandResult, parseWindowsSocketFile } from '../../node/clientForwardingHost.js';
+import { IClientForwardingHost, IClientForwardingHostCommandResult, IClientForwardingHostConnection, parseWindowsSocketFile } from '../../node/clientForwardingHost.js';
 import { applyClientGitConfig, canCopyGitConfig, getCommandName } from '../../node/clientGitConfig.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
@@ -152,6 +152,68 @@ suite('AgentHostClientForwarding', () => {
 		]);
 	});
 
+	test('logs the agents the client finds, and why it cannot connect to one or supply a Git credential', async () => {
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override info(message: string): void {
+				logs.push(`info: ${message}`);
+			}
+			override warn(message: string): void {
+				logs.push(`warn: ${message}`);
+			}
+		}();
+		const environment: NodeJS.ProcessEnv = {};
+		const gitResults: IClientForwardingHostCommandResult[] = [
+			{ code: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: could not read Username for \'https://example.com\': terminal prompts disabled\n') },
+			{ code: 128, stdout: Buffer.alloc(0), stderr: Buffer.from('fatal: bad config line 1 in file C:/Users/user/.gitconfig\n') },
+		];
+		// A Windows machine with Git, but without GnuPG and, at first, without an SSH agent.
+		const host = new class extends mock<IClientForwardingHost>() {
+			override readonly platform = 'win32';
+			override readonly environment = environment;
+			override async exists() {
+				return false;
+			}
+			override async run(command: string) {
+				return command === 'git' ? gitResults.shift() : undefined;
+			}
+			override async connect(path: string): Promise<IClientForwardingHostConnection> {
+				throw new Error(`connect ENOENT ${path}`);
+			}
+		}();
+		const service = store.add(new class extends AgentHostClientForwardingMainService {
+			protected override _getHost() {
+				return Promise.resolve(host);
+			}
+		}(new TestConfigurationService(), new class extends mock<INativeEnvironmentService>() { }(), logService));
+		const open = () => service.open(generateUuid(), 'ssh-agent').then(() => 'opened', error => `error: ${error.message}`);
+		const gitCredential = () => service.gitCredential('get', 'protocol=https\nhost=example.com\n\n').then(output => `output: ${output}`, error => `error: ${error.message}`);
+		const outcomes: unknown[] = [await service.describe(), await open(), await open()];
+		environment.SSH_AUTH_SOCK = '/tmp/agent.sock';
+		outcomes.push(await service.describe(), await open(), await open(), await gitCredential(), await gitCredential());
+		assert.deepStrictEqual({ outcomes, logs }, {
+			outcomes: [
+				{ sshAgent: false, gpgAgent: false, keyboxd: false },
+				'error: No ssh-agent on this machine',
+				'error: No ssh-agent on this machine',
+				{ sshAgent: true, gpgAgent: false, keyboxd: false },
+				'error: connect ENOENT /tmp/agent.sock',
+				'error: connect ENOENT /tmp/agent.sock',
+				'output: ',
+				'error: git credential fill failed with exit code 128',
+			],
+			// Each reason once, as agents are connected to for each use.
+			logs: [
+				'info: [AgentHostClientForwarding] SSH agent to forward: none, as SSH_AUTH_SOCK is not set and the Windows OpenSSH agent is not running. GPG agent to forward: none, as gpgconf found no GnuPG agent.',
+				'warn: [AgentHostClientForwarding] No ssh-agent on this machine to connect to.',
+				'info: [AgentHostClientForwarding] SSH agent to forward: /tmp/agent.sock (SSH_AUTH_SOCK). GPG agent to forward: none, as gpgconf found no GnuPG agent.',
+				'warn: [AgentHostClientForwarding] Failed to connect to the ssh-agent at /tmp/agent.sock: connect ENOENT /tmp/agent.sock',
+				'info: [AgentHostClientForwarding] Git found no credential to forward: fatal: could not read Username for \'https://example.com\': terminal prompts disabled',
+				'warn: [AgentHostClientForwarding] git credential fill failed with exit code 128: fatal: bad config line 1 in file C:/Users/user/.gitconfig',
+			],
+		});
+	});
+
 	test('forwards what clients offer to the processes the agent host starts, which get the environment before a client connects', async () => {
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-ah-fwd-test-'));
 		// Isolated from the machine's Git configuration, whose helpers could prompt.
@@ -177,7 +239,16 @@ suite('AgentHostClientForwarding', () => {
 				events.push({ eventName, data });
 			}
 		}();
-		const service = store.add(new AgentHostClientForwardingService(environment, process.execPath, new NullLogService(), stateManager, configuration, telemetryService));
+		// Why something is not forwarded, without what was set up.
+		const logs: string[] = [];
+		const logService = new class extends NullLogService {
+			override info(message: string): void {
+				if (!/^\[AgentHostClientForwarding\] (Forwarding |Git: )/.test(message)) {
+					logs.push(message);
+				}
+			}
+		}();
+		const service = store.add(new AgentHostClientForwardingService(environment, process.execPath, logService, stateManager, configuration, telemetryService));
 		const onDidReceiveData = store.add(new Emitter<{ readonly connection: number; readonly data: VSBuffer }>());
 		const onDidReceiveClose = store.add(new Emitter<number>());
 		const requests: unknown[] = [];
@@ -284,6 +355,7 @@ suite('AgentHostClientForwarding', () => {
 				requests,
 				afterClient,
 				events,
+				logs,
 			}, {
 				launcherVariable: undefined,
 				gitConfig: ['core.autocrlf', 'false', 'credential.helper'],
@@ -307,6 +379,13 @@ suite('AgentHostClientForwarding', () => {
 					use('client', 'git-credential-helper', 'get', 'sandboxed', 'https', 'other'),
 					use('client', 'ssh-agent', 'connect', 'sandboxed'),
 					use(undefined, 'ssh-agent', 'connect', 'sandboxed'),
+				],
+				// Each reason once, until something is forwarded again.
+				logs: [
+					'[AgentHostClientForwarding] No client offers its SSH agent, answering like an SSH agent without keys.',
+					'[AgentHostClientForwarding] Closing the connections to the client\'s agents, as session copilot:/sandboxed is sandboxed.',
+					'[AgentHostClientForwarding] Not forwarding the client\'s Git credentials while session copilot:/sandboxed is sandboxed, Git asks its other credential helpers or the user.',
+					'[AgentHostClientForwarding] Not forwarding the client\'s SSH agent while session copilot:/sandboxed is sandboxed, answering like an SSH agent without keys.',
 				],
 			});
 		} finally {
