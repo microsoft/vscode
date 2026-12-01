@@ -829,7 +829,8 @@ export class WorkspacePicker extends Disposable {
 				if (allowed && this._selectedFolderUri && !this._isAllowedFolder(this._selectedFolderUri)) {
 					this.setSelectedWorkspace(allowed[0], { persist: false });
 				} else if (allowedWorkspace && this._selectedFolderUri && this._isAllowedWorkspaceFolder(this._selectedFolderUri) && !this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, allowedWorkspace)) {
-					this.setSelectedWorkspace(this._selectedFolderUri, { persist: false, providerId: this._selectedResolved?.providerId });
+					// Keeps the folders the user added, besides those of the workspace
+					this.setSelectedWorkspace(this._selectedFolderUri, { persist: false, providerId: this._selectedResolved?.providerId, sessionWorkspaceUri: allowedWorkspace, sessionFolders: this.sessionFolderUris });
 				}
 				this._reconcileSelectedAllowedFolder();
 				this._updateTriggerLabel();

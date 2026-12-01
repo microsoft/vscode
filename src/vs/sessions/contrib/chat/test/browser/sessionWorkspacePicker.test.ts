@@ -749,14 +749,15 @@ suite('WorkspacePicker - Workspaces group', () => {
 		]);
 	});
 
-	test('restricted to the default folder of an allowed workspace, such as a multi-root window\'s, selects that folder as the workspace, also once the workspace is known only later', () => {
+	test('restricted to the default folder of an allowed workspace, such as a multi-root window\'s, selects that folder as the workspace, also once the workspace is known only later, keeping the folders the user added', () => {
 		const allowedWorkspace = observableValue<URI | undefined>('allowedWorkspace', undefined);
 		const { picker } = setupPicker(true, constObservable([app]), undefined, undefined, undefined, allowedWorkspace);
 		const snapshot = () => {
 			const config = picker.selectedWorkspaceConfig;
-			return { folder: picker.selectedFolderUri?.path, workspace: picker.selectedSessionWorkspace?.name, config: config && config.folders.map(folder => folder.path) };
+			return { folder: picker.selectedFolderUri?.path, workspace: picker.selectedSessionWorkspace?.name, config: config && config.folders.map(folder => folder.path), added: picker.addedSessionFolderUris.map(folder => folder.path) };
 		};
 		picker.setSelectedWorkspace(app, { persist: false });
+		picker.addSessionFolders([docs, appLib]);
 		const unknown = snapshot();
 		allowedWorkspace.set(product.uri, undefined);
 		const known = snapshot();
@@ -764,9 +765,10 @@ suite('WorkspacePicker - Workspaces group', () => {
 		const selectedAgain = snapshot();
 
 		assert.deepStrictEqual({ unknown, known, selectedAgain }, {
-			unknown: { folder: '/work/app', workspace: undefined, config: undefined },
-			known: { folder: '/work/app', workspace: 'Product', config: ['/work/app', '/work/app-lib', '/other/app-lib'] },
-			selectedAgain: { folder: '/work/app', workspace: 'Product', config: ['/work/app', '/work/app-lib', '/other/app-lib'] },
+			unknown: { folder: '/work/app', workspace: undefined, config: undefined, added: ['/work/docs', '/work/app-lib'] },
+			// The folders added besides those of the workspace stay
+			known: { folder: '/work/app', workspace: 'Product', config: ['/work/app', '/work/app-lib', '/other/app-lib'], added: ['/work/docs'] },
+			selectedAgain: { folder: '/work/app', workspace: 'Product', config: ['/work/app', '/work/app-lib', '/other/app-lib'], added: [] },
 		});
 	});
 
