@@ -23,10 +23,14 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { EDITOR_WINDOW_SESSIONS_GROUPINGS } from '../../browser/agentsView/editorWindowSessionsList.js';
 import { SESSIONS_LIST_INBOX_ENABLED_SETTING } from '../../common/sessionConfig.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { NullCommandService } from '../../../../../platform/commands/test/common/nullCommandService.js';
+import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 
 suite('Chat view sessions list title actions', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('the actions of the sessions header are contributed to the Chat view title while the sessions list is shown', () => {
 		const store = registerSessionsListActions();
@@ -87,6 +91,7 @@ suite('Chat view sessions list title actions', () => {
 	test('the Chat view title offers Separate Groups and Workspaces next to Compact View only while grouped by workspace with workspaces and AI enabled', () => {
 		const store = registerSessionsListActions();
 		try {
+			const menuService = disposables.add(new MenuService(NullCommandService, new MockKeybindingService(), disposables.add(new InMemoryStorageService())));
 			const offered = ({ grouping = SessionsGrouping.Workspace, workspaces = true, aiEnabled = true, phone = false, list = true }: { grouping?: SessionsGrouping; workspaces?: boolean; aiEnabled?: boolean; phone?: boolean; list?: boolean }) => {
 				const contextKeyService = new ContextKeyService(new TestConfigurationService());
 				try {
@@ -97,10 +102,8 @@ suite('Chat view sessions list title actions', () => {
 					SessionsViewGroupingContext.bindTo(contextKeyService).set(grouping);
 					SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(workspaces);
 					IsPhoneLayoutContext.bindTo(contextKeyService).set(phone);
-					return MenuRegistry.getMenuItems(MenuId.ViewTitle).filter(isIMenuItem)
-						.filter(item => item.group === '1_view' && contextKeyService.contextMatchesRules(item.when))
-						.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-						.map(item => item.command.id);
+					return menuService.getMenuActions(MenuId.ViewTitle, contextKeyService)
+						.find(([group]) => group === '1_view')?.[1].map(action => action.id) ?? [];
 				} finally {
 					contextKeyService.dispose();
 				}

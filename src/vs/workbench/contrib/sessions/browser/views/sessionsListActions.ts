@@ -1419,12 +1419,12 @@ function createSessionsListActions(): DisposableStore {
 				menu: [{
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
-					order: 1,
+					order: 0.5,
 					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate()),
 				}, {
 					id: MenuId.ViewTitle,
 					group: '1_view',
-					order: 1,
+					order: 0.5,
 					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext),
 				}]
 			});
