@@ -850,7 +850,7 @@ suite('SessionGroupsService', () => {
 			afterDeleting,
 			synced: [deviceStorage.get('sessionsListControl.groups', StorageScope.PROFILE), deviceStorage.get('sessionsListControl.sectionOrder', StorageScope.PROFILE)],
 		}, {
-			beforeSync: { group: undefined, order: ['group:work', 'workspace:vscode'], onDevice: [] },
+			beforeSync: { group: undefined, order: ['group:work', 'workspace:vscode'], onDevice: ['sessionsListControl.sharedGroups.bookkeeping'] },
 			afterSync: {
 				group: 'work',
 				order: ['workspace:vscode', 'group:work'],
@@ -900,6 +900,24 @@ suite('SessionGroupsService', () => {
 			first: { groups: ['Profile'], group: 'Profile', order: ['workspace:vscode', 'group:Profile', 'group:Other'] },
 			other: { groups: ['Profile'], group: 'Profile', order: ['workspace:vscode', 'group:Profile', 'group:Other'] },
 		});
+	});
+
+	test('a window of another profile that adopts synced groups keeps a restored session ungrouped that a window of this profile saw archived', () => {
+		const deviceStorage = disposables.add(new InMemoryStorageService());
+		const creator = createSession('creator');
+		sessions = [creator, createSession('created', true, creator.resource)];
+		loadDevice(deviceStorage);
+		sessions = [creator, createSession('created', false, creator.resource)];
+		// A window of another profile, which has none of the first profile's state, and where Settings Sync downloads the
+		// groups of a device that grouped the created session.
+		deviceStorage.remove('sessionsListControl.localGroups', StorageScope.PROFILE);
+		deviceStorage.store('sessionsListControl.groups', JSON.stringify({
+			groups: [{ id: 'synced', name: 'Synced', createdAt: 1 }],
+			membership: { creator: 'synced', created: 'synced' },
+		}), StorageScope.PROFILE, StorageTarget.USER);
+		const { groups } = loadDevice(deviceStorage);
+
+		assert.deepStrictEqual(['creator', 'created'].map(sessionId => groups.getGroupOfSession(sessionId)), ['synced', undefined]);
 	});
 
 	test('a window takes the groups and top-level order that another window stores', () => {

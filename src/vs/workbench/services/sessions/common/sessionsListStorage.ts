@@ -25,24 +25,24 @@ export interface IMigratedSessionsListState {
  * Older builds kept the state per profile under `profileKey`, and before that as user state under
  * `legacySyncedKey`, which Settings Sync roamed across devices. Until the device owns its state,
  * each read combines the state of the window's profile, which itself combines the profile's legacy
- * value as older builds did, with the device's value through `migrate`. `migrate` adopts a previous
- * value that holds anything the user made, which makes the device own its state, and may keep
- * bookkeeping, which older builds also stored alone, without doing so. Once the device owns its
- * state, emptying that state does not bring a previous value back. Previous values are left in
+ * value as older builds did, with the device's bookkeeping through `migrate`. `migrate` adopts a
+ * previous value that holds anything the user made, which makes the device own its state, and may
+ * keep bookkeeping, which older builds also stored alone, without doing so. Once the device owns
+ * its state, emptying that state does not bring a previous value back. Previous values are left in
  * place for older builds: removing the legacy value would sync the removal to devices that still
  * run them, which would then lose their state.
  */
 export function readMachineSessionsListState(storageService: IStorageService, key: string, profileKey: string, legacySyncedKey: string, migrate: (previousValue: string, value: string | undefined) => IMigratedSessionsListState): string | undefined {
-	const value = storageService.get(key, StorageScope.APPLICATION);
 	if (storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false)) {
-		return value;
+		return storageService.get(key, StorageScope.APPLICATION);
 	}
+	const value = storageService.get(key, StorageScope.APPLICATION) ?? storageService.get(getBookkeepingKey(key), StorageScope.APPLICATION);
 	const profileValue = readProfileSessionsListState(storageService, profileKey, legacySyncedKey, migrate);
 	if (profileValue === undefined) {
 		return value;
 	}
 	const migrated = migrate(profileValue, value);
-	storeMachineSessionsListState(storageService, key, profileKey, migrated.value, migrated.userMade);
+	storeMachineSessionsListState(storageService, key, migrated.value, migrated.userMade);
 	return migrated.value;
 }
 
@@ -50,20 +50,20 @@ export function readMachineSessionsListState(storageService: IStorageService, ke
  * Stores the state that {@link readMachineSessionsListState} reads, or removes it when `value`
  * is `undefined`. `userMade` tells whether the state holds anything the user made, which makes
  * the device own its state. Bookkeeping alone, such as which sessions left their group, is not
- * user made and leaves adopting a previous value pending. Until the device owns its state, the
- * window keeps such bookkeeping in its profile under `profileKey`, as older builds did, and
- * adopting folds it in: storing it in the shared state could replace the state that another
- * window, starting at the same time, adopts.
+ * user made and leaves adopting a previous value pending. Until the device owns its state, such
+ * bookkeeping is kept apart from the state, which adopting then combines it with: storing it as
+ * the state could replace the state that another window, starting at the same time, adopts.
  */
-export function storeMachineSessionsListState(storageService: IStorageService, key: string, profileKey: string, value: string | undefined, userMade: boolean): void {
+export function storeMachineSessionsListState(storageService: IStorageService, key: string, value: string | undefined, userMade: boolean): void {
 	if (userMade) {
 		storageService.store(getOwnedKey(key), true, StorageScope.APPLICATION, StorageTarget.MACHINE);
+		storageService.remove(getBookkeepingKey(key), StorageScope.APPLICATION);
 	}
-	const [storedKey, scope] = userMade || storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false) ? [key, StorageScope.APPLICATION] : [profileKey, StorageScope.PROFILE];
+	const storedKey = userMade || storageService.getBoolean(getOwnedKey(key), StorageScope.APPLICATION, false) ? key : getBookkeepingKey(key);
 	if (value === undefined) {
-		storageService.remove(storedKey, scope);
+		storageService.remove(storedKey, StorageScope.APPLICATION);
 	} else {
-		storageService.store(storedKey, value, scope, StorageTarget.MACHINE);
+		storageService.store(storedKey, value, StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 }
 
@@ -87,4 +87,8 @@ function readProfileSessionsListState(storageService: IStorageService, profileKe
 
 function getOwnedKey(key: string): string {
 	return `${key}.ownedByDevice`;
+}
+
+function getBookkeepingKey(key: string): string {
+	return `${key}.bookkeeping`;
 }

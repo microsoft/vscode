@@ -1249,7 +1249,7 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		// Invalidate derived children before synchronous change listeners query the updated state.
 		this._defaultChildIds = undefined;
 		if (this._groups.size === 0 && this._explicitlyUngroupedSessionIds.size === 0 && this._sectionAppearance.size === 0) {
-			storeMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.PROFILE_STORAGE_KEY, undefined, false);
+			storeMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, undefined, false);
 			return;
 		}
 		const childOrders = this.getLiveChildOrders();
@@ -1261,7 +1261,7 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 			[EXPLICITLY_UNGROUPED_FIELD]: [...this._explicitlyUngroupedSessionIds],
 			...(childOrders.length > 0 ? { subgroupOrders: Object.fromEntries(childOrders) } : {}),
 		};
-		storeMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.PROFILE_STORAGE_KEY, JSON.stringify(state), isUserMadeGroupsState(state));
+		storeMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, JSON.stringify(state), isUserMadeGroupsState(state));
 	}
 
 	/** The child orders of existing groups, with only their current subgroups and grouping sections. */
