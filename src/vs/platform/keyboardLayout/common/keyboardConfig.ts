@@ -8,6 +8,7 @@ import { IConfigurationService } from '../../configuration/common/configuration.
 import { OS, OperatingSystem } from '../../../base/common/platform.js';
 import { ConfigurationScope, Extensions as ConfigExtensions, IConfigurationNode, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
+import { WAYLAND_KEYMAP_SETTING_ID } from './keyboardLayoutService.js';
 
 export const enum DispatchConfig {
 	Code,
@@ -47,6 +48,17 @@ const keyboardConfiguration: IConfigurationNode = {
 			default: false,
 			markdownDescription: nls.localize('mapAltGrToCtrlAlt', "Controls if the AltGraph+ modifier should be treated as Ctrl+Alt+."),
 			included: OS === OperatingSystem.Windows
+		},
+		[WAYLAND_KEYMAP_SETTING_ID]: {
+			scope: ConfigurationScope.APPLICATION,
+			type: 'boolean',
+			default: true,
+			tags: ['experimental'],
+			experiment: {
+				mode: 'startup'
+			},
+			markdownDescription: nls.localize('waylandKeymap', "Controls whether the keyboard layout is read from the Wayland compositor, when one is available, instead of from the X server. Changes take effect after a restart."),
+			included: OS === OperatingSystem.Linux
 		}
 	}
 };

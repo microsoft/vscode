@@ -10,6 +10,7 @@ import { RemoteLoggerChannelClient } from '../../log/common/logIpc.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostStartError, IAgentHostConnection, IAgentHostStarter } from '../common/agent.js';
 import { reportAgentHostProcessError } from '../common/agentHostProcessTelemetry.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { AgentHostIpcChannels } from '../common/agentService.js';
 
@@ -68,6 +69,10 @@ export class AgentHostProcessManager extends Disposable {
 				request.join(this._shutdown().finally(() => this.dispose()));
 			}));
 		}
+	}
+
+	start(): Promise<void> {
+		return this._ensureStarted();
 	}
 
 	private _ensureStarted(): Promise<void> {
@@ -164,7 +169,7 @@ export class AgentHostProcessManager extends Disposable {
 			// Connect logger channel so agent host logs appear in the output channel
 			startedConnection.store.add(new RemoteLoggerChannelClient(this._loggerService, startedConnection.client.getChannel(AgentHostIpcChannels.Logger)));
 
-			startedConnection.store.add(startedConnection.onDidProcessExit(e => this._handleProcessExit(startedConnection, e.code)));
+			startedConnection.store.add(startedConnection.onDidProcessExit(e => this._handleProcessExit(startedConnection, e)));
 		} catch (error) {
 			this._clearConnection(connection);
 			if (!this._store.isDisposed && !this._wasQuitRequested) {
@@ -198,7 +203,8 @@ export class AgentHostProcessManager extends Disposable {
 		}
 	}
 
-	private _handleProcessExit(connection: IAgentHostConnection, code: number): void {
+	private _handleProcessExit(connection: IAgentHostConnection, e: IAgentHostProcessExitEvent): void {
+		const code = e.code;
 		if (this._connection !== connection) {
 			return;
 		}
@@ -211,6 +217,12 @@ export class AgentHostProcessManager extends Disposable {
 			this._logService.info(`AgentHostProcessManager: agent host terminated with expected Windows shutdown code ${code}`);
 			return;
 		}
+		if (code === AgentHostRestartRequestedExitCode) {
+			// A client asked the host to restart: start it again without reporting a crash or using the restart budget.
+			this._logService.info('AgentHostProcessManager: agent host exited to restart at a client\'s request; starting it again');
+			this._startAgainAfterExit();
+			return;
+		}
 
 		const willRestart = this._restartCount < Constants.MaxRestarts;
 		reportAgentHostProcessError(this._telemetryService, {
@@ -219,24 +231,30 @@ export class AgentHostProcessManager extends Disposable {
 			code,
 			restartCount: this._restartCount,
 			willRestart,
+			exitDiagnostics: e.diagnostics,
 		});
 		if (willRestart) {
 			this._logService.error(`AgentHostProcessManager: agent host terminated unexpectedly with code ${code}`);
 			this._restartCount++;
-			const pendingLifecycle = this._startPromise;
-			const restart = () => {
-				if (!this._connection && !this._wasQuitRequested && !this._store.isDisposed) {
-					void this._ensureStarted().catch(error => this._logService.trace('AgentHostProcessManager: automatic restart failed', error));
-				}
-			};
-			if (pendingLifecycle) {
-				void pendingLifecycle.then(restart, restart);
-			} else {
-				restart();
-			}
+			this._startAgainAfterExit();
 		} else {
 			this._restartLimitReached = true;
 			this._logService.error(`AgentHostProcessManager: agent host terminated with code ${code}, giving up after ${Constants.MaxRestarts} restarts`);
+		}
+	}
+
+	/** Starts the agent host again after its process exited, once any lifecycle operation in progress settles. */
+	private _startAgainAfterExit(): void {
+		const pendingLifecycle = this._startPromise;
+		const restart = () => {
+			if (!this._connection && !this._wasQuitRequested && !this._store.isDisposed) {
+				void this._ensureStarted().catch(error => this._logService.trace('AgentHostProcessManager: automatic restart failed', error));
+			}
+		};
+		if (pendingLifecycle) {
+			void pendingLifecycle.then(restart, restart);
+		} else {
+			restart();
 		}
 	}
 

@@ -16,7 +16,6 @@ import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, IObservable, observableFromEvent } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -41,38 +40,19 @@ import { setupDictationMicGlow } from '../speechToText/dictationMicGlow.js';
 import { DictationDownloadRing, getDictationDownloadHoverContent, getDictationPreparingLabel } from '../speechToText/dictationDownloadRing.js';
 import { getDictationHoverContent, getVoiceModeHoverContent } from '../speechToText/micButtonHovers.js';
 import { addMicButtonContextMenuListener, getDictationContextMenuActions, getVoiceModeContextMenuActions } from '../speechToText/micButtonMenuActions.js';
-import { IVoiceInputModeService, SimulatedVoiceState, VoiceInputMode, VoiceWalkthroughVersion } from './voiceInputMode.js';
+import { IVoiceInputModeService, SimulatedVoiceState, VoiceWalkthroughVersion } from './voiceInputMode.js';
 import { SegmentedVoiceInputModePillActive } from './voiceInputModeContextKeys.js';
-import { AGENTS_VOICE_ENABLED } from '../../../agentsVoice/common/agentsVoice.js';
+import { AGENTS_VOICE_ENABLED, AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID } from '../../../agentsVoice/common/agentsVoice.js';
+import { IChatExecuteActionContext } from '../actions/chatExecuteActions.js';
+import { focusChatInputIfElsewhere, retargetVoiceToInput } from '../voiceClient/voiceInputUtils.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
 
 /** Built-in on-device dictation toggle (start/stop). */
 const DICTATION_TOGGLE_COMMAND_ID = 'workbench.action.chat.toggleSpeechToText';
 
-/**
- * Stable command the Voice Mode "Configure Keybinding" context-menu entry targets.
- * The rendered voice affordance swaps between states, but the keybinding lives on
- * the start command, so target it in every state.
- */
+/** Command that starts Voice Mode from the segmented voice control. */
 const VOICE_START_COMMAND_ID = 'agentsVoice.startVoiceInChat';
-
-async function retargetVoiceToCurrentSession(commandService: ICommandService, controller: IVoiceSessionController): Promise<boolean> {
-	const currentSession = await commandService.executeCommand<string | undefined>('_chat.voice.getCurrentSession');
-	if (!currentSession) {
-		return false;
-	}
-	try {
-		const resource = URI.parse(currentSession);
-		if (resource.scheme === 'sessions-voice') {
-			controller.setDraftTarget();
-		} else {
-			controller.setTargetSession(resource);
-			controller.activateSession(resource);
-		}
-		return true;
-	} catch {
-		return false;
-	}
-}
+const VOICE_DISCONNECT_COMMAND_ID = 'agentsVoice.disconnect';
 
 /** Number of strokes in the 12px `voice-mode-compact` codicon. */
 const WAVEFORM_BAR_COUNT = 4;
@@ -176,7 +156,7 @@ export class ChatVoiceInputModeToggleListenAction extends Action2 {
 
 		this._holdActive = true;
 		try {
-			await retargetVoiceToCurrentSession(accessor.get(ICommandService), controller);
+			await retargetVoiceToInput(undefined, accessor.get(ICommandService), controller);
 			// Auto-connect on the first hold so users can start talking with one shortcut.
 			if (!controller.isConnected.get() && !controller.isConnecting.get()) {
 				await controller.connect(win);
@@ -351,21 +331,28 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 		return this.keybindingService.appendKeybinding(label, commandId);
 	}
 
+	private _getVoicePowerCommandId(): string {
+		const ownsVoice = this._options?.isVoiceActive?.get() ?? true;
+		return ownsVoice && (this.voiceSessionController.isConnected.get() || this.voiceSessionController.isConnecting.get())
+			? VOICE_DISCONNECT_COMMAND_ID
+			: VOICE_START_COMMAND_ID;
+	}
+
 	private _updateAriaLabels(): void {
 		this._dictationCell?.setAttribute('aria-label', this._dictationCell.classList.contains('preparing')
 			? localize('voiceInputMode.dictationPreparing', "Preparing Speech to Text Model…")
 			: this._getLabelWithKeybinding(localize('voiceInputMode.dictation', "Dictation"), DICTATION_TOGGLE_COMMAND_ID));
 		this._voiceCell?.setAttribute('aria-label', this._voiceCell.classList.contains('connecting')
-			? localize('voiceInputMode.connecting', "Connecting to Voice Mode…")
+			? this._getLabelWithKeybinding(localize('voiceInputMode.connecting', "Connecting to Voice Mode…"), VOICE_DISCONNECT_COMMAND_ID)
 			: this._voiceCell.classList.contains('on')
-				? localize('voiceInputMode.disconnect', "Turn Off Voice Mode")
+				? this._getLabelWithKeybinding(localize('voiceInputMode.disconnect', "Turn Off Voice Mode"), VOICE_DISCONNECT_COMMAND_ID)
 				: this._getLabelWithKeybinding(localize('voiceInputMode.voice', "Voice Mode"), VOICE_START_COMMAND_ID));
 		this._listenCell?.setAttribute('aria-label', this._listenCell.classList.contains('active')
 			? this._getLabelWithKeybinding(localize('voiceInputMode.stopListening', "Stop Listening"), ChatVoiceInputModeToggleListenAction.ID)
 			: this._getLabelWithKeybinding(localize('voiceInputMode.startListening', "Start Listening"), ChatVoiceInputModeToggleListenAction.ID));
 		this._muteCell?.setAttribute('aria-label', this._muteCell.classList.contains('active')
-			? localize('voiceInputMode.unmuteMicrophone', "Unmute Microphone")
-			: localize('voiceInputMode.muteMicrophone', "Mute Microphone"));
+			? this._getLabelWithKeybinding(localize('voiceInputMode.unmuteMicrophone', "Unmute Microphone"), AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID)
+			: this._getLabelWithKeybinding(localize('voiceInputMode.muteMicrophone', "Mute Microphone"), AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID));
 	}
 
 	constructor(
@@ -387,11 +374,10 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 		super(undefined, action);
 	}
 
-	/** Set the per-state pill/waveform colors from the theme-derived voice accent. */
+	/** Set the shared pill/waveform color from the theme-derived voice accent. */
 	private _updateVoiceStateColors(container: HTMLElement): void {
 		const colors = resolveVoiceGlowColors(this.themeService.getColorTheme());
 		container.style.setProperty('--voice-color-listening', colors.listening.toString());
-		container.style.setProperty('--voice-color-speaking', colors.speaking.toString());
 	}
 
 	override render(container: HTMLElement): void {
@@ -450,20 +436,20 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 				const ownsVoice = this._options?.isVoiceActive?.get() ?? this._options?.isActive?.get() ?? true;
 				const connectedish = (ownsVoice && (this.voiceSessionController.isConnected.get() || this.voiceSessionController.isConnecting.get())) || this.voiceInputModeService.simulatedVoiceState.get() === 'idle' || this.voiceInputModeService.simulatedVoiceState.get() === 'listening' || this.voiceInputModeService.simulatedVoiceState.get() === 'speaking';
 				return getVoiceModeHoverContent(connectedish
-					? localize('voiceInputMode.disconnect', "Turn Off Voice Mode")
-					: this._getLabelWithKeybinding(localize('voiceInputMode.voice', "Voice Mode"), VOICE_START_COMMAND_ID));
+					? this._getLabelWithKeybinding(localize('voiceInputMode.disconnect', "Turn Off Voice Mode"), VOICE_DISCONNECT_COMMAND_ID)
+					: this._getLabelWithKeybinding(localize('voiceInputMode.voice', "Voice Mode"), VOICE_START_COMMAND_ID), this.voiceSessionController.isUsingGptLive);
 			}));
 		// The voice button is a plain power toggle (connect / disconnect). Listening is
 		// driven by the separate listen cell in manual mode and by the auto-listen loop
 		// in hands-free mode.
 		this._register(dom.addDisposableListener(this._voiceCell, dom.EventType.CLICK, e => {
 			dom.EventHelper.stop(e, true);
-			void this._onClickVoicePowerToggle();
+			this._onClickVoicePowerToggle().catch(onUnexpectedError);
 		}));
-		this._registerActivationKeys(this._voiceCell, () => this._onClickVoicePowerToggle());
+		this._registerActivationKeys(this._voiceCell, () => this._onClickVoicePowerToggle().catch(onUnexpectedError));
 		this._register(addMicButtonContextMenuListener(
 			this._voiceCell,
-			() => getVoiceModeContextMenuActions(this.commandService, this.configurationService, this.keybindingService, VOICE_START_COMMAND_ID),
+			() => getVoiceModeContextMenuActions(this.commandService, this.configurationService, this.keybindingService, this._getVoicePowerCommandId()),
 			this.contextMenuService,
 		));
 		// Pause the audio-reactive bars while hovering so the CSS "silent" preview shows.
@@ -485,7 +471,7 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 		this._register(this.keybindingService.onDidUpdateKeybindings(() => this._updateAriaLabels()));
 		this._register(addMicButtonContextMenuListener(
 			this._listenCell,
-			() => getVoiceModeContextMenuActions(this.commandService, this.configurationService, this.keybindingService, VOICE_START_COMMAND_ID),
+			() => getVoiceModeContextMenuActions(this.commandService, this.configurationService, this.keybindingService, ChatVoiceInputModeToggleListenAction.ID),
 			this.contextMenuService,
 		));
 		this._register(this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), this._listenCell,
@@ -518,13 +504,13 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 		this._muteIcon = dom.append(this._muteCell, dom.$('span.chat-voice-input-mode-icon'));
 		this._register(addMicButtonContextMenuListener(
 			this._muteCell,
-			() => getVoiceModeContextMenuActions(this.commandService, this.configurationService, this.keybindingService, VOICE_START_COMMAND_ID),
+			() => getVoiceModeContextMenuActions(this.commandService, this.configurationService, this.keybindingService, AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID),
 			this.contextMenuService,
 		));
 		this._register(this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), this._muteCell,
 			() => this.voiceSessionController.isMuted.get()
-				? localize('voiceInputMode.unmuteMicrophone', "Unmute Microphone")
-				: localize('voiceInputMode.muteMicrophone', "Mute Microphone")));
+				? this._getLabelWithKeybinding(localize('voiceInputMode.unmuteMicrophone', "Unmute Microphone"), AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID)
+				: this._getLabelWithKeybinding(localize('voiceInputMode.muteMicrophone', "Mute Microphone"), AGENTS_VOICE_TOGGLE_MUTE_COMMAND_ID)));
 		this._register(dom.addDisposableListener(this._muteCell, dom.EventType.CLICK, e => {
 			dom.EventHelper.stop(e, true);
 			this._onClickMute();
@@ -649,9 +635,9 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 
 			// Voice cell — Device EQ bars that transform:
 			//   disconnected → thin grey bars (click to connect)
-			//   connected/idle → darker bars, calm undulating wave
+			//   connected/idle → blue bars, calm undulating wave
 			//   listening → BLUE bars, audio-reactive to the user's voice
-			//   speaking → PURPLE bars, audio-reactive to the assistant
+			//   speaking → BLUE bars, audio-reactive to the assistant
 			//   hover-while-connected → short even "silent" bars (previews disconnect; CSS)
 			this._voiceCell!.classList.toggle('collapsed', !voicePresent);
 			this._voiceCell!.classList.toggle('on', voiceOn);
@@ -765,15 +751,15 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 
 	/**
 	 * Toggle built-in on-device dictation. By default this runs the shared
-	 * {@link DICTATION_TOGGLE_COMMAND_ID} command (which targets the last focused
-	 * chat widget); a host that isn't an `IChatWidget` (e.g. the agents-window
+	 * {@link DICTATION_TOGGLE_COMMAND_ID} command with the owning toolbar's context;
+	 * a host that isn't an `IChatWidget` (e.g. the agents-window
 	 * composer) can inject its own toggle via {@link IVoiceInputModePillOptions}.
 	 */
 	private _toggleDictation(): void {
 		if (this._options?.toggleDictation) {
 			this._options.toggleDictation();
 		} else {
-			this.commandService.executeCommand(DICTATION_TOGGLE_COMMAND_ID);
+			this.commandService.executeCommand(DICTATION_TOGGLE_COMMAND_ID, this._context);
 		}
 	}
 
@@ -811,25 +797,34 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 		this._toggleDictation();
 	}
 
-	/** The voice button connects or disconnects; hands-free mode starts listening after connect. */
+	/**
+	 * The owner's button disconnects; any other input's button connects or takes
+	 * over the session. Focus moves only after retargeting: focusing a draft composer
+	 * outside a voice transition would end the session instead of transferring it.
+	 */
 	private async _onClickVoicePowerToggle(): Promise<void> {
+		const controller = this.voiceSessionController;
+		const connected = controller.isConnected.get() || controller.isConnecting.get();
+		if (connected && this._options?.isVoiceActive?.get() !== false) {
+			this.voiceInputModeService.setSelectedMode('voice');
+			controller.disconnect();
+			return;
+		}
+		const widget = (this._context as IChatExecuteActionContext | undefined)?.widget;
+		const targetWindow = getWindow(this._voiceCell);
+		if (!await retargetVoiceToInput(widget, this.commandService, controller)) {
+			return;
+		}
 		this.voiceInputModeService.setSelectedMode('voice');
 
 		// Mutual exclusion: stop dictation before entering Voice Mode.
 		if (this.chatSpeechToTextService.state !== ChatSpeechToTextState.Idle) {
 			this._toggleDictation();
 		}
-
-		const controller = this.voiceSessionController;
-		const targetWindow = getWindow(this._voiceCell);
-		if (controller.isConnected.get() || controller.isConnecting.get()) {
-			if (this._options?.isVoiceActive?.get() === false) {
-				await retargetVoiceToCurrentSession(this.commandService, controller);
-				return;
-			}
-			controller.disconnect();
-		} else {
-			await retargetVoiceToCurrentSession(this.commandService, controller);
+		if (widget) {
+			focusChatInputIfElsewhere(widget);
+		}
+		if (!connected) {
 			controller.connect(targetWindow).catch(() => { /* connect failures are surfaced/logged by the controller */ });
 		}
 	}
@@ -915,19 +910,4 @@ export class VoiceInputModeActionViewItem extends BaseActionViewItem {
 		}
 		super.dispose();
 	}
-}
-
-export function isVoiceInputModeAvailable(voiceInputModeService: IVoiceInputModeService): VoiceInputMode | 'both' | undefined {
-	const dictation = voiceInputModeService.dictationAvailable.get();
-	const voice = voiceInputModeService.voiceAvailable.get();
-	if (dictation && voice) {
-		return 'both';
-	}
-	if (dictation) {
-		return 'dictation';
-	}
-	if (voice) {
-		return 'voice';
-	}
-	return undefined;
 }
