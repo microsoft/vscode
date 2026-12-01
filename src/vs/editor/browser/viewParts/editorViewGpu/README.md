@@ -7,7 +7,7 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.5` in the distro: it has them and every other API
+npm `0.0.1` release. Pin `0.0.6` in the distro: it has them and every other API
 this integration uses, such as the lines of their own height and the tokens in
 their own font that 0.0.5 added.
 
@@ -17,7 +17,7 @@ In `microsoft/vscode-distro` (checked out as `.build/distro` during product
 builds), add the pinned runtime dependency to `npm/package.json`:
 
 ```json
-"@vscode/editor-view": "0.0.5"
+"@vscode/editor-view": "0.0.6"
 ```
 
 Then refresh that folder's `pnpm-lock.yaml` by running `pnpm install` in `npm/`.
@@ -67,8 +67,8 @@ removing it. To use a published release:
 
 ```sh
 mkdir -p node_modules/@vscode/editor-view
-npm pack @vscode/editor-view@0.0.5 --pack-destination /tmp
-tar -xzf /tmp/vscode-editor-view-0.0.5.tgz -C node_modules/@vscode/editor-view --strip-components=1
+npm pack @vscode/editor-view@0.0.6 --pack-destination /tmp
+tar -xzf /tmp/vscode-editor-view-0.0.6.tgz -C node_modules/@vscode/editor-view --strip-components=1
 ```
 
 To use a local renderer build, run `npm run build` in the package, then link it:
