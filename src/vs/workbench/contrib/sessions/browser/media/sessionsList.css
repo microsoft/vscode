@@ -1700,6 +1700,8 @@
 
 			.action-item.new-split-button > .action-label.filled-label {
 				flex: 1;
+				/* Spans the row, past the width that filled split buttons keep to elsewhere */
+				max-width: none;
 				justify-content: center;
 				/* Left to the row, which starts the session as the entry always does */
 				pointer-events: none;
