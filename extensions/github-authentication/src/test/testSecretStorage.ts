@@ -69,6 +69,28 @@ export function holdNextWrite(secrets: TestSecretStorage): { readonly started: P
 	return { started, release };
 }
 
+/**
+ * Holds the next read of a key at storage's door until `release` is called, the way a slow keychain
+ * does; every other read goes straight through. `started` resolves once that read is at the door
+ * and everything that does not wait for it has run.
+ */
+export function holdNextRead(secrets: TestSecretStorage, key: string): { readonly started: Promise<void>; release(): void } {
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => release = resolve);
+	let start!: () => void;
+	const started = new Promise<void>(resolve => start = resolve);
+	let holding = true;
+	const read = sinon.stub(secrets, 'get').callsFake(async asked => {
+		if (holding && asked === key) {
+			holding = false;
+			setTimeout(start, 0);
+			await gate;
+		}
+		return read.wrappedMethod.call(secrets, asked);
+	});
+	return { started, release };
+}
+
 /** The keys storage is asked to store or delete from here on. */
 export function spyOnWrites(secrets: TestSecretStorage): () => string[] {
 	const stores = sinon.spy(secrets, 'store');

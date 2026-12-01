@@ -10,7 +10,7 @@ import { AccountLinks } from '../common/accountLinks';
 import { AuthProviderType } from '../github';
 import { Log } from '../common/logger';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
-import { holdNextWrite, rewriteSameValue, spyOnWrites, TestSecretStorage } from './testSecretStorage';
+import { holdNextRead, holdNextWrite, rewriteSameValue, spyOnWrites, TestSecretStorage } from './testSecretStorage';
 
 const STORAGE_KEY = 'github.auth.microsoftAccountLinks';
 const PREFIX = `${STORAGE_KEY}/`;
@@ -213,6 +213,73 @@ suite('AccountLinks', () => {
 		assert.deepStrictEqual({ linked: await linkedAccounts(links), stored: await storedAccounts() }, {
 			linked: [],
 			stored: ['mona_contoso']
+		});
+	});
+
+	/**
+	 * A read of the rows during which another window changes mona's row, while hubot's row, which
+	 * another window has just written again, is still being read from storage.
+	 */
+	async function readWhileAnotherRowIsBeingRead(change: () => Promise<void>): Promise<{ answered: unknown; next: unknown }> {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
+		await links.linkedAccounts();
+		await rewriteSameValue(secrets, rowKey('hubot_contoso'));
+		const summary = (rows: Awaited<ReturnType<AccountLinks['linkedAccounts']>>) =>
+			rows?.map(link => `${link.gitHubAccountLabel} through ${link.microsoftAccountLabel}`).sort();
+
+		const held = holdNextRead(secrets, rowKey('hubot_contoso'));
+		const reading = links.linkedAccounts();
+		await held.started;
+		await change();
+		held.release();
+
+		return { answered: summary(await reading), next: summary(await links.linkedAccounts()) };
+	}
+
+	test('a row removed by another window while another row is being read is not in the answer', async () => {
+		const hubot = 'hubot_contoso through hubot@contoso.com';
+
+		assert.deepStrictEqual(await readWhileAnotherRowIsBeingRead(() => secrets.delete(rowKey('mona_contoso'))), {
+			answered: [hubot], next: [hubot]
+		});
+	});
+
+	test('a row replaced by another window while another row is being read is answered as replaced', async () => {
+		const rows = ['hubot_contoso through hubot@contoso.com', 'mona_contoso through other@contoso.com'];
+
+		assert.deepStrictEqual(await readWhileAnotherRowIsBeingRead(() => openTable().link('other@contoso.com', account('1', 'mona_contoso'))), {
+			answered: rows, next: rows
+		});
+	});
+
+	test('a row removed by another window while another row is being read gives no answer when the rows then cannot be listed', async () => {
+		const result = await readWhileAnotherRowIsBeingRead(async () => {
+			await secrets.delete(rowKey('mona_contoso'));
+			const list = sinon.stub(secrets, 'keys');
+			list.onFirstCall().rejects(new Error('the keychain is locked'));
+			list.callThrough();
+		});
+
+		// The rows as first read still have mona's, and nothing shows they are current.
+		assert.deepStrictEqual(result, { answered: undefined, next: ['hubot_contoso through hubot@contoso.com'] });
+	});
+
+	test('rows that are all held are answered without asking storage, and rows that cannot be read are not read a second time', async () => {
+		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
+		await links.linkedAccounts();
+		const lists = sinon.spy(secrets, 'keys');
+		const reads = sinon.spy(secrets, 'get');
+
+		const held = await linkedAccounts(links);
+		const heldAsked = lists.callCount + reads.callCount;
+		lists.restore();
+		// Another window, which holds nothing, and whose listing fails.
+		const failing = sinon.stub(secrets, 'keys').rejects(new Error('the keychain is locked'));
+		const unreadable = await openTable().linkedAccounts();
+
+		assert.deepStrictEqual({ held, heldAsked, unreadable, listings: failing.callCount }, {
+			held: ['mona_contoso'], heldAsked: 0, unreadable: undefined, listings: 1
 		});
 	});
 

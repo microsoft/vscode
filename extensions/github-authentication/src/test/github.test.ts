@@ -16,7 +16,7 @@ import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../githu
 import { IGitHubServer } from '../githubServer';
 import { createTestExtensionContext } from './testExtensionContext';
 import { TestMemento } from './testMemento';
-import { holdNextWrite, rewriteSameValue, spyOnWrites, TestSecretStorage } from './testSecretStorage';
+import { holdNextRead, holdNextWrite, rewriteSameValue, spyOnWrites, TestSecretStorage } from './testSecretStorage';
 
 interface TestGitHubAuthenticationProvider {
 	readonly _keychain: {
@@ -722,6 +722,37 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 
 		const sessions = await harness.provider.getSessions(SCOPES);
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			sessions: ['gho_hubot'],
+			announced: [`added hubot_contoso${ACCOUNT_LABEL_SUFFIX}`, `removed ${GITHUB_ACCOUNT_LABEL}`],
+			held: [`hubot_contoso${ACCOUNT_LABEL_SUFFIX} live`]
+		});
+	});
+
+	test('a usable session whose link another window removes while the request reads another account\'s link at its end is not answered', async () => {
+		const harness = await monaHeldWhileHubotRestores(async () => { });
+		const hubotRowKey = `${STORAGE_KEY}/${HUBOT.accountName}`;
+		const announce = harness.state._sessionChangeEmitter.fire;
+		const announcing = sinon.stub(harness.state._sessionChangeEmitter, 'fire').callsFake(e => {
+			announce(e);
+			announcing.restore();
+			// As the restore is announced another window writes hubot's row again, so the request's
+			// last look at the links reads it from storage.
+			void harness.secrets.store(hubotRowKey, JSON.stringify({ microsoftAccountLabel: HUBOT_MICROSOFT_ACCOUNT.label, gitHubAccountLabel: HUBOT.accountName, gitHubAccountId: HUBOT.id }, undefined, 1));
+		});
+		const held = holdNextRead(harness.secrets, hubotRowKey);
+
+		const request = harness.provider.getSessions(SCOPES);
+		await held.started;
+		// While that read is under way, another window signs out of mona.
+		await harness.secrets.delete(MONA_ROW_KEY);
+		held.release();
+		const sessions = await request;
 
 		assert.deepStrictEqual({
 			sessions: sessions.map(session => session.accessToken),

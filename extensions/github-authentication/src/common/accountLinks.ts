@@ -39,6 +39,15 @@ function isLinkFor(gitHubAccountLabel: string, row: unknown): row is IAccountLin
 		&& typeof link.gitHubAccountId === 'string';
 }
 
+/** The GitHub account label of each key of the table, with the value stored under it. */
+type StoredRows = readonly (readonly [string, unknown])[];
+
+/** Whether two readings list the same keys in the same order, each with the very same value. */
+function sameRows(one: StoredRows, other: StoredRows): boolean {
+	return one.length === other.length
+		&& one.every(([label, row], index) => label === other[index][0] && row === other[index][1]);
+}
+
 /**
  * Which Microsoft account each GitHub account was reached through, for every mapping the user has
  * agreed to sign in as.
@@ -105,13 +114,8 @@ export class AccountLinks {
 	 * listed or read. A key listed and then read as no value was deleted in between, and is left out.
 	 */
 	private async read(): Promise<readonly IAccountLink[] | undefined> {
-		const prefix = this.keyFor('');
-		let rows: (readonly [string, unknown])[];
-		try {
-			const labels = (await this.memento.keys()).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
-			rows = await Promise.all(labels.map(async label => [label, await this.memento.get(this.keyFor(label))] as const));
-		} catch (e) {
-			this.logger.error(`Could not read the Microsoft account links: ${e}`);
+		const rows = await this.readUntilSettled();
+		if (!rows) {
 			return undefined;
 		}
 		const links: IAccountLink[] = [];
@@ -126,6 +130,39 @@ export class AccountLinks {
 			}
 		}
 		return links;
+	}
+
+	/**
+	 * What storage holds under each key of the table, read until two readings in a row give the
+	 * same. The keys and each row are read one after another, so a change storage tells of while
+	 * one row is being read would otherwise leave rows read before it as they were. The memento
+	 * gives the same object for as long as it holds a value, so the second of two equal readings
+	 * read nothing from storage, and no change was told during it. A value that is not an object
+	 * compares equal also when it was read again, so a change told while such a value is being read
+	 * again is not seen until the rows are next read. `undefined` as soon as a reading fails.
+	 */
+	private async readUntilSettled(): Promise<StoredRows | undefined> {
+		let rows = await this.readOnce();
+		while (rows) {
+			const again = await this.readOnce();
+			if (again && sameRows(rows, again)) {
+				break;
+			}
+			rows = again;
+		}
+		return rows;
+	}
+
+	/** The label after the prefix of each key of the table, with what the memento gives for it. */
+	private async readOnce(): Promise<StoredRows | undefined> {
+		const prefix = this.keyFor('');
+		try {
+			const labels = (await this.memento.keys()).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
+			return await Promise.all(labels.map(async label => [label, await this.memento.get(this.keyFor(label))] as const));
+		} catch (e) {
+			this.logger.error(`Could not read the Microsoft account links: ${e}`);
+			return undefined;
+		}
 	}
 
 	/**
