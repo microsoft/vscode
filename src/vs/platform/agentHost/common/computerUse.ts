@@ -33,7 +33,8 @@ export const COMPUTER_USE_REQUEST_KEY = 'vscode.computerUse.request';
 /**
  * Root transient value carrying the host's {@link IComputerUseAvailabilityV1}: whether the Copilot chats on its shared
  * runtime offer Computer Use, and whether it is on. Absent when the host doesn't offer it or couldn't tell, e.g. when
- * it couldn't resolve the organization's policy; clients then promote nothing.
+ * it couldn't resolve the organization's policy; clients then promote nothing. The host withdraws it with `null`,
+ * because JSON drops `undefined`.
  */
 export const COMPUTER_USE_AVAILABILITY_KEY = 'vscode.computerUse.availability';
 

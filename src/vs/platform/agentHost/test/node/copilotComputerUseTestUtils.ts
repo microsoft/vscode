@@ -19,7 +19,11 @@ export class TestComputerUseConfiguration extends mock<IAgentConfigurationServic
 	readonly values: Record<string, unknown> = {};
 	/** Every published status, read back through the client's validating reader; `undefined` when withdrawn. */
 	readonly published: (IComputerUseStatusV1 | undefined)[] = [];
-	/** Every published availability, read back through the client's validating reader; `undefined` when withdrawn. */
+	/**
+	 * Every published availability as the client holds it after reading it off the wire through its validating reader;
+	 * `undefined` when withdrawn. The wire's JSON drops a key set to `undefined`, and the client then keeps its previous
+	 * availability.
+	 */
 	readonly availability: (ComputerUseAvailabilityState | undefined)[] = [];
 
 	get status(): IComputerUseStatusV1 | undefined {
@@ -41,8 +45,8 @@ export class TestComputerUseConfiguration extends mock<IAgentConfigurationServic
 			this.published.push(value === undefined ? undefined : readComputerUseStatus(JSON.parse(JSON.stringify(value))));
 		}
 		if (Object.hasOwn(patch, COMPUTER_USE_AVAILABILITY_KEY)) {
-			const value = patch[COMPUTER_USE_AVAILABILITY_KEY];
-			this.availability.push(value === undefined ? undefined : readComputerUseAvailability(JSON.parse(JSON.stringify(value))));
+			const received: Record<string, unknown> = JSON.parse(JSON.stringify(patch));
+			this.availability.push(Object.hasOwn(received, COMPUTER_USE_AVAILABILITY_KEY) ? readComputerUseAvailability(received[COMPUTER_USE_AVAILABILITY_KEY]) : this.availability.at(-1));
 		}
 	}
 

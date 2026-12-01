@@ -80,7 +80,7 @@ export class CopilotComputerUseAvailability extends Disposable {
 		this._register(toDisposable(() => {
 			if (this._published !== undefined) {
 				this._published = undefined;
-				this._configurationService.publishRootTransientValues?.({ [COMPUTER_USE_AVAILABILITY_KEY]: undefined });
+				this._configurationService.publishRootTransientValues?.({ [COMPUTER_USE_AVAILABILITY_KEY]: null });
 			}
 		}));
 	}
@@ -133,7 +133,7 @@ export class CopilotComputerUseAvailability extends Disposable {
 			return;
 		}
 		this._published = state;
-		const value: IComputerUseAvailabilityV1 | undefined = state ? { schemaVersion: 1, state } : undefined;
+		const value: IComputerUseAvailabilityV1 | null = state ? { schemaVersion: 1, state } : null;
 		this._configurationService.publishRootTransientValues?.({ [COMPUTER_USE_AVAILABILITY_KEY]: value });
 	}
 
