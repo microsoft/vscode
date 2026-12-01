@@ -705,6 +705,7 @@ export class SessionsView extends ViewPane {
 			this.sessionsManagementService.onDidChangeSessions,
 			this.uriIdentityService.extUri,
 			repositories.workspaceFile,
+			repositories.previousWorkspaceFiles,
 		);
 		const sessionScope = scope.sessionIds;
 		const pendingSessionScope = derived(this, reader => {

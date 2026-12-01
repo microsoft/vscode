@@ -7,7 +7,7 @@ import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { IObservable, observableFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
+import { derived, IObservable, observableFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { basename, dirname, isEqual, joinPath } from '../../../../base/common/resources.js';
 import { isDefined } from '../../../../base/common/types.js';
@@ -18,6 +18,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { ISessionsListingScope } from '../common/sessionsProvider.js';
 import { parseGitHubRepositoryFromGitConfig } from './gitHubRepositoryResolver.js';
+import { ISessionWorkspacesService } from '../common/sessionWorkspaces.js';
 
 /** The hosts of the GitHub repositories that Copilot Cloud sessions work in (`github-remote-file://github/...`). */
 const GITHUB_HOSTS = ['github.com'];
@@ -35,6 +36,7 @@ export interface IWorkspaceFolderRepositories extends ISessionsListingScope {
 	readonly _serviceBrand: undefined;
 	readonly folders: IObservable<readonly URI[]>;
 	readonly workspaceFile: IObservable<URI | undefined>;
+	readonly previousWorkspaceFiles: IObservable<readonly URI[]>;
 	readonly repositories: IObservable<readonly URI[]>;
 	readonly gitHubRepositories: IObservable<readonly string[]>;
 }
@@ -56,6 +58,8 @@ export class WorkspaceFolderRepositories extends Disposable implements IWorkspac
 	readonly folders: IObservable<readonly URI[]>;
 	/** The window's `.code-workspace` file while it has {@link folders} in the scope, which then has only the sessions of that file. */
 	readonly workspaceFile: IObservable<URI | undefined>;
+	/** The former locations of {@link workspaceFile} that the workspaces service knows, such as before a rename. */
+	readonly previousWorkspaceFiles: IObservable<readonly URI[]>;
 
 	/** The git repositories its local folders are checkouts of, such as the main checkout of an open worktree, whose `origin` it reads. */
 	private readonly _repositories = observableValue<readonly URI[]>(this, []);
@@ -74,6 +78,7 @@ export class WorkspaceFolderRepositories extends Disposable implements IWorkspac
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IFileService private readonly _fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
+		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
 	) {
 		super();
 		// Also as only the workbench state changes, such as the folder saved as a workspace, without a change of its folders,
@@ -82,6 +87,11 @@ export class WorkspaceFolderRepositories extends Disposable implements IWorkspac
 		const scopeChanged = Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchState, _workspaceContextService.onDidChangeWorkbenchScope, _workspaceContextService.onDidChangeWorkbenchMode);
 		this.folders = observableFromEvent(this, scopeChanged, () => this._getScopeFolders());
 		this.workspaceFile = observableFromEvent(this, scopeChanged, () => this._getScopeFolders().length && this._workspaceContextService.getWorkbenchState() === WorkbenchState.WORKSPACE ? this._workspaceContextService.getWorkspace().configuration ?? undefined : undefined);
+		this.previousWorkspaceFiles = derived(this, reader => {
+			const workspaceFile = this.workspaceFile.read(reader);
+			sessionWorkspacesService.workspaces.read(reader);
+			return workspaceFile && sessionWorkspacesService.getWorkspace(workspaceFile)?.previousUris || [];
+		});
 		this._register(Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchMode)(() => void this._update()));
 		void this._update();
 	}

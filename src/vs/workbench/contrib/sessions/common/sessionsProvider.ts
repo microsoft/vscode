@@ -48,6 +48,8 @@ export interface ISessionsListingScope {
 	 * workspace file is in it.
 	 */
 	readonly workspaceFile?: IObservable<URI | undefined>;
+	/** The former locations of {@link workspaceFile}, such as before a rename: the sessions recorded in them are in the scope too. */
+	readonly previousWorkspaceFiles?: IObservable<readonly URI[]>;
 }
 
 export interface ISessionChangeEvent {

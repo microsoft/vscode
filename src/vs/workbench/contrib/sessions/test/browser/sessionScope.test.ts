@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { autorun, constObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -314,26 +314,33 @@ suite('SessionScopeMatcher', () => {
 			// Created in a workspace file that includes the folder
 			session('team-file', ['repo', 'tools'], 'team'),
 			session('other-file', ['repo'], 'other'),
+			// Created in the workspace file before it was renamed to `team`
+			session('renamed-file', ['repo', 'tools'], 'old-team'),
 		];
 		const folders = observableValue<readonly URI[]>('folders', [URI.file('/home/user/projects/repo')]);
 		const gitHubRepositories = constObservable(['microsoft/repo']);
 		const workspaceFile = observableValue<URI | undefined>('workspaceFile', undefined);
+		const previousWorkspaceFiles = observableValue<readonly URI[]>('previousWorkspaceFiles', []);
 		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
-		const listing = disposables.add(new SessionsListingScopeFilter({ folders, gitHubRepositories, workspaceFile }, () => sessions, changes.event));
-		const inList = new SessionsInScope(folders, gitHubRepositories, () => sessions, Event.None, extUriBiasedIgnorePathCase, workspaceFile);
+		const listing = disposables.add(new SessionsListingScopeFilter({ folders, gitHubRepositories, workspaceFile, previousWorkspaceFiles }, () => sessions, changes.event));
+		const inList = new SessionsInScope(folders, gitHubRepositories, () => sessions, Event.None, extUriBiasedIgnorePathCase, workspaceFile, previousWorkspaceFiles);
 		const read = () => ({ listed: listing.getSessions().map(s => s.sessionId).sort(), inList: [...inList.sessionIds.get() ?? []].sort() });
 		const reader = disposables.add(autorun(reader => inList.sessionIds.read(reader)));
 
 		const folderWindow = read();
 		folders.set([URI.file('/home/user/projects/repo'), URI.file('/home/user/projects/tools')], undefined);
-		workspaceFile.set(getTestWorkspaceFile('team'), undefined);
+		transaction(tx => {
+			workspaceFile.set(getTestWorkspaceFile('team'), tx);
+			previousWorkspaceFiles.set([getTestWorkspaceFile('old-team')], tx);
+		});
 		const workspaceWindow = read();
 		reader.dispose();
 
 		assert.deepStrictEqual({ folderWindow, workspaceWindow }, {
 			// Its repository's worktree and cloud sessions, which record no workspace file, stay
 			folderWindow: { listed: ['cloud', 'folder', 'worktree'], inList: ['cloud', 'folder', 'worktree'] },
-			workspaceWindow: { listed: ['team-file'], inList: ['team-file'] },
+			// Also the session of its file under its former name
+			workspaceWindow: { listed: ['renamed-file', 'team-file'], inList: ['renamed-file', 'team-file'] },
 		});
 	});
 
