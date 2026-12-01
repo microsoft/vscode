@@ -8,7 +8,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
-import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IDialogService, IPromptButton } from '../../../../../platform/dialogs/common/dialogs.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -32,7 +32,7 @@ import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../commo
 import { Menus } from '../menus.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionSection, ISessionSectionWorkspace, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext, SessionsGrouping } from '../views/sessionsListCommon.js';
-import { SessionsViewGroupingContext } from '../views/sessionsView.js';
+import { EditorWindowSessionsContext, SessionsViewGroupingContext } from '../views/sessionsView.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../views/sessionsListHelpers.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -103,6 +103,8 @@ registerAction2(class NewSessionWorkspaceAction extends Action2 {
 				{ id: SessionSectionToolbarMenuId, group: 'navigation', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, SessionSectionTypeContext.isEqualTo(WORKSPACES_SECTION_ID)) },
 				// The sessions header's New menu, apart from the ways to start a session
 				{ id: Menus.SidebarSessionsNew, group: '2_workspace', order: 0, when: SESSION_WORKSPACE_EDITOR_WHEN },
+				// The Chat view's New menu of an editor window with the sessions list, after the ways to start a chat
+				{ id: MenuId.ChatNewMenu, group: '3_workspace', order: 0, when: ContextKeyExpr.and(SESSION_WORKSPACE_EDITOR_WHEN, EditorWindowSessionsContext) },
 			],
 		});
 	}
