@@ -389,7 +389,7 @@ describe('replace_string_in_file - applyEdit', () => {
 			setText('if (x) {\n\t\t  if (y) {\n    \t\tcode();\n\t  \t}\n\n}');
 			// Empty line in file matches empty string in needle
 			const result = await doApplyEdit('if (y) {\ncode();\n}\n', 'if (y) {\nupdated();\n}\n');
-			expect(result.updatedFile).toContain('updated();');
+			expect(result.updatedFile).toBe('if (x) {\n\t\t  if (y) {\nupdated();\n\t  \t}\n\n}');
 		});
 
 		test('throws error on multiple matches with empty lines', async () => {
@@ -412,6 +412,37 @@ describe('replace_string_in_file - applyEdit', () => {
 			// Should preserve identical first line
 			expect(result.edits.length).toBe(1);
 			expect(result.updatedFile).toContain('const b = 3;');
+		});
+
+		test('keeps the lines after the edit when leading lines are identical', async () => {
+			setText('class A {\n\tfoo() {\n\t\tconst x = 1;\n\t\tconst y = 2;\n\t\treturn x + y;\n\n\t}\n}\n');
+			const result = await doApplyEdit(
+				'    foo() {\n        const x = 1;\n        const y = 2;\n        return x + y;',
+				'    foo() {\n        const x = 1;\n        const y = 20;\n        return x + y;'
+			);
+			expect(result.updatedFile).toBe('class A {\n\tfoo() {\n\t\tconst x = 1;\n        const y = 20;\n\t\treturn x + y;\n\n\t}\n}\n');
+		});
+
+		test('inserts lines without replacing the next one', async () => {
+			setText('function f() {\n\ta();\n\tb();\n\n}\n');
+			const result = await doApplyEdit('  a();\n  b();', '  a();\n  inserted();\n  b();');
+			expect(result.updatedFile).toBe('function f() {\n\ta();\n  inserted();\n\tb();\n\n}\n');
+		});
+
+		test('deletes whole lines when newString is empty', async () => {
+			const input = 'function f() {\n\ta();\n\tb();\n\n}\n';
+			setText(input);
+			const result = await doApplyEdit('  a();\n  b();', '');
+			expect({ updatedFile: result.updatedFile, applied: applyTextEdits(input, workspaceEdit.entries()[0][1]) }).toEqual({
+				updatedFile: 'function f() {\n\n}\n',
+				applied: 'function f() {\n\n}\n',
+			});
+		});
+
+		test('keeps the indentation of the first replaced line', async () => {
+			setText('if (x) {\n\t\tx1();\n\t\ty1();\n\n}\n');
+			const result = await doApplyEdit('        x1();\n        y1();', '        x2();\n        y2();');
+			expect(result.updatedFile).toBe('if (x) {\n        x2();\n        y2();\n\n}\n');
 		});
 
 		test('empty line in haystack required for whitespace-flexible match', async () => {
@@ -791,6 +822,32 @@ describe('makeUriConfirmationChecker', async () => {
 		expect({
 			protectedFiles: await Promise.all(files.map(file => checker(file))),
 			ordinaryFile: await checker(URI.joinPath(workspaceFolder, '.github', 'copilot', 'notes.md')),
+		}).toEqual({
+			protectedFiles: files.map(() => ConfirmationCheckResult.Sensitive),
+			ordinaryFile: ConfirmationCheckResult.NoConfirmation,
+		});
+	});
+
+	test('always checks Dev Container configurations despite explicit approval', async () => {
+		const workspaceFolder = URI.file('/workspace');
+		workspaceService = new TestWorkspaceService([workspaceFolder], []);
+		await configService.setNonExtensionConfig('chat.tools.edits.autoApprove', {
+			'**/*': true,
+			'**/.devcontainer/**': true,
+			'**/.devcontainer.json': true,
+		});
+
+		const checker = makeUriConfirmationChecker(configService, resource => workspaceService.getWorkspaceFolder(resource), workspaceService.getWorkspaceFolders());
+		const files = [
+			URI.joinPath(workspaceFolder, '.devcontainer.json'),
+			URI.joinPath(workspaceFolder, '.devcontainer', 'devcontainer.json'),
+			URI.joinPath(workspaceFolder, '.devcontainer', 'python', 'devcontainer.json'),
+			URI.joinPath(workspaceFolder, 'nested', '.devcontainer', 'devcontainer.json'),
+		];
+
+		expect({
+			protectedFiles: await Promise.all(files.map(file => checker(file))),
+			ordinaryFile: await checker(URI.joinPath(workspaceFolder, '.devcontainer', 'Dockerfile')),
 		}).toEqual({
 			protectedFiles: files.map(() => ConfirmationCheckResult.Sensitive),
 			ordinaryFile: ConfirmationCheckResult.NoConfirmation,

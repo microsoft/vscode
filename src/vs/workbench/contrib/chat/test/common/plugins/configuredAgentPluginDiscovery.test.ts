@@ -98,6 +98,10 @@ suite('ConfiguredAgentPluginDiscovery', () => {
 				override fileURI(path: string): Promise<URI> {
 					return Promise.resolve(createFileUri(path, targetPath));
 				}
+
+				override getOperatingSystem(): Promise<undefined> {
+					return Promise.resolve(undefined);
+				}
 			},
 			new NullLogService(),
 		));

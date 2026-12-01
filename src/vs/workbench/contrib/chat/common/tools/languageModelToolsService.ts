@@ -67,7 +67,9 @@ export interface IToolData {
 	 */
 	readonly runsInWorkspace?: boolean;
 	readonly alwaysDisplayInputOutput?: boolean;
-	/** True if this tool might ask for pre-approval */
+	/** True if Agent Host client execution requires a live chat request, independently of approval preferences. */
+	readonly requiresChatContext?: boolean;
+	/** True if this tool might ask for pre-approval. Agent Host clients wait for a live chat observer before invoking it. */
 	readonly canRequestPreApproval?: boolean;
 	/** True if this tool might ask for post-approval */
 	readonly canRequestPostApproval?: boolean;
@@ -185,6 +187,8 @@ export interface IToolInvocation {
 	toolId: string;
 	/** Explicitly authorizes scoped tools for this logical session, independently of the presentation context. */
 	toolSessionResource?: URI;
+	/** Authoritative originating chat, independent of an optional rendering context. Does not authorize tool approval. */
+	originatingChatResource?: URI;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	parameters: Record<string, any>;
 	tokenBudget?: number;
@@ -254,6 +258,8 @@ export interface IToolInvocationPreparationContext {
 	toolCallId: string;
 	chatRequestId?: string;
 	chatSessionResource: URI | undefined;
+	/** Authoritative originating chat, when supplied by the tool dispatcher. */
+	originatingChatResource?: URI;
 	chatInteractionId?: string;
 	/** The {@link IToolInvocationContext.requestId} of the invocation. */
 	invocationRequestId?: string;
@@ -742,6 +748,12 @@ export interface ILanguageModelToolsService {
 	// tool names in prompt and agent files ('full reference names')
 	getFullReferenceNames(): Iterable<string>;
 	getFullReferenceName(tool: IToolData | IToolSet, toolSet?: IToolSet): string;
+	/**
+	 * Creates a function that returns the names {@link getFullReferenceName} returns, from one snapshot of the
+	 * tools and tool sets. Each {@link getFullReferenceName} call computes the names of all tools and tool sets,
+	 * so use this to name many of them at once.
+	 */
+	createFullReferenceNameResolver(): (tool: IToolData | IToolSet, toolSet?: IToolSet) => string;
 	getFullReferenceNameMap(): Map<IToolData | IToolSet, string>;
 	getToolByFullReferenceName(fullReferenceName: string): IToolData | IToolSet | undefined;
 	getDeprecatedFullReferenceNames(): Map<string, Set<string>>;
@@ -758,10 +770,6 @@ export interface ILanguageModelToolsService {
 	toToolReferences(variableReferences: readonly IVariableReference[]): ChatRequestToolReferenceEntry[];
 }
 
-
-export function createToolInputUri(toolCallId: string): URI {
-	return URI.from({ scheme: Schemas.inMemory, path: `/lm/tool/${toolCallId}/tool_input.json` });
-}
 
 export function createToolSchemaUri(toolOrId: IToolData | string): URI {
 	if (typeof toolOrId !== 'string') {

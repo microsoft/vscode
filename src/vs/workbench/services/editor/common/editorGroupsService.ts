@@ -6,7 +6,7 @@
 import { Event } from '../../../../base/common/event.js';
 import { IInstantiationService, createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { IEditorPane, GroupIdentifier, EditorInputWithOptions, CloseDirection, IEditorPartOptions, IEditorPartOptionsChangeEvent, EditorsOrder, IVisibleEditorPane, IEditorCloseEvent, IUntypedEditorInput, isEditorInput, IEditorWillMoveEvent, IMatchEditorOptions, IActiveEditorChangeEvent, IFindEditorOptions, IToolbarActions } from '../../../common/editor.js';
+import { IEditorPane, GroupIdentifier, EditorInputWithOptions, CloseDirection, IEditorPartOptions, IEditorPartOptionsChangeEvent, EditorsOrder, IVisibleEditorPane, IEditorCloseEvent, IUntypedEditorInput, isEditorInput, IEditorWillMoveEvent, IMatchEditorOptions, IActiveEditorChangeEvent, IFindEditorOptions, IToolbarActions, EditorCloseContext } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorOptions, IModalEditorNavigation, IModalEditorPartOptions } from '../../../../platform/editor/common/editor.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -127,6 +127,11 @@ export interface IMergeGroupOptions {
 	 * they are in the source group.
 	 */
 	readonly preserveExistingIndex?: boolean;
+
+	/**
+	 * Set this to not move focus to the moved editors.
+	 */
+	readonly preserveFocus?: boolean;
 }
 
 export interface ICloseEditorOptions {
@@ -149,6 +154,11 @@ export interface ICloseAllEditorsOptions {
 	readonly excludeSticky?: boolean;
 	readonly excludeConfirming?: boolean;
 	readonly force?: boolean;
+
+	/**
+	 * The context that the close events of the editors report, see {@link IEditorCloseEvent.context}.
+	 */
+	readonly context?: EditorCloseContext;
 }
 
 export interface IEditorReplacement {
@@ -334,6 +344,14 @@ export interface IEditorGroupsContainer {
 	readonly partOptions: IEditorPartOptions;
 
 	/**
+	 * Whether the container supports splitting, i.e. creating editor
+	 * groups next to existing ones (for example to open an editor to
+	 * the side). Containers that do not support splitting keep all
+	 * editors in a single group.
+	 */
+	readonly supportsSplitting: boolean;
+
+	/**
 	 * Enforce container options temporarily.
 	 */
 	enforcePartOptions(options: DeepPartial<IEditorPartOptions>): IDisposable;
@@ -382,8 +400,12 @@ export interface IEditorGroupsContainer {
 
 	/**
 	 * Applies the provided layout by either moving existing groups or creating new groups.
+	 * When the layout has fewer groups, the editors of the other groups move into the last group
+	 * that remains: if one of them cannot move, the groups stay as they are and the user is told why.
+	 *
+	 * @returns whether the layout applied.
 	 */
-	applyLayout(layout: EditorGroupLayout): void;
+	applyLayout(layout: EditorGroupLayout): boolean;
 
 	/**
 	 * Returns an editor layout of the container.
@@ -481,6 +503,12 @@ export interface IEditorGroupsContainer {
 export interface IEditorPart extends IEditorGroupsContainer {
 
 	/**
+	 * Whether the part is owned by someone else than the editor parts service,
+	 * in which case it is not part of working sets.
+	 */
+	readonly isTransient?: boolean;
+
+	/**
 	 * An event for when the editor part receives focus.
 	 */
 	readonly onDidFocus: Event<void>;
@@ -529,13 +557,25 @@ export interface IEditorPart extends IEditorGroupsContainer {
 export interface IAuxiliaryEditorPart extends IEditorPart {
 
 	/**
+	 * Fired right before the part closes.
+	 */
+	readonly onWillClose: Event<void>;
+
+	/**
 	 * Close this auxiliary editor part after moving all
 	 * dirty editors of all groups back to the main editor
 	 * part.
 	 *
+	 * @param options `preserveFocus` keeps the focus where it is instead of
+	 * moving it to the group that received the editors.
+	 *
 	 * @returns `false` if an editor could not be moved back.
 	 */
-	close(): boolean;
+	/**
+	 * Closes the part: the editors that do not need confirmation close with the close context, if any,
+	 * and the other editors move to the main part.
+	 */
+	close(options?: { preserveFocus?: boolean; closeContext?: EditorCloseContext }): boolean;
 }
 
 /**
@@ -575,6 +615,13 @@ export interface ICreateEditorPartOptions {
 	 * Options of the groups of the part, such as the menus of their title areas.
 	 */
 	readonly groupViewOptions?: unknown /* IEditorGroupViewOptions */;
+
+	/**
+	 * Whether a group with a single tab shows the title of its active editor, where the editor's pane provides it (see
+	 * `IEditorPane.providesTitle`), instead of its own title area, also beside other editors, such as in the chat area of
+	 * an editor window. Otherwise only a group with no other editor does.
+	 */
+	readonly singleTabTitleProvidedByEditor?: boolean;
 }
 
 /**
@@ -615,6 +662,13 @@ export interface IContentPart extends IEditorPart {
 	readonly onWillClose: Event<void>;
 
 	/**
+	 * Fired before a group of the part moves to another part, while the group
+	 * still has all its editors: the move copies the group into the other
+	 * part, then closes its editors here.
+	 */
+	readonly onWillMoveGroupOut: Event<IEditorGroup>;
+
+	/**
 	 * Returns the state of the part, to pass as `state` when creating
 	 * a part again. The owner is responsible for persisting it.
 	 */
@@ -636,6 +690,9 @@ export interface IContentPart extends IEditorPart {
 }
 
 export interface IModalEditorPart extends IEditorPart {
+
+	/** Focus the modal's header actions from content rendered outside its DOM. */
+	focusToolbar(): void;
 
 	/**
 	 * Modal container of the editor part.
@@ -723,8 +780,39 @@ export interface IEditorWorkingSet {
 	readonly name: string;
 }
 
+export interface IResolvedEditorWorkingSet extends IDisposable {
+
+	/**
+	 * The editors of the main part's groups, in group and editor order, with an editor shown in several groups listed once.
+	 */
+	readonly editors: readonly EditorInput[];
+
+	/**
+	 * The editor that was active in the main part's active group.
+	 */
+	readonly activeEditor: EditorInput | undefined;
+
+	/**
+	 * Disposes the editors that no group shows, as the editors are not needed: editors that are shown, such as
+	 * an editor of a file that another group has open as well, stay open.
+	 */
+	dispose(): void;
+}
+
 export interface IEditorWorkingSetOptions {
+
+	/**
+	 * Keeps the focus where it is: focus outside of the editor parts is not touched,
+	 * and focus inside of an editor part moves to the new active editor.
+	 */
 	readonly preserveFocus?: boolean;
+
+	/**
+	 * Whether applying switches the editors of one context for the ones of another, for example
+	 * on a folder location switch: the editors that it closes are switched out, not closed by the user,
+	 * and their close events report {@link EditorCloseContext.SWITCH}.
+	 */
+	readonly switchesEditors?: boolean;
 }
 
 export interface IEditorGroupContextKeyProvider<T extends ContextKeyValue> {
@@ -838,6 +926,24 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	 * @returns `true` when the working set as applied.
 	 */
 	applyWorkingSet(workingSet: IEditorWorkingSet | 'empty', options?: IEditorWorkingSetOptions): Promise<boolean>;
+
+	/**
+	 * Whether a working set is being applied: the editors it replaces close and are not closed by the user.
+	 */
+	readonly isApplyingWorkingSet: boolean;
+
+	/**
+	 * Fires when {@link isApplyingWorkingSet} changed.
+	 */
+	readonly onDidChangeApplyingWorkingSet: Event<boolean>;
+
+	/**
+	 * Resolves the editors of the main part of a working set without applying it or
+	 * changing any part. The returned editors are the caller's to show or to dispose.
+	 *
+	 * @returns `undefined` when the working set does not exist, or when it has editors that cannot be restored.
+	 */
+	resolveWorkingSet(workingSet: IEditorWorkingSet): IResolvedEditorWorkingSet | undefined;
 
 	/**
 	 * Deletes a working set.
@@ -1142,7 +1248,7 @@ export interface IEditorGroup {
 	 *
 	 * @returns a promise if confirmation is needed when all editors are closed.
 	 */
-	closeAllEditors(options: { excludeConfirming: true; force?: boolean }): boolean;
+	closeAllEditors(options: { excludeConfirming: true; force?: boolean; context?: EditorCloseContext }): boolean;
 	closeAllEditors(options?: ICloseAllEditorsOptions): Promise<boolean>;
 
 	/**
@@ -1195,9 +1301,10 @@ export interface IEditorGroup {
 	focus(): void;
 
 	/**
-	 * Create the editor actions for the current active editor.
+	 * Create the editor actions for the current active editor. With `useEditorTitleMenu`, those of the editor's own title
+	 * menu, if the editor has one, in place of those of `menuId`, such as on the tab bar of the group.
 	 */
-	createEditorActions(disposables: DisposableStore, menuId?: MenuId): IActiveEditorActions;
+	createEditorActions(disposables: DisposableStore, menuId?: MenuId, options?: { readonly useEditorTitleMenu?: boolean }): IActiveEditorActions;
 }
 
 export function isEditorGroup(obj: unknown): obj is IEditorGroup {

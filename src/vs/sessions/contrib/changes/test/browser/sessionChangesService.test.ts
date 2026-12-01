@@ -6,12 +6,14 @@
 import assert from 'assert';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { IActiveSession } from '../../../../services/sessions/common/sessionsManagement.js';
-import { constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IFocusedSessionHostService, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { focusedSessionHostServiceOf, ITestSessionsService, ITestSessionWithChat, sessionHostServiceOf, testGridPanes } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { autorun, constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DocumentDiffItemViewModel, MultiDiffEditorViewModel } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorViewModel.js';
 import { IMultiDiffEditorOptions } from '../../../../../editor/common/multiDiffEditor.js';
@@ -24,18 +26,28 @@ import { IDecorationsProvider, IDecorationsService } from '../../../../../workbe
 import { IEditorGroup } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
-import { AgentWorkbenchLayout, IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
-import { ISessionChangeset, ISessionFileChange, TURN_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../services/sessions/common/session.js';
-import { SessionChangesEditorInput } from '../../browser/sessionChangesEditorInput.js';
-import { ISessionChangesService, SessionChangesService } from '../../browser/sessionChangesService.js';
-import { IChangesViewService } from '../../common/changesViewService.js';
+import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
+import { AgentWorkbenchLayout } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
+import { IChat, ISession, ISessionChangeset, ISessionFileChange, TURN_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { SessionChangesEditorInput } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
+import { ISessionChangesService, SessionChangesService } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
+import { IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 
-function noSessions(active?: IActiveSession): ISessionsService {
+/** The host lookups and the focused host for the state of `sessionsService`, as {@link SessionChangesService} takes them. */
+function hostsOf(store: Pick<DisposableStore, 'add'>, sessionsService: Partial<ITestSessionsService>, sessionsManagementService: Partial<ISessionsManagementService> = {}): [ISessionHostService, IFocusedSessionHostService, ISessionsService, ISessionsManagementService] {
+	// A grid without panes of its own: no pane is its active or a detached one.
+	const gridPanes = upcastPartial<ISessionsService>({ isActivePane: () => false, isDetachedPane: () => false });
+	return [sessionHostServiceOf(store, sessionsService), focusedSessionHostServiceOf(sessionsService.activeSession ?? constObservable(undefined)), gridPanes, upcastPartial<ISessionsManagementService>(sessionsManagementService)];
+}
+
+function noSessions(active?: ITestSessionWithChat): ISessionsService {
 	return new class extends mock<ISessionsService>() {
-		override readonly activeSession = constObservable<IActiveSession | undefined>(active);
-		override readonly mainWindowActiveSession = constObservable<IActiveSession | undefined>(active);
-		override readonly windowSessions = constObservable<readonly IActiveSession[]>([]);
-		override readonly visibleSessions = constObservable<readonly (IActiveSession | undefined)[]>([]);
+		readonly activeSession = constObservable<ITestSessionWithChat | undefined>(active);
+		readonly mainWindowActiveSession = constObservable<ITestSessionWithChat | undefined>(active);
+		readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([]);
+		readonly gridShown = constObservable<readonly (ITestSessionWithChat | undefined)[]>([]);
+		override readonly slotPanes = testGridPanes(this.gridShown);
 	}();
 }
 
@@ -114,7 +126,7 @@ suite('SessionChangesService', () => {
 				instantiationService,
 				layoutService,
 				changesViewService,
-				noSessions(),
+				...hostsOf(disposables, noSessions()),
 				emptyDecorationsService,
 				new NullLogService(),
 			));
@@ -127,18 +139,19 @@ suite('SessionChangesService', () => {
 	});
 
 	test('selects the changeset of the visible non-active session the editor opens for', async () => {
-		const selections: { readonly changesetId: string | undefined; readonly session: IActiveSession | undefined }[] = [];
-		const otherSession = upcastPartial<IActiveSession>({ sessionId: 'other', resource: URI.parse('agent-host:other-session') });
+		const selections: { readonly changesetId: string | undefined; readonly session: ITestSessionWithChat | undefined }[] = [];
+		const otherSession = upcastPartial<ITestSessionWithChat>({ sessionId: 'other', resource: URI.parse('agent-host:other-session'), activeChat: constObservable(upcastPartial<IChat>({})) });
 		const sessionsService = new class extends mock<ISessionsService>() {
-			override readonly activeSession = constObservable<IActiveSession | undefined>(upcastPartial<IActiveSession>({ sessionId: 'active', resource: URI.parse('agent-host:active-session') }));
-			override readonly mainWindowActiveSession = constObservable<IActiveSession | undefined>(undefined);
-			override readonly windowSessions = constObservable<readonly IActiveSession[]>([]);
-			override readonly visibleSessions = constObservable<readonly (IActiveSession | undefined)[]>([otherSession]);
+			readonly activeSession = constObservable<ITestSessionWithChat | undefined>(upcastPartial<ITestSessionWithChat>({ sessionId: 'active', resource: URI.parse('agent-host:active-session'), activeChat: constObservable(upcastPartial<IChat>({})) }));
+			readonly mainWindowActiveSession = constObservable<ITestSessionWithChat | undefined>(undefined);
+			readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([]);
+			readonly gridShown = constObservable<readonly (ITestSessionWithChat | undefined)[]>([otherSession]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
 		}();
 		const changesViewService = new class extends mock<IChangesViewService>() {
 			override readonly activeSessionResourceObs = noActiveSessionResource;
 			override readonly activeSessionChangesObs = noChanges;
-			override setChangesetId(changesetId: string | undefined, session?: IActiveSession): void {
+			override setChangesetId(changesetId: string | undefined, session?: ITestSessionWithChat): void {
 				selections.push({ changesetId, session });
 			}
 		}();
@@ -147,7 +160,7 @@ suite('SessionChangesService', () => {
 			disposables.add(new TestInstantiationService()),
 			new class extends mock<IAgentWorkbenchLayoutService>() { override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Mobile; }(),
 			changesViewService,
-			sessionsService,
+			...hostsOf(disposables, sessionsService),
 			emptyDecorationsService,
 			new NullLogService(),
 		));
@@ -158,23 +171,24 @@ suite('SessionChangesService', () => {
 	});
 
 	test('opens the Changes editor of the chat of a window of its own, whichever chat of its session is active', async () => {
-		const selections: { readonly changesetId: string | undefined; readonly session: IActiveSession | undefined }[] = [];
+		const selections: { readonly changesetId: string | undefined; readonly session: ITestSessionWithChat | undefined }[] = [];
 		const opened: { readonly resource: URI; readonly options: object | undefined }[] = [];
 		const sessionResource = URI.parse('agent-host:test-session');
 		const firstChat = URI.parse('agent-host:test-session/first');
 		const secondChat = URI.parse('agent-host:test-session/second');
-		const first = upcastPartial<IActiveSession>({ sessionId: 'session', resource: sessionResource, scopedChatResource: firstChat });
-		const second = upcastPartial<IActiveSession>({ sessionId: 'session', resource: sessionResource, scopedChatResource: secondChat });
+		const first = upcastPartial<ITestSessionWithChat>({ sessionId: 'session', resource: sessionResource, detachedChat: firstChat, activeChat: constObservable(upcastPartial<IChat>({})) });
+		const second = upcastPartial<ITestSessionWithChat>({ sessionId: 'session', resource: sessionResource, detachedChat: secondChat, activeChat: constObservable(upcastPartial<IChat>({})) });
 		const sessionsService = new class extends mock<ISessionsService>() {
-			override readonly activeSession = constObservable<IActiveSession | undefined>(first);
-			override readonly mainWindowActiveSession = constObservable<IActiveSession | undefined>(undefined);
-			override readonly windowSessions = constObservable<readonly IActiveSession[]>([first, second]);
-			override readonly visibleSessions = constObservable<readonly (IActiveSession | undefined)[]>([]);
+			readonly activeSession = constObservable<ITestSessionWithChat | undefined>(first);
+			readonly mainWindowActiveSession = constObservable<ITestSessionWithChat | undefined>(undefined);
+			readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([first, second]);
+			readonly gridShown = constObservable<readonly (ITestSessionWithChat | undefined)[]>([]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
 		}();
 		const changesViewService = new class extends mock<IChangesViewService>() {
 			override readonly activeSessionResourceObs = noActiveSessionResource;
 			override readonly activeSessionChangesObs = noChanges;
-			override setChangesetId(changesetId: string | undefined, session?: IActiveSession): void {
+			override setChangesetId(changesetId: string | undefined, session?: ITestSessionWithChat): void {
 				selections.push({ changesetId, session });
 			}
 		}();
@@ -189,7 +203,7 @@ suite('SessionChangesService', () => {
 			disposables.add(new TestInstantiationService()),
 			new class extends mock<IAgentWorkbenchLayoutService>() { override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Mobile; }(),
 			changesViewService,
-			sessionsService,
+			...hostsOf(disposables, sessionsService),
 			emptyDecorationsService,
 			new NullLogService(),
 		));
@@ -211,12 +225,131 @@ suite('SessionChangesService', () => {
 		});
 	});
 
+	test('where its editors follow their own session, as in an editor window, opens the Changes editor of the chat the window shows of the session, which it then keeps to', async () => {
+		const opened: URI[] = [];
+		const sessionResource = URI.parse('agent-host:test-session');
+		const shownChat = upcastPartial<IChat>({ resource: URI.parse('agent-host:test-session/shown') });
+		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'session', resource: sessionResource, activeChat: constObservable(shownChat) });
+		const service = disposables.add(new SessionChangesService(
+			new class extends mock<IEditorService>() {
+				override async openEditor(...args: unknown[]): Promise<undefined> {
+					opened.push((args[0] as { readonly multiDiffSource: URI }).multiDiffSource);
+					return undefined;
+				}
+			}(),
+			disposables.add(new TestInstantiationService()),
+			new class extends mock<IAgentWorkbenchLayoutService>() {
+				override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Mobile;
+				readonly editorsBindSessionContext = true;
+			}(),
+			new class extends mock<IChangesViewService>() {
+				override readonly activeSessionResourceObs = noActiveSessionResource;
+				override readonly activeSessionChangesObs = noChanges;
+			}(),
+			...hostsOf(disposables, noSessions(session)),
+			emptyDecorationsService,
+			new NullLogService(),
+		));
+
+		await service.openChangesEditor(sessionResource);
+
+		assert.deepStrictEqual(opened.map(resource => service.getChatResource(resource)?.toString()), [shownChat.resource.toString()]);
+	});
+
+	test('opens the Changes editor of a chat of a known session, with its changeset selected on that chat also where no host shows it, only where its editors follow their own session', async () => {
+		const sessionResource = URI.parse('agent-host:test-session');
+		const chat = upcastPartial<IChat>({ resource: URI.parse('agent-host:test-session/chat') });
+		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'session', resource: sessionResource, activeChat: constObservable(chat), mainChat: constObservable(chat), chats: constObservable([chat]) });
+		const openChatChangesEditor = async (editorsBindSessionContext: boolean, chatResource: URI) => {
+			const opened: string[] = [];
+			const selected: { readonly id: string | undefined; readonly session: string | undefined; readonly chat: string | undefined; readonly beforeOpen: boolean }[] = [];
+			const service = disposables.add(new SessionChangesService(
+				new class extends mock<IEditorService>() {
+					override async openEditor(...args: unknown[]): Promise<undefined> {
+						const input = args[0] as { readonly multiDiffSource?: URI; readonly resource?: URI };
+						opened.push((input.multiDiffSource ?? input.resource)!.toString());
+						return undefined;
+					}
+				}(),
+				disposables.add(new TestInstantiationService()),
+				new class extends mock<IAgentWorkbenchLayoutService>() {
+					override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Mobile;
+					readonly editorsBindSessionContext = editorsBindSessionContext;
+				}(),
+				new class extends mock<IChangesViewService>() {
+					override readonly activeSessionResourceObs = noActiveSessionResource;
+					override readonly activeSessionChangesObs = noChanges;
+					override setChangesetId(changesetId: string | undefined, session?: ISession, selectedChat?: IChat): void {
+						selected.push({ id: changesetId, session: session?.resource.toString(), chat: selectedChat?.resource.toString(), beforeOpen: opened.length === 0 });
+					}
+				}(),
+				// No host shows the session, as for a chat editor beside the chat the window shows
+				...hostsOf(disposables, noSessions(), {
+					getSessionForChatResource: resource => isEqual(resource, chat.resource) ? { session: upcastPartial<ISession>(session), chat } : undefined,
+				}),
+				emptyDecorationsService,
+				new NullLogService(),
+			));
+			const result = await service.openChatChangesEditor(chatResource, 'branch');
+			return { result, opened: opened.map(resource => service.getChatResource(URI.parse(resource))?.toString()), selected };
+		};
+
+		assert.deepStrictEqual([
+			await openChatChangesEditor(true, chat.resource),
+			await openChatChangesEditor(true, URI.parse('agent-host:other/chat')),
+			await openChatChangesEditor(false, chat.resource),
+		], [
+			{ result: true, opened: [chat.resource.toString()], selected: [{ id: 'branch', session: sessionResource.toString(), chat: chat.resource.toString(), beforeOpen: true }] },
+			{ result: false, opened: [], selected: [] },
+			{ result: false, opened: [], selected: [] },
+		]);
+	});
+
+	test('selects the changeset on the chat its editor names, also while only another chat of its session shows', async () => {
+		const selections: { readonly changesetId: string | undefined; readonly chat: string | undefined }[] = [];
+		const sessionResource = URI.parse('agent-host:test-session');
+		const shownChat = upcastPartial<IChat>({ resource: URI.parse('agent-host:test-session/shown') });
+		const namedChat = upcastPartial<IChat>({ resource: URI.parse('agent-host:test-session/named') });
+		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'session', resource: sessionResource, activeChat: constObservable(shownChat), chats: constObservable([shownChat, namedChat]) });
+		const sessionsService = new class extends mock<ISessionsService>() {
+			readonly activeSession = constObservable<ITestSessionWithChat | undefined>(session);
+			readonly mainWindowActiveSession = constObservable<ITestSessionWithChat | undefined>(undefined);
+			readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([session]);
+			readonly gridShown = constObservable<readonly (ITestSessionWithChat | undefined)[]>([]);
+			override readonly slotPanes = testGridPanes(this.gridShown);
+		}();
+		const changesViewService = new class extends mock<IChangesViewService>() {
+			override readonly activeSessionResourceObs = noActiveSessionResource;
+			override readonly activeSessionChangesObs = noChanges;
+			override setChangesetId(changesetId: string | undefined, _session?: ITestSessionWithChat, chat?: IChat): void {
+				selections.push({ changesetId, chat: chat?.resource.toString() });
+			}
+		}();
+		const service = disposables.add(new SessionChangesService(
+			new class extends mock<IEditorService>() { override async openEditor(): Promise<undefined> { return undefined; } }(),
+			disposables.add(new TestInstantiationService()),
+			new class extends mock<IAgentWorkbenchLayoutService>() { override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Mobile; }(),
+			changesViewService,
+			...hostsOf(disposables, sessionsService),
+			emptyDecorationsService,
+			new NullLogService(),
+		));
+
+		await service.openChangesEditor(sessionResource, { changesetSelection: { kind: 'id', id: TURN_CHANGES_CHANGESET_ID }, chatResource: namedChat.resource });
+		await service.openChangesEditor(sessionResource, { changesetSelection: { kind: 'id', id: UNCOMMITTED_CHANGES_CHANGESET_ID } });
+
+		assert.deepStrictEqual(selections, [
+			{ changesetId: TURN_CHANGES_CHANGESET_ID, chat: namedChat.resource.toString() },
+			{ changesetId: UNCOMMITTED_CHANGES_CHANGESET_ID, chat: shownChat.resource.toString() },
+		]);
+	});
+
 	test('does not select a changeset on the active session when the target session is not shown', async () => {
 		const selections: object[] = [];
 		const changesViewService = new class extends mock<IChangesViewService>() {
 			override readonly activeSessionResourceObs = noActiveSessionResource;
 			override readonly activeSessionChangesObs = noChanges;
-			override setChangesetId(changesetId: string | undefined, session?: IActiveSession): void {
+			override setChangesetId(changesetId: string | undefined, session?: ITestSessionWithChat): void {
 				selections.push({ changesetId, session });
 			}
 		}();
@@ -225,7 +358,7 @@ suite('SessionChangesService', () => {
 			disposables.add(new TestInstantiationService()),
 			new class extends mock<IAgentWorkbenchLayoutService>() { override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Mobile; }(),
 			changesViewService,
-			noSessions(upcastPartial<IActiveSession>({ sessionId: 'active', resource: URI.parse('agent-host:active-session') })),
+			...hostsOf(disposables, noSessions(upcastPartial<ITestSessionWithChat>({ sessionId: 'active', resource: URI.parse('agent-host:active-session'), activeChat: constObservable(upcastPartial<IChat>({})) }))),
 			emptyDecorationsService,
 			new NullLogService(),
 		));
@@ -237,7 +370,7 @@ suite('SessionChangesService', () => {
 
 	test('selects the requested changeset before opening the editor', async () => {
 		const selections: object[] = [];
-		const opened: { readonly multiDiffSource: string; readonly preserveFocus: boolean | undefined }[] = [];
+		const opened: { readonly multiDiffSource: string; readonly preserveFocus: boolean | undefined; readonly showFileList: boolean | undefined }[] = [];
 		const editorService = new class extends mock<IEditorService>() {
 			override async openEditor(...args: unknown[]): Promise<undefined> {
 				const editor = args[0];
@@ -245,6 +378,7 @@ suite('SessionChangesService', () => {
 					opened.push({
 						multiDiffSource: editor.multiDiffSource?.toString() ?? '',
 						preserveFocus: editor.options?.preserveFocus,
+						showFileList: editor.showFileList,
 					});
 				}
 				return undefined;
@@ -268,7 +402,7 @@ suite('SessionChangesService', () => {
 			disposables.add(new TestInstantiationService()),
 			layoutService,
 			changesViewService,
-			noSessions(upcastPartial<IActiveSession>({ sessionId: 'active', resource: URI.parse('agent-host:test-session') })),
+			...hostsOf(disposables, noSessions(upcastPartial<ITestSessionWithChat>({ sessionId: 'active', resource: URI.parse('agent-host:test-session'), activeChat: constObservable(upcastPartial<IChat>({})) }))),
 			emptyDecorationsService,
 			new NullLogService(),
 		));
@@ -293,14 +427,17 @@ suite('SessionChangesService', () => {
 				{
 					multiDiffSource: 'changes-multi-diff-source:?%7B%22sessionResource%22%3A%22agent-host%3Atest-session%22%7D',
 					preserveFocus: true,
+					showFileList: false,
 				},
 				{
 					multiDiffSource: 'changes-multi-diff-source:?%7B%22sessionResource%22%3A%22agent-host%3Atest-session%22%7D',
 					preserveFocus: undefined,
+					showFileList: false,
 				},
 				{
 					multiDiffSource: 'changes-multi-diff-source:?%7B%22sessionResource%22%3A%22agent-host%3Atest-session%22%7D',
 					preserveFocus: undefined,
+					showFileList: false,
 				},
 			],
 		});
@@ -341,13 +478,86 @@ suite('SessionChangesService', () => {
 		}();
 		instantiationService.stub(IWorkbenchLayoutService, layoutService);
 		instantiationService.stub(IChangesViewService, changesViewService);
-		const service = disposables.add(new SessionChangesService(editorService, instantiationService, layoutService, changesViewService, noSessions(upcastPartial<IActiveSession>({ sessionId: 'active', resource: URI.parse('agent-host:test-session') })), emptyDecorationsService, new NullLogService()));
+		const service = disposables.add(new SessionChangesService(editorService, instantiationService, layoutService, changesViewService, ...hostsOf(disposables, noSessions(upcastPartial<ITestSessionWithChat>({ sessionId: 'active', resource: URI.parse('agent-host:test-session'), activeChat: constObservable(upcastPartial<IChat>({})) }))), emptyDecorationsService, new NullLogService()));
 		instantiationService.stub(ISessionChangesService, service);
 
 		await service.openChangesEditor(URI.parse('agent-host:test-session'), {
 			changesetSelection: { kind: 'transient', changeset: upcastPartial<ISessionChangeset>({ id: 'turn:request' }) },
 		});
 		assert.deepStrictEqual(selections, ['turn:request']);
+	});
+
+	test('where Changes editors name their chat, as in an editor window, decorates and announces the count of uncommitted files only on the editor of the chat the window shows, which it opens', async () => {
+		const sessionResource = URI.parse('agent-host:test-session');
+		const shownChat = upcastPartial<IChat>({ resource: URI.parse('agent-host:test-session/shown') });
+		const otherChatOfSession = upcastPartial<IChat>({ resource: URI.parse('agent-host:test-session/other') });
+		const windowChat = observableValue<IChat>('windowChat', shownChat);
+		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'session', resource: sessionResource, activeChat: windowChat });
+		const changesViewService = new class extends mock<IChangesViewService>() {
+			override readonly activeSessionResourceObs = constObservable<URI | undefined>(sessionResource);
+			override readonly activeSessionChangesetObs = constObservable<ISessionChangeset | undefined>(upcastPartial<ISessionChangeset>({ id: UNCOMMITTED_CHANGES_CHANGESET_ID }));
+			override readonly activeSessionChangesObs = constObservable<readonly ISessionFileChange[]>([{ uri: URI.file('/workspace/file.ts'), insertions: 1, deletions: 0 }]);
+		};
+		const providers: IDecorationsProvider[] = [];
+		const opened: URI[] = [];
+		const desktopEditorWindowLayout = new class extends mock<IAgentWorkbenchLayoutService>() {
+			override readonly agentWorkbenchLayout = AgentWorkbenchLayout.Desktop;
+			readonly editorsBindSessionContext = true;
+			override readonly onDidChangePartVisibility = Event.None;
+			override isVisible(): boolean {
+				return true;
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService(new ServiceCollection([IWorkbenchLayoutService, desktopEditorWindowLayout], [IChangesViewService, changesViewService])));
+		const service = disposables.add(new SessionChangesService(
+			new class extends mock<IEditorService>() {
+				override async openEditor(...args: unknown[]): Promise<undefined> {
+					const input = args[0];
+					if (input instanceof SessionChangesEditorInput) {
+						disposables.add(input);
+						opened.push(input.resource);
+					}
+					return undefined;
+				}
+			}(),
+			instantiationService,
+			desktopEditorWindowLayout,
+			changesViewService,
+			...hostsOf(disposables, noSessions(session)),
+			new class extends mock<IDecorationsService>() {
+				override registerDecorationsProvider(provider: IDecorationsProvider) {
+					providers.push(provider);
+					return Disposable.None;
+				}
+			}(),
+			new NullLogService(),
+		));
+
+		instantiationService.stub(ISessionChangesService, service);
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ onDidChangeSessions: Event.None, getSession: () => undefined }));
+		await service.openChangesEditor(sessionResource);
+		const ofOtherChat = service.getChangesEditorResource(sessionResource, otherChatOfSession.resource);
+		// The tabs announce what their counts read, and update as those change, also as the window shows the other chat, with
+		// as many changed files.
+		const counts: string[] = [];
+		const openedCount = service.getChangesEditorFileCount(opened[0]);
+		const otherChatCount = service.getChangesEditorFileCount(ofOtherChat);
+		disposables.add(autorun(reader => counts.push(`opened:${openedCount.read(reader)} other:${otherChatCount.read(reader)}`)));
+		const describe = async () => ({
+			openedDecoration: (await providers[0].provideDecorations(opened[0], CancellationToken.None))?.letter,
+			otherChatDecoration: (await providers[0].provideDecorations(ofOtherChat, CancellationToken.None))?.letter,
+		});
+
+		const shown = await describe();
+		windowChat.set(otherChatOfSession, undefined);
+		const otherShown = await describe();
+
+		assert.deepStrictEqual({ openedChat: opened.map(resource => service.getChatResource(resource)?.toString()), shown, otherShown, counts }, {
+			openedChat: [shownChat.resource.toString()],
+			shown: { openedDecoration: '1', otherChatDecoration: undefined },
+			otherShown: { openedDecoration: undefined, otherChatDecoration: '1' },
+			counts: ['opened:1 other:undefined', 'opened:undefined other:1'],
+		});
 	});
 
 	test('decorates only when the uncommitted changeset is selected', async () => {
@@ -394,7 +604,7 @@ suite('SessionChangesService', () => {
 			instantiationService,
 			layoutService,
 			changesViewService,
-			noSessions(),
+			...hostsOf(disposables, noSessions()),
 			decorationsService,
 			new NullLogService(),
 		));
