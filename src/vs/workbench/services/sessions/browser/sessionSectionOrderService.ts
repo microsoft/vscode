@@ -7,7 +7,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { IMigratedSessionsListState, readMachineSessionsListState, storeMachineSessionsListState } from '../common/sessionsListStorage.js';
+import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../common/sessionsListStorage.js';
 
 /**
  * Service that owns the manual ordering of the sessions list's top-level
@@ -139,6 +139,7 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	) {
 		super();
 		this.load();
+		this._register(onDidChangeMachineSessionsListStateExternally(this.storageService, SessionSectionOrderService.STORAGE_KEY, this._store)(() => this.reload()));
 	}
 
 	resolveOrder(defaultOrderedIds: readonly string[]): string[] {
@@ -217,6 +218,18 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	}
 
 	// -- Storage --
+
+	/** Takes the order another window stored. */
+	private reload(): void {
+		const previousOrder = this._order;
+		const previousPromoted = this._promoted;
+		this._order = [];
+		this._promoted = new Set();
+		this.load();
+		if (!arraysEqual(previousOrder, this._order) || !arraysEqual([...previousPromoted].sort(), [...this._promoted].sort())) {
+			this._onDidChange.fire();
+		}
+	}
 
 	private load(): void {
 		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState);

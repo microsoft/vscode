@@ -13,7 +13,7 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ISession, isSessionArchiveConfirmed } from '../../../services/sessions/common/session.js';
-import { IMigratedSessionsListState, readMachineSessionsListState, storeMachineSessionsListState } from '../../../services/sessions/common/sessionsListStorage.js';
+import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../../../services/sessions/common/sessionsListStorage.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionSectionOrderService, ISessionSectionPositions, resolveSectionOrder, restoreSectionOrderPositions, spliceSectionOrder } from '../../../services/sessions/browser/sessionSectionOrderService.js';
 
@@ -451,6 +451,8 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		if (archivedStateChanged || archivedMembershipChanged.size > 0) {
 			this.save();
 		}
+
+		this._register(onDidChangeMachineSessionsListStateExternally(this.storageService, SessionGroupsService.STORAGE_KEY, this._store)(() => this.reload()));
 
 		// A session dropping out of the provider's list is an eviction, not a
 		// deletion — an agent that cannot answer `listSessions` yet reports no
@@ -1132,6 +1134,39 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	}
 
 	// -- Storage --
+
+	/** Takes the groups another window stored, and drops the intents of groups it deleted. */
+	private reload(): void {
+		const previousMembership = new Map(this._membership);
+		this._groups.clear();
+		this._childOrders.clear();
+		this._membership.clear();
+		this._sectionMembership.clear();
+		this._sectionAppearance.clear();
+		this._explicitlyUngroupedSessionIds.clear();
+		this._defaultChildIds = undefined;
+		this.load();
+		if (this._pendingNewSessionGroupId !== undefined && !this._groups.has(this._pendingNewSessionGroupId)) {
+			this._pendingNewSessionGroupId = undefined;
+		}
+		for (const [slotId, groupId] of this._draftSlotGroups) {
+			if (!this._groups.has(groupId)) {
+				this._draftSlotGroups.delete(slotId);
+			}
+		}
+		for (const [sessionId, groupId] of this._inFlightSessionGroups) {
+			if (!this._groups.has(groupId)) {
+				this.deleteInFlightSessionGroup(sessionId);
+			}
+		}
+		const membershipChanged = new Set<string>();
+		for (const sessionId of new Set([...previousMembership.keys(), ...this._membership.keys()])) {
+			if (previousMembership.get(sessionId) !== this._membership.get(sessionId)) {
+				membershipChanged.add(sessionId);
+			}
+		}
+		this._onDidChange.fire({ groupsChanged: true, membershipChanged });
+	}
 
 	private load(): void {
 		const raw = readMachineSessionsListState(this.storageService, SessionGroupsService.STORAGE_KEY, SessionGroupsService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedGroupsState);
