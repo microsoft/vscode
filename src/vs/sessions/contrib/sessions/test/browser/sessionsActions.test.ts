@@ -37,7 +37,7 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
@@ -2714,10 +2714,11 @@ suite('Sessions - Actions', () => {
 			instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
 			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ warn: message => { warnings.push(String(message)); return undefined!; } }));
 			instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({
-				pick: (async (items: readonly (IQuickPickItem & { readonly workspace: unknown })[]) => {
-					picks.push(items.map(item => `${item.label} ${item.description}`));
-					return items[1];
-				}) as IQuickInputService['pick'],
+				pick: async <T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>) => {
+					const resolved = (await items).filter((item): item is T => item.type !== 'separator');
+					picks.push(resolved.map(item => `${item.label} ${item.description}`));
+					return resolved[1];
+				},
 			}));
 			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 				getNewSessionTarget: () => undefined,
