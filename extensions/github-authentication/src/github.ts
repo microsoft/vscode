@@ -340,9 +340,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		const restored = await this.restore(links, sortedScopes, options?.account, finalSessions);
 		const answer = [...finalSessions, ...restored.filter(matchesServer)];
 
-		// Another window may have removed a link while renewals and restores were awaited, so the
-		// rows are read once more; nothing is awaited between their answer and the return. Only what
-		// is still held is answered, whether or not the rows could be read.
+		// The links are read again as the last thing awaited before the answer, so that a session whose
+		// link another window removed meanwhile is not answered. Only what is still held is.
 		this.evictUnlinked(await this._accountLinks.linkedAccounts());
 		const held = new Set([...persisted.map(session => session.id), ...this._transientSessions.keys()]);
 		const answered = answer.filter(session => held.has(session.id));
@@ -486,9 +485,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			return undefined;
 		}
 
-		// Named by the row's login even when GitHub now names the same id otherwise, because every
-		// comparison here is by label and the person's next confirmation records the new login. A
-		// stored session and a renewed one keep the login they were made with in the same way.
+		// Named by the link's login even when GitHub now names that id otherwise: every comparison here
+		// is by label, and the person's next confirmation records the new login.
 		const session = this.storeTransientSession(this.sessionFor({ ...renewed.account, accountName: link.gitHubAccountLabel }, renewed, [...renewed.scopes]), renewed.expiresAfter);
 		this.afterSessionLoad(session);
 		return session;
@@ -569,10 +567,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	}
 
 	/**
-	 * Drops every session whose account link is gone, every one held and not only those a request
-	 * asks for. The user signed out of that GitHub account, possibly in another window, and this is
-	 * where this window catches up with it: at its next request for sessions, before the answer.
-	 * Rows that could not be read are not rows that are gone, so then nothing is dropped.
+	 * Drops every session held only in memory whose account has no link, whether or not a request
+	 * asks for it. Nothing is dropped when the links cannot be read.
 	 */
 	private evictUnlinked(links: readonly IAccountLink[] | undefined): void {
 		if (!links) {
@@ -666,12 +662,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	}
 
 	/**
-	 * Whether a mint may publish: its account link still names its Microsoft account, and that
-	 * account is still signed in.
-	 *
-	 * The Microsoft account is checked last, because when its list has not moved nothing is awaited
-	 * after it before the publish. A link removed while that list is read again is caught when the
-	 * request checks the links at its end.
+	 * Whether a session just exchanged may be announced: its link still names its Microsoft account,
+	 * and that account is still signed in.
 	 */
 	private async mayPublish(generation: number, gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
 		return await this.linkStillHolds(gitHubAccountLabel, microsoftAccountLabel, what)
@@ -704,14 +696,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		return false;
 	}
 
-	/**
-	 * Whether the account link a mint was made from still names the same Microsoft account, asked
-	 * just before the mint publishes.
-	 *
-	 * The user can sign out of the GitHub account in any window while the exchange is in flight.
-	 * Without this the session would be announced and then dropped when the request checks the rows
-	 * at its end; with it, it is never announced.
-	 */
+	/** Whether that GitHub account's link still names that Microsoft account. */
 	private async linkStillHolds(gitHubAccountLabel: string, microsoftAccountLabel: string, what: string): Promise<boolean> {
 		if (await this._accountLinks.microsoftAccountFor(gitHubAccountLabel) === microsoftAccountLabel) {
 			return true;
