@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { Color } from '../../../../base/common/color.js';
 import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -21,6 +22,10 @@ import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts, Position } 
 import { ViewDescriptorService } from '../../../../workbench/services/views/browser/viewDescriptorService.js';
 import { TestLayoutService, workbenchInstantiationService } from '../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ColorScheme } from '../../../../platform/theme/common/theme.js';
+import { editorBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { PANEL_INACTIVE_TITLE_FOREGROUND } from '../../../../workbench/common/theme.js';
+import { ColorThemeData } from '../../../../workbench/services/themes/common/colorThemeData.js';
 // eslint-disable-next-line local/code-import-patterns
 import '../../../../workbench/contrib/modernUI/browser/media/tabs.css';
 import { PanelPart } from '../../../browser/parts/panelPart.js';
@@ -530,6 +535,132 @@ suite('Sessions - Panel Part', () => {
 			},
 			workbenchBorderTopWidth: '1px',
 		});
+	});
+
+	test('bottom panel tabs use editor tab color customizations', () => {
+		const root = mainWindow.document.createElement('div');
+		root.className = 'monaco-workbench agent-sessions-workbench modern-ui-tabs';
+		root.style.cssText = [
+			'--vscode-agentsPanel-background: #112233',
+			'--vscode-editorGroupHeader-tabsBackground: #445566',
+			'--vscode-strokeThickness: 1px',
+			'--vscode-cornerRadius-small: 4px',
+			'--vscode-cornerRadius-medium: 6px',
+			'--vscode-spacing-size160: 16px',
+			'--vscode-tab-divider: #13579b',
+			'--modern-ui-editor-tab-active-background: #123456',
+			'--modern-ui-editor-tab-inactive-background: #234567',
+			'--modern-ui-editor-tab-inactive-foreground: #abcdef',
+			'--modern-ui-editor-tab-active-border: #345678',
+			'--modern-ui-editor-tab-active-border-top: #456789',
+			'--modern-ui-editor-tab-custom-active-background: #56789a',
+			'--modern-ui-editor-tab-custom-inactive-background: #6789ab',
+			'--modern-ui-editor-tab-custom-active-border-top: #789abc',
+			'--modern-ui-editor-tab-custom-border: #89abcd',
+		].join(';');
+		mainWindow.document.body.appendChild(root);
+		disposables.add({ dispose: () => root.remove() });
+		const { title, indicator, secondIndicator } = createPanelTab(root);
+		const inactiveLabel = secondIndicator.parentElement!.querySelector<HTMLElement>('.action-label')!;
+		inactiveLabel.style.color = '#ffffff';
+		const divider = mainWindow.document.createElement('div');
+		divider.className = 'tab-divider';
+		secondIndicator.parentElement!.appendChild(divider);
+		const read = () => ({
+			strip: mainWindow.getComputedStyle(title).backgroundImage,
+			active: mainWindow.getComputedStyle(indicator).backgroundColor,
+			inactive: mainWindow.getComputedStyle(secondIndicator).backgroundColor,
+			inactiveForeground: mainWindow.getComputedStyle(inactiveLabel).color,
+			top: mainWindow.getComputedStyle(indicator).borderTopColor,
+			activeBorder: mainWindow.getComputedStyle(indicator).boxShadow,
+			shoulder: mainWindow.getComputedStyle(indicator, '::after').boxShadow,
+			divider: mainWindow.getComputedStyle(divider).display,
+		});
+		const pill = read();
+		root.classList.add('modern-ui-connected-editor-tabs');
+		const connected = read();
+		root.classList.add('hc-black');
+		const highContrast = {
+			top: mainWindow.getComputedStyle(indicator).borderTopColor,
+			activeBorder: mainWindow.getComputedStyle(indicator).boxShadow,
+			divider: mainWindow.getComputedStyle(divider).display,
+		};
+		root.classList.remove('hc-black');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-inactive-background');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-border-top');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-border');
+		const restored = read();
+		root.style.setProperty('--vscode-tab-border', '#aabbcc');
+		const themeTabBorder = mainWindow.getComputedStyle(indicator).borderTopColor;
+		root.style.setProperty('--vscode-editorGroupHeader-tabsBorder', '#ddeeff');
+		const themeHeaderBorder = mainWindow.getComputedStyle(indicator).borderTopColor;
+
+		assert.deepStrictEqual({ pill, connected, highContrast, restored, themeTabBorder, themeHeaderBorder }, {
+			pill: {
+				strip: 'linear-gradient(rgb(68, 85, 102), rgb(68, 85, 102))',
+				active: 'rgb(18, 52, 86)',
+				inactive: 'rgb(35, 69, 103)',
+				inactiveForeground: 'rgb(171, 205, 239)',
+				top: 'rgb(69, 103, 137)',
+				activeBorder: 'none',
+				shoulder: 'none',
+				divider: 'block',
+			},
+			connected: {
+				strip: 'none',
+				active: 'rgb(86, 120, 154)',
+				inactive: 'rgb(103, 137, 171)',
+				inactiveForeground: 'rgb(171, 205, 239)',
+				top: 'rgb(120, 154, 188)',
+				activeBorder: 'rgb(52, 86, 120) 0px -1px 0px 0px inset',
+				shoulder: 'rgb(86, 120, 154) -3.5px 3.5px 0px 3.5px',
+				divider: 'none',
+			},
+			highContrast: {
+				top: 'rgb(52, 86, 120)',
+				activeBorder: 'none',
+				divider: 'none',
+			},
+			restored: {
+				strip: 'none',
+				active: 'rgb(17, 34, 51)',
+				inactive: 'rgb(68, 85, 102)',
+				inactiveForeground: 'rgb(171, 205, 239)',
+				top: 'rgb(52, 86, 120)',
+				activeBorder: 'rgb(52, 86, 120) 0px -1px 0px 0px inset',
+				shoulder: 'rgb(17, 34, 51) -3.5px 3.5px 0px 3.5px',
+				divider: 'none',
+			},
+			themeTabBorder: 'rgb(170, 187, 204)',
+			themeHeaderBorder: 'rgb(221, 238, 255)',
+		});
+	});
+
+	test('high contrast panel tabs retain their semantic inactive foreground', () => {
+		for (const [themeClass, scheme] of [['hc-black', ColorScheme.HIGH_CONTRAST_DARK], ['hc-light', ColorScheme.HIGH_CONTRAST_LIGHT]] as const) {
+			const theme = ColorThemeData.createUnloadedThemeForThemeType(scheme);
+			const foreground = theme.getColor(PANEL_INACTIVE_TITLE_FOREGROUND)!;
+			const background = theme.getColor(editorBackground)!;
+			const root = mainWindow.document.createElement('div');
+			root.className = `monaco-workbench agent-sessions-workbench modern-ui-tabs ${themeClass}`;
+			root.style.setProperty('--vscode-foreground', foreground.toString());
+			root.style.setProperty('--vscode-agentsPanel-background', background.toString());
+			root.style.setProperty('--vscode-editorGroupHeader-tabsBackground', background.toString());
+			mainWindow.document.body.appendChild(root);
+			disposables.add({ dispose: () => root.remove() });
+			const { secondActionItem } = createPanelTab(root);
+			const label = secondActionItem.querySelector<HTMLElement>('.action-label')!;
+			label.style.color = foreground.toString();
+			const pill = mainWindow.getComputedStyle(label).color;
+			root.classList.add('modern-ui-connected-editor-tabs');
+			const connected = mainWindow.getComputedStyle(label).color;
+			assert.deepStrictEqual({ pill, connected, meetsTextContrast: foreground.getContrastRatio(background) >= 4.5 }, {
+				pill: Color.Format.CSS.formatRGB(foreground),
+				connected: Color.Format.CSS.formatRGB(foreground),
+				meetsTextContrast: true,
+			}, themeClass);
+		}
 	});
 
 	test('lets the panel frame own only the first connected tab leading edge', () => {

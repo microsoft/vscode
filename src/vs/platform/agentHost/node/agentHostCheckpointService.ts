@@ -4,17 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createHash } from 'crypto';
-import { SequencerByKey } from '../../../base/common/async.js';
+import { DeferredPromise, Limiter, SequencerByKey } from '../../../base/common/async.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../base/common/map.js';
 import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
+import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { IAgentHostCheckpointService, buildChatCheckpointRefName, buildCheckpointRefName } from '../common/agentHostCheckpointService.js';
 import { AgentSession } from '../common/agent.js';
+import { AgentHostGitTurnCheckpointsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostGitTurnCheckpointsSettingId } from '../common/agentService.js';
 import { ISessionDatabase, ISessionDataService, SESSION_CHECKPOINT_REPOSITORIES_METADATA_KEY } from '../common/sessionDataService.js';
 import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
+import { AgentHostSettingExperimentTrigger } from './agentHostSettingExperimentTrigger.js';
 
 /**
  * What a turn's start recorded for its end. Keyed by chat and turn, never by
@@ -51,6 +55,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 	private readonly _turnStartSessions = new Map<string, URI>();
 	/** Turns in flight per repository root, so concurrent turns in one working tree are detected whichever session owns them. */
 	private readonly _inFlightTurnsByRepository = new Map<string, Set<string>>();
+	private readonly _checkpointsTrigger: AgentHostSettingExperimentTrigger;
 
 	constructor(
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
@@ -58,8 +63,10 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostSessionStateStore private readonly _stateStore: IAgentHostSessionStateStore,
+		@ITelemetryService telemetryService: ITelemetryService,
 	) {
 		super();
+		this._checkpointsTrigger = this._register(new AgentHostSettingExperimentTrigger(AgentHostGitTurnCheckpointsSettingId, _agentConfigService, telemetryService));
 		// Cleanup hook: when a session's or chat's data directory is about
 		// to be deleted, delete the checkpoint refs its database records
 		// BEFORE the database file disappears. The `waitUntil` API blocks
@@ -108,6 +115,9 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 				if (!repositoryRootUri || completedRepositories.has(repositoryRootUri)) {
 					continue;
 				}
+				if (!this._checkpointsEnabled()) {
+					return;
+				}
 
 				// Check if the baseline ref already exists
 				const baselineCheckpointRef = await this.getBaselineCheckpoint(sessionUri, repositoryRootUri);
@@ -137,12 +147,23 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		if (!this._turnStartSessions.has(turnKey)) {
 			this._turnStartSessions.set(turnKey, sessionUri);
 		}
-		return this._queueChatCapture(sessionUri, chatUri, () => this._captureTurnStartCheckpoint(sessionUri, chatUri, turnId, workingDirectories)).finally(() => {
+		const treesCaptured = new DeferredPromise<void>();
+		const capture = this._queueChatCapture(sessionUri, chatUri, () => this._captureTurnStartCheckpoint(sessionUri, chatUri, turnId, workingDirectories, treesCaptured)).finally(() => {
 			// Only a turn whose start is kept (until its end or discard) needs its start session; also when the capture threw.
 			if (!this._turnStartCheckpoints.has(turnKey)) {
 				this._turnStartSessions.delete(turnKey);
 			}
 		});
+		return Promise.race([treesCaptured.p, capture]);
+	}
+
+	/**
+	 * Whether new checkpoints are captured. Call it only for work in a git repository, the only work the experiment
+	 * arms differ for, so that every arm reports the experiment trigger before they diverge.
+	 */
+	private _checkpointsEnabled(): boolean {
+		this._checkpointsTrigger.report();
+		return this._agentConfigService.getRootValue(platformRootSchema, AgentHostGitTurnCheckpointsConfigKey) === true;
 	}
 
 	/** The session a turn's start was queued under, else `session`. */
@@ -199,7 +220,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		return sessions;
 	}
 
-	private async _captureTurnStartCheckpoint(sessionUri: URI, chatUri: URI, turnId: string, workingDirectories: readonly URI[] | undefined): Promise<void> {
+	private async _captureTurnStartCheckpoint(sessionUri: URI, chatUri: URI, turnId: string, workingDirectories: readonly URI[] | undefined, treesCaptured: DeferredPromise<void>): Promise<void> {
 		if (!workingDirectories || workingDirectories.length === 0) {
 			return;
 		}
@@ -244,6 +265,13 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 			checkpoint.storage = owner;
 			ref = this._sessionDataService.openDatabase(owner.storage);
 			await ref.object.createTurn(turnId);
+			// Decided before the refs only checkpoints write are read, and once per turn: its end captures only when its
+			// start did. The turn stays in its repositories either way, so concurrent turns there remain ineligible when
+			// the setting changes mid-turn.
+			if (repositoryRoots.length > 0 && !this._checkpointsEnabled()) {
+				checkpoint.gitEligible = false;
+				return;
+			}
 			if (await ref.object.getTurnCheckpointRef(turnId)) {
 				checkpoint.gitEligible = false;
 				return;
@@ -251,7 +279,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 
 			const completedRepositories = new ResourceSet();
 			for (const { workingDirectory: workingDirectoryUri, repositoryRoot: repositoryRootUri } of repositoryRoots) {
-				if (completedRepositories.has(repositoryRootUri)) {
+				if (checkpoint.trees.has(repositoryRootUri.toString())) {
 					continue;
 				}
 				try {
@@ -261,9 +289,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 						this.getBaselineCheckpoint(sessionUri, repositoryRootUri),
 					]);
 					if (tree) {
-						const baselineReady = hasBaseline || await this._ensureBaselineCheckpoint(sessionUri, repositoryRootUri, tree);
-						if (baselineReady) {
-							// Failed baseline writes remain eligible for retry through another folder.
+						if (hasBaseline) {
 							completedRepositories.add(repositoryRootUri);
 						}
 						checkpoint.trees.set(repositoryRootUri.toString(), tree);
@@ -272,7 +298,17 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 					this._logService.warn(`[AgentHostCheckpoint] Failed to capture turn start for ${sessionUri.toString()}/${turnId} in working directory ${workingDirectoryUri.toString()}`, err);
 				}
 			}
-
+			treesCaptured.complete();
+			for (const { workingDirectory: workingDirectoryUri, repositoryRoot: repositoryRootUri } of repositoryRoots) {
+				const tree = checkpoint.trees.get(repositoryRootUri.toString());
+				try {
+					if (tree && !completedRepositories.has(repositoryRootUri) && await this._createBaselineCheckpoint(sessionUri, repositoryRootUri, tree)) {
+						completedRepositories.add(repositoryRootUri);
+					}
+				} catch (err) {
+					this._logService.warn(`[AgentHostCheckpoint] Failed to capture turn start for ${sessionUri.toString()}/${turnId} in working directory ${workingDirectoryUri.toString()}`, err);
+				}
+			}
 		} catch (err) {
 			this._logService.warn(`[AgentHostCheckpoint] Failed to capture turn start for ${sessionUri.toString()}/${turnId}`, err);
 		} finally {
@@ -459,6 +495,8 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		turnId: string,
 		workingDirectory?: URI
 	): Promise<{ parent: string; current: string } | undefined> {
+		const queueSession = chat ? this._turnQueueSession(sessionUri, chat, turnId) : sessionUri;
+		await this._sequencer.peek(queueSession.toString());
 		if (!workingDirectory) {
 			const workingDirectories = this._agentConfigService.getEffectiveWorkingDirectories(sessionUri.toString());
 			if (!workingDirectories || workingDirectories.length === 0) {
@@ -537,6 +575,11 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		if (legacy.length === 0) {
 			return;
 		}
+		if (!this._checkpointsEnabled()) {
+			await this._gitService.deleteRefs(repoRoot, legacy.map(l => l.ref)).catch(() => { });
+			this._logService.info(`[AgentHostCheckpoint] Deleted ${legacy.length} legacy checkpoint refs for ${sessionUri.toString()}`);
+			return;
+		}
 		// Parse the turn number from each legacy ref's trailing path segment.
 		const oidByTurn = new Map<number, string>();
 		for (const { ref, oid } of legacy) {
@@ -584,6 +627,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 			return;
 		}
 
+		const baselineLookups = new Limiter<void>(2);
 		try {
 			// The database's rows are its chat's refs (a session database's also older builds' rows of other
 			// chats). They are deleted where the chat recorded capturing them, never by listing a ref prefix.
@@ -596,16 +640,16 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 			}
 			// A session's current directories also locate its baseline and the refs of rows captured before
 			// repositories were recorded.
-			for (const workingDirectory of workingDirectories ?? []) {
+			await Promise.all((workingDirectories ?? []).map(workingDirectory => baselineLookups.queue(async () => {
 				try {
 					const repositoryRootUri = await this._gitService.getRepositoryRoot(URI.parse(workingDirectory));
 					if (!repositoryRootUri) {
-						continue;
+						return;
 					}
 
 					const baselineCheckpointRef = await this.getBaselineCheckpoint(storage, repositoryRootUri);
 					if (!baselineCheckpointRef) {
-						continue;
+						return;
 					}
 
 					// Dedup baseRef and turnRefs (a no-op turn may reuse its
@@ -617,7 +661,8 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 				} catch (err) {
 					this._logService.warn(`[AgentHostCheckpoint] Failed to resolve checkpoint refs of ${storage.toString()} in working directory ${workingDirectory}`, err);
 				}
-			}
+			})));
+			// Different worktrees can share their Git refs, so keep deletions serial.
 			for (const [repositoryRootUri, checkpointRefs] of refsByRepository) {
 				try {
 					await this._gitService.deleteRefs(repositoryRootUri, [...checkpointRefs]);
@@ -629,6 +674,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		} catch (err) {
 			this._logService.warn(`[AgentHostCheckpoint] Failed to dispose checkpoint refs for ${storage.toString()}`, err);
 		} finally {
+			baselineLookups.dispose();
 			refHandle.dispose();
 		}
 	}
@@ -681,11 +727,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		return commitOid;
 	}
 
-	private async _ensureBaselineCheckpoint(sessionUri: URI, repositoryRootUri: URI, tree: string): Promise<boolean> {
-		if (await this.getBaselineCheckpoint(sessionUri, repositoryRootUri)) {
-			return true;
-		}
-
+	private async _createBaselineCheckpoint(sessionUri: URI, repositoryRootUri: URI, tree: string): Promise<boolean> {
 		const sanitized = this._sanitizedSessionId(sessionUri);
 		const baselineRefName = buildCheckpointRefName(sanitized, 0);
 		const commit = await this._gitService.commitTree(repositoryRootUri, tree, undefined, `Agent host session ${sanitized} - baseline checkpoint`);

@@ -16,6 +16,8 @@ import { USUAL_WORD_SEPARATORS } from '../core/wordHelper.js';
 import * as nls from '../../../nls.js';
 import { AccessibilitySupport } from '../../../platform/accessibility/common/accessibility.js';
 import { IConfigurationPropertySchema } from '../../../platform/configuration/common/configurationRegistry.js';
+import { Emitter } from '../../../base/common/event.js';
+import { markAsSingleton } from '../../../base/common/lifecycle.js';
 
 //#region typed options
 
@@ -741,7 +743,7 @@ export interface IEditorOptions {
 	 * Enable experimental rendering using WebGPU.
 	 * Defaults to 'off'.
 	 */
-	experimentalGpuAcceleration?: 'on' | 'off';
+	experimentalGpuAcceleration?: 'on' | 'off' | 'editorView';
 	/**
 	 * Enable experimental whitespace rendering.
 	 * Defaults to 'svg'.
@@ -1226,6 +1228,9 @@ abstract class ComputedEditorOption<K extends EditorOption, V> implements IEdito
 	public abstract compute(env: IEnvironmentalOptions, options: IComputedEditorOptions, value: V): V;
 }
 
+/**
+ * @internal
+ */
 abstract class SimpleEditorOption<K extends EditorOption, V> implements IEditorOption<K, V> {
 
 	public readonly id: K;
@@ -1415,6 +1420,9 @@ export function stringSet<T extends string>(value: unknown, defaultValue: T, all
 	return value as T;
 }
 
+/**
+ * @internal
+ */
 class EditorStringEnumOption<K extends EditorOption, V extends string> extends SimpleEditorOption<K, V> {
 
 	private readonly _allowedValues: ReadonlyArray<V>;
@@ -1431,6 +1439,48 @@ class EditorStringEnumOption<K extends EditorOption, V extends string> extends S
 
 	public override validate(input: unknown): V {
 		return stringSet<V>(input, this.defaultValue, this._allowedValues);
+	}
+}
+
+/**
+ * @internal
+ */
+export class EditorExperimentalGpuAcceleration extends EditorStringEnumOption<EditorOption.experimentalGpuAcceleration, 'off' | 'on' | 'editorView'> {
+	private readonly _onDidChangeAvailability = new Emitter<void>();
+	public readonly onDidChangeAvailability = this._onDidChangeAvailability.event;
+	private _editorViewDisabled = false;
+
+	constructor() {
+		super(EditorOption.experimentalGpuAcceleration, 'experimentalGpuAcceleration', 'off', ['off', 'on', 'editorView'], {
+			tags: ['experimental'],
+			enumDescriptions: [
+				nls.localize('experimentalGpuAcceleration.off', "Use regular DOM-based rendering."),
+				nls.localize('experimentalGpuAcceleration.on', "Use GPU acceleration."),
+				nls.localize('experimentalGpuAcceleration.editorView', "Use the experimental @vscode/editor-view (Rust/WASM) GPU renderer when the application includes it, and DOM-based rendering otherwise."),
+			],
+			description: nls.localize('experimentalGpuAcceleration', "Controls whether to use the experimental GPU acceleration to render the editor.")
+		});
+	}
+
+	public override validate(input: unknown): 'off' | 'on' | 'editorView' {
+		const value = super.validate(input);
+		return value === 'editorView' && this._editorViewDisabled ? 'off' : value;
+	}
+
+	/**
+	 * Render editors that ask for `editorView` with the DOM from now on, after
+	 * its renderer failed in this window. The setting keeps its value, and a
+	 * reload tries the renderer again.
+	 */
+	public disableEditorView(): void {
+		if (!this._editorViewDisabled) {
+			this._editorViewDisabled = true;
+			this._onDidChangeAvailability.fire();
+		}
+	}
+
+	public dispose(): void {
+		this._onDidChangeAvailability.dispose();
 	}
 }
 
@@ -2826,14 +2876,15 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 	/**
 	 * Computes the minimap scale in device pixels from the configured `editor.minimap.scale`.
 	 * The configured scale is doubled on high DPI screens. Between a pixel ratio of 1 and 2,
-	 * the scale grows with the pixel ratio, so that changing the zoom level only slightly
-	 * doesn't change the minimap size abruptly.
+	 * the scale grows with the pixel ratio. The tolerance keeps a pixel ratio slightly below
+	 * a whole step (e.g. a slightly negative zoom level on a high DPI screen) at that step,
+	 * instead of shrinking the minimap abruptly.
 	 */
 	private static _computeMinimapScale(configuredScale: number, pixelRatio: number): number {
 		if (pixelRatio >= 2) {
 			return Math.round(configuredScale * 2);
 		}
-		return Math.max(configuredScale, Math.floor(configuredScale * pixelRatio));
+		return Math.max(configuredScale, Math.floor(configuredScale * pixelRatio + 0.125));
 	}
 
 	private static _computeMinimapLayout(input: IMinimapLayoutInput, memory: ComputeOptionsMemory): EditorMinimapLayoutInfo {
@@ -4791,6 +4842,7 @@ class InlineEditorSuggest extends BaseEditorOption<EditorOption.inlineSuggest, I
 				'editor.inlineSuggest.fontFamily': {
 					type: 'string',
 					default: defaults.fontFamily,
+					restricted: true,
 					description: nls.localize('inlineSuggest.fontFamily', "Controls the font family of the inline suggestions.")
 				},
 				'editor.inlineSuggest.edits.allowCodeShifting': {
@@ -5110,6 +5162,11 @@ export interface ISuggestOptions {
 	 */
 	selectionMode?: 'always' | 'never' | 'whenTriggerCharacter' | 'whenQuickSuggestion';
 	/**
+	 * Show suggestions again when Backspace follows their closing because nothing matched what
+	 * was typed, and keep them open when it deletes back to a trigger character. Defaults to false.
+	 */
+	reopenOnDelete?: boolean;
+	/**
 	 * Enable or disable icons in suggestions. Defaults to true.
 	 */
 	showIcons?: boolean;
@@ -5268,6 +5325,7 @@ class EditorSuggest extends BaseEditorOption<EditorOption.suggest, ISuggestOptio
 			localityBonus: false,
 			shareSuggestSelections: false,
 			selectionMode: 'always',
+			reopenOnDelete: false,
 			showIcons: true,
 			showStatusBar: false,
 			preview: false,
@@ -5348,6 +5406,12 @@ class EditorSuggest extends BaseEditorOption<EditorOption.suggest, ISuggestOptio
 					type: 'boolean',
 					default: defaults.snippetsPreventQuickSuggestions,
 					description: nls.localize('suggest.snippetsPreventQuickSuggestions', "Controls whether an active snippet prevents quick suggestions.")
+				},
+				'editor.suggest.reopenOnDelete': {
+					type: 'boolean',
+					default: defaults.reopenOnDelete,
+					tags: ['advanced'],
+					description: nls.localize('suggest.reopenOnDelete', "Controls whether Backspace shows suggestions again after they closed because nothing matched what was typed, and keeps them open when it deletes back to a trigger character.")
 				},
 				'editor.suggest.showIcons': {
 					type: 'boolean',
@@ -5539,6 +5603,7 @@ class EditorSuggest extends BaseEditorOption<EditorOption.suggest, ISuggestOptio
 			localityBonus: boolean(input.localityBonus, this.defaultValue.localityBonus),
 			shareSuggestSelections: boolean(input.shareSuggestSelections, this.defaultValue.shareSuggestSelections),
 			selectionMode: stringSet(input.selectionMode, this.defaultValue.selectionMode, ['always', 'never', 'whenQuickSuggestion', 'whenTriggerCharacter']),
+			reopenOnDelete: boolean(input.reopenOnDelete, this.defaultValue.reopenOnDelete),
 			showIcons: boolean(input.showIcons, this.defaultValue.showIcons),
 			showStatusBar: boolean(input.showStatusBar, this.defaultValue.showStatusBar),
 			preview: boolean(input.preview, this.defaultValue.preview),
@@ -5624,6 +5689,24 @@ class SmartSelect extends BaseEditorOption<EditorOption.smartSelect, ISmartSelec
 			selectLeadingAndTrailingWhitespace: boolean((input as ISmartSelectOptions).selectLeadingAndTrailingWhitespace, this.defaultValue.selectLeadingAndTrailingWhitespace),
 			selectSubwords: boolean((input as ISmartSelectOptions).selectSubwords, this.defaultValue.selectSubwords),
 		};
+	}
+}
+
+//#endregion
+
+//#region tabFocusMode
+
+class EditorTabFocusMode extends EditorBooleanOption<EditorOption.tabFocusMode> {
+
+	constructor() {
+		super(
+			EditorOption.tabFocusMode, 'tabFocusMode', false,
+			{ markdownDescription: nls.localize('tabFocusMode', "Controls whether the editor receives tabs or defers them to the workbench for navigation.") }
+		);
+	}
+
+	public override compute(env: IEnvironmentalOptions, options: IComputedEditorOptions, value: boolean): boolean {
+		return env.tabFocusMode;
 	}
 }
 
@@ -6121,6 +6204,9 @@ export const enum EditorOption {
 	effectiveFullwidthCharacterWidth
 }
 
+/** @internal */
+export const editorGpuAcceleration: EditorExperimentalGpuAcceleration = markAsSingleton(new EditorExperimentalGpuAcceleration());
+
 export const EditorOptions = {
 	acceptSuggestionOnCommitCharacter: register(new EditorBooleanOption(
 		EditorOption.acceptSuggestionOnCommitCharacter, 'acceptSuggestionOnCommitCharacter', true,
@@ -6435,19 +6521,7 @@ export const EditorOptions = {
 		}
 	)),
 	stickyScroll: register(new EditorStickyScroll()),
-	experimentalGpuAcceleration: register(new EditorStringEnumOption(
-		EditorOption.experimentalGpuAcceleration, 'experimentalGpuAcceleration',
-		'off' as 'off' | 'on',
-		['off', 'on'] as const,
-		{
-			tags: ['experimental'],
-			enumDescriptions: [
-				nls.localize('experimentalGpuAcceleration.off', "Use regular DOM-based rendering."),
-				nls.localize('experimentalGpuAcceleration.on', "Use GPU acceleration."),
-			],
-			description: nls.localize('experimentalGpuAcceleration', "Controls whether to use the experimental GPU acceleration to render the editor.")
-		}
-	)),
+	experimentalGpuAcceleration: register(editorGpuAcceleration),
 	experimentalWhitespaceRendering: register(new EditorStringEnumOption(
 		EditorOption.experimentalWhitespaceRendering, 'experimentalWhitespaceRendering',
 		'svg' as 'svg' | 'font' | 'off',
@@ -7063,9 +7137,7 @@ export const EditorOptions = {
 		}
 	)),
 	pixelRatio: register(new EditorPixelRatio()),
-	tabFocusMode: register(new EditorBooleanOption(EditorOption.tabFocusMode, 'tabFocusMode', false,
-		{ markdownDescription: nls.localize('tabFocusMode', "Controls whether the editor receives tabs or defers them to the workbench for navigation.") }
-	)),
+	tabFocusMode: register(new EditorTabFocusMode()),
 	layoutInfo: register(new EditorLayoutInfoComputer()),
 	wrappingInfo: register(new EditorWrappingInfoComputer()),
 	wrappingIndent: register(new WrappingIndentOption()),

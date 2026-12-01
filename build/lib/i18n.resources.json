@@ -79,6 +79,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/namedLayouts",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/emmet",
 			"project": "vscode-workbench"
 		},
@@ -224,6 +228,10 @@
 		},
 		{
 			"name": "vs/workbench/contrib/scm",
+			"project": "vscode-workbench"
+		},
+		{
+			"name": "vs/workbench/contrib/screenshotTool",
 			"project": "vscode-workbench"
 		},
 		{
@@ -563,6 +571,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/services/agentsMode",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/services/authentication",
 			"project": "vscode-workbench"
 		},
@@ -705,6 +717,10 @@
 			"project": "vscode-sessions"
 		},
 		{
+			"name": "vs/sessions/contrib/agentsLauncher",
+			"project": "vscode-sessions"
+		},
+		{
 			"name": "vs/sessions/contrib/accountMenu",
 			"project": "vscode-sessions"
 		},
@@ -741,10 +757,6 @@
 			"project": "vscode-sessions"
 		},
 		{
-			"name": "vs/sessions/contrib/chatEditor",
-			"project": "vscode-sessions"
-		},
-		{
 			"name": "vs/sessions/contrib/chatWindow",
 			"project": "vscode-sessions"
 		},
@@ -773,6 +785,10 @@
 			"project": "vscode-sessions"
 		},
 		{
+			"name": "vs/sessions/contrib/mobile",
+			"project": "vscode-sessions"
+		},
+		{
 			"name": "vs/sessions/contrib/search",
 			"project": "vscode-sessions"
 		},
@@ -790,10 +806,6 @@
 		},
 		{
 			"name": "vs/sessions/contrib/github",
-			"project": "vscode-sessions"
-		},
-		{
-			"name": "vs/sessions/contrib/inboxOne",
 			"project": "vscode-sessions"
 		},
 		{
@@ -862,6 +874,10 @@
 		},
 		{
 			"name": "vs/sessions/contrib/worktreeSuggestion",
+			"project": "vscode-sessions"
+		},
+		{
+			"name": "vs/sessions/contrib/sessionPorts",
 			"project": "vscode-sessions"
 		}
 	]

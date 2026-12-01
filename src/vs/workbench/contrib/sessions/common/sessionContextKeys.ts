@@ -43,6 +43,7 @@ import { ChatOriginKind, getChatCapabilities, IChat, isActiveSessionStatus, isSe
 import { ISessionChangesStatsCache, readChatChangesStats, readSessionChangesStats } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { getCanvasReferenceKey } from '../../../common/canvasReference.js';
 import { IPaneViewState } from '../../../services/sessions/common/sessionPane.js';
+import { getSessionPullRequests } from './github/sessionGitHubReferences.js';
 
 /**
  * The set of session context keys bound to a single {@link IContextKeyService}.
@@ -184,8 +185,7 @@ function setSessionContextKeysUnbuffered(session: ISession | undefined, contextK
 	const cachedFiles = !changesReported && session ? changesStatsCache?.get(session.sessionId, reader)?.files ?? 0 : 0;
 	keys.hasCachedChanges.set(!worktreePending && cachedFiles > 0);
 
-	const pullRequest = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.pullRequest;
-	keys.hasPullRequest.set(!!pullRequest);
+	keys.hasPullRequest.set(getSessionPullRequests(session, reader).length > 0);
 
 	const issues = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.issues;
 	keys.hasIssues.set(!!issues?.length);
@@ -202,7 +202,8 @@ function setSessionContextKeysUnbuffered(session: ISession | undefined, contextK
 /**
  * Sets every context key of the session a host shows: the keys of {@link setSessionContextKeys}, and the keys of the chat
  * it shows of it, which the session does not select for every place that shows it, and of the state of the pane that
- * shows it. Without a pane, as for a chat window or a composer, the session is not pinned and shows no tab strip.
+ * shows it. Without a pane, as for a chat window or a composer, the session is not pinned and shows no tab strip. Its
+ * workspace is that of the chat it shows, or of the session while it shows no chat of it, such as a composer's draft.
  *
  * See {@link setSessionContextKeys} for the `reader` and `undefined` semantics.
  */
@@ -258,7 +259,7 @@ export function setHostSessionContextKeys(session: ISession | undefined, chat: I
 		// so they are closeable but not deletable.
 		keys.activeChatIsDeletable.set(!!activeChat && getChatCapabilities(activeChat, session, reader).canDelete);
 		keys.activeChatIsUntitled.set(activeChat?.status.read(reader) === SessionStatus.Untitled);
-		const workspace = activeChat?.workspace.read(reader);
+		const workspace = activeChat ? activeChat.workspace.read(reader) : session?.workspace.read(reader);
 		keys.workspaceIsVirtual.set(workspace?.isVirtualWorkspace ?? true);
 		keys.hasWorkspace.set(!!workspace?.label);
 		keys.isQuickChat.set(!!session && isWorkspacelessQuickChat(session, activeChat, reader));

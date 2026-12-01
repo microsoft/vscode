@@ -33,6 +33,12 @@ export const CloudSandboxEarlyPreparationSettingId = 'chat.agentHost.cloudSandbo
 export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSandbox.sessionFeed.enabled';
 
 /**
+ * Configuration key showing the Ports panel of a cloud sandbox in the Agents Window. Disabled by
+ * default, because GitHub enables port forwarding per account.
+ */
+export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudSandbox.portForwarding.enabled';
+
+/**
  * Whether cloud sandbox sessions can be created or connected to. A sandbox is reached over the
  * remote-agent-host relay, so it needs that setting too.
  */
@@ -65,13 +71,6 @@ export function isCloudSandboxPlaceholderTitle(title: string | undefined, sessio
 	return title !== undefined && title === AgentSession.id(session);
 }
 
-/** Prefix of a sealed token envelope (`copilot-sealed.v1.<key_id>.<b64url>`). */
-export const CLOUD_SANDBOX_SEALED_TOKEN_PREFIX = 'copilot-sealed.v1.';
-
-/** Whether {@link token} is a sealed envelope, and so safe to forward over the relay. */
-export function isCloudSandboxSealedToken(token: string | undefined): boolean {
-	return typeof token === 'string' && token.startsWith(CLOUD_SANDBOX_SEALED_TOKEN_PREFIX);
-}
 /** The Mission Control environment id encoded in a cloud sandbox connection address, if any. */
 export function cloudSandboxEnvironmentId(address: string): string | undefined {
 	return address.startsWith(CLOUD_SANDBOX_ADDRESS_PREFIX)
@@ -340,6 +339,13 @@ export interface ICloudSandboxEnvironment {
 	readonly encryption_keys?: readonly IHostEncryptionKey[];
 }
 
+/** A sandbox environment port forwarded to a private preview URL. */
+export interface ICloudSandboxForwardedPort {
+	readonly port: number;
+	/** Preview URL that requires the user's own GitHub sign-in; never attach credentials to it. */
+	readonly url: string;
+}
+
 /** Credential-free discovery metadata for a Mission Control environment. */
 export interface IMissionControlEnvironment {
 	readonly id: string;
@@ -347,6 +353,10 @@ export interface IMissionControlEnvironment {
 	readonly status: string;
 	readonly kind: string;
 	readonly name: string;
+	/** Service-reported heartbeat time, not the client's discovery time. */
+	readonly lastHeartbeatAt?: number;
+	/** Host session count at the last heartbeat, not a current activity measurement. */
+	readonly reportedSessionCount?: number;
 }
 
 /** Identifies which sandbox environment/session credentials are being minted for. */
@@ -360,7 +370,7 @@ export interface ICloudSandboxConnectionRequest {
 	 * uses it to resolve the repository when minting the token.
 	 */
 	readonly sessionId?: string;
-	/** Reports credential HTTP dispatch or a pending response locally; never sent to the server. */
+	/** Reports a credential operation submitted to the shared client or a pending response, not physical HTTP dispatch. */
 	readonly onRequest?: (event: 'issued' | 'waking') => void;
 }
 
@@ -449,6 +459,17 @@ export interface ICloudSandboxApiService {
 	listEnvironments(token: CancellationToken, options?: { readonly refresh?: boolean }): Promise<readonly IMissionControlEnvironment[]>;
 	/** Hard-delete an environment owned by the expected account; managed sandboxes also delete backing compute and storage. */
 	deleteEnvironment(environmentId: string, token: CancellationToken, expectedAccountKey: string): Promise<void>;
+	/**
+	 * Read an environment's forwarded ports without waking it.
+	 *
+	 * TODO: The live session feed doesn't advertise port changes yet. Read when a session opens and on demand,
+	 * never on a timer. Once the feed advertises port changes, read again when it does.
+	 */
+	listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]>;
+	/** Forward an environment port privately, or return its existing forwarding. */
+	forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort>;
+	/** Stop forwarding an environment port without stopping the server listening on it. */
+	stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void>;
 	/** Returns fresh credential-free inventory for the current account without issuing a request. */
 	getCachedEnvironments(): readonly IMissionControlEnvironment[] | undefined;
 
@@ -463,7 +484,7 @@ export interface ICloudSandboxApiService {
 
 	/**
 	 * Create a sandbox task and bound session, optionally consuming a reservation or reusing an online environment.
-	 * The optional callback reports the HTTP dispatch attempt, after local validation and authentication.
+	 * The optional callback reports submission to the typed client after local validation and authentication, not physical HTTP dispatch.
 	 */
 	createSession(request: ICloudSandboxCreateSessionRequest, token: CancellationToken, onRequest?: () => void): Promise<ICloudSandboxCreatedSession>;
 
@@ -559,13 +580,16 @@ export class CloudSandboxRequestError extends Error {
 	readonly code: string | undefined;
 	readonly limitedResource: string | undefined;
 	readonly requestId: string | undefined;
+	/** The service may have applied the mutation before returning the failure. */
+	readonly outcome: 'indeterminate' | undefined;
 
-	constructor(readonly statusCode: number | undefined, message: string, readonly retryAfterSeconds?: number, metadata?: MissionControlErrorMetadata) {
+	constructor(readonly statusCode: number | undefined, message: string, readonly retryAfterSeconds?: number, metadata?: MissionControlErrorMetadata, outcome?: 'indeterminate') {
 		super(message);
 		this.name = 'CloudSandboxRequestError';
 		this.code = metadata?.code;
 		this.limitedResource = metadata?.limitedResource;
 		this.requestId = metadata?.requestId;
+		this.outcome = outcome;
 	}
 }
 
