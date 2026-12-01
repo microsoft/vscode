@@ -27,6 +27,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IConfirmation, IConfirmationResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -563,6 +564,46 @@ suite('Sessions list context menus', () => {
 				{ commandId: isWeb ? 'sessions.openInVSCode' : 'agents.openSessionInVSCode', args: [chatContext] },
 				{ commandId: isWeb ? 'sessions.openInVSCode' : 'agents.openSessionInVSCode', args: [chatContext] },
 			],
+		});
+	});
+
+	test('Open in offers GitHub.com and GitHub Mobile for a session with a web page, and opens that page', async () => {
+		const webUrl = URI.parse('https://github.com/copilot/tasks/task-1');
+		const session: ISession = { ...createTestSession('Cloud').session, webUrl: constObservable(webUrl) };
+		const harness = createListHarness(disposables, [session]);
+		const { instantiationService, store } = harness;
+		const contextKeyService = store.add(new ContextKeyService(instantiationService.get(IConfigurationService)));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+		store.add(instantiationService.createInstance(SessionsArchiveActionsContribution));
+		const opened: string[] = [];
+		instantiationService.stub(IOpenerService, { open: async (resource: URI | string) => { opened.push(resource.toString()); return true; } });
+		const contextMenuService = new TestContextMenuService();
+		instantiationService.stub(IContextMenuService, contextMenuService);
+		const container = harness.createContainer(400, 500);
+		const list = store.add(instantiationService.createInstance(SessionsList, container, {
+			grouping: () => SessionsGrouping.Workspace,
+			sorting: () => SessionsSorting.Created,
+			onSessionOpen: () => { },
+		}));
+		list.layout(500, 400);
+		await timeout(0);
+		const row = container.querySelector<HTMLElement>('.session-item');
+		assert.ok(row);
+
+		dispatchContextMenu(row);
+		const openIn = contextMenuService.delegate!.getActions().find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Open in');
+		contextMenuService.delegate!.onHide?.(false);
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand('sessions.list.openOnGitHub')!.handler, [session]);
+
+		assert.deepStrictEqual({
+			openIn: openIn?.actions.map(action => action instanceof Separator ? '---' : action.label),
+			opened,
+		}, {
+			openIn: ['Split View', '---', 'Editor Window', '---', 'GitHub.com', 'GitHub Mobile...'],
+			opened: [webUrl.toString()],
 		});
 	});
 

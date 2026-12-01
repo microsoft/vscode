@@ -17,7 +17,7 @@ import { isWeb } from '../../../../../../base/common/platform.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { SessionStatus as ProtocolSessionStatus } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { discoveredSessionProject } from '../../../../chat/browser/remoteAgentHost/cloudSandboxSessionContribution.js';
@@ -146,6 +146,7 @@ export function createCloudSandboxTaskSession(task: ICloudSandboxTask) {
 		changesSummary: property(session => session.changesSummary, () => undefined),
 		artifacts: property(session => session.artifacts, () => []),
 		completedStateIcon: property(session => session.completedStateIcon, () => undefined),
+		webUrl: constObservable(cloudSandboxTaskWebUrl(task.taskId)),
 	};
 	return { summary, runtime, read, pendingRead, session };
 }

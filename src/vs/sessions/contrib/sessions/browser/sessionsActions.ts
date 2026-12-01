@@ -66,6 +66,8 @@ import { IAction, toAction } from '../../../../base/common/actions.js';
 import { isWeb, OS } from '../../../../base/common/platform.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { ContinueOnPhoneDialog } from '../../../../workbench/contrib/chat/browser/continueOnPhone/continueOnPhoneDialog.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { asCssVariable } from '../../../../platform/theme/common/colorRegistry.js';
@@ -80,7 +82,7 @@ import { IWindowCommandContext } from '../../../../workbench/common/windowComman
 import { groupSessionsForPicker } from './sessionsPicker.js';
 import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
 import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
-import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemHasWebUrlContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsView, SessionsViewGroupingContext, SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import './media/newSessionActionViewItem.css';
 import { INewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
@@ -848,6 +850,58 @@ registerAction2(class OpenSessionListChatInEditorWindowAction extends Action2 {
 			: context;
 		if (target) {
 			await accessor.get(ICommandService).executeCommand(isWeb ? 'sessions.openInVSCode' : 'agents.openSessionInVSCode', target);
+		}
+	}
+});
+
+registerAction2(class OpenSessionOnGitHubAction extends Action2 {
+	constructor() {
+		super({
+			id: 'sessions.list.openOnGitHub',
+			title: localize2('gitHubWeb', "GitHub.com"),
+			precondition: SessionItemIsMultiSelectionContext.negate(),
+			menu: {
+				id: Menus.SessionItemOpenIn,
+				group: '2_web',
+				order: 1,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, SessionItemHasWebUrlContext),
+			},
+		});
+	}
+
+	override async run(accessor: ServicesAccessor, context?: ISession[]): Promise<void> {
+		const url = context?.length === 1 ? context[0].webUrl?.get() : undefined;
+		if (url) {
+			await accessor.get(IOpenerService).open(url, { openExternal: true });
+		}
+	}
+});
+
+registerAction2(class OpenSessionOnPhoneAction extends Action2 {
+	constructor() {
+		super({
+			id: 'sessions.list.openOnPhone',
+			title: localize2('gitHubMobile', "GitHub Mobile..."),
+			precondition: SessionItemIsMultiSelectionContext.negate(),
+			menu: {
+				id: Menus.SessionItemOpenIn,
+				group: '2_web',
+				order: 2,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, SessionItemHasWebUrlContext, IsPhoneLayoutContext.negate()),
+			},
+		});
+	}
+
+	override async run(accessor: ServicesAccessor, context?: ISession[]): Promise<void> {
+		const session = context?.length === 1 ? context[0] : undefined;
+		const url = session?.webUrl?.get();
+		if (session && url) {
+			const dialog = accessor.get(IInstantiationService).createInstance(ContinueOnPhoneDialog, { url, title: session.title.get() });
+			try {
+				await dialog.show();
+			} finally {
+				dialog.dispose();
+			}
 		}
 	}
 });

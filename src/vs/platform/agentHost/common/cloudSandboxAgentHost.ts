@@ -218,6 +218,11 @@ export function cloudSandboxTaskResource(taskId: string): URI {
 	return URI.from({ scheme: CLOUD_SANDBOX_TASK_SCHEME, path: `/${taskId}` });
 }
 
+/** The task's page on GitHub, where it can be followed and steered. GitHub Mobile opens these pages in the app. */
+export function cloudSandboxTaskWebUrl(taskId: string): URI {
+	return URI.from({ scheme: 'https', authority: 'github.com', path: `/copilot/tasks/${taskId}` });
+}
+
 /** Whether a default-titled task has remained queued and unmodified for at least 24 hours. */
 export function isStaleQueuedCloudSandboxTask(task: ICloudSandboxTask, now = Date.now()): boolean {
 	return task.isQueued === true && task.name === 'New remote session'
