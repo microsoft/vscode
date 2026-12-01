@@ -62,6 +62,21 @@ suite('ChatLifecycle', () => {
 		]);
 	});
 
+	test('does not warn on quit for local Agent Host Copilot sessions that resume after a restart', () => {
+		assert.deepStrictEqual([
+			AgentSessionProviders.AgentHostCopilot,
+			AgentSessionProviders.AgentHostClaude,
+			AgentSessionProviders.Local,
+		].map(provider => ({
+			provider,
+			quit: shouldWarnForSessionShutdown(createSession(provider), ShutdownReason.QUIT, true),
+		})), [
+			{ provider: AgentSessionProviders.AgentHostCopilot, quit: false },
+			{ provider: AgentSessionProviders.AgentHostClaude, quit: true },
+			{ provider: AgentSessionProviders.Local, quit: true },
+		]);
+	});
+
 	test('treats closing the last non-macOS window as application quit', () => {
 		const localAgentHostSessions = [
 			AgentSessionProviders.AgentHostCopilot,

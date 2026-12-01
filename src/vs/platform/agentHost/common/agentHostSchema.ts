@@ -742,6 +742,14 @@ export const AgentHostOverlapProviderPreparationConfigKey = 'overlapProviderPrep
  * Copilot draft starts its SDK session and MCP servers before the first send.
  */
 export const AgentHostPrewarmSessionsConfigKey = 'prewarmSessions';
+
+/**
+ * Root config key forwarded from the renderer's
+ * `chat.agentHost.resumeSessionsAfterRestart` setting. When `true`, the host
+ * remembers the chats that were working when it shut down gracefully and
+ * resumes their interrupted turns once it has restarted.
+ */
+export const AgentHostResumeSessionsAfterRestartConfigKey = 'resumeSessionsAfterRestart';
 export const AgentHostKeepAwakeConfigKey = 'keepAwakeWhileWorking';
 
 export const enum AgentHostKeepAwakeMode {
@@ -1207,6 +1215,12 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.prewarmSessions.title', "Prewarm Sessions"),
 		description: localize('agentHost.config.prewarmSessions.description', "Whether new Copilot chats start their runtime and MCP servers before the first message."),
 		default: true,
+	}),
+	[AgentHostResumeSessionsAfterRestartConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.resumeSessionsAfterRestart.title', "Resume Sessions After Restart"),
+		description: localize('agentHost.config.resumeSessionsAfterRestart.description', "Whether chats that were working when the Agent Host shut down continue automatically once it has restarted."),
+		default: false,
 	}),
 	[AgentHostKeepAwakeConfigKey]: schemaProperty<AgentHostKeepAwakeMode>({
 		...agentHostKeepAwakeConfiguration,

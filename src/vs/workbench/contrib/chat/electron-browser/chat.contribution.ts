@@ -14,6 +14,7 @@ import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/glo
 import { localize } from '../../../../nls.js';
 import { registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
@@ -44,7 +45,7 @@ import { IAgentSessionsService } from '../browser/agentSessions/agentSessionsSer
 import { ChatViewPaneTarget, IChatWidgetService } from '../browser/chat.js';
 import { ChatSessionPosition, openChatSession } from '../browser/chatSessions/chatSessions.contribution.js';
 import { CopilotCliSessionLinkOpener } from '../browser/copilotCliSessionLink.js';
-import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { AgentHostResumeSessionsAfterRestartSettingId, IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { type AgentInfo, type RootState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IChatService } from '../common/chatService/chatService.js';
@@ -198,6 +199,7 @@ class ChatLifecycleHandler extends Disposable {
 		@INativeHostService private readonly nativeHostService: INativeHostService,
 		@IChatService private readonly chatService: IChatService,
 		@IUnattendedRestartService unattendedRestartService: IUnattendedRestartService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 
@@ -223,7 +225,8 @@ class ChatLifecycleHandler extends Disposable {
 			return true;
 		}
 
-		return this.agentSessionsService.model.sessions.some(session => shouldWarnForSessionShutdown(session, reason));
+		const resumesAfterRestart = this.configurationService.getValue<boolean>(AgentHostResumeSessionsAfterRestartSettingId) === true;
+		return this.agentSessionsService.model.sessions.some(session => shouldWarnForSessionShutdown(session, reason, resumesAfterRestart));
 	}
 
 	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {

@@ -17303,6 +17303,12 @@ export class AgentService extends Disposable implements IAgentService {
 				} catch (error) {
 					this._logService.error(error, '[AgentService] Failed to flush session state before shutdown');
 				}
+				try {
+					// Host storage written as shutdown began, such as the chats to resume after a restart, must land before the process exits.
+					await this._storageService.whenIdle();
+				} catch (error) {
+					this._logService.error(error, '[AgentService] Failed to flush host storage before shutdown');
+				}
 				await this._orchestratorDatabase.close();
 				this._downloadProgressInterest.clear();
 			}

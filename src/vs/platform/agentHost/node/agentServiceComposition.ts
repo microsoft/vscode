@@ -55,6 +55,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { FolderIsolationService, IFolderIsolationService } from './chatContributions/folderIsolation/folderIsolation.js';
 import { ISessionWorkspaceConversionService, SessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { AgentHostScheduledChatMoves, IAgentHostScheduledChatMoves } from './chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { AgentHostResumeAfterRestart, IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { ChatMoveConfigKey, chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { IAgentHostArchivedChatWorkspaceService } from './chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { IAgentHostTurnTracker } from './agentHostTurnTracker.js';
@@ -241,6 +242,22 @@ export function createAgentServiceComposition(
 			applyChatMove: move => callbackAdapter.sessionServerToolAccessor.applyChatMove(move),
 		}));
 		services.set(IAgentHostScheduledChatMoves, scheduledChatMoves);
+		services.set(IAgentHostResumeAfterRestart, owned.add(instantiationService.createInstance(AgentHostResumeAfterRestart, {
+			acquireChat: async (chat, clientId) => {
+				if (!agentService) {
+					throw new Error('The agent service is not available yet.');
+				}
+				const service = agentService;
+				await service.subscribe(chat, clientId);
+				return toDisposable(() => service.unsubscribe(chat, clientId));
+			},
+			dispatchAction: (chat, action, clientId, clientSeq) => {
+				if (!agentService) {
+					throw new Error('The agent service is not available yet.');
+				}
+				return agentService.dispatchAction(chat, action, clientId, clientSeq);
+			},
+		})));
 		const sessionServerToolAccessor: ISessionServerToolAccessor = {
 			...callbackAdapter.sessionServerToolAccessor,
 			getChatOwner: chat => chatOwnership.getChatOwner(chat),

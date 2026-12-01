@@ -5,6 +5,9 @@
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../base/common/platform.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
+import { AgentHostResumeSessionsAfterRestartSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INativeHostService } from '../../../../../platform/native/common/native.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
@@ -29,6 +32,7 @@ export class LocalAgentHostLifecycleContribution extends Disposable implements I
 		@INativeHostService private readonly nativeHostService: INativeHostService,
 		@INativeWorkbenchEnvironmentService private readonly environmentService: INativeWorkbenchEnvironmentService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 
@@ -42,8 +46,11 @@ export class LocalAgentHostLifecycleContribution extends Disposable implements I
 			return true;
 		}
 
+		// The Agent Host continues Copilot sessions on its own once VS Code has started again.
+		const resumesCopilotSessions = this.configurationService.getValue<boolean>(AgentHostResumeSessionsAfterRestartSettingId) === true;
 		const provider = this.sessionsProvidersService.getProvider(LOCAL_AGENT_HOST_PROVIDER_ID);
-		return provider?.getSessions().some(session => !session.isArchived.get() && isActiveSessionStatus(session.status.get())) === true;
+		return provider?.getSessions().some(session => !session.isArchived.get() && isActiveSessionStatus(session.status.get())
+			&& !(resumesCopilotSessions && session.sessionType === COPILOT_CLI_AGENT_PROVIDER_ID)) === true;
 	}
 
 	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {

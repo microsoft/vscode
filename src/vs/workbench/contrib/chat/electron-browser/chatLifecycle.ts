@@ -46,7 +46,7 @@ export function shouldWarnForInFlightSessionShutdown(sessionTypes: readonly stri
 	return reason === ShutdownReason.QUIT && sessionTypes.some(isLocalAgentHostTarget);
 }
 
-export function shouldWarnForSessionShutdown(session: ShutdownWarningSession, reason: ShutdownReason): boolean {
+export function shouldWarnForSessionShutdown(session: ShutdownWarningSession, reason: ShutdownReason, resumesAfterRestart = false): boolean {
 	if (!isSessionInProgressStatus(session.status) || session.providerType === AgentSessionProviders.Cloud || session.isArchived()) {
 		return false;
 	}
@@ -56,7 +56,8 @@ export function shouldWarnForSessionShutdown(session: ShutdownWarningSession, re
 	}
 
 	if (isLocalAgentHostTarget(session.providerType)) {
-		return reason === ShutdownReason.QUIT;
+		// The Agent Host continues Copilot sessions on its own once VS Code has started again.
+		return reason === ShutdownReason.QUIT && !(resumesAfterRestart && session.providerType === AgentSessionProviders.AgentHostCopilot);
 	}
 
 	return true;
