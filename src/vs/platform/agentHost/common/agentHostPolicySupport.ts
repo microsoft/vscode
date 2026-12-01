@@ -106,7 +106,7 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	ChatStrictPluginOnlyCustomization: { status: 'partial' },
 	// Copilot sessions leave out repository, user, plugin and custom agent hooks. Hooks that the organization's own
 	// Copilot managed policy sets, or that come with plugins it requires, still run; Local stops required plugins' hooks.
-	ChatHooks: { status: 'enforced' },
+	ChatHooks: { status: 'partial' },
 	// Shared prompt discovery filters hooks, but VS Code-only values do not govern runtime file
 	// hooks. Runtime-native enforcement and its effect on SDK callbacks remain unverified here.
 	ChatAllowManagedHooksOnly: { status: 'partial' },

@@ -980,7 +980,7 @@
             "default": true,
             "included": true,
             "agentHost": {
-                "status": "enforced"
+                "status": "partial"
             }
         },
         {
