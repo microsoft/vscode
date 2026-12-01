@@ -875,6 +875,24 @@
 			}
 		}
 
+		.session-pull-requests {
+			display: flex;
+			align-items: center;
+			gap: 2px;
+			font-variant-numeric: tabular-nums;
+
+			/* As a metadata unit, it keeps the unit's minimum width. */
+			&:not(.session-meta-item) {
+				min-width: 0;
+			}
+
+			.session-pull-requests-label {
+				overflow: hidden;
+				white-space: nowrap;
+				text-overflow: ellipsis;
+			}
+		}
+
 		.session-badge {
 			overflow: hidden;
 			white-space: nowrap;

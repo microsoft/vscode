@@ -25,6 +25,7 @@ import { getHarnessPresentationOrDefault } from '../common/sessionsProvider.js';
 import { BRANCH_CHANGES_CHANGESET_ID, getChatHarness, getSessionOwnedGitHubPullRequestRefs, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus, SessionWorkspaceKind } from '../../../services/sessions/common/session.js';
 import { ISessionChangesStats, readChatChangesStats, readSessionChangesStats } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { SessionStatusIcon } from './sessionStatusIcon.js';
+import { getSessionRecordedNonGitHubPullRequests, ISessionRecordedPullRequest } from '../common/sessionPullRequests.js';
 import './media/sessionHoverContent.css';
 
 export interface INestedStatusHoverEntry {
@@ -195,7 +196,7 @@ export function getSessionSummaryHoverData(
 			() => mainChat ? getMainChatHoverChanges(mainChat, mainChatBranchChangesObserved) : getSessionHoverChanges(session),
 			labelService,
 		),
-		pullRequests: toHoverPullRequests(topPullRequestRefs.values(), openerService),
+		pullRequests: toHoverPullRequests(topPullRequestRefs.values(), openerService, getSessionRecordedNonGitHubPullRequests(session, undefined)),
 		createdBy,
 		application: getApplication(session, openerService),
 		...(sessionWorkspace && isMultiFolder ? {
@@ -236,7 +237,7 @@ export function getChatSummaryHoverData(
 			() => getChatHoverChanges(chat, BRANCH_CHANGES_CHANGESET_ID),
 			labelService,
 		),
-		pullRequests: getPullRequests(chat.workspace.get(), openerService),
+		pullRequests: toHoverPullRequests(getPullRequestRefs([chat.workspace.get()]).values(), openerService, getSessionRecordedNonGitHubPullRequests(session, undefined, chat)),
 		createdBy,
 		application: getApplication(session, openerService),
 	};
@@ -327,14 +328,6 @@ function getFolderLocation(
 	};
 }
 
-/**
- * Pull requests produced by or explicitly associated with the session.
- * Excludes inherited checkout PRs and mere references when provider provenance is available.
- */
-function getPullRequests(workspace: ISessionWorkspace | undefined, openerService: IOpenerService): readonly ISessionSummaryHoverPullRequest[] | undefined {
-	return toHoverPullRequests(getPullRequestRefs([workspace]).values(), openerService);
-}
-
 function getSessionPullRequestRefs(session: ISession, sessionWorkspace: ISessionWorkspace): ReadonlyMap<string, SessionPullRequestRef> {
 	return getPullRequestRefs([
 		sessionWorkspace,
@@ -344,7 +337,11 @@ function getSessionPullRequestRefs(session: ISession, sessionWorkspace: ISession
 
 type SessionPullRequestRef = ReturnType<typeof getSessionOwnedGitHubPullRequestRefs>[number];
 
-/** Session-owned pull request refs of the workspaces' folders, de-duplicated and keyed by PR URI. */
+/**
+ * Session-owned pull request refs of the workspaces' folders, de-duplicated and keyed by PR URI: pull requests produced
+ * by or explicitly associated with the session. Excludes inherited checkout PRs and mere references when provider
+ * provenance is available.
+ */
 function getPullRequestRefs(workspaces: readonly (ISessionWorkspace | undefined)[]): ReadonlyMap<string, SessionPullRequestRef> {
 	const refsByUri = new Map<string, SessionPullRequestRef>();
 	for (const workspace of workspaces) {
@@ -361,15 +358,27 @@ function getPullRequestRefs(workspaces: readonly (ISessionWorkspace | undefined)
 	return refsByUri;
 }
 
-function toHoverPullRequests(refs: Iterable<SessionPullRequestRef>, openerService: IOpenerService): readonly ISessionSummaryHoverPullRequest[] | undefined {
-	const pullRequests = [...refs].map(ref => ({
-		title: ref.title ?? `#${ref.number}`,
-		icon: ref.icon,
-		uri: ref.uri,
-		// Contributed openers let an installed extension (e.g. GitHub Pull Requests) open the pull request in product.
-		onOpen: () => openerService.open(ref.uri, { openExternal: true, allowContributedOpeners: true, fromUserGesture: true }).catch(onUnexpectedError),
-	}));
+function toHoverPullRequests(refs: Iterable<SessionPullRequestRef>, openerService: IOpenerService, recorded: readonly ISessionRecordedPullRequest[] = []): readonly ISessionSummaryHoverPullRequest[] | undefined {
+	const pullRequests = [
+		...[...refs].map(ref => ({
+			title: ref.title ?? `#${ref.number}`,
+			icon: ref.icon,
+			uri: ref.uri,
+			onOpen: () => openPullRequest(ref.uri, openerService),
+		})),
+		// Pull requests outside GitHub have no live state, so they keep the plain pull request icon.
+		...recorded.map(pullRequest => ({
+			title: pullRequest.title,
+			uri: pullRequest.uri,
+			onOpen: () => openPullRequest(pullRequest.uri, openerService),
+		})),
+	];
 	return pullRequests.length ? pullRequests : undefined;
+}
+
+function openPullRequest(uri: URI, openerService: IOpenerService): void {
+	// Contributed openers let an installed extension (e.g. GitHub Pull Requests) open the pull request in product.
+	openerService.open(uri, { openExternal: true, allowContributedOpeners: true, fromUserGesture: true }).catch(onUnexpectedError);
 }
 
 function getApplication(session: ISession, openerService: IOpenerService): ISessionSummaryHoverData['application'] {
