@@ -143,7 +143,7 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 	picker.renderCategoryTriggers(dom.append(host, dom.$('.sessions-chat-toolbar')), [{
 		label: 'Workspace',
 		ariaLabel: 'Choose a workspace for the new session',
-		icon: Codicon.project,
+		icon: Codicon.folder,
 		reflectsWorkspace: true,
 		attachesContext: false,
 	}]);

@@ -807,6 +807,8 @@ suite('computeTurnDiffs', () => {
 		}, { turn: expected, session: expected, workingSet: expected });
 	});
 
+	// ---- Folder-scope filtering --------------------------------------------
+
 	test('folderScope [A] includes only edits under A (B excluded)', async () => {
 		const db = new TestSessionDatabase();
 		db.addEdit({
