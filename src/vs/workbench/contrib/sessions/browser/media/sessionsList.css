@@ -1679,6 +1679,40 @@
 		color: var(--vscode-foreground);
 	}
 
+	/* The New Session entry as a split button spanning the row: the row starts the session, the dropdown opens the New menu */
+	&.session-section-split-button {
+		> :not(.session-section-new-session-button) {
+			display: none;
+		}
+
+		.session-section-new-session-button {
+			display: flex;
+			flex: 1;
+			min-width: 0;
+
+			.monaco-action-bar,
+			.actions-container,
+			.action-item.new-split-button {
+				display: flex;
+				flex: 1;
+				min-width: 0;
+			}
+
+			.action-item.new-split-button > .action-label.filled-label {
+				flex: 1;
+				justify-content: center;
+				/* Left to the row, which starts the session as the entry always does */
+				pointer-events: none;
+			}
+		}
+	}
+
+	.monaco-list-row:hover &.session-section-split-button .session-section-new-session-button {
+		.action-item.new-split-button:not(.disabled) > .action-label.filled-label {
+			background-color: var(--vscode-button-hoverBackground);
+		}
+	}
+
 	.session-section-toolbar {
 		flex-shrink: 0;
 		margin-left: 4px;

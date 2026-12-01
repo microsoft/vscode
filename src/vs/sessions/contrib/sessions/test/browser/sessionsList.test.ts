@@ -34,6 +34,7 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
@@ -2232,6 +2233,52 @@ suite('Sessions - SessionsList', () => {
 			row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
 
 			assert.deepStrictEqual({ visible: list.getVisibleSessions().map(session => session.sessionId), listed: menus }, { visible: ['Here'], listed: [true] });
+		});
+
+		test('the New Session entry of the navigation is a split button spanning its row, whose dropdown and context menu offer the New menu', () => {
+			const workspaceCommand = 'test.newWorkspace';
+			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: NEW_SESSION_ACTION_ID, title: 'New Session' }, group: '1_new', order: 0 }));
+			disposables.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, { command: { id: workspaceCommand, title: 'New Workspace...' }, group: '2_workspace', order: 0 }));
+			const render = () => {
+				const menus: IContextMenuDelegate[] = [];
+				const harness = createListHarness(disposables, [createTestSession('Session').session], instantiationService => {
+					instantiationService.stub(IContextKeyService, disposables.add(new ContextKeyService(new TestConfigurationService())));
+					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+					instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+				});
+				const container = harness.createContainer();
+				const navigationContainer = mainWindow.document.createElement('div');
+				const listContainer = mainWindow.document.createElement('div');
+				container.append(navigationContainer, listContainer);
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => true,
+					navigationContainer,
+					onSessionOpen: () => { },
+				}));
+				list.layout(300, 400);
+				const entry = container.querySelector<HTMLElement>('.session-section-new-session')!;
+				const button = entry.querySelector<HTMLElement>('.session-section-new-session-button');
+				entry.closest('.monaco-list-row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+				return {
+					splitButton: entry.classList.contains('session-section-split-button'),
+					label: button?.querySelector('.new-split-button > .action-label')?.firstChild?.textContent,
+					dropdown: !!button?.querySelector('.monaco-dropdown'),
+					hiddenFromScreenReaders: button?.getAttribute('aria-hidden'),
+					tabbable: [...button?.querySelectorAll<HTMLElement>('[tabindex]') ?? []].filter(element => element.tabIndex >= 0).length,
+					contextMenu: menus.flatMap(menu => menu.getActions().map(action => action.label)),
+					// The New menu as other contributions fill it too
+					newMenu: getFlatContextMenuActions(harness.instantiationService.get(IMenuService).getMenuActions(Menus.SidebarSessionsNew, harness.instantiationService.get(IContextKeyService))).map(action => action.label),
+				};
+			};
+			const { contextMenu, newMenu, ...entry } = render();
+
+			assert.deepStrictEqual({ entry, contextMenuIsNewMenu: contextMenu.join('|') === newMenu.join('|'), offersWorkspace: contextMenu.includes('New Workspace...') }, {
+				entry: { splitButton: true, label: 'New Session', dropdown: true, hiddenFromScreenReaders: 'true', tabbable: 0 },
+				contextMenuIsNewMenu: true,
+				offersWorkspace: true,
+			});
 		});
 
 		test('switches the navigation treatment without disturbing Find focus', async () => {

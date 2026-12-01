@@ -105,6 +105,8 @@ import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../automationsConstants.js';
 import { ChatCustomizationsHover } from '../../../chat/browser/aiCustomization/chatCustomizationsHover.js';
 import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
 import { Menus } from '../menus.js';
+import { NewSplitButtonActionViewItem } from '../newSplitButton/newSplitButtonActionViewItem.js';
+import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { getSessionConversationStatusAriaLabel } from '../sessionConversationGroups.js';
 import { getChatCompletedStateIcon, getSessionCompletedStateIcon, ISessionAgentMergeConfiguration, ISessionAgentMergeService } from '../sessionAgentMerge.js';
 import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
@@ -2577,6 +2579,45 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		}
 	}
 
+	/**
+	 * Shows the New Session entry as a split button spanning the row, as the New split button of the sessions header: its
+	 * primary part leaves the click to the row, which starts the session as the entry always does, and its dropdown opens
+	 * the header's New menu. The row's context menu offers that menu too, for the keyboard.
+	 */
+	private renderNewSessionSplitButton(template: ISessionSectionTemplate): void {
+		const container = DOM.append(template.container, $('.session-section-new-session-button'));
+		// The row speaks for the entry, and the keyboard reaches the menu through the row's context menu
+		container.setAttribute('aria-hidden', 'true');
+		template.container.classList.add('session-section-split-button');
+		template.elementDisposables.add(toDisposable(() => {
+			container.remove();
+			template.container.classList.remove('session-section-split-button');
+		}));
+		const buttonStore = template.elementDisposables.add(new DisposableStore());
+		const menu = template.elementDisposables.add(this.menuService.createMenu(Menus.SidebarSessionsNew, template.contextKeyService));
+		const render = () => {
+			buttonStore.clear();
+			DOM.clearNode(container);
+			// The New menu itself: the sessions header, whose menu holds it, does not show it while the navigation shows this entry
+			const actions = getFlatContextMenuActions(menu.getActions());
+			const newSession = actions.find(action => action.id === NEW_SESSION_ACTION_ID);
+			if (!(newSession instanceof MenuItemAction)) {
+				return;
+			}
+			const newMenu = new SubmenuItemAction({ submenu: Menus.SidebarSessionsNew, title: localize('newMenu', "New") }, undefined, actions);
+			const actionBar = buttonStore.add(new ActionBar(container, {
+				actionViewItemProvider: (action, options) => action === newMenu
+					? this.instantiationService.createInstance(NewSplitButtonActionViewItem, newMenu, newSession, options, { label: localize('newSession', "New Session"), keybindingActionId: NEW_SESSION_ACTION_ID })
+					: undefined,
+			}));
+			actionBar.push(newMenu, { icon: false, label: true });
+			// Out of the tab order: the row is the entry's focus stop
+			actionBar.setFocusable(false);
+		};
+		render();
+		template.elementDisposables.add(menu.onDidChange(render));
+	}
+
 	private renderSection(element: ISessionSection, collapsible: boolean, collapsed: boolean, template: ISessionSectionTemplate): void {
 		template.elementDisposables.clear();
 		template.icon.style.color = '';
@@ -2617,6 +2658,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			const updateKeybinding = () => template.keybindingLabel.set(this.keybindingService.lookupKeybinding(NEW_SESSION_ACTION_ID, this.contextKeyService));
 			updateKeybinding();
 			template.elementDisposables.add(this.keybindingService.onDidUpdateKeybindings(updateKeybinding));
+			this.renderNewSessionSplitButton(template);
 		}
 		if (element.id === CUSTOMIZATIONS_SECTION_ID) {
 			template.container.classList.add('session-section-customizations');
