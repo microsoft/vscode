@@ -117,12 +117,12 @@ suite('AccountLinks', () => {
 
 		// A row is what authorizes minting a token for an account with nothing shown to the user, so
 		// a sign out that only half landed would sign them straight back in on the next read.
-		secrets.storeError = new Error('the keychain is locked');
+		secrets.writeError = new Error('the keychain is locked');
 		await links.unlinkGitHubAccount('mona_contoso');
 		const whileFailing = (await links.linkedAccounts())?.map(link => link.gitHubAccountLabel);
 		const stillStored = await storedAccounts();
 
-		secrets.storeError = undefined;
+		secrets.writeError = undefined;
 		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
 
 		assert.deepStrictEqual({
@@ -200,12 +200,12 @@ suite('AccountLinks', () => {
 
 	test('signing back in to an account undoes a sign out that never reached storage', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
-		secrets.storeError = new Error('the keychain is locked');
+		secrets.writeError = new Error('the keychain is locked');
 		await links.unlinkGitHubAccount('mona_contoso');
 
 		// The user agreeing to the account again is the one thing that outranks having signed out
 		// of it, whether or not the sign out was ever written down.
-		secrets.storeError = undefined;
+		secrets.writeError = undefined;
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 
 		assert.deepStrictEqual(await links.linkedAccounts(), [
@@ -237,9 +237,9 @@ suite('AccountLinks', () => {
 	test('an agreement that could not read the table leaves a sign out that never reached storage in force', async () => {
 		await links.link('mona@contoso.com', account('1', 'mona_contoso'));
 		await links.link('hubot@contoso.com', account('2', 'hubot_contoso'));
-		secrets.storeError = new Error('the keychain is locked');
+		secrets.writeError = new Error('the keychain is locked');
 		await links.unlinkGitHubAccount('mona_contoso');
-		secrets.storeError = undefined;
+		secrets.writeError = undefined;
 
 		// Another window writes the same rows, so this window reads the table again.
 		await rewriteSameValue(secrets, STORAGE_KEY);

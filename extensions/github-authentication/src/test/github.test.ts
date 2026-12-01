@@ -1135,10 +1135,10 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				await agents.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 				return { token: 'gho_login', expiresAfter: 7_200_000, account: GITHUB_ACCOUNT, authorizationServer: vscode.Uri.parse(authorizationServer) };
 			});
-			secrets.storeError = new Error('the keychain is locked');
+			secrets.writeError = new Error('the keychain is locked');
 
 			await agents.engine.createSession([...SCOPES], { provider: GitHubSignInProvider.Microsoft });
-			secrets.storeError = undefined;
+			secrets.writeError = undefined;
 			await settle();
 			const answered = await agents.engine.getSessions([...SCOPES]);
 			// The row never reached storage, so another window has nothing to restore from.

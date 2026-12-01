@@ -21,11 +21,20 @@ import { Log } from './logger';
  * tells of a change to its key, from this window or another, so that the many reads a window makes
  * as it starts share one. Where the operating system offers no encryption, secret storage is held in
  * memory by each window, so there the values are neither shared nor kept across a restart.
+ *
+ * `keys` lists the keys that hold a value, as `vscode.Memento.keys` does, but asynchronously, and it
+ * rejects when storage cannot be listed. The listing is held until storage tells of a change to any
+ * key. `vscode.Memento` keeps all of an extension's values as one object and writes that object
+ * whole, so a memento scoped to the application taking this class's place would write every key at
+ * once unless it merged per key.
  */
 export class SecretStorageMemento implements vscode.Disposable {
 
 	/** The read of each key, or the value last written to it, until storage tells of a change. */
 	private readonly _held = new Map<string, Promise<unknown>>();
+
+	/** The keys storage last listed, until it tells of a change to any key. */
+	private _listing: Promise<readonly string[]> | undefined;
 
 	private readonly _listener: vscode.Disposable;
 
@@ -33,7 +42,10 @@ export class SecretStorageMemento implements vscode.Disposable {
 		private readonly secrets: vscode.SecretStorage,
 		private readonly logger: Log
 	) {
-		this._listener = secrets.onDidChange(e => this._held.delete(e.key));
+		this._listener = secrets.onDidChange(e => {
+			this._held.delete(e.key);
+			this._listing = undefined;
+		});
 	}
 
 	/**
@@ -57,6 +69,49 @@ export class SecretStorageMemento implements vscode.Disposable {
 			} catch (e) {
 				if (this._held.get(key) === held) {
 					this._held.delete(key);
+				}
+				throw e;
+			}
+		}
+	}
+
+	/**
+	 * The keys that hold a value: what storage lists, corrected by the values this window holds. A
+	 * value that is held and not stored, because its write is under way or failed, is listed, and a
+	 * key deleted here is not. Rejects when storage cannot be listed; a failed listing is not held, so
+	 * the next call lists again.
+	 */
+	async keys(): Promise<readonly string[]> {
+		const keys = new Set(await this.list());
+		const held = await Promise.all([...this._held].map(async ([key, value]) =>
+			// A held read that fails says nothing about the key, which stays as storage listed it.
+			[key, await value.then(v => v !== undefined, () => undefined)] as const));
+		for (const [key, hasValue] of held) {
+			if (hasValue === true) {
+				keys.add(key);
+			} else if (hasValue === false) {
+				keys.delete(key);
+			}
+		}
+		return [...keys];
+	}
+
+	private async list(): Promise<readonly string[]> {
+		while (true) {
+			let listing = this._listing;
+			if (!listing) {
+				listing = Promise.resolve(this.secrets.keys());
+				this._listing = listing;
+			}
+			try {
+				const keys = await listing;
+				if (this._listing === listing) {
+					return keys;
+				}
+				// Storage told of a change while the listing was under way, so it may be older than that.
+			} catch (e) {
+				if (this._listing === listing) {
+					this._listing = undefined;
 				}
 				throw e;
 			}

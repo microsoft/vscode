@@ -120,7 +120,7 @@ suite('EntraTokenExchange', () => {
 		const revocations: string[] = [];
 
 		const secrets = new TestSecretStorage();
-		secrets.storeError = overrides.storageError;
+		secrets.writeError = overrides.storageError;
 		const accountLinks = new AccountLinks(new SecretStorageMemento(secrets, logger), STORAGE_KEY, logger);
 
 		const microsoft: IMicrosoftAuthentication = {
