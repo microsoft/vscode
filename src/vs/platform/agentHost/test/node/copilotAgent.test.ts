@@ -143,8 +143,8 @@ import { getCopilotHomePath, ICopilotHomeService } from '../../../environment/co
 import { TestCopilotHomeService } from '../../../environment/test/common/testCopilotHomeService.js';
 import { readMcpServerControllingSetting, readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
-import { COMPUTER_USE_STATUS_KEY } from '../../common/computerUse.js';
-import { readComputerUseStatus } from '../../common/meta/computerUse.js';
+import { COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_STATUS_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY } from '../../common/computerUse.js';
+import { readComputerUseAvailability, readComputerUseStatus } from '../../common/meta/computerUse.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { createUnmanagedCopilotSettings, toSessionEvents } from './copilotTestEvents.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
@@ -18353,6 +18353,41 @@ suite('CopilotAgent', () => {
 				{ platform: 'win32', isLocalAgentHost: true, enabled: undefined, disabled: undefined },
 				{ platform: 'linux', isLocalAgentHost: true, enabled: undefined, disabled: undefined },
 				{ platform: 'darwin', isLocalAgentHost: false, enabled: undefined, disabled: undefined },
+			]);
+		});
+
+		test('publishes Computer Use availability and turns it on for a client only from the local agent host while Computer Use is on', async () => {
+			const results = [];
+			for (const [enabled, isLocalAgentHost] of [[true, true], [false, true], [true, false]]) {
+				const client = new TestCopilotClient([]);
+				const plugin = { name: 'computer-use', marketplace: '', source: 'builtin', enabled: false };
+				client.pluginInstallations = [plugin];
+				const enabledPlugins: string[][] = [];
+				client.rpc.plugins.enable = async ({ names }) => {
+					enabledPlugins.push(names);
+					plugin.enabled = true;
+				};
+				const { agent, configurationService } = createComputerUseAgent(enabled, isLocalAgentHost, client);
+				try {
+					const availability = () => readComputerUseAvailability(configurationService.getRootConfigValues?.()[COMPUTER_USE_AVAILABILITY_KEY]);
+					await agent.listChatsToMigrate();
+					await timeout(0);
+					const beforeToken = availability();
+					await agent.authenticate('https://api.github.com', 'token');
+					await timeout(0);
+					const started = availability();
+					configurationService.updateRootConfig({ [COMPUTER_USE_TURN_ON_REQUEST_KEY]: { nonce: 'turn-on' } });
+					await timeout(0);
+					results.push({ enabled, isLocalAgentHost, beforeToken, started, requested: availability(), enabledPlugins });
+				} finally {
+					await disposeAgent(agent);
+				}
+			}
+
+			assert.deepStrictEqual(results, [
+				{ enabled: true, isLocalAgentHost: true, beforeToken: undefined, started: 'off', requested: 'on', enabledPlugins: [['computer-use']] },
+				{ enabled: false, isLocalAgentHost: true, beforeToken: undefined, started: undefined, requested: undefined, enabledPlugins: [] },
+				{ enabled: true, isLocalAgentHost: false, beforeToken: undefined, started: undefined, requested: undefined, enabledPlugins: [] },
 			]);
 		});
 
