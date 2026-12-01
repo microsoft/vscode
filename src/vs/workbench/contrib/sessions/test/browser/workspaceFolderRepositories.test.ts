@@ -14,7 +14,7 @@ import { FileOperationError, FileOperationResult, IFileContent, IFileService, IF
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchState, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
-import { WorkspaceFolderRepositories } from '../../browser/workspaceFolderRepositories.js';
+import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories, WorkspaceFolderRepositoriesPreviousWorkspaceFiles } from '../../browser/workspaceFolderRepositories.js';
 import { parseGitHubRepositoryFromGitConfig } from '../../browser/gitHubRepositoryResolver.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
@@ -53,7 +53,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: (message: string) => { warnings.push(message); } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: store.add(new Emitter<IWorkspaceFoldersChangeEvent>()).event,
 			onDidChangeWorkbenchMode: Event.None,
@@ -109,7 +108,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: (message: string) => { warnings.push(message); } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchMode: Event.None,
@@ -214,7 +212,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: (message: string) => { warnings.push(message); } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchMode: Event.None,
@@ -254,7 +251,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchMode: Event.None,
@@ -291,7 +287,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, createFileService({}).fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
@@ -338,7 +333,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 			onDidChangeWorkbenchMode: onDidChangeWorkbenchMode.event,
@@ -381,7 +375,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, createFileService({}).fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: Event.None,
 			onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
@@ -397,6 +390,8 @@ suite('WorkspaceFolderRepositories', () => {
 		// The window's workspace file was renamed from `old-team`
 		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([upcastPartial<IRecentSessionWorkspace>({ uri: URI.file('/work/team.code-workspace'), previousUris: [URI.file('/work/old-team.code-workspace')], folders: [URI.file('/work/repo')] })]));
 		const repositories = store.add(instantiationService.createInstance(WorkspaceFolderRepositories));
+		instantiationService.stub(IWorkspaceFolderRepositories, repositories);
+		store.add(instantiationService.createInstance(WorkspaceFolderRepositoriesPreviousWorkspaceFiles));
 		const read = () => repositories.workspaceFile.get()?.path;
 		const readPrevious = () => repositories.previousWorkspaceFiles.get().map(uri => uri.path);
 
@@ -430,7 +425,6 @@ suite('WorkspaceFolderRepositories', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, createFileService({}).fileService);
 		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
-		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
 			onDidChangeWorkspaceFolders: Event.None,
 			onDidChangeWorkbenchState: Event.None,
