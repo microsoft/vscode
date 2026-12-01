@@ -5,14 +5,19 @@
 
 import assert from 'assert';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { timeout } from '../../../../../base/common/async.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { basename, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { NullPolicyService } from '../../../../../platform/policy/common/policy.js';
@@ -20,12 +25,15 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { FileUserDataProvider } from '../../../../../platform/userData/common/fileUserDataProvider.js';
 import { UserDataProfilesService } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
+import { IResolvedFolderLocation } from '../../../../../platform/workspace/common/folderLocations.js';
 import { IAnyWorkspaceIdentifier, WorkbenchMode, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { WorkspaceService } from '../../../configuration/browser/configurationService.js';
 import { IConfigurationCache } from '../../../configuration/common/configuration.js';
 import { RemoteAgentService } from '../../../remote/browser/remoteAgentService.js';
 import { UserDataProfileService } from '../../../userDataProfile/common/userDataProfileService.js';
+import { WorkspaceFolderLocationService } from '../../../workspaces/common/workspaceFolderLocationService.js';
+import { AgentsModeFolderLocationContribution } from '../../browser/agentsModeFolderLocation.js';
 import { AgentsModeService } from '../../browser/agentsModeService.js';
 import { AGENTS_MODE_WORKSPACE_SCHEME, NullAgentsModeService } from '../../common/agentsMode.js';
 
@@ -53,6 +61,7 @@ suite('AgentsModeService', () => {
 	let fileService: FileService;
 	let workspaceService: WorkspaceService;
 	let testObject: AgentsModeService;
+	let uriIdentityService: UriIdentityService;
 	/** The resources the user trusts. */
 	let trusted: Set<string>;
 	const windowFolder = joinPath(ROOT, 'window');
@@ -73,7 +82,7 @@ suite('AgentsModeService', () => {
 		disposables.add(fileService.registerProvider(ROOT.scheme, fileSystemProvider));
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const environmentService = TestEnvironmentService;
-		const uriIdentityService = disposables.add(new UriIdentityService(fileService));
+		uriIdentityService = disposables.add(new UriIdentityService(fileService));
 		const userDataProfilesService = disposables.add(new UserDataProfilesService(environmentService, fileService, uriIdentityService, logService));
 		disposables.add(fileService.registerProvider(Schemas.vscodeUserData, disposables.add(new FileUserDataProvider(ROOT.scheme, fileSystemProvider, Schemas.vscodeUserData, userDataProfilesService, uriIdentityService, logService))));
 		const userDataProfileService = disposables.add(new UserDataProfileService(userDataProfilesService.defaultProfile));
@@ -255,6 +264,75 @@ suite('AgentsModeService', () => {
 		await testObject.reenter();
 
 		assert.deepStrictEqual({ ...snapshot(), active: testObject.isActive, mode: workspaceService.getWorkbenchMode() }, { id: 'window', state: WorkbenchState.FOLDER, uri: windowFolder.path, configuration: undefined, folders: [windowFolder.path], active: true, mode: WorkbenchMode.Agents });
+	}));
+
+	/** The real folder location service, with a provider that knows the worktrees of every folder, and the contribution registering locations in the mode. */
+	function createFolderLocations(): WorkspaceFolderLocationService {
+		const labelService = new class extends mock<ILabelService>() {
+			override registerWorkspaceLabelDecorator() { return toDisposable(() => { }); }
+		};
+		const folderLocationService = disposables.add(new WorkspaceFolderLocationService(uriIdentityService, workspaceService, labelService));
+		disposables.add(folderLocationService.registerProvider({
+			id: 'worktrees',
+			provideLocations: async () => [],
+			resolveLocation: async (_primary, location) => location.path.includes('.worktrees/') ? { uri: location, label: `Worktree ${basename(location)}`, icon: Codicon.gitBranch } : undefined,
+		}, { builtIn: true }));
+		disposables.add(new AgentsModeFolderLocationContribution(testObject, workspaceService, folderLocationService, uriIdentityService));
+		return folderLocationService;
+	}
+
+	function locationSnapshot(folderLocationService: WorkspaceFolderLocationService) {
+		const location = folderLocationService.getLocation(workspaceService.getWorkspace().folders[0]);
+		return location && { uri: location.uri.path, label: location.label };
+	}
+
+	test('registers the location of the folder a session shows at a worktree, follows it to another worktree and clears it at the repository', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		await createWindow(windowWorkspace);
+		const repo = await createFolder('repo');
+		const first = await createFolder('repo.worktrees/first');
+		const second = await createFolder('repo.worktrees/second');
+		trusted = new Set([repo, first, second].map(uri => uri.toString()));
+		const folderLocationService = createFolderLocations();
+		await testObject.setActive(true);
+
+		await testObject.showWorkspace({ folders: [{ uri: first, root: repo }] }, () => true);
+		await timeout(0);
+		const atFirst = locationSnapshot(folderLocationService);
+		await testObject.showWorkspace({ folders: [{ uri: second, root: repo }] }, () => true);
+		await timeout(0);
+		const atSecond = locationSnapshot(folderLocationService);
+		await testObject.showWorkspace({ folders: [{ uri: repo }] }, () => true);
+		await timeout(0);
+
+		assert.deepStrictEqual({ atFirst, atSecond, atRepository: locationSnapshot(folderLocationService) }, {
+			atFirst: { uri: first.path, label: 'Worktree first' },
+			atSecond: { uri: second.path, label: 'Worktree second' },
+			atRepository: undefined,
+		});
+	}));
+
+	test('registers the location of the window\'s own folder again on leaving the mode', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		await createWindow(windowWorkspace, 'window.worktrees/own');
+		const ownLocation = joinPath(ROOT, 'window.worktrees/own');
+		const repo = await createFolder('repo');
+		const worktree = await createFolder('repo.worktrees/feature');
+		trusted = new Set([windowFolder, ownLocation, repo, worktree].map(uri => uri.toString()));
+		const folderLocationService = createFolderLocations();
+		// As the workspace editing service registered it before the window entered the mode
+		const own: IResolvedFolderLocation = { uri: ownLocation, label: 'Own', icon: Codicon.gitBranch, providerId: 'worktrees', builtIn: true };
+		folderLocationService.setLocation(workspaceService.getWorkspace().folders[0], own);
+		await testObject.setActive(true);
+
+		await testObject.showWorkspace({ folders: [{ uri: worktree, root: repo }] }, () => true);
+		await timeout(0);
+		const inMode = locationSnapshot(folderLocationService);
+		await testObject.setActive(false);
+		await timeout(0);
+
+		assert.deepStrictEqual({ inMode, left: locationSnapshot(folderLocationService) }, {
+			inMode: { uri: worktree.path, label: 'Worktree feature' },
+			left: { uri: ownLocation.path, label: 'Own' },
+		});
 	}));
 
 	test('is unsupported and inert in windows that cannot switch, as in the Agents window', async () => {

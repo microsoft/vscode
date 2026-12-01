@@ -282,7 +282,7 @@ suite('AgentHostWorktreeFolderChoices', () => {
 			newWorktree: await newWorktree(),
 			emptyWindow: emptyWindow.choices.isActive(),
 			remoteWindow: remoteWindow.choices.isActive(),
-			off: (await createChoices({ enabled: false, at: primary, agentsMode: { windowFolders: [primary] } })).choices.isActive(),
+			settingOff: (await createChoices({ enabled: false, at: primary, agentsMode: { windowFolders: [primary] } })).choices.isActive(),
 		}, {
 			// The window's own folder stays where it is in the mode: it is the current choice
 			folderWindow: { active: true, items: ['vscode (Current) *', 'New Worktree', '[Worktrees] feature', '[Worktrees] other'] },
@@ -290,7 +290,8 @@ suite('AgentHostWorktreeFolderChoices', () => {
 			newWorktree: { changes: ['isolation worktree'], directories: ['/work/vscode'] },
 			emptyWindow: false,
 			remoteWindow: false,
-			off: false,
+			// Worktree support is always on in Agents mode
+			settingOff: true,
 		});
 	});
 

@@ -116,9 +116,9 @@ export class AgentHostWorktreeLocationsCache extends Disposable implements IAgen
 	}
 
 	isActive(): boolean {
-		// In Agents mode the window shows the session's folders, not its own: it offers worktrees of the folder it was opened with
+		// In Agents mode, where worktree support is always on, the window offers worktrees of the folder it was opened with
 		if (this._agentsModeService.isActive) {
-			return !!this._configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree) && !!getWindowLocalFolder(this._workspaceContextService, this._agentsModeService);
+			return !!getWindowLocalFolder(this._workspaceContextService, this._agentsModeService);
 		}
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
 		return isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this._configurationService, this._agentsModeService)
