@@ -544,14 +544,38 @@ suite('SpacesMainService', () => {
 		const { a, b } = await createTwoSpaces();
 		b.isFullScreen = true;
 
+		const fullScreenBounds = { ...b.win.bounds };
+
 		a.focus(); // e.g. `code <file>` for a file in that space, or a notification of that space
 		const afterReveal = { active: await activeWindowId(), visible: [a.win.visible, b.win.visible] };
 
+		a.win.setBounds({ x: 1, y: 2, width: 800, height: 500 });
 		const switchBack = (await service.switchToSpace(a.id, (await spaceOf(b)).id)).result;
 
 		assert.deepStrictEqual(
-			{ afterReveal, switchBack, active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
-			{ afterReveal: { active: a.id, visible: [true, true] }, switchBack: SpaceOperationResult.Ok, active: b.id, visible: [false, true] }
+			{ afterReveal, switchBack, active: await activeWindowId(), visible: [a.win.visible, b.win.visible], fullScreenBounds: b.win.bounds },
+			{ afterReveal: { active: a.id, visible: [true, true] }, switchBack: SpaceOperationResult.Ok, active: b.id, visible: [false, true], fullScreenBounds }
+		);
+	});
+
+	test('focusing a full screen space that stayed visible, or one of its auxiliary windows, switches back to it', async () => {
+		const { a, b } = await createTwoSpaces();
+		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
+		auxiliaryWindows.push(auxiliary);
+		b.isFullScreen = true;
+		a.focus(); // reveal a next to the full screen space b
+
+		auxiliary.focus({ mode: FocusMode.Notify });
+		const afterAttention = { needsAttention: (await spaceOf(b)).needsAttention, auxiliaryVisible: auxiliary.win.visible };
+		auxiliary.focus();
+		const afterAuxiliaryFocus = await activeWindowId();
+
+		a.focus();
+		b.win.emit('focus'); // the user clicks the full screen window
+
+		assert.deepStrictEqual(
+			{ afterAttention, afterAuxiliaryFocus, active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
+			{ afterAttention: { needsAttention: true, auxiliaryVisible: true }, afterAuxiliaryFocus: b.id, active: b.id, visible: [false, true] }
 		);
 	});
 
@@ -561,7 +585,7 @@ suite('SpacesMainService', () => {
 
 		assert.deepStrictEqual(
 			{ result: (await service.createEmptySpace(a.id)).result, openCalls: windowsMainService.openCalls.length, spaces: (await service.getSpaces(a.id)).spaces.length },
-			{ result: SpaceOperationResult.FullScreen, openCalls: 0, spaces: 0 }
+			{ result: SpaceOperationResult.NewWindowFullScreen, openCalls: 0, spaces: 0 }
 		);
 	});
 

@@ -18,7 +18,10 @@ export const SPACES_ENABLED_SETTING = 'workbench.spaces.enabled';
 
 export const SPACES_CHANNEL_NAME = 'spaces';
 
-/** Whether a Space is the visible one (`active`) or hidden and running in the background (`inactive`). */
+/**
+ * Whether a Space is the visible one (`active`) or hidden and running in the
+ * background (`inactive`). An inactive Space in full screen can stay visible.
+ */
 export type SpaceState = 'active' | 'inactive';
 
 /** The folder or multi-root workspace that is open in a Space. */
@@ -71,6 +74,8 @@ export const enum SpaceOperationResult {
 	 * screen window also leaves an empty desktop behind.
 	 */
 	FullScreen = 'fullScreen',
+	/** New windows open in full screen (`window.newWindowDimensions`), so a new Space cannot share the frame. */
+	NewWindowFullScreen = 'newWindowFullScreen',
 	/** macOS: native tabs (`window.nativeTabs`) group windows themselves. */
 	NativeTabs = 'nativeTabs',
 	/** The window could not be opened, or the window that opened cannot be a Space. */

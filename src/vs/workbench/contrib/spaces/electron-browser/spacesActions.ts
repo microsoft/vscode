@@ -47,6 +47,9 @@ function reportResult(notificationService: INotificationService, operation: ISpa
 		case SpaceOperationResult.FullScreen:
 			notificationService.info(localize('spaces.fullScreen', "Exit full screen before switching, creating or closing Spaces."));
 			return;
+		case SpaceOperationResult.NewWindowFullScreen:
+			notificationService.info(localize('spaces.newWindowFullScreen', "Spaces are not available while new windows open in full screen ('window.newWindowDimensions')."));
+			return;
 		case SpaceOperationResult.NativeTabs:
 			notificationService.info(localize('spaces.nativeTabs', "Spaces are not available while the 'window.nativeTabs' setting is enabled."));
 			return;

@@ -38,7 +38,8 @@ interface ISpaceFrame {
 /**
  * Hosts Spaces as regular code windows that share one on-screen frame:
  * the active Space's window is shown, all other Space windows are hidden
- * with `BrowserWindow.hide()`.
+ * with `BrowserWindow.hide()`. The exception is a Space in full screen,
+ * which stays visible when another Space has to be revealed.
  *
  * Hiding a window runs none of the unload/load lifecycle, so extension hosts
  * (bound to window load/close in `WindowUtilityProcess`), terminals (killed
@@ -68,7 +69,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	/** Auxiliary windows (e.g. editors moved into a new window) hidden together with their Space, by Space window id. */
 	private readonly hiddenAuxiliaryWindows = new Map<number, number[]>();
 
-	/** Focus and attention listeners on the auxiliary windows of hidden Spaces, by Space window id. */
+	/** Focus and attention listeners on the auxiliary windows of inactive Spaces, by Space window id. */
 	private readonly auxiliaryWindowListeners = this._register(new DisposableMap<number, DisposableStore>());
 
 	/**
@@ -243,7 +244,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 		// New windows would open in full screen
 		if (this.getWindowSettings()?.newWindowDimensions === 'fullscreen') {
-			return { result: SpaceOperationResult.FullScreen };
+			return { result: SpaceOperationResult.NewWindowFullScreen };
 		}
 
 		// The window that runs the first Spaces command becomes a Space itself
@@ -440,9 +441,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		this.showAuxiliaryWindows(targetWindow.id);
 		targetWindow.focus();
 
-		if (previousWindow && previousWin?.isVisible() && !keepPreviousVisible) {
+		if (previousWindow && keepPreviousVisible) {
+			this.deactivateAuxiliaryWindows(previousWindow.id, false);
+		} else if (previousWindow && previousWin?.isVisible()) {
 			this.lastFrame = captureFrame(previousWin);
-			this.hideAuxiliaryWindows(previousWindow.id);
+			this.deactivateAuxiliaryWindows(previousWindow.id, true);
 			previousWin.hide();
 		}
 
@@ -481,9 +484,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	 * Auxiliary windows are independent Electron windows (not child windows),
 	 * so they have to follow the visibility of their Space explicitly. Focus
 	 * and attention requests can target them directly, so those are routed
-	 * through the Space while it is hidden.
+	 * through the Space while it is inactive.
+	 * @param hide whether to hide them with the Space; a full screen Space stays visible
 	 */
-	private hideAuxiliaryWindows(spaceWindowId: number): void {
+	private deactivateAuxiliaryWindows(spaceWindowId: number, hide: boolean): void {
 		const hidden: number[] = [];
 		const disposables = new DisposableStore();
 		for (const auxiliaryWindow of this.auxiliaryWindowsMainService.getWindows()) {
@@ -494,7 +498,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			this.registerVisibilityListeners(auxiliaryWindow, spaceWindowId, disposables);
 
 			const win = auxiliaryWindow.win;
-			if (win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) {
+			if (hide && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) {
 				win.hide();
 				hidden.push(auxiliaryWindow.id);
 			}
