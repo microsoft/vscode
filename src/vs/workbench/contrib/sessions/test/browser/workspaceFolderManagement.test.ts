@@ -1348,10 +1348,11 @@ suite('WorkspaceFolderManagementContribution', () => {
 			await settleFacade();
 
 			assert.deepStrictEqual({ namesAtChange, lastShown, reselected, name: facade.getWorkspace().name }, {
-				namesAtChange: ['Named', 'Agents Window', 'Agents Window', 'Agents Window'],
+				// An empty editor window has no name of its own, so clearing the session's name leaves it unnamed
+				namesAtChange: ['Named', undefined, undefined, undefined],
 				lastShown: ['/a1', '/a2'],
 				reselected: 'Named',
-				name: 'Agents Window',
+				name: undefined,
 			});
 		});
 
@@ -1427,7 +1428,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 			await settleFacade();
 
 			assert.deepStrictEqual({ names, mounted: facade.getWorkspace().folders.map(folder => folder.uri.path) }, {
-				names: ['Agents Window'],
+				names: [''],
 				mounted: [],
 			});
 		});

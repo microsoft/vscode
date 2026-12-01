@@ -116,6 +116,7 @@ import { buildSandboxConfigForSdk, type SandboxConfig } from '../../node/copilot
 import { ActiveClientToolSet, structuralToolsEqual } from '../../node/activeClientState.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from '../../node/copilot/copilotSessionLauncher.js';
+import { getModelSourcePlaceholder } from '../../node/copilot/copilotModelSources.js';
 import type { ICopilotConnectorServers } from '../../node/copilot/copilotConnectors.js';
 import type { ILocalModelProvider } from '../../node/copilot/localModelBridge/localModelProvider.js';
 import { createSentinelContribution, FakeLocalModelProvider, MAI_ROW } from './localModelBridge/fakeLocalModelProvider.js';
@@ -1568,6 +1569,8 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	resolveByokSessionConfig?: () => ICopilotByokSessionConfig;
 	/** The on-device model provider installed on the client, if the user opted in. */
 	localModelProvider?: ILocalModelProvider;
+	/** The provider and model of the registered model source serving the selected model. */
+	modelSources?: CopilotSessionLaunchPlan['modelSources'];
 	sandboxPolicy?: ReturnType<IAgentConfigurationService['getSessionSandboxPolicy']>;
 	/** The sessions and storages whose attachments the chat reads, besides its own session (a moved chat's origin). */
 	attachmentScopes?: readonly string[];
@@ -1684,6 +1687,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 		disabledRootMcpServers: options?.disabledRootMcpServers,
 		hasScopedEditSurface: options?.hasScopedEditSurface,
 		localModelProvider: options?.localModelProvider,
+		modelSources: options?.modelSources,
 		modelPolicyModels: options?.modelPolicyModels,
 	};
 	const model = options?.modelId ? { id: options.modelId } : undefined;
@@ -4173,6 +4177,157 @@ suite('CopilotAgentSession', () => {
 		assert.deepStrictEqual({ providerSyncCalls: mockSession.providerSyncCalls, setModelCalls: mockSession.setModelCalls.map(([model]) => model) }, {
 			providerSyncCalls: [],
 			setModelCalls: ['copilot/auto'],
+		});
+	});
+
+	suite('registered model sources', () => {
+
+		const sourceA = { name: 'modelsource~aaaa', type: 'openai' as const, wireApi: 'completions' as const, baseUrl: 'https://a.example.test/v1', apiKey: 'key-a' };
+		const sourceB = { name: 'modelsource~bbbb', type: 'anthropic' as const, baseUrl: 'https://b.example.test', apiKey: 'key-b' };
+		const modelA = { id: 'm1', provider: sourceA.name, modelId: 'm1' };
+		const modelB = { id: 'm2', provider: sourceB.name, modelId: 'm2' };
+
+		function createSources() {
+			const available = new Set([sourceA.name, sourceB.name]);
+			const modelSources = (selected: string | undefined) => {
+				const [provider, model] = [sourceA, sourceB].map((candidate, index) => [candidate, [modelA, modelB][index]] as const).find(([candidate, row]) => `${candidate.name}/${row.id}` === selected && available.has(candidate.name)) ?? [];
+				return { providers: provider ? [provider] : [], models: model ? [model] : [] };
+			};
+			return { available, modelSources };
+		}
+
+		test('registers only the selected model\'s source, and never runs on another model after it is withdrawn', async () => {
+			const { available, modelSources } = createSources();
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources,
+			});
+
+			// Switching withdraws the previous source: a session never holds another source's key.
+			await session.setModel(`${sourceB.name}/m2`);
+			available.delete(sourceB.name);
+			await session.syncByokModels();
+			mockSession.fire('session.model_deselected', { previousModel: `${sourceB.name}/m2`, reason: 'providerWithdrawn' } as unknown as SessionEventPayload<'session.model_deselected'>['data']);
+			const deselected = session.deselectedModel?.id;
+			const unavailable = await session.setModel(`${sourceB.name}/m2`).then(() => undefined, (error: Error) => error.message);
+			available.add(sourceB.name);
+			await session.setModel(`${sourceB.name}/m2`);
+
+			assert.deepStrictEqual({
+				providerSyncCalls: mockSession.providerSyncCalls.map(call => call.providers?.map(provider => provider.name)),
+				setModelCalls: mockSession.setModelCalls.map(([model]) => model),
+				deselected,
+				unavailable: unavailable !== undefined,
+				reselected: session.deselectedModel,
+			}, {
+				providerSyncCalls: [[sourceB.name], [], [sourceB.name]],
+				setModelCalls: [`${sourceB.name}/m2`, `${sourceB.name}/m2`],
+				deselected: `${sourceB.name}/m2`,
+				unavailable: true,
+				reselected: undefined,
+			});
+		});
+
+		test('a session resumed on the placeholder of an unavailable source never switches to it', async () => {
+			const { session, mockSession } = await createAgentSession(disposables, {
+				resume: true,
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: getModelSourcePlaceholder(`${sourceA.name}/m1`),
+				modelSources: () => ({ providers: [], models: [] }),
+				// The sync before the switch fails, so the placeholder stays registered.
+				resolveByokSessionConfig: () => { throw new Error('bridge unavailable'); },
+			});
+
+			const deselected = session.deselectedModel?.id;
+			const unavailable = await session.setModel(`${sourceA.name}/m1`).then(() => undefined, (error: Error) => error.message);
+
+			assert.deepStrictEqual({ deselected, unavailable: unavailable !== undefined, setModelCalls: mockSession.setModelCalls }, {
+				deselected: `${sourceA.name}/m1`,
+				unavailable: true,
+				setModelCalls: [],
+			});
+		});
+
+		test('a sync while switching models keeps the provider of the model being switched to', async () => {
+			const { modelSources } = createSources();
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources,
+			});
+			const gate = new DeferredPromise<void>();
+			mockSession.modelGate = gate.p;
+
+			const switched = session.setModel(`${sourceB.name}/m2`);
+			await timeout(0);
+			// A registry change syncs live sessions while the runtime is still switching.
+			const concurrentSync = session.syncByokModels();
+			gate.complete();
+			await switched;
+			await concurrentSync;
+
+			assert.deepStrictEqual(mockSession.providerSyncCalls.map(call => call.providers?.map(provider => provider.name)), [[sourceB.name]]);
+		});
+
+		test('a Responses model omits reasoning summaries, and leaving it restores the default', async () => {
+			const sourceR = { name: 'modelsource~rrrr', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'https://r.example.test/v1', apiKey: 'key-r' };
+			const modelR = { id: 'm3', provider: sourceR.name, modelId: 'm3' };
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: selected => selected === `${sourceR.name}/m3` ? { providers: [sourceR], models: [modelR] } : selected === `${sourceA.name}/m1` ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			await session.setModel(`${sourceR.name}/m3`);
+			await session.setModel(`${sourceA.name}/m1`);
+			await session.setModel('gpt-5.4');
+
+			assert.deepStrictEqual(mockSession.setModelCalls.map(([model, options]) => [model, options?.reasoningSummary]), [
+				[`${sourceR.name}/m3`, 'none'],
+				[`${sourceA.name}/m1`, 'detailed'],
+				['gpt-5.4', undefined],
+			]);
+		});
+
+		test('a source that is going away keeps serving the running turn, and is withdrawn once it ends', async () => {
+			let draining = false;
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: (selected, hasActiveTurn) => selected === `${sourceA.name}/m1` && (!draining || hasActiveTurn) ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			session.resetTurnState('turn-1');
+			draining = true;
+			await session.syncByokModels();
+			const whileRunning = mockSession.providerSyncCalls.length;
+			session.discardActiveTurn();
+			await session.syncByokModels();
+
+			assert.deepStrictEqual({ whileRunning, afterTurn: mockSession.providerSyncCalls.map(call => call.providers?.map(provider => provider.name)) }, {
+				whileRunning: 0,
+				afterTurn: [[]],
+			});
+		});
+
+		test('reports a rejected key to its model source instead of asking for GitHub sign-in', async () => {
+			const { modelSources } = createSources();
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources,
+			});
+			const rejected: string[] = [];
+			let gitHubSignIns = 0;
+			disposables.add(session.onDidRejectModelSourceCredential(({ model }) => rejected.push(model)));
+			disposables.add(session.onDidRequireAuth(() => gitHubSignIns++));
+
+			mockSession.fire('session.error', { errorType: 'authentication', statusCode: 401, message: 'Unauthorized' } as SessionEventPayload<'session.error'>['data']);
+			// A Copilot API response carries Copilot's request IDs.
+			mockSession.fire('session.error', { errorType: 'authentication', statusCode: 401, message: 'Unauthorized', serviceRequestId: 'copilot-request' } as SessionEventPayload<'session.error'>['data']);
+
+			assert.deepStrictEqual({ rejected, gitHubSignIns }, { rejected: [`${sourceA.name}/m1`], gitHubSignIns: 1 });
 		});
 	});
 
@@ -31942,6 +32097,176 @@ Use the attached image as context.
 				replaceTools: async (sdk, tools) => sdk.setTools(tools),
 			};
 		}
+
+		test('Copilot routes Playwright on the client only while this chat sandbox is off', async () => {
+			const name = 'runPlaywrightCode';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'on' },
+			});
+			runtime.configureClientTools!(clientToolConfiguration());
+			let tool = runtime.createClientSdkTools()[0];
+			const observations = [];
+			for (const [index, selection] of ['on', 'off', 'on'].entries()) {
+				const toolCallId = `playwright-${index}`;
+				setConfigValue(SessionConfigKey.SandboxEnabled, selection);
+				await session.send('hello', undefined, `turn-${index}`);
+				tool = mockSession.setToolsCalls.at(-1)?.[0] ?? tool;
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+				const result = invokeClientToolHandler(tool, toolCallId);
+				if (selection === 'off') {
+					session.handleClientToolCallComplete(toolCallId, { success: true, pastTenseMessage: 'Read title', content: [{ type: ToolResultContentType.Text, text: 'page title' }] });
+				}
+				const ready = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId ? [s.action] : []);
+				observations.push({
+					description: tool.description,
+					clients: ready.map(action => action.contributor?.kind),
+					result: (await result).textResultForLlm,
+				});
+				mockSession.fire('session.idle', {});
+			}
+			const blocked = {
+				description: 'Do not call this tool: this is a sandboxed session. Use the other browser tools instead.',
+				clients: [undefined],
+				result: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.',
+			};
+			assert.deepStrictEqual(observations, [blocked, { description: definition.description, clients: [ToolCallContributorKind.Client], result: 'page title' }, blocked]);
+		});
+
+		test('a cached executable Playwright tool cannot forward a call across a sandbox toggle', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-mid-turn';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			const permission = await runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId });
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'off');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = await invokeClientToolHandler(cachedTool, toolCallId);
+			assert.deepStrictEqual({
+				permission: permission.kind,
+				clientCalls: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.contributor?.kind === ToolCallContributorKind.Client).length,
+				confirmations: signals.filter(s => s.kind === 'pending_confirmation').length,
+				result,
+			}, {
+				permission: 'approve-once', clientCalls: 0, confirmations: 0,
+				result: { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' },
+			});
+		});
+
+		test('enabling sandbox cancels a pending Playwright confirmation before approval can execute it', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-pending-confirm';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, signals, setConfigValue, fireSessionConfigChange, waitForSignal } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			await session.send('hello', undefined, 'turn-pending-confirm');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const pendingConfirmation = waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === toolCallId);
+			const permissionPromise = runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId });
+			await pendingConfirmation;
+
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			fireSessionConfigChange({ [SessionConfigKey.SandboxEnabled]: 'on' });
+			const permission = await permissionPromise;
+			const lateApproveAccepted = session.respondToPermissionRequest(toolCallId, true);
+			const result = await invokeClientToolHandler(cachedTool, toolCallId);
+
+			const denied = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallConfirmed && s.action.toolCallId === toolCallId ? [s.action] : []);
+			assert.deepStrictEqual({
+				permission: permission.kind,
+				lateApproveAccepted,
+				denied: denied.map(action => ({ approved: action.approved, reason: action.approved ? undefined : action.reason, reasonMessage: action.approved ? undefined : action.reasonMessage })),
+				authorizedClientReady: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId && s.action.confirmed !== undefined).length,
+				result,
+			}, {
+				permission: 'approve-once',
+				lateApproveAccepted: false,
+				denied: [{ approved: false, reason: ToolCallCancellationReason.Denied, reasonMessage: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.' }],
+				authorizedClientReady: 0,
+				result: { textResultForLlm: 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.', resultType: 'success' },
+			});
+		});
+
+		test('Playwright blocked after a client-owned start never publishes a client-executable state', async () => {
+			const name = 'runPlaywrightCode';
+			const definition = { ...snapshot.tools[0], name };
+			const observations = [];
+			for (const withPermission of [true, false]) {
+				const toolCallId = `playwright-blocked-after-start-${withPermission}`;
+				const turnId = `turn-blocked-after-start-${withPermission}`;
+				const activeClientToolSet = new ActiveClientToolSet();
+				activeClientToolSet.set('test-client', [definition]);
+				const { session, runtime, mockSession, signals, setConfigValue } = await createAgentSession(disposables, {
+					clientSnapshot: { ...snapshot, tools: [definition] },
+					activeClientToolSet,
+					configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+				});
+				const cachedTool = runtime.createClientSdkTools()[0];
+				await session.send('hello', undefined, turnId);
+				mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+				setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+				const permission = withPermission ? (await runtime.handlePermissionRequest({ kind: 'custom-tool', toolName: name, toolCallId })).kind : undefined;
+				const result = await invokeClientToolHandler(cachedTool, toolCallId);
+				mockSession.fire('tool.execution_complete', {
+					toolCallId,
+					success: true,
+					result: { content: result.textResultForLlm },
+				} as SessionEventPayload<'tool.execution_complete'>['data']);
+
+				const part = reduceTurnSignals(signals, turnId).activeTurn?.responseParts.find(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolCallId === toolCallId);
+				observations.push({
+					permission,
+					readyActions: signals.filter(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallReady && s.action.toolCallId === toolCallId).length,
+					status: part?.kind === ResponsePartKind.ToolCall ? part.toolCall.status : undefined,
+					invocationMessage: part?.kind === ResponsePartKind.ToolCall ? part.toolCall.invocationMessage : undefined,
+					result: result.textResultForLlm,
+				});
+			}
+			const blocked = 'No Playwright code ran because the sandbox is on. Use the other browser tools while it remains on.';
+			const expected = { readyActions: 0, status: ToolCallStatus.Streaming, invocationMessage: blocked, result: blocked };
+			assert.deepStrictEqual(observations, [{ permission: 'approve-once', ...expected }, { permission: undefined, ...expected }]);
+		});
+
+		test('enabling sandbox leaves an already dispatched Playwright call awaiting its real result', async () => {
+			const name = 'runPlaywrightCode';
+			const toolCallId = 'playwright-dispatched';
+			const definition = { ...snapshot.tools[0], name };
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', [definition]);
+			const { session, runtime, mockSession, setConfigValue, fireSessionConfigChange } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: [definition] },
+				activeClientToolSet,
+				configValues: { [SessionConfigKey.SandboxEnabled]: 'off' },
+			});
+			const cachedTool = runtime.createClientSdkTools()[0];
+			await session.send('hello', undefined, 'turn-dispatched');
+			mockSession.fire('tool.execution_start', { toolCallId, toolName: name, arguments: {} } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = invokeClientToolHandler(cachedTool, toolCallId);
+			await timeout(0);
+			setConfigValue(SessionConfigKey.SandboxEnabled, 'on');
+			fireSessionConfigChange({ [SessionConfigKey.SandboxEnabled]: 'on' });
+			await timeout(0);
+			session.handleClientToolCallComplete(toolCallId, { success: true, pastTenseMessage: 'Read title', content: [{ type: ToolResultContentType.Text, text: 'page title' }] });
+			assert.strictEqual((await result).textResultForLlm, 'page title');
+		});
 
 		test('client tool refresh compares the complete initialization data before applying SDK tools', async () => {
 			const { session, runtime, mockSession } = await createAgentSession(disposables, { clientSnapshot: snapshot });

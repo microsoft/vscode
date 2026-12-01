@@ -1189,7 +1189,7 @@ function createSessionsListActions(): DisposableStore {
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
 			const hostService = accessor.get(IHostService);
 			// In Agents mode, a workspace row opens its `.code-workspace` file or folder, which a row under the Workspaces header
-			// has in place of a root folder. The new window is an ordinary window
+			// has in place of a root folder. The new window is an ordinary window, in the mode as the setting puts every window in it
 			const workspace = accessor.get(IAgentsModeService).isActive && section && getSessionSectionType(section.id) === 'workspace' ? section.workspace?.uri : undefined;
 			if (workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace)) {
 				await hostService.openWindow([{ workspaceUri: workspace }], { forceNewWindow: true });

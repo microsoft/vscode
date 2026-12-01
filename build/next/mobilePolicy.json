@@ -209,6 +209,6 @@
 		"katex": ["dist/katex.min.js", "dist/katex.min.css", "dist/fonts/*"],
 		"tas-client": ["dist/tas-client.min.js"],
 		"vscode-oniguruma": ["release/main.js", "release/onig.wasm"],
-		"vscode-textmate": ["release/main.js"]
+		"vscode-textmate": ["release/main.js", "release/wasm/main.js", "release/wasm/vscode-textmate.wasm"]
 	}
 }

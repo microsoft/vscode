@@ -409,7 +409,8 @@ export class LabelService extends Disposable implements ILabelService {
 			// The Agents workspace, in the Agents window and in an editor window in Agents mode, is labeled like a folder
 			// window when exactly one folder is mounted, and by its name otherwise, if it has one: its workspace file is
 			// the Agents window's and never names it. The name is the one the workspace was given for its folders (see
-			// IWorkspaceEditingService.setWorkspaceName). The folder is labeled by the name the folder was mounted with.
+			// IWorkspaceEditingService.setWorkspaceName), else its default name; an editor window in Agents mode without a
+			// name is labeled like an empty window. The folder is labeled by the name the folder was mounted with.
 			// Re-mounting the folder with another name updates it and fires the workspace folders change event with the
 			// folder in `changed`.
 			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
@@ -417,9 +418,7 @@ export class LabelService extends Disposable implements ILabelService {
 					const folder = workspace.folders[0];
 					return this.withFolderLocation(folder.uri, this.doGetSingleFolderWorkspaceLabel(folder.uri, options, folder.name), options);
 				}
-				if (workspace.name) {
-					return workspace.name;
-				}
+				return workspace.name ?? '';
 			}
 
 			const identifier = toWorkspaceIdentifier(workspace);
