@@ -315,7 +315,8 @@ export class McpAddConfigurationCommand {
 
 		const workbenchState = this._workspaceService.getWorkbenchState();
 		const workspaceTargets = this._workspaceInstallTargetService.getTargets();
-		const target = workbenchState === WorkbenchState.FOLDER
+		const isSingleFolder = workbenchState === WorkbenchState.FOLDER;
+		const target = isSingleFolder
 			? workspaceTargets.find(isWorkspaceFolder)
 			: workspaceTargets.find(target => target === ConfigurationTarget.WORKSPACE);
 		if (target !== undefined) {
@@ -325,7 +326,7 @@ export class McpAddConfigurationCommand {
 				options.push({ target: { kind: 'local', target }, label: localize('mcp.target.workspace', "Workspace"), description: localize('mcp.target.workspace.description', "Available in this workspace, runs locally") });
 			}
 		}
-		if (workbenchState === WorkbenchState.WORKSPACE && this._configurationService.getValue<boolean>(mcpWorkspaceRootConfig)) {
+		if (workbenchState === WorkbenchState.WORKSPACE && !isSingleFolder && this._configurationService.getValue<boolean>(mcpWorkspaceRootConfig)) {
 			for (const folder of workspaceTargets.filter(isWorkspaceFolder)) {
 				options.push({ target: { kind: 'local', target: folder }, label: localize('mcp.target.workspaceFolderLabel', "Workspace ({0})", folder.name), description: localize('mcp.target.workspaceFolder', "Workspace Folder") });
 			}

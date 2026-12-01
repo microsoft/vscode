@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../base/common/cancellation.js';
+import { IDisposable } from '../../../base/common/lifecycle.js';
 import { IObservable } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
@@ -11,6 +12,7 @@ import { RawContextKey } from '../../contextkey/common/contextkey.js';
 import { FileSystemProviderErrorCode } from '../../files/common/files.js';
 import { IMissionControlEnvironment } from './cloudSandboxAgentHost.js';
 import { IConnectionDiagnosticError } from './connectionDiagnostics.js';
+import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from './connectionTelemetry.js';
 
 export const AgentHostRemoteConnectionsSettingId = 'chat.agentHost.remoteConnections';
 export const AgentHostDefaultCloneDirectorySettingId = 'chat.agentHost.defaultCloneDirectory';
@@ -30,11 +32,13 @@ export const MissionControlUseLocalCredentialsSettingId = 'chat.agentHost.experi
 export const MissionControlUseLocalCredentialsConfigKey = 'missionControlUseLocalCredentials';
 /** Logical identity for host-side Mission Control wire logs, including failed handshakes. */
 export const MISSION_CONTROL_AHP_LOG_ID = 'mission-control';
-export const MissionControlOwnerMismatchErrorCode = 'MissionControlOwnerMismatch';
+export const MissionControlOwnerMismatchErrorCode = 'MissionControlOwnerMismatch' satisfies CategorizedConnectionErrorCode;
 export type AgentHostRemoteConnectionsBackend = 'devTunnel' | 'githubEnvironment' | 'missionControl';
 
-export class MissionControlOwnerMismatchError extends Error {
-	readonly code = MissionControlOwnerMismatchErrorCode;
+export class MissionControlOwnerMismatchError extends CategorizedConnectionError {
+	constructor(message: string) {
+		super(MissionControlOwnerMismatchErrorCode, message);
+	}
 }
 
 export function isGitHubEnvironmentBackend(backend: AgentHostRemoteConnectionsBackend): boolean {
@@ -125,6 +129,16 @@ export interface IRemoteGitHubEnvironmentSharingService {
 	/** GitHub environment IDs of shared remote agent hosts, which are already listed by their direct connections. */
 	readonly environmentIds: IObservable<ReadonlySet<string>>;
 	setShared(address: string, shared: boolean): Promise<void>;
+	/**
+	 * Before the user disconnects from a remote shared as a GitHub environment, asks whether to keep sharing it and stops sharing it if not.
+	 * Resolves to `false` if the user cancels the disconnect.
+	 */
+	confirmDisconnect(address: string, name: string): Promise<boolean>;
+	/**
+	 * Called when the user keeps sharing a remote on disconnect, before the remote disconnects, so that its sessions can continue through its GitHub environment.
+	 * The environment has been discovered by then, unless discovering it timed out.
+	 */
+	registerKeepSharingHandler(handler: (address: string, environmentId: string) => void): IDisposable;
 }
 
 export interface IMissionControlHost extends IMissionControlEnvironment {

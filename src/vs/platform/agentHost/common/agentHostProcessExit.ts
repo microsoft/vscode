@@ -11,6 +11,12 @@ import { URI } from '../../../base/common/uri.js';
 import { packErrorForTelemetry } from '../../telemetry/common/errorTelemetry.js';
 
 /**
+ * Exit code of an agent host that shut down because a client asked it to restart.
+ * Launchers that see it start the host again right away and do not treat it as a crash.
+ */
+export const AgentHostRestartRequestedExitCode = 75;
+
+/**
  * Electron's classification of an agent host termination, or `none` when
  * Electron reported no crash or kill for the process.
  */
@@ -84,6 +90,8 @@ export interface IAgentHostExitContext {
 	/** The main process lifecycle phase. */
 	readonly lifecyclePhase: number;
 	readonly windowCount: number;
+	/** Whether an Agents window that requested a connection to the agent host was still open. */
+	readonly agentsWindowConnected: boolean;
 	/** Why the most recently observed operating system session end was happening. The session end may have been cancelled. */
 	readonly osSessionEnd: AgentHostOsSessionEnd;
 	/** Milliseconds between the most recently observed operating system session end and the exit. */
