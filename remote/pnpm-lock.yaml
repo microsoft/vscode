@@ -294,8 +294,8 @@ importers:
         specifier: ^1.2.8
         version: 1.2.8
       node-pty:
-        specifier: ^1.2.0-beta.18
-        version: 1.2.0-beta.18
+        specifier: ^1.2.0-beta.19
+        version: 1.2.0-beta.19
       ssh2:
         specifier: ^1.16.0
         version: 1.17.0
@@ -885,8 +885,8 @@ packages:
     resolution: {integrity: sha512-9MdFxmkKaOYVTV+XVRG8ArDwwQ77XIgIPyKASB1k3JPq3M8fGQQQE3YpMOrKm6g//Ktx8ivZr8xo1Qmtqub+GA==}
     engines: {node: ^18 || ^20 || >= 21}
 
-  node-pty@1.2.0-beta.18:
-    resolution: {integrity: sha512-3Rej3788OnasAwoSmTZhlCeUraJ9CQldtL5b571b9+3Nv47+PaxA5VPIGOOs+16OYQePTrC1Lrs8a9/df5WPRg==}
+  node-pty@1.2.0-beta.19:
+    resolution: {integrity: sha512-0+5A9oLX4GYEaPTNAxhVKe8AF4yCnJWdR7V5l4LO9crYafPtJyU73pLDxNxpYvXVuT+4JxxRXZmq4fPTI6630A==}
 
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
@@ -1493,7 +1493,7 @@ snapshots:
 
   node-addon-api@8.7.0: {}
 
-  node-pty@1.2.0-beta.18:
+  node-pty@1.2.0-beta.19:
     dependencies:
       node-addon-api: 7.1.1
 
