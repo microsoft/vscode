@@ -8,13 +8,15 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { Dimension } from '../../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../../common/editor.js';
-import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService, MODAL_GROUP } from '../../../../services/editor/common/editorService.js';
 import { MODEL_ROUTERS_EDITOR_ID } from '../../common/constants.js';
 import { IModelRoutersEditorOptions, ModelRoutersEditorInput } from './modelRoutersEditorInput.js';
 import { ModelRoutersWidget } from './modelRoutersWidget.js';
@@ -36,13 +38,17 @@ export class ModelRoutersEditor extends EditorPane {
 		@IStorageService storageService: IStorageService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
+		@IEditorService private readonly editorService: IEditorService,
 	) {
 		super(ModelRoutersEditor.ID, group, telemetryService, themeService, storageService);
 	}
 
 	protected override createEditor(parent: HTMLElement): void {
 		this.bodyContainer = DOM.append(parent, $('.ai-models-management-editor'));
-		this.widget = this._register(this.instantiationService.createInstance(ModelRoutersWidget, { beforeNavigate: () => this.closeModal() }));
+		this.widget = this._register(this.instantiationService.createInstance(ModelRoutersWidget, {
+			beforeNavigate: () => this.closeModal(),
+			openFile: file => this.openFile(file),
+		}));
 		this.bodyContainer.appendChild(this.widget.element);
 	}
 
@@ -62,10 +68,20 @@ export class ModelRoutersEditor extends EditorPane {
 		}
 	}
 
+	/** The modal editor that shows the editor, if one does. */
+	private getModal(): IModalEditorPart | undefined {
+		const modalEditorPart = this.editorGroupsService.activeModalEditorPart;
+		return modalEditorPart?.groups.some(group => group.id === this.group.id) ? modalEditorPart : undefined;
+	}
+
 	/** Closes the modal that shows the editor, which would cover what the routers open next. False when it stays open. */
 	private async closeModal(): Promise<boolean> {
-		const modalEditorPart = this.editorGroupsService.activeModalEditorPart;
-		return modalEditorPart?.groups.some(group => group.id === this.group.id) ? modalEditorPart.close() : true;
+		return this.getModal()?.close() ?? true;
+	}
+
+	/** Opens a file beside the editor: in the modal, as another of its tabs, and otherwise in the editor's group. */
+	private async openFile(file: URI): Promise<void> {
+		await this.editorService.openEditor({ resource: file, options: { pinned: true } }, this.getModal() ? MODAL_GROUP : this.group);
 	}
 
 	override layout(dimension: Dimension): void {

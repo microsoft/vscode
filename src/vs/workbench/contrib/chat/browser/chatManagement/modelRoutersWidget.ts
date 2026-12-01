@@ -35,7 +35,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { defaultButtonStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.js';
@@ -294,10 +293,13 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 /** What the routers get from the editor that shows them. */
 interface IModelRoutersWidgetHost {
 	/**
-	 * Gets the editor out of the way of what the routers open next, such as a file or a chat, which a modal editor
+	 * Gets the editor out of the way of what the routers open next, such as a chat, which a modal editor
 	 * would cover. Resolves to false when the editor stays where it is, and the routers then open nothing.
 	 */
 	beforeNavigate(): Promise<boolean>;
+
+	/** Opens a router's file beside the editor, so that a modal editor that shows the routers lists it as a tab. */
+	openFile(file: URI): Promise<void>;
 }
 
 /**
@@ -335,7 +337,6 @@ export class ModelRoutersWidget extends Disposable {
 		@IHoverService hoverService: IHoverService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
-		@IEditorService private readonly editorService: IEditorService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
@@ -636,8 +637,8 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	private async openRouterFile(item: IModelRouterItem): Promise<void> {
-		if (item.file && await this.host.beforeNavigate()) {
-			await this.editorService.openEditor({ resource: item.file, options: { pinned: true } });
+		if (item.file) {
+			await this.host.openFile(item.file);
 		}
 	}
 }

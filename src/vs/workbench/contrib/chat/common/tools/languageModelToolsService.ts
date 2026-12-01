@@ -67,7 +67,9 @@ export interface IToolData {
 	 */
 	readonly runsInWorkspace?: boolean;
 	readonly alwaysDisplayInputOutput?: boolean;
-	/** True if this tool might ask for pre-approval */
+	/** True if Agent Host client execution requires a live chat request, independently of approval preferences. */
+	readonly requiresChatContext?: boolean;
+	/** True if this tool might ask for pre-approval. Agent Host clients wait for a live chat observer before invoking it. */
 	readonly canRequestPreApproval?: boolean;
 	/** True if this tool might ask for post-approval */
 	readonly canRequestPostApproval?: boolean;

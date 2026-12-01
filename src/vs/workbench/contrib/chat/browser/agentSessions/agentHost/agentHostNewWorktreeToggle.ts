@@ -18,7 +18,8 @@ import { defaultCheckboxStyles } from '../../../../../../platform/theme/browser/
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
+import { WindowHasLocalFolderContext } from './agentHostWindowFolder.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../common/contributions.js';
 import { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
 import { IChatWidget, IChatWidgetService } from '../../chat.js';
@@ -92,7 +93,7 @@ export function markWorktreeSendChoiceTarget(element: HTMLElement, sendChoice: I
 
 /**
  * Where the chat input offers worktrees, by the folder chip or the New Worktree checkbox: a local agent host chat in a
- * window with a single local folder, while worktree support is on.
+ * window with a single local folder of its own, also in Agents mode, while worktree support is on.
  */
 export const agentHostWorktreeChoicesWhen = ContextKeyExpr.and(
 	ChatContextKeys.enabled,
@@ -100,7 +101,7 @@ export const agentHostWorktreeChoicesWhen = ContextKeyExpr.and(
 	// Of the local agent host only: a remote agent host's session works where its own host says
 	ContextKeyExpr.regex(ChatContextKeys.chatSessionType.key, /^agent-host-/),
 	ContextKeyExpr.equals(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true),
-	WorkbenchStateContext.isEqualTo('folder'),
+	WindowHasLocalFolderContext,
 	RemoteNameContext.isEqualTo(''),
 	IsSessionsWindowContext.negate(),
 );

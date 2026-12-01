@@ -990,7 +990,7 @@ suite('workspace label decorator', () => {
 		assert.deepStrictEqual(withDecorator, withoutDecorator);
 	});
 
-	test('the Agents workspace is labeled by its name, or like a folder window with exactly one folder', () => {
+	test('the Agents workspace is labeled by its name, or like a folder window with exactly one folder, or like an empty window without a name', () => {
 		const workspaceFile = URI.file('/user/agent-sessions.code-workspace');
 		const named = new BaseWorkspace('id', [], false, workspaceFile, () => false, 'Agents Window');
 		const namedWithFolder = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' })], false, workspaceFile, () => false, 'Agents Window');
@@ -1016,7 +1016,9 @@ suite('workspace label decorator', () => {
 			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
 			namedWithFolder: 'repo',
 			namedWithFolders: 'Agents Window',
-			unnamed: 'agent-sessions (Workspace)',
+			// An editor window in Agents mode without a name of its own is labeled like an empty window, never by the Agents
+			// window's workspace file
+			unnamed: '',
 			editorModeWithFolder: 'agent-sessions (Workspace)',
 		});
 	});

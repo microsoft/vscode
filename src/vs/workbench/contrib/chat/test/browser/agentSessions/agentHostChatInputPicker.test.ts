@@ -54,7 +54,8 @@ import { IChatAcceptInputOptions, IChatWidget } from '../../../browser/chat.js';
 import { IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { TestStorageService, TestWorkspaceTrustManagementService } from '../../../../../test/common/workbenchTestServices.js';
-import { IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
+import { WindowHasLocalFolderContext } from '../../../browser/agentSessions/agentHost/agentHostWindowFolder.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -406,7 +407,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			context.setValue(ChatContextKeys.chatIsAgentHostSession.key, true);
 			context.setValue(ChatContextKeys.chatSessionType.key, type);
 			context.setValue(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true);
-			context.setValue(WorkbenchStateContext.key, 'folder');
+			context.setValue(WindowHasLocalFolderContext.key, true);
 			context.setValue(RemoteNameContext.key, '');
 			context.setValue(IsSessionsWindowContext.key, false);
 			// As the chat input sets it while the chip offers more than the folder

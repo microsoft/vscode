@@ -28,7 +28,8 @@ import { AGENT_HOST_ENABLED_CONTEXT_KEY, IAgentHostEnablementService } from '../
 import { CommandsRegistry } from '../../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
-import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../../../../platform/workspace/common/workspace.js';
+import { IAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostConnectionsService, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ChatPartEnabledContext, ChatPartVisibleContext } from '../../../../../../common/contextkeys.js';
 import { IChatViewHost, IChatViewHostService } from '../../../../browser/chatViewHost.js';
@@ -49,7 +50,7 @@ suite('Agent host New Chat entries', () => {
 			// The Chat view's title in a local window with a single folder
 			const contextKeyService = store.add(new ContextKeyService(configuration));
 			contextKeyService.createKey(ChatContextKeys.enabled.key, options.ai ?? true);
-			contextKeyService.createKey('workbenchState', 'folder');
+			contextKeyService.createKey('windowHasLocalFolder', true);
 			contextKeyService.createKey('remoteName', options.remote ?? '');
 			contextKeyService.createKey(AGENT_HOST_ENABLED_CONTEXT_KEY.key, options.agentHost ?? true);
 			contextKeyService.createKey('isSessionsWindow', options.sessionsWindow ?? false);
@@ -165,7 +166,8 @@ suite('Agent host New Chat entries', () => {
 		instantiationService.stub(IAgentHostEnablementService, upcastPartial<IAgentHostEnablementService>({ enabled: constObservable(false) }));
 		const newChats: unknown[] = [];
 		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({ replaced: constObservable(true), newChat: async target => { newChats.push(target); return true; } }));
-		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/vscode') })] }) }));
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkbenchState: () => WorkbenchState.FOLDER, getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/vscode') })] }) }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: false, windowFolders: [] }));
 		const run = (id: string) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor));
 
 		const opened = await run(NewChatInWorktreeAction.ID);
@@ -175,7 +177,7 @@ suite('Agent host New Chat entries', () => {
 
 	test('New Chat in Worktree starts the chat where New Chat does: in a host that replaces the Chat view, of the local agent host in a new worktree of the folder, else, or where the host does not take it, in the Chat view', async () => {
 		const folder = URI.file('/work/vscode');
-		const run = async (host: 'none' | 'takes' | 'declines') => {
+		const run = async (host: 'none' | 'takes' | 'declines', agentsMode?: { readonly windowFolders: readonly URI[]; readonly shown: URI }) => {
 			const instantiationService = store.add(new TestInstantiationService());
 			const routes: unknown[] = [];
 			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ warn: () => undefined! }));
@@ -185,9 +187,11 @@ suite('Agent host New Chat entries', () => {
 				replaced: constObservable(host !== 'none'),
 				newChat: async (target, options) => { routes.push({ host: { target, options } }); return host === 'takes'; },
 			}));
-			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: folder })] }) }));
+			// In Agents mode the window shows the session's folder, `shown`, in the Agents window's workspace, whatever its own folder
+			instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkbenchState: () => agentsMode ? WorkbenchState.WORKSPACE : WorkbenchState.FOLDER, getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: agentsMode?.shown ?? folder })] }) }));
+			instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: !!agentsMode, windowFolders: agentsMode?.windowFolders ?? [] }));
 			// The Chat view's path, which seeds the new worktree of its new chat first: here the agent host does not prepare it
-			instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ onDidChangeFolder: Event.None, setNewWorktree: () => { routes.push('chatView'); }, isNewWorktree: () => false, clear: () => { } }));
+			instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ onDidChangeFolder: Event.None, setFolder: (_resource: URI, chosen: URI) => { routes.push(`folder ${chosen.path}`); }, setNewWorktree: () => { routes.push('chatView'); }, isNewWorktree: () => false, clear: () => { } }));
 			instantiationService.stub(IAgentHostUntitledProvisionalSessionService, upcastPartial<IAgentHostUntitledProvisionalSessionService>({ onDidChange: Event.None, getPreparedSessionConfig: () => undefined, prepareSessionConfig: async () => { }, releaseSession: () => { } }));
 			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ onDidChangeSessionResolution: Event.None }));
 			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NewChatInWorktreeAction.ID)!.handler(accessor));
@@ -195,10 +199,18 @@ suite('Agent host New Chat entries', () => {
 		};
 
 		const host = { host: { target: { folder, providerId: LOCAL_AGENT_HOST_PROVIDER_ID, sessionType: 'copilotcli', placement: 'worktree' }, options: undefined } };
-		assert.deepStrictEqual({ none: await run('none'), takes: await run('takes'), declines: await run('declines') }, {
+		assert.deepStrictEqual({
+			none: await run('none'), takes: await run('takes'), declines: await run('declines'),
+			// In Agents mode, of the folder the window was opened with, not the folder of the session it shows
+			agentsMode: await run('takes', { windowFolders: [folder], shown: URI.file('/work/other-project') }),
+			// In the Chat view, the new chat is set to the window's own folder before its worktree is asked for
+			agentsModeChatView: await run('none', { windowFolders: [folder], shown: URI.file('/work/other-project') }),
+		}, {
 			none: ['chatView'],
 			takes: [host],
 			declines: [host, 'chatView'],
+			agentsMode: [host],
+			agentsModeChatView: ['folder /work/vscode', 'chatView'],
 		});
 	});
 
@@ -209,7 +221,8 @@ suite('Agent host New Chat entries', () => {
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ warn: () => undefined! }));
 		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getChatSessionContribution: () => upcastPartial<ResolvedChatSessionsExtensionPoint>({ type: SessionType.AgentHostCopilot, displayName: 'Copilot' }) }));
 		instantiationService.stub(IAgentHostEnablementService, upcastPartial<IAgentHostEnablementService>({ enabled: constObservable(true) }));
-		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: folder })] }) }));
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkbenchState: () => WorkbenchState.FOLDER, getWorkspace: () => upcastPartial<IWorkspace>({ folders: [upcastPartial<IWorkspaceFolder>({ uri: folder })] }) }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: false, windowFolders: [] }));
 		// The Chat view, whose New Chat starts its default new chat, whatever it aims at
 		instantiationService.stub(IViewsService, upcastPartial<IViewsService>({
 			onDidChangeViewVisibility: Event.None,
