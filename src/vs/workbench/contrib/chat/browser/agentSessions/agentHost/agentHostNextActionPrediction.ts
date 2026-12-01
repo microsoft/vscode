@@ -150,18 +150,6 @@ export function presenceFor(chat: string, active: IActiveChatSession | undefined
 	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused, windowKind: active.windowKind, ...(shownIn ? { shownIn } : {}) };
 }
 
-/**
- * The take-and-still-starts-with rule (CLIENTS.md 3.9): a message is the reply's when it still starts with the first
- * `max(1, min(acceptedChars, 20))` characters of what the input held right after Tab took it, both normalized.
- */
-export function replyIdForSend(sent: string, taken: { readonly id: string; readonly inputAfterTake: string; readonly acceptedChars: number } | undefined): string | undefined {
-	if (!taken) {
-		return undefined;
-	}
-	const head = norm(taken.inputAfterTake).slice(0, Math.max(1, Math.min(taken.acceptedChars, 20)));
-	return norm(sent).startsWith(head) ? taken.id : undefined;
-}
-
 // ---- sessions the runtime doesn't run (CLIENTS.md 3.19) --------------------------------------
 
 /** Whether the runtime runs the session itself, so it never reads it from a client's list. */
@@ -390,8 +378,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md 3.2). */
 	private readonly _reported = new Set<string>();
 	private readonly _notified = new Set<string>();
-	/** Characters Tab took of each reply, for the attribution rule. */
-	private readonly _taken = new Map<string, number>();
+	/** The replies Tab or a word-accept took into an input here: a send from it names the reply, and the runtime decides (CLIENTS.md 3.9). */
+	private readonly _taken = new Set<string>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, string>();
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
@@ -687,25 +675,14 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const reply = userFacing && bound ? entry.reply : undefined;
 		const steer = userFacing && bound ? entry.steer : undefined;
 
-		// N2, the reply. A republish of the same reply with the host's request ids now linked sets it again.
+		// N2, the reply. The runtime kept what the user typed before it offered it (RUNTIME.md D-017); a republish of the
+		// same reply with the host's request ids now linked sets it again.
 		const replySuggestion = reply && toInputSuggestion(reply);
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
-			const previous = entry.replyId;
-			if (this._suggestions.setSuggestion(NAP_OWNER, resource, replySuggestion)) {
-				entry.replyId = reply.id;
-				entry.replyKey = replyKey;
-			} else {
-				// The inputs hold the user's words, which the new reply wouldn't keep (0.6.7 `decide.ts`).
-				this._report(entry, { suggestionId: reply.id, action: 'hidden', hiddenReason: 'client_kept_input' });
-				// What they keep is the superseded reply, which the runtime no longer has.
-				const current = this._suggestions.getSuggestion(resource);
-				if (current?.owner === NAP_OWNER && current.id === previous) {
-					this._suggestions.setSuggestion(NAP_OWNER, resource, undefined);
-				}
-				entry.replyId = undefined;
-				entry.replyKey = undefined;
-			}
+			this._suggestions.setSuggestion(NAP_OWNER, resource, replySuggestion);
+			entry.replyId = reply.id;
+			entry.replyKey = replyKey;
 		} else if (!reply && entry.replyId) {
 			const current = this._suggestions.getSuggestion(resource);
 			if (current?.owner === NAP_OWNER && current.id === entry.replyId) {
@@ -775,7 +752,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		if (e.state === 'accepted' || e.state === 'partiallyAccepted') {
-			this._taken.set(e.id, (this._taken.get(e.id) ?? 0) + (e.acceptedChars ?? 0));
+			this._taken.add(e.id);
 		}
 		const report = reportForSuggestionState(e);
 		if (report) {
@@ -803,9 +780,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	/**
-	 * The suggestion a message the window is sending came from (CLIENTS.md 3.9). A send the chat service accepted
-	 * before the message was built carries its submission; a queued or steering message is built first, from the
-	 * services' state of the moment: the steer being edited, else the reply Tab took into the input.
+	 * The suggestion taken into the input a message the window is sending came from (CLIENTS.md 3.9); the runtime decides
+	 * whether the message counts as its. A send the chat service accepted before the message was built carries its
+	 * submission; a queued or steering message is built first, from the services' state of the moment: the reply Tab or
+	 * a word-accept took into the input, else the steer being edited.
 	 */
 	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): string | undefined {
 		const now = Date.now();
@@ -821,10 +799,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return undefined;
 		}
 		const current = this._suggestions.getSuggestion(resource);
-		const chars = current?.owner === NAP_OWNER ? this._taken.get(current.id) : undefined;
-		const reply = current && chars !== undefined ? replyIdForSend(text, { id: current.id, inputAfterTake: current.text ?? '', acceptedChars: chars }) : undefined;
-		if (reply) {
-			return reply;
+		if (current?.owner === NAP_OWNER && this._taken.has(current.id)) {
+			return current.id;
 		}
 		const draft = this._drafts.editingDraft(resource);
 		return draft?.owner === NAP_OWNER ? draft.id : undefined;

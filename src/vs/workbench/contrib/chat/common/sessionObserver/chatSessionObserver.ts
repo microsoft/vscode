@@ -267,20 +267,14 @@ export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionS
 
 export interface IChatInputSuggestionService {
 	readonly _serviceBrand: undefined;
-	/**
-	 * One suggestion per session; the latest owner to set one wins. Returns false when it
-	 * kept what the session's inputs offer instead, so as never to drop what the user typed.
-	 */
-	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): boolean;
+	/** One suggestion per session; the latest owner to set one wins. Ghost text shows only over input it continues. */
+	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): void;
 	getSuggestion(session: URI): (IChatInputSuggestion & { readonly owner: string }) | undefined;
 	readonly onDidChangeSuggestions: Event<URI>;
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void;
-	/**
-	 * A question carousel or plan review was answered: reports it as a submission, and as an
-	 * accepted suggestion when it picked exactly the suggested options or kept its free-form text.
-	 */
+	/** A question carousel or plan review was answered: reports it as a submission, with the suggested answer it showed. */
 	reportAnswer(session: URI, answer: { readonly kind: 'answer' | 'planDecision'; readonly selected: readonly string[]; readonly text: string }): void;
 	/** An open question carousel or plan review takes the session's answer while it is shown; the chat input defers to it. */
 	claimAnswerSurface(session: URI): IDisposable;

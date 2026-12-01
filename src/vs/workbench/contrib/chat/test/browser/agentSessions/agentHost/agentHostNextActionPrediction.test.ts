@@ -22,7 +22,7 @@ import type { IInstantiationService } from '../../../../../../../platform/instan
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
-import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, replyIdForSend, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, shownInFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { checkNextActionPredictionNow } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
@@ -112,16 +112,6 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'editor', shownIn: 'open in a chat editor' });
 			assert.deepStrictEqual(presenceFor('c', undefined, false), { chat: 'c', clientFocused: false, sessionVisible: false, inputFocused: false });
 		});
-
-		test('the take-and-still-starts-with rule', () => {
-			const taken = { id: 'r', inputAfterTake: 'Yes, please run   the Tests now', acceptedChars: 31 };
-			assert.strictEqual(replyIdForSend('yes, please run the tests now and commit', taken), 'r');
-			assert.strictEqual(replyIdForSend('Yes, please run the tests', taken), 'r');
-			assert.strictEqual(replyIdForSend('No, stop', taken), undefined);
-			// Only what Tab took counts, at most 20 characters of it.
-			assert.strictEqual(replyIdForSend('Yes, I changed my mind', { ...taken, acceptedChars: 3 }), 'r');
-			assert.strictEqual(replyIdForSend('anything', undefined), undefined);
-		});
 	});
 
 	test('"Check This Session Now" asks the runtime to suggest for the session shown, and only one it serves', () => {
@@ -210,18 +200,13 @@ suite('AgentHostNextActionPrediction', () => {
 		class FakeSuggestions implements Partial<IChatInputSuggestionService> {
 			readonly set: (IChatInputSuggestion | undefined)[] = [];
 			current: (IChatInputSuggestion & { owner: string }) | undefined;
-			accepts = true;
 			readonly state = new Emitter<IChatInputSuggestionEvent>();
 			readonly submit = new Emitter<IChatRequestSubmission>();
 			readonly onDidChangeSuggestionState = this.state.event;
 			readonly onDidSubmitRequest = this.submit.event;
-			setSuggestion(owner: string, _session: URI, s: IChatInputSuggestion | undefined): boolean {
-				if (s && !this.accepts) {
-					return false;
-				}
+			setSuggestion(owner: string, _session: URI, s: IChatInputSuggestion | undefined): void {
 				this.set.push(s);
 				this.current = s && { ...s, owner };
-				return true;
 			}
 			getSuggestion() { return this.current; }
 			dispose() { this.state.dispose(); this.submit.dispose(); }
@@ -337,14 +322,7 @@ suite('AgentHostNextActionPrediction', () => {
 				{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' },
 			]);
 
-			// A reply the inputs can't take (they hold the user's words) is reported kept, and the superseded one cleared.
-			suggestions.accepts = false;
-			push([suggestion('r2')]);
-			assert.deepStrictEqual(reports.at(-1), { suggestionId: 'r2', action: 'hidden', hiddenReason: 'client_kept_input' });
-			assert.strictEqual(suggestions.set.at(-1), undefined);
-
 			// Withdrawn: cleared from the inputs.
-			suggestions.accepts = true;
 			push([suggestion('r3')]);
 			push([]);
 			assert.deepStrictEqual(suggestions.set.slice(-2), [{ id: 'r3', text: 'text r3' }, undefined]);
@@ -358,13 +336,14 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
 		});
 
-		test('a send that took the reply carries its id; one that didn\'t carries none', () => {
+		test('a send from an input the reply was taken into carries its id, whatever it says; one before any take carries none', () => {
 			const { resource, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
-			fire({ id: 'r', state: 'accepted', acceptedChars: 13 });
-			// A queued message is built before the chat service accepts it: from the services' state.
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests', 'queue'), undefined);
+			fire({ id: 'r', state: 'partiallyAccepted', acceptedChars: 4 });
+			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'run the tests please', 'queue'), 'r');
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'something else', 'queue'), undefined);
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'something else', 'queue'), 'r');
 			// A send is accepted first: its submission carries the suggestion.
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: 'r', owner: NAP_OWNER, acceptedChars: 13 } });
 			suggestions.current = undefined;

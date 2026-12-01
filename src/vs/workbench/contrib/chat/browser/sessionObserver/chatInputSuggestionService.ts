@@ -18,7 +18,6 @@ import { EditorOption } from '../../../../../editor/common/config/editorOptions.
 import { InlineCompletion, InlineCompletionContext, InlineCompletionEndOfLifeReason, InlineCompletionEndOfLifeReasonKind, InlineCompletions, InlineCompletionsProvider } from '../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
-import { IModelService } from '../../../../../editor/common/services/model.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
 import { ActiveChatSessionHost, ChatInputSuggestionState, IChatDraftRequestService, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, IChatSessionObserverService, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
@@ -82,11 +81,6 @@ function suggestionText(s: IChatInputSuggestion): string {
 	return a ? (a.questions ? a.questions.map(line).filter(Boolean).join('\n') : line(a)) : '';
 }
 
-/** Every option a suggested answer picks, across its questions. */
-function pickedOptions(a: IChatInputSuggestion['answer']): readonly string[] {
-	return a?.questions ? a.questions.flatMap(q => q.selectedOptions ?? []) : a?.selectedOptions ?? [];
-}
-
 /** A suggested answer's own words, across its questions, in their order. */
 function answerWords(a: IChatInputSuggestion['answer']): string {
 	return a?.questions ? a.questions.map(q => q.freeform).filter(Boolean).join('\n') : a?.freeform ?? '';
@@ -121,7 +115,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		@IChatSessionObserverService private readonly observer: IChatSessionObserverService,
 		@IChatDraftRequestService private readonly drafts: IChatDraftRequestService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
-		@IModelService private readonly modelService: IModelService,
 	) {
 		super();
 		const provider: InlineCompletionsProvider<ISuggestionList> = {
@@ -178,9 +171,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			const entry = this.entries.get(session);
 			const draft = this.drafts.editingDraft(session);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
-			const fromSuggestion = entry?.accepted && norm(e.text).startsWith(norm(entry.accepted.text).slice(0, Math.max(1, Math.min(entry.accepted.chars, 20))))
-				? { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted.chars }
-				: undefined;
+			// Sent from an input Tab or a word-accept took the suggestion into: its owner decides whether it counts.
+			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted.chars } : undefined;
 			const requestId = generateUuid();
 			this._onDidSubmitRequest.fire({
 				session, requestId, text: e.text, kind, host: this.hostFor(session),
@@ -303,11 +295,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
 	}
 
-	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): boolean {
+	setSuggestion(owner: string, session: URI, suggestion: IChatInputSuggestion | undefined): void {
 		const prev = this.entries.get(session);
-		if (suggestion && prev?.suggestion.id !== suggestion.id && !this.takes(session, suggestion, prev)) {
-			return false;
-		}
 		if (prev && (!suggestion || prev.suggestion.id !== suggestion.id)) {
 			this.fire(session, prev, suggestion ? 'superseded' : 'invalidated');
 		}
@@ -320,7 +309,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		this._onDidChangeSuggestions.fire(session);
 		if (!suggestion) {
 			this.restore(session);
-			return true;
+			return;
 		}
 		// Show it at once in every visible input on the session, focused or not.
 		for (const w of this.chatWidgetService.getAllWidgets()) {
@@ -328,36 +317,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				this.showIn(w);
 			}
 		}
-		return true;
-	}
-
-	/**
-	 * Whether a new suggestion may take the place of what the session's inputs offer now, as the user has
-	 * them this moment. It must go on from every word they typed (case and spacing aside), else it would
-	 * drop them. And while they type along the one there, or edit it after Tab took it in, that one stays,
-	 * so the ghost text doesn't change under them.
-	 */
-	private takes(session: URI, next: IChatInputSuggestion, prev: IEntry | undefined): boolean {
-		// An answer goes in the question's answer box while it shows; anything else in the chat input.
-		const inAnswerBox = !!next.answer && this.answerSurfaces.has(session);
-		// Each answer box is held to its own question's words.
-		const typed = (inAnswerBox
-			? this.modelService.getModels().filter(m => getChatQuestionAnswerSessionResource(m.uri)?.toString() === session.toString()).map(m => ({ text: m.getValue(), uri: m.uri }))
-			: this.chatWidgetService.getAllWidgets().filter(w => w.viewModel?.sessionResource.toString() === session.toString()).map(w => ({ text: w.inputEditor.getModel()?.getValue() ?? '', uri: undefined }))
-		).filter(t => t.text.trim());
-		if (!typed.length) {
-			return true;
-		}
-		const textOf = (s: IChatInputSuggestion, uri: URI | undefined) => norm(uri ? answerBoxText(s.answer, uri) ?? '' : suggestionText(s));
-		if (!typed.every(t => textOf(next, t.uri).startsWith(norm(t.text)))) {
-			return false;
-		}
-		if (!prev || prev.dismissed) {
-			return true;
-		}
-		// Taken in with Tab: theirs while the input still holds it (as a submission links to it), not once they cleared it.
-		const editingTaken = !!prev.accepted && typed.every(t => norm(t.text).startsWith(norm(prev.accepted!.text).slice(0, Math.max(1, Math.min(prev.accepted!.chars, 20)))));
-		return !editingTaken && !typed.every(t => textOf(prev.suggestion, t.uri).startsWith(norm(t.text)));
 	}
 
 	getSuggestion(session: URI): (IChatInputSuggestion & { readonly owner: string }) | undefined {
@@ -381,22 +340,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	reportAnswer(session: URI, answer: { readonly kind: 'answer' | 'planDecision'; readonly selected: readonly string[]; readonly text: string }): void {
 		const entry = this.entries.get(session);
-		const suggested = entry?.suggestion.answer;
-		const picks = pickedOptions(suggested);
-		const words = answerWords(suggested);
-		const sameOptions = picks.length > 0 && picks.length === answer.selected.length && picks.every(o => answer.selected.includes(o));
-		const keptText = !!words && !!answer.text && norm(answer.text).startsWith(norm(words).slice(0, 20));
-		const accepted = !!entry && !!suggested && (sameOptions || keptText);
-		if (entry && accepted && !entry.accepted) {
-			this.fire(session, entry, 'accepted', { acceptedChars: keptText ? words.length : 0, selectedOptions: answer.selected });
-		}
 		const text = [answer.selected.join(', '), answer.text].filter(Boolean).join(' — ');
-		// Linked when it matches the suggestion, or when its text was taken in (Tab) and then edited.
-		const linked = entry && (accepted || entry.accepted);
-		const acceptedChars = entry?.accepted?.chars ?? (keptText ? words.length : 0);
+		// The answer the surface showed goes with it; its owner decides whether the answer counts as the suggestion's.
+		const shown = entry?.suggestion.answer ? entry : undefined;
 		this._onDidSubmitRequest.fire({
 			session, requestId: generateUuid(), text, kind: answer.kind, host: this.hostFor(session),
-			...(linked ? { fromSuggestion: { id: entry.suggestion.id, owner: entry.owner, acceptedChars } } : {}),
+			...(shown ? { fromSuggestion: { id: shown.suggestion.id, owner: shown.owner, acceptedChars: shown.accepted?.chars ?? 0 } } : {}),
 		});
 		if (entry) {
 			this.entries.delete(session);
