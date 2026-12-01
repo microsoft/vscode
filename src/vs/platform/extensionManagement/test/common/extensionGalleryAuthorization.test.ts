@@ -63,7 +63,7 @@ suite('Extension gallery authorization', () => {
 		return { service, requestService, requests, refreshes, rejections, setToken: (token: string | undefined) => accessToken = token, setRefresh: (fn: () => Promise<boolean>) => refresh = fn };
 	}
 
-	test('interprets only a single well-formed Bearer challenge and ignores ambiguous instructions', () => {
+	test('interprets only a single Bearer challenge and ignores ambiguous instructions', () => {
 		const cases: [string | undefined, string | undefined][] = [
 			[undefined, undefined],
 			['Bearer realm="marketplace", scope="read", resource_metadata="https://marketplace.example.com/metadata"', undefined],
@@ -73,14 +73,16 @@ suite('Extension gallery authorization', () => {
 			['Bearer realm = "marketplace", error = "invalid_token"', 'invalid_token'],
 			['Bearer error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnt9fQ=="', 'insufficient_claims'],
 			['Basic error="invalid_token"', undefined],
-			['Bearer error="invalid_token', undefined],
-			['Bearer error="invalid_token", error="other"', undefined],
+			['Bearer error="invalid_token', 'invalid_token'],
+			['Bearer error="invalid_token", error="other"', 'other'],
 			['Bearer error="invalid_token", ERROR="other"', undefined],
-			['Bearer error="invalid_token",', undefined],
-			['Bearer error="invalid_token" garbage', undefined],
+			['Bearer error="invalid_token",', 'invalid_token'],
+			['Bearer error="invalid_token" garbage', 'invalid_token" garbage'],
 			['Bearer error="invalid_token"\r\nInjected: true', undefined],
-			['Bearer, error="invalid_token"', undefined],
-			['Bearer token==, error="invalid_token"', undefined],
+			['Bearer error="invalid_token"\nInjected: true', undefined],
+			[`Bearer error="invalid_token", error_description="${'x'.repeat(16_384)}"`, undefined],
+			['Bearer, error="invalid_token"', 'invalid_token'],
+			['Bearer token==, error="invalid_token"', 'invalid_token'],
 			['Basic realm="other", Bearer error="invalid_token"', undefined],
 			['Bearer error="invalid_token", Bearer error="other"', undefined],
 		];

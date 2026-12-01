@@ -1008,81 +1008,100 @@ export interface IAuthenticationChallenge {
 }
 
 export function parseWWWAuthenticateHeader(wwwAuthenticateHeaderValue: string): IAuthenticationChallenge[] {
-	if (/[\r\n]/.test(wwwAuthenticateHeaderValue)) {
-		return [];
-	}
+	const challenges: IAuthenticationChallenge[] = [];
 
-	const parts: string[] = [];
-	let start = 0;
+	// According to RFC 7235, multiple challenges are separated by commas
+	// But parameters within a challenge can also be separated by commas
+	// We need to identify scheme names to know where challenges start
+
+	// First, split by commas while respecting quoted strings
+	const tokens: string[] = [];
+	let current = '';
 	let inQuotes = false;
 
 	for (let i = 0; i < wwwAuthenticateHeaderValue.length; i++) {
 		const char = wwwAuthenticateHeaderValue[i];
-		if (inQuotes && char === '\\') {
-			i++;
-		} else if (char === '"') {
+
+		if (char === '"') {
 			inQuotes = !inQuotes;
+			current += char;
 		} else if (char === ',' && !inQuotes) {
-			const part = wwwAuthenticateHeaderValue.slice(start, i).trim();
-			if (!part) {
-				return [];
+			if (current.trim()) {
+				tokens.push(current.trim());
 			}
-			parts.push(part);
-			start = i + 1;
+			current = '';
+		} else {
+			current += char;
 		}
 	}
-	const lastPart = wwwAuthenticateHeaderValue.slice(start).trim();
-	if (inQuotes || !lastPart) {
-		return [];
+
+	if (current.trim()) {
+		tokens.push(current.trim());
 	}
-	parts.push(lastPart);
 
-	const parameterPattern = /^(?<name>[!#$%&'*+.^_`|~\w-]+)[ \t]*=[ \t]*(?<value>"(?:[^"\\\r\n]|\\[^\r\n])*"|[!#$%&'*+.^_`|~\w-]+)$/;
-	const schemePattern = /^(?<scheme>[!#$%&'*+.^_`|~\w-]+)(?:[ \t]+(?<credentials>.*))?$/;
-	const challenges: IAuthenticationChallenge[] = [];
-	let current: { scheme: string; params: Map<string, string> } | undefined;
+	// Now process tokens to identify challenges
+	// A challenge starts with a scheme name (a token that doesn't contain '=' and is followed by parameters or is standalone)
+	let currentChallenge: { scheme: string; params: Record<string, string> } | undefined;
 
-	const addParameter = (match: RegExpExecArray, params: Map<string, string>): boolean => {
-		const name = match.groups!.name.toLowerCase();
-		const value = match.groups!.value;
-		if (params.has(name)) {
-			return false;
-		}
-		params.set(name, value.startsWith('"') ? value.slice(1, -1).replace(/\\(.)/g, '$1') : value);
-		return true;
-	};
+	for (const token of tokens) {
+		const hasEquals = token.includes('=');
 
-	for (const part of parts) {
-		const parameter = parameterPattern.exec(part);
-		if (parameter) {
-			if (!current?.params.size || !addParameter(parameter, current.params)) {
-				return [];
+		if (!hasEquals) {
+			// This token doesn't have '=', so it's likely a scheme name
+			if (currentChallenge) {
+				challenges.push(currentChallenge);
 			}
-			continue;
-		}
+			currentChallenge = { scheme: token.trim(), params: {} };
+		} else {
+			// This token has '=', it could be:
+			// 1. A parameter for the current challenge
+			// 2. A new challenge that starts with "Scheme param=value"
 
-		const scheme = schemePattern.exec(part);
-		if (!scheme?.groups) {
-			return [];
-		}
-		if (current) {
-			challenges.push({ scheme: current.scheme, params: Object.fromEntries(current.params) });
-		}
-		current = { scheme: scheme.groups.scheme, params: new Map() };
-		const credentials = scheme.groups.credentials;
-		if (credentials) {
-			const firstParameter = parameterPattern.exec(credentials);
-			if (firstParameter) {
-				addParameter(firstParameter, current.params);
-			} else if (!/^[a-zA-Z0-9._~+/-]+=*$/.test(credentials)) {
-				return [];
+			const spaceIndex = token.indexOf(' ');
+			if (spaceIndex > 0) {
+				const beforeSpace = token.substring(0, spaceIndex);
+				const afterSpace = token.substring(spaceIndex + 1);
+
+				// Check if what's before the space looks like a scheme name (no '=')
+				if (!beforeSpace.includes('=') && afterSpace.includes('=')) {
+					// This is a new challenge starting with "Scheme param=value"
+					if (currentChallenge) {
+						challenges.push(currentChallenge);
+					}
+					currentChallenge = { scheme: beforeSpace.trim(), params: {} };
+
+					// Parse the parameter part
+					const equalIndex = afterSpace.indexOf('=');
+					if (equalIndex > 0) {
+						const key = afterSpace.substring(0, equalIndex).trim();
+						const value = afterSpace.substring(equalIndex + 1).trim().replace(/^"|"$/g, '');
+						if (key && value !== undefined) {
+							currentChallenge.params[key] = value;
+						}
+					}
+					continue;
+				}
+			}
+
+			// This is a parameter for the current challenge
+			if (currentChallenge) {
+				const equalIndex = token.indexOf('=');
+				if (equalIndex > 0) {
+					const key = token.substring(0, equalIndex).trim();
+					const value = token.substring(equalIndex + 1).trim().replace(/^"|"$/g, '');
+					if (key && value !== undefined) {
+						currentChallenge.params[key] = value;
+					}
+				}
 			}
 		}
 	}
 
-	if (current) {
-		challenges.push({ scheme: current.scheme, params: Object.fromEntries(current.params) });
+	// Don't forget the last challenge
+	if (currentChallenge) {
+		challenges.push(currentChallenge);
 	}
+
 	return challenges;
 }
 

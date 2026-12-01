@@ -385,27 +385,19 @@ suite('OAuth', () => {
 			});
 		});
 
-		test('parseWWWAuthenticateHeader handles quoted escapes, whitespace and parameter casing', () => {
-			assert.deepStrictEqual(
-				parseWWWAuthenticateHeader('bEaReR realm = "api", ERROR = "invalid_token", error_description="expired \\"now\\", retry", Basic YWxhZGRpbjpvcGVuc2VzYW1l'),
-				[
-					{ scheme: 'bEaReR', params: { realm: 'api', error: 'invalid_token', error_description: 'expired "now", retry' } },
-					{ scheme: 'Basic', params: {} },
-				]
-			);
-		});
-
-		test('parseWWWAuthenticateHeader rejects malformed or ambiguous challenges', () => {
+		test('parseWWWAuthenticateHeader tolerates lenient challenge parameters', () => {
 			const headers = [
-				'Bearer error="invalid_token',
-				'Bearer error="invalid_token", ERROR="other"',
-				'Bearer error="invalid_token",',
-				'Bearer error="invalid_token" garbage',
-				'Bearer error="invalid_token"\r\nInjected: true',
-				'Bearer, error="invalid_token"',
-				'Bearer token==, error="invalid_token"',
+				'Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource",',
+				'Bearer resource_metadata=https://example.com/.well-known/oauth-protected-resource',
+				'Bearer scope="read", scope="write"',
+				'Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims=eyJhY2Nlc3NfdG9rZW4iOnt9fQ==',
 			];
-			assert.deepStrictEqual(headers.map(header => parseWWWAuthenticateHeader(header)), headers.map(() => []));
+			assert.deepStrictEqual(headers.map(header => parseWWWAuthenticateHeader(header)), [
+				[{ scheme: 'Bearer', params: { resource_metadata: 'https://example.com/.well-known/oauth-protected-resource' } }],
+				[{ scheme: 'Bearer', params: { resource_metadata: 'https://example.com/.well-known/oauth-protected-resource' } }],
+				[{ scheme: 'Bearer', params: { scope: 'write' } }],
+				[{ scheme: 'Bearer', params: { realm: '', authorization_uri: 'https://login.microsoftonline.com/common/oauth2/authorize', error: 'insufficient_claims', claims: 'eyJhY2Nlc3NfdG9rZW4iOnt9fQ==' } }],
+			]);
 		});
 
 

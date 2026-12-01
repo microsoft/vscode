@@ -39,13 +39,18 @@ export function getExtensionGalleryAuthenticationHeader(headers: IHeaders): stri
 	return values.length ? values.join(', ') : undefined;
 }
 
-/** Interpret a single Bearer challenge; malformed, non-Bearer and multiple challenges retain legacy behavior. */
+/** Interpret only a single Bearer challenge; oversized, multi-line, non-Bearer and multiple challenges retain legacy behavior. */
 export function getExtensionGalleryAuthenticationError(wwwAuthenticate: string | undefined): string | undefined {
-	if (!wwwAuthenticate || wwwAuthenticate.length > 16_384) {
+	if (!wwwAuthenticate || wwwAuthenticate.length > 16_384 || /[\r\n]/.test(wwwAuthenticate)) {
 		return undefined;
 	}
 	const challenges = parseWWWAuthenticateHeader(wwwAuthenticate);
-	return challenges.length === 1 && challenges[0].scheme.toLowerCase() === 'bearer' ? challenges[0].params.error : undefined;
+	if (challenges.length !== 1 || challenges[0].scheme.toLowerCase() !== 'bearer') {
+		return undefined;
+	}
+	// Parameter names are case-insensitive; differently cased duplicates are ambiguous.
+	const errors = Object.entries(challenges[0].params).filter(([name]) => name.toLowerCase() === 'error');
+	return errors.length === 1 ? errors[0][1] : undefined;
 }
 
 /** Renew only a proven same-origin bearer rejection and replay at most one explicitly safe request. */
