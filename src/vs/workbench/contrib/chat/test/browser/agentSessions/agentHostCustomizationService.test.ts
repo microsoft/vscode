@@ -14,7 +14,7 @@ import { IReference, toDisposable } from '../../../../../../base/common/lifecycl
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
@@ -39,7 +39,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../../pl
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { INotification, INotificationHandle, INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
-import { ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
+import { ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AuthenticationSession, IAuthenticationProvider, IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
 import { IAuthenticationMcpAccessService } from '../../../../../services/authentication/browser/authenticationMcpAccessService.js';
@@ -1275,7 +1275,7 @@ suite('AbstractAgentHostCustomizationService', () => {
 			id: 'connector-session', accessToken: 'connector-token', scopes: ['read:user', 'user:email', 'write:plugin_gateway_connections'], account: { id: 'test-account', label: 'Test Account' },
 		};
 
-		function createConnectorSut(onRefresh: (sut: TestAgentHostCustomizationService) => Promise<void> | void, options: { readonly authorizationError?: Error; readonly authenticationSessions?: AuthenticationSession[] } = {}) {
+		function createConnectorSut(onRefresh: (sut: TestAgentHostCustomizationService) => Promise<void> | void, options: { readonly authorizationError?: Error; readonly catalogStatus?: Pick<ICopilotConnector, 'connectionStatus' | 'connectionStatusDetail'>; readonly connectError?: Error; readonly authenticationSessions?: AuthenticationSession[] } = {}) {
 			const operations: string[] = [];
 			const notifications: string[] = [];
 			const logs: string[] = [];
@@ -1296,6 +1296,15 @@ suite('AbstractAgentHostCustomizationService', () => {
 								throw options.authorizationError;
 							}
 							return fullScopeSession;
+						}
+						override async refresh(): Promise<readonly ICopilotConnector[]> {
+							return [upcastPartial<ICopilotConnector>({ name: 'workiqmcp', ...(options.catalogStatus ?? { connectionStatus: 'connected' }) })];
+						}
+						override async connect(name: string): Promise<void> {
+							operations.push(`connect:${name}`);
+							if (options.connectError) {
+								throw options.connectError;
+							}
 						}
 						override async refreshAgentHostSessions(connectorName?: string): Promise<void> {
 							operations.push(`refresh:${connectorName}`);
@@ -1443,6 +1452,26 @@ suite('AbstractAgentHostCustomizationService', () => {
 				logs: ['info:[AgentHost] Copilot Connector authorization for Work IQ (Connector) was cancelled'],
 			});
 		});
+
+		for (const failure of [undefined, new Error('Consent failed'), new CancellationError()]) {
+			test(`connects a Connector the catalog reports as needing reconnection before refreshing its session (${failure ? failure.name : 'success'})`, async () => {
+				const meta = withMcpServerConnectorNameMeta(withMcpServerDisplayNameMeta(undefined, 'Work IQ'), 'workiqmcp');
+				const session = URI.parse('vscode-agent-session:///session-1');
+				const target = new FakeTarget([connectorAuthRequired(meta)]);
+				const { sut, operations, notifications } = createConnectorSut(sut => {
+					sut.updateTarget(target, [{ ...connectorAuthRequired(meta), state: { kind: McpServerStatus.Starting } }]);
+					sut.updateTarget(target, [{ ...connectorAuthRequired(meta), state: { kind: McpServerStatus.Ready } }]);
+				}, { catalogStatus: { connectionStatus: 'error', connectionStatusDetail: 'reconnect_required' }, connectError: failure });
+				sut.setTarget(session, target);
+				target.onAuthenticate = request => operations.push(`authenticate:${request.resource}`);
+
+				assert.deepStrictEqual({ result: await sut.authenticateMcpServer(session, 'workiq'), operations, notifications }, {
+					result: !failure,
+					operations: failure ? ['authorize', 'connect:workiqmcp'] : ['authorize', 'connect:workiqmcp', 'authenticate:https://api.github.com', 'refresh:workiqmcp'],
+					notifications: failure && !(failure instanceof CancellationError) ? [`${Severity.Error}:Could not authorize Copilot connectors for Work IQ (Connector): Consent failed`] : [],
+				});
+			});
+		}
 	});
 
 	for (const stage of ['start', 'resource discovery', 'authorization metadata', 'provider creation', 'session lookup', 'session creation', 'token forwarding']) {
