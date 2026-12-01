@@ -134,7 +134,7 @@ export const sessionsListConfigurationProperties = {
 	},
 	[SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: {
 		type: 'boolean',
-		description: localize('sessions.markAsDoneConfetti', "Controls whether a confetti animation is shown when marking a session as done."),
+		description: localize('sessions.markAsDoneConfetti', "Controls whether confetti appears when you mark a session or focus priority as done. Confetti is not shown when reduced motion is enabled."),
 		default: true,
 		experiment: { mode: 'auto' }
 		// https://github.com/microsoft/vscode/issues/335801

@@ -125,6 +125,7 @@
     "authLearnMore",
     "authIssuers",
     "testObserver",
+    "quickPickSortByLabel",
     "aiTextSearchProvider",
     "chatParticipantPrivate",
     "chatProvider",

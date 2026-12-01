@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { $, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { IAction } from '../../../../../base/common/actions.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -16,10 +17,15 @@ import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
+import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -27,10 +33,13 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPick, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestNeedsInputInfo } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { MockChatService } from '../../../../../workbench/contrib/chat/test/common/chatService/mockChatService.js';
+import '../../../../../workbench/contrib/sessions/browser/media/sessionsViewPane.css';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { SESSIONS_FOCUS_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
@@ -44,12 +53,13 @@ import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/com
 import { ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { GitHubApiClient } from '../../../../../workbench/services/github/browser/githubApiClient.js';
-import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { IEditorService, MODAL_GROUP } from '../../../../../workbench/services/editor/common/editorService.js';
 import { ISession, SessionArtifactKind } from '../../../../../workbench/services/sessions/common/session.js';
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
 import { IUserDataProfileService } from '../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { InboxFocusControl, observeSessionFocus } from '../../browser/views/inboxFocus.js';
+import { FocusEditorInput, InboxFocusControl, observeSessionFocus } from '../../browser/views/inboxFocus.js';
+import { FocusManager } from '../../browser/views/focusManager.js';
 import { ISessionFocusService, SessionFocusService } from '../../browser/sessionFocus.js';
 import { SessionFocusTool } from '../../browser/sessionFocusTool.js';
 import { createListHarness, createTestSession } from './sessionsListTestUtils.js';
@@ -108,14 +118,14 @@ suite('Inbox focus priorities', () => {
 				throw new CancellationError();
 			},
 		});
-		instantiation.stub(ICommandService, {}, 'executeCommand', async (command: string, repository: string) => {
-			calls.push(`${command} ${repository}`);
+		instantiation.stub(ICommandService, {}, 'executeCommand', async (command: string, repository: string, scope?: string) => {
+			calls.push(`${command} ${repository} ${scope}`);
 			return quickInput.pick([{ label: 'Repository result', url: `https://github.com/${repository}/issues/1` }]);
 		});
 		const host = document.body.appendChild($('div'));
 		store.add(toDisposable(() => host.remove()));
 		await setupFocus(instantiation, workspaces);
-		const control = store.add(instantiation.createInstance(InboxFocusControl, host, upcastPartial<SessionsList>({})));
+		const control = store.add(instantiation.createInstance(FocusManager, host, undefined, async () => { }));
 		const button = host.querySelector<HTMLElement>('.monaco-button')!;
 		const currentPicker = async () => {
 			await timeout(0);
@@ -155,7 +165,7 @@ suite('Inbox focus priorities', () => {
 			}
 			await timeout(0);
 		}
-		assert.deepStrictEqual(calls, ['github.copilot.chat.cloudSessions.openIssue acme/one', 'authenticate repo', 'github.copilot.chat.cloudSessions.openPullRequest acme/two']);
+		assert.deepStrictEqual(calls, ['github.copilot.chat.cloudSessions.openIssue acme/one assignedToMe', 'authenticate repo', 'github.copilot.chat.cloudSessions.openPullRequest acme/two assignedToMe']);
 	});
 
 	test('changing the experimental setting mounts and disposes the complete feature only in an eligible Inbox', async () => {
@@ -173,7 +183,9 @@ suite('Inbox focus priorities', () => {
 		await model.add({ text: 'Multi-folder handoff' });
 		const host = $('div');
 		const { session } = createTestSession('Multi-folder handoff');
-		const list = upcastPartial<SessionsList>({ getVisibleSessions: () => [session] });
+		const list = upcastPartial<SessionsList>({ appliesScopeBarPick: () => false });
+		let opened: { input: FocusEditorInput; group: number } | undefined;
+		instantiation.stub(IEditorService, {}, 'openEditor', async (input: FocusEditorInput, _options: object, group: number) => { opened = { input, group }; });
 		const focus = observeSessionFocus(configuration, eligible, () => instantiation.createInstance(InboxFocusControl, host, list));
 		store.add(autorun(reader => { focus.read(reader); }));
 		const set = async (value: boolean) => {
@@ -187,7 +199,10 @@ suite('Inbox focus priorities', () => {
 		const labels = [host.textContent];
 		await set(true);
 		labels.push(host.textContent);
+		host.querySelector<HTMLElement>('[aria-haspopup="dialog"]')!.click();
+		assert.ok(opened?.group === MODAL_GROUP && opened.input instanceof FocusEditorInput);
 		await set(false);
+		assert.ok(opened.input.isDisposed());
 		send();
 		const whileOff = model.focuses.get()[0].activity;
 		labels.push(host.textContent);
@@ -197,7 +212,7 @@ suite('Inbox focus priorities', () => {
 		labels.push(host.textContent);
 		eligible.set(true, undefined);
 		assert.deepStrictEqual({ labels, whileOff, activity: model.focuses.get()[0].activity[session.sessionId]?.kind }, {
-			labels: ['', 'Manage FocusMulti-folder handoff', '', ''], whileOff: {}, activity: undefined,
+			labels: ['', 'Manage Focus', '', ''], whileOff: {}, activity: undefined,
 		});
 	});
 
@@ -240,13 +255,13 @@ suite('Inbox focus priorities', () => {
 	test('saved Markdown and UI share priorities; decisions survive renaming and reload', async () => {
 		const { files, model, instantiation, setDirty } = await setupFocus();
 		const file = model.document.resource;
-		const notes = 'Notes\n```md\n- Not a focus\n```\n';
+		const notes = 'Notes\n```md\n- Not a focus\n```\n- [x] Already done\n';
 		const updated = new Promise<void>(resolve => store.add(autorun(reader => {
 			if (model.focuses.read(reader).length === 2) {
 				resolve();
 			}
 		})));
-		await files.writeFile(file, VSBuffer.fromString(`${notes}- First\n- Second\n  - A note about Second\n`));
+		await files.writeFile(file, VSBuffer.fromString(`${notes}- First\n- [ ] Second\n  - A note about Second\n`));
 		await updated;
 		const { session } = createTestSession('Work');
 		const proposal = { kind: 'proposed', reason: 'Works on the change' } as const;
@@ -260,12 +275,68 @@ suite('Inbox focus priorities', () => {
 		setDirty(false);
 		await model.document.move(second, first);
 		const content = (await files.readFile(file)).value.toString();
-		assert.strictEqual(content, `${notes}- Second <!-- focus:${second} -->\n  - A note about Second\n- First <!-- focus:${first} -->\n`);
+		assert.strictEqual(content, `${notes}- [ ] Second <!-- focus:${second} -->\n  - A note about Second\n- First <!-- focus:${first} -->\n`);
 		await files.writeFile(file, VSBuffer.fromString(content.replace('Second', 'Renamed')));
 		const restored = store.add(instantiation.createInstance(SessionFocusService));
 		await restored.ready;
 		assert.deepStrictEqual([restored.focuses.get().map(f => f.text), restored.priority(session), await restored.setLink(first, session, proposal)], [['Renamed', 'First'], 0, false]);
 	});
+
+	for (const confetti of ['enabled', 'disabled', 'reduced motion']) {
+		test(`the inline Mark as Done action removes its Markdown item and priority (confetti: ${confetti})`, async () => {
+			const { model, files, instantiation, setDirty } = await setupFocus();
+			const completed = new DeferredPromise<string>();
+			const failed = new DeferredPromise<string>();
+			const signals: AccessibilitySignal[] = [];
+			const telemetry = new TestExperimentTriggerTelemetryService();
+			instantiation.stub(ITelemetryService, telemetry);
+			instantiation.stub(IConfigurationService, new TestConfigurationService({ [SESSIONS_MARK_AS_DONE_CONFETTI_SETTING]: confetti !== 'disabled' }));
+			instantiation.stub(IAccessibilityService, new class extends TestAccessibilityService {
+				override isMotionReduced() { return confetti === 'reduced motion'; }
+				override status(message: string) { void completed.complete(message); }
+			}());
+			instantiation.stub(IAccessibilitySignalService, { playSignal: async signal => { signals.push(signal); } });
+			instantiation.stub(INotificationService, { error: error => { void failed.complete(String(error)); } });
+			instantiation.stub(ISessionsService, {});
+			instantiation.stub(ISessionsManagementService, {});
+			await model.add({ text: 'Ship' });
+			await model.add({ text: 'Follow up' });
+			const [first, remaining] = model.focuses.get();
+			const { session } = createTestSession('Implementation');
+			await model.setLink(first.id, session, { kind: 'linked' });
+			const host = mainWindow.document.body.appendChild($('.monaco-workbench'));
+			store.add(toDisposable(() => host.remove()));
+			store.add(instantiation.createInstance(FocusManager, host, undefined, async () => { }));
+			const list = host.querySelector<HTMLElement>('.monaco-list')!;
+			const check = host.querySelector<HTMLElement>('[role="button"][aria-label="Mark Ship as done"]')!;
+			assert.strictEqual(mainWindow.getComputedStyle(check).visibility, 'hidden');
+			list.focus();
+			assert.strictEqual(mainWindow.getComputedStyle(check).visibility, 'visible');
+			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+			assert.strictEqual(mainWindow.document.activeElement?.ariaLabel, 'Mark Ship as done', `Tab focused ${mainWindow.document.activeElement?.tagName}.${mainWindow.document.activeElement?.className}; action tabindex=${check.tabIndex}`);
+			setDirty(true);
+			check.click();
+			assert.match(await failed.p, /Save your changes/);
+			assert.deepStrictEqual([mainWindow.getComputedStyle(check).visibility, model.priority(session), signals.length, telemetry.triggers.length, host.querySelector('.animation-overlay')], ['visible', 0, 0, 0, null]);
+			setDirty(false);
+			for (const type of ['keydown', 'keyup']) {
+				check.dispatchEvent(new KeyboardEvent(type, { key: ' ', code: 'Space', keyCode: 32, bubbles: true, cancelable: true }));
+			}
+			const announced = await completed.p;
+			assert.deepStrictEqual({
+				announced, active: model.focuses.get().map(f => f.text), priority: model.priority(session), archived: session.isArchived.get(),
+				file: (await files.readFile(model.document.resource)).value.toString(), focus: mainWindow.document.activeElement === list && host.querySelector('.monaco-list-row.focused')?.textContent,
+				animated: !!host.querySelector('.animation-confetti-particle'), signals, triggers: telemetry.triggers,
+			}, {
+				announced: 'Completed Ship.', active: ['Follow up'], priority: undefined, archived: false,
+				file: `# Focus\n\n- [ ] Follow up <!-- focus:${remaining.id} -->\n`, focus: 'Follow up',
+				animated: confetti === 'enabled', signals: confetti === 'enabled' ? [AccessibilitySignal.confetti] : [],
+				triggers: confetti === 'reduced motion' ? [] : [`config.${SESSIONS_MARK_AS_DONE_CONFETTI_SETTING}`],
+			});
+			await model.remove(remaining.id);
+			assert.strictEqual(mainWindow.document.activeElement?.textContent, 'Add Focus...');
+		});
+	}
 
 	test('Edit Focus Markdown opens a personal file and follows the active profile', async () => {
 		const { model, files, instantiation } = await setupFocus();
@@ -280,9 +351,10 @@ suite('Inbox focus priorities', () => {
 		store.add(toDisposable(() => host.remove()));
 		instantiation.stub(ISessionsService, {});
 		instantiation.stub(ISessionsManagementService, {});
-		store.add(instantiation.createInstance(InboxFocusControl, host, upcastPartial<SessionsList>({})));
-		host.querySelector<HTMLElement>('.monaco-button')!.click();
-		await selectItem(instantiation.get(IQuickInputService), 'Edit Focus Markdown');
+		store.add(instantiation.createInstance(FocusManager, host, undefined, async () => { }));
+		const markdown = Array.from(host.querySelectorAll<HTMLElement>('.monaco-button')).find(button => button.textContent === 'Edit Focus Markdown');
+		assert.ok(markdown);
+		markdown.click();
 		const file = await opened;
 		assert.deepStrictEqual([file.toString(), (await files.readFile(file)).value.toString(), model.focuses.get()], [
 			URI.joinPath(profiles.currentProfile.location, 'focus.md').toString(), '# Focus\n\n', [],
@@ -315,12 +387,19 @@ suite('Inbox focus priorities', () => {
 		list.layout(600, 400);
 		const host = createContainer();
 		control.set(store.add(instantiationService.createInstance(InboxFocusControl, host, list)), undefined);
+		const dialog = createContainer();
+		let menuActions: readonly IAction[] = [];
+		instantiationService.stub(IContextMenuService, { showContextMenu: delegate => { menuActions = delegate.getActions?.() ?? []; } });
+		store.add(instantiationService.createInstance(FocusManager, dialog, undefined, async () => { }));
 		const quickInput = instantiationService.get(IQuickInputService);
 		const review = async (session: ISession, decision: string) => {
-			host.querySelector<HTMLElement>('li .monaco-button')!.click();
-			await selectItem(quickInput, 'Review Suggested Links');
+			dialog.querySelector<HTMLElement>('.monaco-list-row')!.click();
+			const reviewAction = menuActions.find(action => action.label === 'Review Suggested Links');
+			assert.ok(reviewAction);
+			const reviewing = reviewAction.run();
 			await selectItem(quickInput, session.title.get());
 			await selectItem(quickInput, decision);
+			await reviewing;
 		};
 		const order = async () => {
 			await new Promise<void>(resolve => store.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve(), -1000)));
@@ -338,19 +417,31 @@ suite('Inbox focus priorities', () => {
 				resolve();
 			}
 		})));
-		const rows = () => Array.from(host.querySelectorAll<HTMLElement>('li .monaco-button'));
+		const rows = () => Array.from(dialog.querySelectorAll<HTMLElement>('.monaco-list-row')).sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index));
+		const priorities = dialog.querySelector<HTMLElement>('.monaco-list')!;
 		const transfer = new DataTransfer();
 		rows()[1].dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: transfer }));
+		rows()[0].dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer }));
 		rows()[0].dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }));
 		await waitForTop(second);
 		const dropped = await order();
 		const fromDisk = await files.readFile(focus.document.resource);
 		assert.ok(fromDisk.value.toString().indexOf(second) < fromDisk.value.toString().indexOf(period));
-		rows()[0].focus();
-		rows()[0].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown', altKey: true }));
+		rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		priorities.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown', altKey: true }));
 		await waitForTop(period);
 		const keyboard = await order();
-		assert.strictEqual(mainWindow.document.activeElement, rows()[1]);
+		assert.ok(mainWindow.document.activeElement === priorities && rows()[1].classList.contains('focused'));
+		rows()[1].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		const moves = menuActions.filter(action => action.id === 'focus.moveUp' || action.id === 'focus.moveDown');
+		assert.deepStrictEqual(moves.map(action => [action.label, action.enabled]), [['Move Up', true], ['Move Down', false]]);
+		await moves[0].run();
+		assert.deepStrictEqual(await order(), dropped);
+		menuActions = [];
+		priorities.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'F10', keyCode: 121, shiftKey: true }));
+		const down = menuActions.find(action => action.id === 'focus.moveDown');
+		assert.ok(down?.enabled);
+		await down.run();
 		await files.writeFile(focus.document.resource, fromDisk.value);
 		await waitForTop(second);
 		const edited = await order();

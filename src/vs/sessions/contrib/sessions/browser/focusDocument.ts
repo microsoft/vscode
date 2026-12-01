@@ -40,8 +40,8 @@ function parseLines(lines: string[]): IFocusLine[] {
 			}
 			continue;
 		}
-		const match = /^(?:[-*+]|\d+[.)])\s+(?<text>.+?)\s*$/.exec(value)?.groups;
-		if (!match) {
+		const match = /^(?:[-*+]|\d+[.)])\s+(?:\[(?<checked>[ xX])\]\s+)?(?<text>.+?)\s*$/.exec(value)?.groups;
+		if (!match || match.checked?.toLowerCase() === 'x') {
 			continue;
 		}
 		const marker = /\s+<!-- focus:(?<id>[\w-]+)(?: workspace:(?<workspace>\S+))? -->$/.exec(match.text);
@@ -164,7 +164,7 @@ export class FocusDocument extends Disposable {
 			const end = items.at(-1)?.end;
 			const start = /^# /.test(lines[0]) ? (lines[1] === '' ? 2 : 1) : 0;
 			const scope = workspace ? ` workspace:${encodeURIComponent(workspace)}` : '';
-			lines.splice(end ?? start, 0, `- ${text.trim()} <!-- focus:${id}${scope} -->`);
+			lines.splice(end ?? start, 0, `- [ ] ${text.trim()} <!-- focus:${id}${scope} -->`);
 		});
 	}
 
@@ -180,12 +180,14 @@ export class FocusDocument extends Disposable {
 		});
 	}
 
-	remove(id: string): Promise<void> {
+	remove(id: string): Promise<boolean> {
 		return this.change((lines, items) => {
 			const item = items.find(item => item.id === id);
-			if (item) {
-				lines.splice(item.line, item.end - item.line);
+			if (!item) {
+				return false;
 			}
+			lines.splice(item.line, item.end - item.line);
+			return true;
 		});
 	}
 

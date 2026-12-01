@@ -17,7 +17,9 @@ import { SessionsTelemetryContribution } from './sessionsTelemetry.contribution.
 import { SessionsAccountTelemetryContribution } from './sessionsAccountTelemetry.js';
 import { NEW_SESSION_BUTTON_STYLE_SETTING, NEW_SESSION_BUTTON_STYLE_TREATMENT, NewSessionActionViewItemContribution, SessionConversationActionsContribution, SessionListActionsExperimentContribution } from './sessionsActions.js';
 import { SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
-import { AgentsInboxFocusView } from './views/inboxFocus.js';
+import { AgentsInboxFocusView, FocusEditor, FocusEditorInput } from './views/inboxFocus.js';
+import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../workbench/browser/editor.js';
+import { EditorExtensions } from '../../../../workbench/common/editor.js';
 import { AutomationsCustomViewContribution } from './views/automationsView.js';
 import { AutomationHistoryActionsContribution } from '../../automations/browser/automationRunHistory.js';
 import '../../automations/browser/automationsEditor.js';
@@ -88,6 +90,11 @@ const sessionsViewPaneDescriptor: IViewDescriptor = {
 };
 
 Registry.as<IViewsRegistry>(ViewContainerExtensions.ViewsRegistry).registerViews([sessionsViewPaneDescriptor], agentSessionsViewContainer);
+
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(FocusEditor, FocusEditor.ID, localize('focus.manage', "Manage Focus")),
+	[new SyncDescriptor(FocusEditorInput)],
+);
 
 export const sessionsConfiguration = {
 	id: 'sessions',

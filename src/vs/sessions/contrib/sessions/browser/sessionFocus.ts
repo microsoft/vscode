@@ -133,14 +133,15 @@ export class SessionFocusService extends Disposable {
 		}
 	}
 
-	async remove(id: string): Promise<void> {
+	async remove(id: string): Promise<boolean> {
 		const document = this.document;
-		await document.remove(id);
+		const removed = await document.remove(id);
 		if (document === this.document) {
 			const metadata = this.read();
 			delete metadata[id];
 			this.save(metadata);
 		}
+		return removed && document === this.document;
 	}
 
 	private eligible(focus: ISessionFocus, session: ISession, reader?: IReader): boolean {

@@ -18,6 +18,6 @@ interface IGitHubItemSelection {
 }
 
 /** Opens the same searchable issue or pull request picker used to attach GitHub context to a session. */
-export function pickGitHubItem(commands: ICommandService, picker: GitHubItemPicker, repository: string | URI): Promise<IGitHubItemSelection | undefined> {
-	return commands.executeCommand<IGitHubItemSelection | undefined>(picker, repository);
+export function pickGitHubItem(commands: ICommandService, picker: GitHubItemPicker, repository: string | URI, scope?: 'assignedToMe'): Promise<IGitHubItemSelection | undefined> {
+	return commands.executeCommand<IGitHubItemSelection | undefined>(picker, repository, scope);
 }

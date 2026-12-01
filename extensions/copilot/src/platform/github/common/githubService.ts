@@ -454,7 +454,7 @@ export class BaseOctoKitService {
 
 	protected async searchIssuesAndPullRequestsWithToken(query: string, token: string): Promise<GitHubIssueSearchItem[]> {
 		const response = await this._makeGHAPIRequest(
-			`search/issues?q=${encodeURIComponent(query)}&sort=updated&per_page=50`,
+			`search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=50`,
 			'GET',
 			token,
 			undefined,
@@ -469,7 +469,10 @@ export class BaseOctoKitService {
 				pull_request?: object;
 			}>;
 		} | undefined;
-		return (response?.items ?? []).flatMap(item => {
+		if (!response?.items) {
+			throw new Error('GitHub issue search did not return an item list.');
+		}
+		return response.items.flatMap(item => {
 			const repositoryMatch = item.repository_url?.match(/\/repos\/(?<owner>[^/]+)\/(?<repository>[^/]+)$/);
 			const owner = repositoryMatch?.groups?.owner;
 			const repository = repositoryMatch?.groups?.repository;
