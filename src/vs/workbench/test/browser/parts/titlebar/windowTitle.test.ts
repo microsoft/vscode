@@ -8,7 +8,7 @@ import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -28,6 +28,9 @@ import { LabelService } from '../../../../services/label/common/labelService.js'
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { IFocusedSessionHostService, ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
+import { IChat, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 
 suite('Folder Location in Window Title and Command Center', () => {
 
@@ -169,9 +172,21 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 	suite('in Agents mode', () => {
 
-		const session = URI.file('/work/session');
+		const repository = URI.file('/work/agent-host-protocol');
+		const worktree = URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace');
 
-		// In the mode, every editor window shows the folder of its session under its own workspace id
+		// A session that works in a worktree of a repository, as the Agents window shows it
+		const sessionWorkspace: ISessionWorkspace = {
+			uri: repository,
+			label: 'agent-host-protocol',
+			icon: Codicon.repo,
+			typeIcon: Codicon.repo,
+			requiresWorkspaceTrust: false,
+			isVirtualWorkspace: false,
+			folders: [{ root: repository, workingDirectory: worktree, name: 'agent-host-protocol', description: undefined, gitRepository: { uri: repository, workTreeUri: worktree, baseBranchName: 'main', branchName: 'agents/isolate-the-workspace', gitHubInfo: constObservable(undefined) } }],
+		};
+
+		// In the mode, every editor window shows the folder of its focused session under its own workspace id
 		function createModeWindowTitle(ownWorkspace: IAnyWorkspaceIdentifier) {
 			const onDidChange = disposables.add(new Emitter<boolean>());
 			const agentsModeService = new class extends mock<IAgentsModeService>() {
@@ -179,49 +194,61 @@ suite('Folder Location in Window Title and Command Center', () => {
 				override readonly onDidChange = onDidChange.event;
 				override getWindowWorkspace() { return this.isActive ? ownWorkspace : undefined; }
 			}();
+			const chat = observableValue<IChat | undefined>('chat', undefined);
+			const host = upcastPartial<ISessionHost>({ session: constObservable(undefined), chat });
 			const instantiationService = workbenchInstantiationService({}, disposables);
 			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: '${rootName}', titleSeparator: ' - ' } }));
-			instantiationService.stub(IWorkspaceContextService, new TestContextService(new DerivedIdentityWorkspace('id', [new WorkspaceFolder({ uri: session, index: 0, name: 'session' })])));
+			instantiationService.stub(IWorkspaceContextService, new TestContextService(new DerivedIdentityWorkspace('id', [new WorkspaceFolder({ uri: worktree, index: 0, name: 'isolate-the-workspace' })])));
 			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() {
 				override readonly onDidChangeLocation = Event.None;
 				override getLocation() { return undefined; }
 			}());
 			instantiationService.stub(IViewsService, new TestViewsService());
 			instantiationService.stub(IAgentsModeService, agentsModeService);
+			instantiationService.stub(IFocusedSessionHostService, upcastPartial<IFocusedSessionHostService>({ focusedHost: constObservable(host), getFocusedHost: () => host }));
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
 			const setActive = (active: boolean) => changes(title, () => {
 				agentsModeService.isActive = active;
 				onDidChange.fire(active);
 			});
-			const state = () => ({ emptyWindowInAgentsMode: title.isEmptyWindowInAgentsMode, title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }) });
-			return { title, setActive, state };
+			const showSession = (shown: boolean) => changes(title, () => chat.set(shown ? upcastPartial<IChat>({ workspace: constObservable(sessionWorkspace) }) : undefined, undefined));
+			const state = () => {
+				const sessionTitle = title.sessionWorkspaceTitle;
+				return { session: sessionTitle && { ...sessionTitle, icon: sessionTitle.icon?.id }, title: title.getWindowTitle() };
+			};
+			return { title, setActive, showSession, state };
 		}
 
-		test('tells an empty window apart and refreshes the command center as the mode changes, with the window title unchanged', async () => {
+		test('an empty window shows the workspace title of its session, and follows the session and the mode, with the window title unchanged', async () => {
 			const window = createModeWindowTitle({ id: 'empty' });
 			await window.setActive(false); // computes the title first
+			const changed = [await window.showSession(true)];
 			const outside = window.state();
-			const entered = await window.setActive(true);
+			changed.push(await window.setActive(true));
 			const inside = window.state();
-			const left = await window.setActive(false);
+			changed.push(await window.showSession(false));
+			const noSession = window.state();
+			await window.showSession(true);
+			changed.push(await window.setActive(false));
 
-			assert.deepStrictEqual({ outside, entered, inside, left, after: window.state() }, {
-				outside: { emptyWindowInAgentsMode: false, title: 'session', commandCenter: 'session' },
-				entered: 1,
-				inside: { emptyWindowInAgentsMode: true, title: 'session', commandCenter: 'session' },
-				left: 1,
-				after: { emptyWindowInAgentsMode: false, title: 'session', commandCenter: 'session' },
+			assert.deepStrictEqual({ changed, outside, inside, noSession, left: window.state() }, {
+				changed: [0, 1, 1, 1],
+				outside: { session: undefined, title: 'isolate-the-workspace' },
+				inside: { session: { label: 'agent-host-protocol', icon: Codicon.repo.id, branch: 'agents/isolate-the-workspace' }, title: 'isolate-the-workspace' },
+				noSession: { session: undefined, title: 'isolate-the-workspace' },
+				left: { session: undefined, title: 'isolate-the-workspace' },
 			});
 		});
 
-		test('does not tell folder and workspace windows apart', async () => {
+		test('folder and workspace windows do not show the session', async () => {
 			const folderWindow = createModeWindowTitle({ id: 'folder', uri: URI.file('/work/folder') });
 			const workspaceWindow = createModeWindowTitle({ id: 'workspace', configPath: URI.file('/work/my.code-workspace') });
-			await folderWindow.setActive(false); // computes the titles first
-			await workspaceWindow.setActive(false);
-			const changed = [await folderWindow.setActive(true), await workspaceWindow.setActive(true)];
+			for (const window of [folderWindow, workspaceWindow]) {
+				await window.showSession(true);
+				await window.setActive(true);
+			}
 
-			assert.deepStrictEqual({ changed, folder: folderWindow.title.isEmptyWindowInAgentsMode, workspace: workspaceWindow.title.isEmptyWindowInAgentsMode }, { changed: [0, 0], folder: false, workspace: false });
+			assert.deepStrictEqual([folderWindow.state().session, workspaceWindow.state().session], [undefined, undefined]);
 		});
 	});
 
