@@ -159,7 +159,7 @@ import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from './cop
 import { CopilotSecondaryAssignmentContext } from './copilotSecondaryAssignmentContext.js';
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, createCopilotSessionPathMapper, toCopilotWorkspace, type CopilotWorkspace } from './copilotWorkspace.js';
 import { CopilotVirtualSessionFs, createCopilotVirtualSessionFsConfig } from './copilotVirtualSessionFs.js';
-import { CopilotSessionLauncher, type CopilotChatSurface, areCopilotHooksEnabled, getInlineChatFusionAutoTier, AutoTierConfigKey, ContextSizeConfigKey, CopilotAutoTierConfigKey, CopilotReasoningEffortConfigKey, ThinkingLevelConfigKey, getCopilotContextTier, getCopilotCustomAgents, getCopilotAgentSelection, getCopilotAgentSelectionName, getLocalModelSelectionId, isCopilotCanvasRuntimeEnabled, isCopilotReasoningEffort, isCopilotSessionTelemetryEnabled, resolveCopilotAutoTier, resolveCopilotReasoningEffort, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotAppliedCustomizations } from './copilotSessionLauncher.js';
+import { CopilotSessionLauncher, type CopilotChatSurface, areCopilotHooksEnabled, areCopilotWorkingDirectoriesTrusted, getInlineChatFusionAutoTier, AutoTierConfigKey, ContextSizeConfigKey, CopilotAutoTierConfigKey, CopilotReasoningEffortConfigKey, ThinkingLevelConfigKey, getCopilotContextTier, getCopilotCustomAgents, getCopilotAgentSelection, getCopilotAgentSelectionName, getLocalModelSelectionId, isCopilotCanvasRuntimeEnabled, isCopilotReasoningEffort, isCopilotSessionTelemetryEnabled, resolveCopilotAutoTier, resolveCopilotReasoningEffort, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotAppliedCustomizations } from './copilotSessionLauncher.js';
 import { createLocalModelRowMeta } from '../../common/meta/localModelStatus.js';
 import { errorCodeForLog, originsOnlyForLog } from '../../common/logRedaction.js';
 import { withSessionInitiator } from '../../common/meta/agentSessionInitiatorMeta.js';
@@ -1830,6 +1830,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 				isRubberDuckEnabled: () => this._isRubberDuckEnabled(),
 				isLocalIndexEnabled: () => this._isLocalIndexEnabled(),
 				getRuntimeSlashCommands: (sessionId, options) => this._getRuntimeSlashCommands(sessionId, options),
+				getMcpPrompts: async (chat, token) => {
+					try {
+						return await this._listMcpPrompts(URI.parse(chat), token);
+					} catch (error) {
+						if (!isCancellationError(error)) {
+							this._logService.debug(`[Copilot] MCP prompt completion discovery failed (${errorCodeForLog(error)})`);
+						}
+						return [];
+					}
+				},
 				getMcpSkillCommandNames: sessionId => (this._findSessionChat(this._sessionResourceForCompletions(sessionId)) ?? this._findSessionBySdkId(sessionId))?.getMcpSkillCommandNames() ?? new Set<string>(),
 				getSessionCustomizations: (sessionId) => this._getSessionCustomizations(this._sessionResourceForCompletions(sessionId), undefined),
 				getPluginMarketplaces: sessionId => this._listPluginMarketplaces(sessionId),
@@ -3325,6 +3335,51 @@ export class CopilotAgent extends Disposable implements IAgent {
 			throw new Error(`Method not found: no active chat ${chat.toString()}`);
 		}
 		return entry.handleMcpRequest(serverName, method, params);
+	}
+
+	private async _listMcpPrompts(chat: URI, token: CancellationToken) {
+		const key = chat.toString();
+		const owner = this._chatOwners.get(key);
+		const backing = this._chatBackings.get(key);
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+		if (!owner || !backing || this._isShuttingDown || this._readOnlyChatInputErrors.has(key)) {
+			return [];
+		}
+		const resource = this._resolveChatStorageScope(chat);
+		const live = this._findChatByUri(chat);
+		const baseContext = { owner, resource, sessionSettings: undefined, launchWorkingDirectories: undefined };
+		const provisionalContext = this._resolveChatContext(chat, { ...baseContext, workspaceless: live?.workspaceless === true });
+		const draft = this._provisionalSessions.get(provisionalContext.provisionalKey);
+		if (draft && isEqual(draft.chat, chat)) {
+			const context = { ...baseContext, workspaceless: draft.workspaceless === true };
+			await raceCancellationError(this._warmChat(chat, context, undefined, token), token);
+		} else if (!live) {
+			await raceCancellationError(this._queueChat(provisionalContext.lifetimeId, provisionalContext.sequencerKey, 'mcpPrompts', async () => {
+				const current = await this._resolveMcpRequestChatContext(chat);
+				if (!current || current.target || current.sdkSessionId !== backing.sdkSessionId || this._readOnlyChatInputErrors.has(key)) {
+					return;
+				}
+				const metadata = await this._readSessionMetadata({ storage: current.resource, owner: current.ownerSession }, current.workspaceless);
+				if ((!metadata.workingDirectory && !current.workspaceless)
+					|| !this._areMcpPromptDirectoriesTrusted(metadata.workingDirectory, metadata.workingDirectories, current.workspaceless)) {
+					return;
+				}
+				await this._ensureResolvedChatSession(current, undefined, undefined, token);
+			}), token);
+		}
+		const entry = this._findChatByUri(chat);
+		return entry && this._chatOwners.get(key) === owner && isEqual(entry.chatChannelUri, chat) && isEqual(entry.ownerSessionUri, owner.get())
+			? entry.listMcpPrompts(token) : [];
+	}
+
+	private _areMcpPromptDirectoriesTrusted(workingDirectory: URI | undefined, workingDirectories: readonly URI[] | undefined, workspaceless: boolean | undefined): boolean {
+		return areCopilotWorkingDirectoriesTrusted({
+			workingDirectory,
+			additionalDirectories: this._additionalCustomizationDirectories(workingDirectories),
+			workspaceless,
+		}, this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey));
 	}
 
 	private async _resolveMcpRequestChatContext(chat: URI): Promise<IResolvedCopilotChatContext | undefined> {
@@ -8711,7 +8766,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * launches again after an expiry or teardown. The chat's own selection is
 	 * left alone: the first send sets it and still validates the claim.
 	 */
-	private async _warmChat(chat: URI, operationContext: IAgentChatContext, requested?: IAgentWarmChatSelection): Promise<boolean> {
+	private async _warmChat(chat: URI, operationContext: IAgentChatContext, requested?: IAgentWarmChatSelection, mcpPromptToken?: CancellationToken): Promise<boolean> {
 		if (this._isShuttingDown) {
 			return false;
 		}
@@ -8731,6 +8786,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (!provisional || !isEqual(provisional.chat, chat) || provisional.sdkSessionId !== current.sdkSessionId || this._isShuttingDown) {
 				return false;
 			}
+			const mayLaunch = () => !mcpPromptToken || (!mcpPromptToken.isCancellationRequested && !this._readOnlyChatInputErrors.has(current.chatKey)
+				&& this._areMcpPromptDirectoriesTrusted(provisional.workingDirectory, provisional.workingDirectories, provisional.workspaceless));
+			if (!mayLaunch()) {
+				return false;
+			}
 			const selection: ICopilotLaunchSelection = requested
 				? { model: requested.model ?? provisional.model, agent: requested.agent }
 				: { model: provisional.model, agent: provisional.agent };
@@ -8741,13 +8801,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 					?? (existing.launch.session.isWorkingDirectoryTrustCurrent(this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey)) ? undefined : 'workspaceTrustChanged');
 				if (!staleReason) {
 					existing.extend();
-					this._checkEarlyLaunchCustomizations(chat, context, requested, provisional, existing, current);
+					this._checkEarlyLaunchCustomizations(chat, context, requested, provisional, existing, current, mcpPromptToken);
 					return true;
 				}
 				await this._discardEarlyLaunch(provisional, staleReason);
 				// The discarded launch was the chat's live target.
 				current = this._resolveChatContext(chat, context);
-			} else if (requested && provisional.warmSkipReason === 'warmFailed') {
+			} else if ((requested || mcpPromptToken) && provisional.warmSkipReason === 'warmFailed') {
 				// Retrying on every edit would relaunch a failing runtime repeatedly; the first send launches it and surfaces the error.
 				return false;
 			}
@@ -8757,8 +8817,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 			try {
 				await this._applyChatCredentialBoundary(current, this._captureChatCredential(current));
 				// Mirrors the send path, so the session is launched with the same plugin state.
-				await this._activeClients.get(current.ownerSession)?.pluginController.retryFailedClientSyncIfNeeded(CancellationToken.None);
-				const launch = await this._launchProvisional(provisional, provisional.workingDirectories, undefined, true, undefined, selection);
+				await this._activeClients.get(current.ownerSession)?.pluginController.retryFailedClientSyncIfNeeded(mcpPromptToken ?? CancellationToken.None);
+				if (!mayLaunch()) {
+					return false;
+				}
+				const launch = await this._launchProvisional(provisional, provisional.workingDirectories, undefined, true, mcpPromptToken, selection);
 				if (this._isShuttingDown) {
 					// Shutdown already released the launches it knew about; it tears this live session down once the chat queue drains.
 					return false;
@@ -8768,15 +8831,20 @@ export class CopilotAgent extends Disposable implements IAgent {
 				provisional.warmSkipReason = undefined;
 				this._logService.info(`[Copilot:${current.ownerSessionId}] [warm] Started pre-warmed session: sdkSessionId=${launch.session.sessionId}, chat=${chat.toString()}${existing ? ', replacing a stale one' : ''}`);
 				// Runs outside the chat queue, so a send is never held behind slow MCP server startup or tool initialization.
-				launch.session.warmUp(early.warmUpToken).then(completed => {
-					early.claim.warmUpComplete = completed;
-				}, error => {
-					if (!launch.session.isDisposed) {
-						this._logService.warn(`[Copilot:${current.ownerSessionId}] [warm] Failed to start MCP servers or initialize tools for pre-warmed session ${launch.session.sessionId}`, error);
-					}
-				});
+				if (!mcpPromptToken) {
+					launch.session.warmUp(early.warmUpToken).then(completed => {
+						early.claim.warmUpComplete = completed;
+					}, error => {
+						if (!launch.session.isDisposed) {
+							this._logService.warn(`[Copilot:${current.ownerSessionId}] [warm] Failed to start MCP servers or initialize tools for pre-warmed session ${launch.session.sessionId}`, error);
+						}
+					});
+				}
 				return true;
 			} catch (error) {
+				if (mcpPromptToken?.isCancellationRequested && isCancellationError(error)) {
+					return false;
+				}
 				// The first send launches the session again and surfaces any error then.
 				this._logService.warn(`[Copilot:${current.ownerSessionId}] [warm] Pre-warmed session launch failed; the first send will launch it: chat=${chat.toString()}`, error);
 				provisional.warmSkipReason = 'warmFailed';
@@ -8817,7 +8885,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * it, and claiming the launch cancels it. Composing again while a check runs does not
 	 * start another; the next composer change checks again.
 	 */
-	private _checkEarlyLaunchCustomizations(chat: URI, context: IAgentChatContext, requested: IAgentWarmChatSelection | undefined, provisional: IProvisionalSession, early: ICopilotEarlyLaunch, current: IResolvedCopilotChatContext): void {
+	private _checkEarlyLaunchCustomizations(chat: URI, context: IAgentChatContext, requested: IAgentWarmChatSelection | undefined, provisional: IProvisionalSession, early: ICopilotEarlyLaunch, current: IResolvedCopilotChatContext, mcpPromptToken?: CancellationToken): void {
 		if (early.customizationCheckRunning) {
 			return;
 		}
@@ -8830,14 +8898,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 					return;
 				}
 				const replaced = await this._queueChat(current.lifetimeId, current.sequencerKey, 'warmChat', async () => {
-					if (this._isShuttingDown || token.isCancellationRequested || this._getEarlyLaunch(provisional) !== early) {
+					if (this._isShuttingDown || token.isCancellationRequested || mcpPromptToken?.isCancellationRequested || this._getEarlyLaunch(provisional) !== early) {
 						return false;
 					}
 					await this._discardEarlyLaunch(provisional, reason);
 					return true;
 				});
 				if (replaced) {
-					await this._warmChat(chat, context, requested);
+					await this._warmChat(chat, context, requested, mcpPromptToken);
 				}
 			} finally {
 				early.customizationCheckRunning = false;

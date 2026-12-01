@@ -28151,6 +28151,71 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a submitted MCP slash command expands through the addressed SDK session', async () => {
+			const client = new TestCopilotClient([]);
+			const directory = URI.file('/workspace');
+			const agent = createTestAgent(disposables, {
+				copilotClient: client,
+				sessionDataService: disposables.add(new TestSessionDataService()),
+				rootConfig: { [AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [directory.toString()] } },
+			});
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'mcp-slash-turn');
+			const chat = defaultChatUri(session);
+			const promptGets: Parameters<CopilotSession['rpc']['mcp']['prompts']['get']>[0][] = [];
+			const sends: Parameters<CopilotSession['send']>[0][] = [];
+			const asked: string[] = [];
+			const mcp: Pick<CopilotSession['rpc']['mcp'], 'listConfigured' | 'prompts'> = {
+				listConfigured: async () => ({
+					servers: [
+						{ name: 'Docs', enabled: true, live: { status: 'connected' } },
+						{ name: 'Disabled', enabled: false, live: { status: 'disabled' } },
+					],
+				}),
+				prompts: {
+					list: async ({ serverName, cursor }) => {
+						assert.strictEqual(serverName, 'Docs');
+						return cursor === undefined ? { prompts: [], nextCursor: 'page-2' } : {
+							prompts: [{ name: 'Outline', arguments: [{ name: 'topic', required: true }] }],
+						};
+					},
+					get: async request => {
+						promptGets.push(request);
+						return { messages: [{ role: 'user', content: { type: 'text', text: `Write an outline about ${request.arguments?.topic}.` } }] };
+					},
+				},
+			};
+			client.createSession = async config => {
+				const runtime = new class extends MockCopilotSession {
+					override async send(options?: Parameters<CopilotSession['send']>[0]) {
+						if (options) {
+							sends.push(options);
+						}
+						return super.send();
+					}
+				}(config.sessionId);
+				Object.assign(runtime.rpc.mcp, mcp);
+				return runtime as unknown as CopilotSession;
+			};
+			await agent.authenticate('https://api.github.com', 'token');
+			await provisionSession(agent, { session, workingDirectories: [directory] });
+			disposables.add(agent.onDidChatProgress(signal => {
+				if (signal.kind === 'action' && signal.action.type === ActionType.ChatInputRequested) {
+					const { id, questions } = signal.action.request;
+					asked.push(...questions?.map(question => question.id) ?? []);
+					agent.respondToUserInputRequest(id, ChatInputResponseKind.Accept, {
+						topic: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'testing' } },
+					});
+				}
+			}));
+			await agent.chats.sendMessage(chat, '/mcp.docs.outline Keep it brief.', [directory], undefined, 'mcp-turn', undefined, exactChatContext(session, chat, session));
+			assert.deepStrictEqual({ asked, promptGets, sends: sends.map(send => ({ prompt: send.prompt, displayPrompt: send.displayPrompt })) }, {
+				asked: ['topic'],
+				promptGets: [{ serverName: 'Docs', promptName: 'Outline', arguments: { topic: 'testing' } }],
+				sends: [{ prompt: 'Write an outline about testing.\n\nKeep it brief.', displayPrompt: '/mcp.docs.outline Keep it brief.' }],
+			});
+		});
+
 		test('MCP requests do not materialize a provisional chat', async () => {
 			const client = new TestCopilotClient([]);
 			const agent = createTestAgent(disposables, { copilotClient: client });

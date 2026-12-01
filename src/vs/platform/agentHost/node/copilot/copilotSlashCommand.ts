@@ -11,6 +11,15 @@ export type RuntimeSlashCommandInfo = Awaited<ReturnType<CopilotSession['rpc']['
 export type CopilotSlashCommandInvocation = Parameters<CopilotSession['rpc']['commands']['invoke']>[0];
 export type CopilotSlashCommandResult = Awaited<ReturnType<CopilotSession['rpc']['commands']['invoke']>>;
 
+export interface ICopilotMcpPrompt {
+	readonly serverName: string;
+	readonly prompt: Awaited<ReturnType<CopilotSession['rpc']['mcp']['prompts']['list']>>['prompts'][number];
+}
+
+export function getMcpPromptCommandName({ serverName, prompt }: ICopilotMcpPrompt): string {
+	return `mcp.${serverName}.${prompt.name}`.replace(/[^\w.-]/g, '_').toLowerCase();
+}
+
 export type CopilotSlashCommandOutput =
 	| { readonly kind: 'text'; readonly text: string; readonly markdown?: boolean }
 	| { readonly kind: 'link'; readonly resource: URI; readonly label: string; readonly preview?: boolean; readonly openInEditor?: boolean };

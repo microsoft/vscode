@@ -182,6 +182,8 @@ That exception applies only to a card URL that, once normalized, addresses a ser
 
 ### SDK hook and MCP discovery
 
+Copilot offers MCP prompts as `/mcp.<server>.<prompt>` entries in standard AHP `completions`, using the addressed chat's enabled SDK servers. Selecting an entry inserts the command; on submit, the host requests any arguments through normal chat input and expands text through the SDK. No MCP Apps request or completion-specific metadata is needed.
+
 `SessionCustomizationDiscovery` publishes `hooks.discover` and `mcp.discover` from the selected host's SDK client and primary working directory. Hook actions retain their opaque IDs and individual enablement; warnings and partial errors produce a degraded inventory, and RPC failures remain visible without discarding successful discovery of other kinds. Filesystem hook locations remain writable creation targets and refresh triggers, not an independent action inventory.
 
 The client treats SDK-enumerated hooks as individual actions even when their definition URI is readable. Browser-only action metadata bypasses hook-file expansion and preserves the opaque action ID, per-action enablement, and source navigation. Native plugin MCP children retain the standard MCP App capabilities when their discovery identity is projected into the plugin.

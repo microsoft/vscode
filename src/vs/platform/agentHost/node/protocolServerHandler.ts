@@ -2825,7 +2825,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				query: params.query,
 			});
 		},
-		completions: async (_client, params) => {
+		completions: async (client, params) => {
+			if (!this._isChannelVisible(client, params.channel)) {
+				return { items: [] };
+			}
 			return this._agentService.completions(params);
 		},
 		fetchTurns: async (client, params) => {

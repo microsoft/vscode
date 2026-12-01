@@ -11,16 +11,16 @@ import type { CallToolResult as IToolResult, ListToolsResult } from '@modelconte
 import { retry } from '../../../../../../base/common/async.js';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { AgentHostMcpServersConfigKey } from '../../../../common/agentHostSchema.js';
-import type { SubscribeResult } from '../../../../common/state/protocol/commands.js';
+import { AgentHostMcpServersConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../../common/agentHostSchema.js';
+import { CompletionItemKind, type CompletionsResult, type SubscribeResult } from '../../../../common/state/protocol/commands.js';
 import { ActionType } from '../../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import { CustomizationType, ROOT_STATE_URI, type McpServerCustomization, type RootState, type SessionState } from '../../../../common/state/sessionState.js';
-import { McpServerStatus } from '../../../../common/state/protocol/state.js';
+import { McpServerStatus, MessageAttachmentKind, type ChatState } from '../../../../common/state/protocol/state.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../../../common/state/sessionProtocol.js';
 import { createRealSession, driveTurnToCompletion } from '../harness/agentHostE2ETestHarness.js';
 import { getActionEnvelope, isActionNotification, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
-import type { IAgentHostE2ETestContext } from './e2eTestContext.js';
+import { providerHostOnlyTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
 import { createTestDirectory } from '../harness/testDirectories.js';
 
 const nodeRequire = createRequire(import.meta.url);
@@ -123,17 +123,60 @@ export function defineMcpSideChannelTests(context: IAgentHostE2ETestContext): vo
 	}
 	let clientSequence = 50_000;
 
-	async function setRootServers(servers: unknown): Promise<void> {
+	async function setRootConfig(config: Record<string, unknown>): Promise<void> {
 		const clientSeq = clientSequence++;
 		context.client.dispatch({
 			channel: ROOT_STATE_URI, clientSeq,
-			action: { type: ActionType.RootConfigChanged, config: { [AgentHostMcpServersConfigKey]: servers } },
+			action: { type: ActionType.RootConfigChanged, config },
 		});
 		const result = await context.client.waitForNotification(notification =>
 			isActionNotification(notification, ActionType.RootConfigChanged)
 			&& getActionEnvelope(notification).origin?.clientSeq === clientSeq,
 		);
 		assert.strictEqual(getActionEnvelope(result).rejectionReason, undefined);
+	}
+
+	async function setRootServers(servers: unknown): Promise<void> {
+		await setRootConfig({ [AgentHostMcpServersConfigKey]: servers });
+	}
+
+	if (context.config.provider === 'copilotcli') {
+		providerHostOnlyTest(context, 'MCP prompts: offers a prompts-only server through AHP completions before the first turn', async () => {
+			const workspace = createTestDirectory(join(tmpdir(), 'ahp-mcp-prompts-'));
+			context.tempDirs.push(workspace);
+			const workingDirectory = URI.file(workspace);
+			const script = join(workspace, 'prompts.cjs');
+			writeFileSync(script, [
+				`const { Server } = require(${JSON.stringify(nodeRequire.resolve('@modelcontextprotocol/sdk/server/index.js'))});`,
+				`const { StdioServerTransport } = require(${JSON.stringify(nodeRequire.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});`,
+				`const { ListPromptsRequestSchema } = require(${JSON.stringify(nodeRequire.resolve('@modelcontextprotocol/sdk/types.js'))});`,
+				'const server = new Server({ name: "prompts-only", version: "1.0.0" }, { capabilities: { prompts: {} } });',
+				'server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: [{ name: "outline", arguments: [{ name: "topic", required: true }] }] }));',
+				'server.connect(new StdioServerTransport());',
+			].join('\n'));
+
+			const session = await createRealSession(context.client, context.config, 'mcp-prompts-before-turn', context.createdSessions, workingDirectory, async () => {
+				await context.client.call<SubscribeResult>('subscribe', { channel: ROOT_STATE_URI });
+				await setRootConfig({
+					[AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [workingDirectory.toString()] },
+					[AgentHostMcpServersConfigKey]: { prompt_source: { type: 'stdio', command: process.execPath, args: [script], env: { ELECTRON_RUN_AS_NODE: '1' } } },
+				});
+			});
+			const chat = defaultChatChannel(session);
+			const { items } = await context.client.call<CompletionsResult>('completions', {
+				kind: CompletionItemKind.UserMessage, channel: chat, text: '/', offset: 1,
+			}, 60_000);
+			const state = await context.client.call<SubscribeResult>('subscribe', { channel: chat });
+			assert.deepStrictEqual({ item: items.find(item => item.insertText === '/mcp.prompt_source.outline '), turns: (state.snapshot!.state as ChatState).turns }, {
+				item: {
+					insertText: '/mcp.prompt_source.outline ',
+					rangeStart: 0,
+					rangeEnd: 1,
+					attachment: { type: MessageAttachmentKind.Simple, label: '/mcp.prompt_source.outline' },
+				},
+				turns: [],
+			});
+		});
 	}
 
 	async function serverState(session: string): Promise<McpServerCustomization | undefined> {
