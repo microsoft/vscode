@@ -149,9 +149,7 @@ function isValidPosition(position: lsp.Position): boolean {
 
 async function openExternal(uri: vscode.Uri, viewColumn?: vscode.ViewColumn): Promise<void> {
 	const openToSide = viewColumn === vscode.ViewColumn.Beside;
-	if (uri.scheme === 'http' || uri.scheme === 'https') {
-		await vscode.env.openExternal(uri, { allowContributedOpeners: true, openToSide });
-	} else if (openToSide && uri.scheme !== 'vscode-remote' && uri.scheme !== 'vscode-vfs' && uri.scheme !== 'untitled') {
+	if (uri.scheme === 'http' || uri.scheme === 'https' || (openToSide && uri.scheme === 'agent-host-session')) {
 		await vscode.env.openExternal(uri, { allowContributedOpeners: true, openToSide });
 	} else {
 		await vscode.commands.executeCommand('vscode.open', uri, viewColumn);

@@ -31,7 +31,7 @@ import { renderFileWidgets } from '../chatInlineAnchorWidget.js';
 import { IChatMarkdownAnchorService } from '../chatMarkdownAnchorService.js';
 import { CollapsibleListPool, IChatCollapsibleListItem } from '../chatReferencesContentPart.js';
 import { IUntypedEditorInput } from '../../../../../../common/editor.js';
-import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
+import { IEditorService, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
 import { AbstractToolConfirmationSubPart, buildCustomOptionButtons } from './abstractToolConfirmationSubPart.js';
 import { createApprovalReasonBadge } from './toolRiskBadgeHelper.js';
 import { renderToolConfirmationFeedback } from './toolConfirmationFeedback.js';
@@ -171,7 +171,7 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 			const renderedMessage = this._register(renderer.render(typeof message === 'string' ? new MarkdownString(message) : message));
 			renderFileWidgets(renderedMessage.element, this.instantiationService, this.chatMarkdownAnchorService, this._store, {
 				...this.openedEditors.fileWidgetOptions,
-				openResource: (resource, editorOptions) => this.openModifiedFilePreview(data, resource, editorOptions),
+				openResource: (resource, editorOptions, openToSide) => this.openModifiedFilePreview(data, resource, editorOptions, openToSide),
 			});
 			container.append(renderedMessage.element);
 		}
@@ -324,7 +324,7 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 		return container;
 	}
 
-	private async openModifiedFilePreview(data: IChatModifiedFilesConfirmationData, resource: URI, editorOptions: IEditorOptions): Promise<boolean> {
+	private async openModifiedFilePreview(data: IChatModifiedFilesConfirmationData, resource: URI, editorOptions: IEditorOptions, openToSide?: boolean): Promise<boolean> {
 		const file = findModifiedFileConfirmationEntry(data.modifiedFiles, resource);
 		if (!file) {
 			return false;
@@ -336,7 +336,7 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 			file.modifiedContentUri ? URI.revive(file.modifiedContentUri) : undefined,
 			file.title,
 			editorOptions,
-		));
+		), openToSide ? SIDE_GROUP : undefined);
 		return true;
 	}
 
