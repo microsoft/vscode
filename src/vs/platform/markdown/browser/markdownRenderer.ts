@@ -93,7 +93,7 @@ export async function openLinkFromMarkdown(openerService: IOpenerService, link: 
 			allowContributedOpeners: true,
 			allowCommands: toAllowCommandsOption(isTrusted),
 			skipValidation,
-			openToSide,
+			...(openToSide ? { openToSide: true } : undefined),
 		});
 	} catch (e) {
 		onUnexpectedError(e);

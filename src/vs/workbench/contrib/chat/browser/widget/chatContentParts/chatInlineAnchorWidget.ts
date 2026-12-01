@@ -343,7 +343,7 @@ export class InlineAnchorWidget extends Disposable {
 				opened = await this.openerService.open(location.uri, {
 					fromUserGesture: true,
 					editorOptions,
-					openToSide: e.altKey,
+					...(e.altKey ? { openToSide: true } : undefined),
 				});
 			};
 

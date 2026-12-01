@@ -143,7 +143,7 @@ suite('ChatMarkdownRenderer', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual(opened, [
-			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: false },
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: undefined },
 			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: true },
 		]);
 	});
