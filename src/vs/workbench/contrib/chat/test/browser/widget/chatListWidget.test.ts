@@ -8,6 +8,7 @@ import * as sinon from 'sinon';
 import { IContextMenuDelegate } from '../../../../../../base/browser/contextmenu.js';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { OverlayLayoutElement } from '../../../../../../base/browser/overlayLayoutElement.js';
+import { IPixelRatioMonitor } from '../../../../../../base/browser/pixelRatio.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { ObjectTree } from '../../../../../../base/browser/ui/tree/objectTree.js';
 import { IObjectTreeElement } from '../../../../../../base/browser/ui/tree/tree.js';
@@ -89,6 +90,7 @@ import { katexContainerClassName } from '../../../../markdown/common/markedKatex
 import { REVEAL_IN_EXPLORER_COMMAND_ID } from '../../../../files/browser/fileConstants.js';
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import '../../../../files/browser/fileActions.contribution.js';
+import '../../../browser/promptTimeline/media/promptTimeline.css';
 import '../../../browser/widget/media/chat.css';
 
 class TestChatListWidget extends ChatListWidget {
@@ -3365,7 +3367,7 @@ suite('ChatListWidget', () => {
 	});
 
 	suite('sticky progress', () => {
-		async function createTranscript({ pills = false, floating = true, incremental = false, stickyScroll = false, options = {} }: { pills?: boolean; floating?: boolean; incremental?: boolean; stickyScroll?: boolean; options?: IChatListWidgetOptions } = {}) {
+		async function createTranscript({ pills = false, floating = true, incremental = false, stickyScroll = false, gutter = false, options = {} }: { pills?: boolean; floating?: boolean; incremental?: boolean; stickyScroll?: boolean; gutter?: boolean; options?: IChatListWidgetOptions } = {}) {
 			const result = createWidget({ stickyProgress: true, paddingBottom: 32, ...options }, configuration => {
 				configuration.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configuration.setUserConfiguration(ChatConfiguration.IncrementalRendering, incremental);
@@ -3385,6 +3387,9 @@ suite('ChatListWidget', () => {
 				session.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
 			}
 			session.classList.toggle('chat-floating-persistent-content', floating);
+			// The prompt timeline marks its host this way while its gutter rail is mounted.
+			session.classList.toggle('prompt-timeline-host', gutter);
+			session.classList.toggle('prompt-timeline-with-gutter', gutter);
 			container.classList.add('interactive-list');
 			const inputPart = dom.append(session, dom.$('.interactive-input-part'));
 			inputPart.style.cssText = 'position: absolute; top: 300px; width: 500px; margin: 0;';
@@ -3513,6 +3518,23 @@ suite('ChatListWidget', () => {
 					});
 				});
 			}
+		}
+
+		for (const floating of [false, true]) {
+			test(`pinned progress lines up with its inline position beside the prompt timeline gutter (floating=${floating})`, async () => {
+				const { session, inputPart, widget, progress, sticky } = await createTranscript({ floating, gutter: true });
+				// The pinned progress is inset from the input part, which keeps its margin here.
+				inputPart.style.cssText = 'position: absolute; top: 300px; left: 0; right: 0;';
+				await waitForStableLayout(widget);
+				const left = () => progress.getBoundingClientRect().left - session.getBoundingClientRect().left;
+				const inline = { left: left(), inline: !!progress.closest('.chat-working-progress-anchor') };
+				widget.scrollTop = 0;
+				await waitForStableLayout(widget);
+				assert.deepStrictEqual({ inline, pinned: { left: left(), pinned: progress.parentElement === sticky } }, {
+					inline: { left: 24, inline: true },
+					pinned: { left: 24, pinned: true },
+				});
+			});
 		}
 
 		for (const layout of ['pills', 'no pills', 'regular input'] as const) {
@@ -3971,8 +3993,8 @@ suite('ChatListWidget', () => {
 	});
 
 	suite('persistent progress streaming', () => {
-		async function createStreamingProgress(fontSize: number, incrementalRendering: boolean, pendingKind?: ChatRequestQueueKind) {
-			const { disposables, model, viewModel, container, widget } = createWidget({ paddingBottom: 32 }, configurationService => {
+		async function createStreamingProgress(fontSize: number, incrementalRendering: boolean, pendingKind?: ChatRequestQueueKind, pixelRatio?: IPixelRatioMonitor) {
+			const { disposables, model, viewModel, container, widget } = createWidget({ paddingBottom: 32, pixelRatio }, configurationService => {
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, incrementalRendering);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'paragraph');
@@ -4241,6 +4263,45 @@ suite('ChatListWidget', () => {
 				progressRemoved: true,
 				renderingFinished: true,
 				finalText: true,
+			});
+		});
+
+		test('keeps the bottom progress on whole device pixels at a fractional device pixel ratio', async () => {
+			const pixelRatio = 1.5;
+			const { model, container, widget, request, progress, measure } = await createStreamingProgress(13, false, undefined, { value: pixelRatio, onDidChange: Event.None });
+			const rows = container.querySelector<HTMLElement>('.monaco-list-rows');
+			assert.ok(rows);
+			// Layout places an offset on a grid of 1/64 of a pixel.
+			const isWhole = (value: number) => Math.abs(value - Math.round(value)) < 1 / 32;
+			const before = measure();
+			const samples = [];
+			for (let index = 0; index < 6; index++) {
+				const text = `Streamed paragraph ${index}.`;
+				model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(`\n\n${text}\n\n`) });
+				widget.refresh();
+				await retry(async () => assert.ok(container.textContent?.includes(text)), 10, 100);
+				await waitForStableLayout(widget);
+				const style = dom.getWindow(progress).getComputedStyle(progress);
+				samples.push({
+					scrolledToWholeDevicePixels: isWhole(widget.scrollTop * pixelRatio),
+					rowsOnWholeDevicePixels: isWhole((rows.getBoundingClientRect().top - container.getBoundingClientRect().top) * pixelRatio),
+					progressMoved: Math.abs(measure().progress - before.progress) >= 1 / 32,
+					// A transform is snapped to device pixels apart from the position it corrects.
+					progressTransformed: style.translate !== 'none' || style.transform !== 'none',
+				});
+			}
+			assert.deepStrictEqual({
+				scrolledBetweenDevicePixels: samples.some(sample => !sample.scrolledToWholeDevicePixels),
+				rowsOnWholeDevicePixels: samples.every(sample => sample.rowsOnWholeDevicePixels),
+				progressMoved: samples.some(sample => sample.progressMoved),
+				progressTransformed: samples.some(sample => sample.progressTransformed),
+				atBottom: widget.isScrolledToBottom,
+			}, {
+				scrolledBetweenDevicePixels: true,
+				rowsOnWholeDevicePixels: true,
+				progressMoved: false,
+				progressTransformed: false,
+				atBottom: true,
 			});
 		});
 	});
