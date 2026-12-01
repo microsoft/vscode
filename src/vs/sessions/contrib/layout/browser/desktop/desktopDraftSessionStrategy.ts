@@ -279,7 +279,9 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				const hasSavedWorkingSet = this._ctx.hasSavedWorkingSet(activeSession.resource);
 				const isRestoringSessionLayout = this._ctx.isRestoringSessionLayout;
 				this._pendingEditorRestoreKey = undefined;
-				this._compositionBeforeNoWorkspace = undefined;
+				if (!isDraftWorkspaceSelection) {
+					this._compositionBeforeNoWorkspace = undefined;
+				}
 				if (!multipleSessionsVisible) {
 					if (isDraftWorkspaceSelection) {
 						this._showNoWorkspaceSidePaneAsEditor();
@@ -322,7 +324,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		}));
 		this._register(this._layoutService.onDidChangePartVisibility(() => {
 			if (!this._changingVisibility && !this._layoutService.isSidePaneVisible()) {
-				this._compositionBeforeNoWorkspace = undefined;
+				this._forgetCompositionBeforeNoWorkspace();
 			}
 		}));
 		this._register(this._layoutService.onWillToggleSidePane(() => this._togglingQuickChatSidePane = true));
@@ -415,6 +417,25 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		} finally {
 			this._changingVisibility = false;
 			suppression.dispose();
+		}
+	}
+
+	/**
+	 * Closing the side pane in No workspace is the user's choice for the draft: neither the
+	 * composition from before No workspace nor the draft's saved composition comes back
+	 * when a workspace is chosen again.
+	 */
+	private _forgetCompositionBeforeNoWorkspace(): void {
+		this._compositionBeforeNoWorkspace = undefined;
+		if (this._ctx.isRestoringSessionLayout || !this._ctx.chatLayoutActive()) {
+			return;
+		}
+		const shown = this._ctx.shownByMainWindow();
+		if (shown && !isSessionCreated(shown.session) && isQuickChatShown(shown)) {
+			const ownerKey = this._ctx.ownerKeyFor(shown);
+			if (ownerKey) {
+				this._ctx.compositionStore.forget([ownerKey]);
+			}
 		}
 	}
 

@@ -31,7 +31,7 @@ import { IEditorService } from '../../../../../workbench/services/editor/common/
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
-import { ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession, ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { SESSIONS_FLOATING_DETAILS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { DesktopChangesEditorTransitionContext, DesktopLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { DesktopChangesTabAvailableContext, DesktopChangesTabMissingContext, HasDockedDetailsContext, DesktopFilesTabAvailableContext, DesktopFilesTabMissingContext } from '../../../../common/agentsWindowContextKeys.js';
@@ -1720,6 +1720,51 @@ suite('DesktopLayoutController', () => {
 				noWorkspace,
 				restored: composition,
 			});
+		});
+	}
+
+	async function enterNoWorkspaceFromDetailsOnlyDraft(chatLayoutMode: 'session-shared' | 'chat-shared' | 'chat'): Promise<ISession> {
+		createDesktopController({ desktopLayout: true, activateAux: true, chatLayoutMode, workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const workspace = makeSession(URI.parse('session:workspace'), { isCreated: false, status: SessionStatus.Untitled });
+		const quickChat = makeSession(URI.parse('session:quick'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
+		harness.activeSessionObs.set(workspace, undefined);
+		await timeout(0);
+		harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+		harness.layoutService.setPartHidden(true, Parts.EDITOR_PART);
+		harness.onDidReplaceSession.fire({ from: workspace, to: quickChat });
+		harness.activeSessionObs.set(quickChat, undefined);
+		await timeout(0);
+		return quickChat;
+	}
+
+	async function chooseWorkspace(from: ISession): Promise<{ editor: boolean | undefined; auxiliaryBar: boolean | undefined }> {
+		const replacement = makeSession(URI.parse('session:replacement'), { isCreated: false, status: SessionStatus.Untitled });
+		harness.onDidReplaceSession.fire({ from, to: replacement });
+		harness.activeSessionObs.set(replacement, undefined);
+		await timeout(0);
+		return {
+			editor: harness.partVisibility.get(Parts.EDITOR_PART),
+			auxiliaryBar: harness.partVisibility.get(Parts.AUXILIARYBAR_PART),
+		};
+	}
+
+	for (const mode of ['session-shared', 'chat-shared', 'chat'] as const) {
+		test(`[desktop] ${mode}: changing the agent in No workspace still restores a Details-only draft when a workspace is chosen`, async () => {
+			const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft(mode);
+			const otherAgentQuickChat = makeSession(URI.parse('session:quick-other-agent'), { isQuickChat: true, isCreated: false, status: SessionStatus.Untitled });
+			harness.onDidReplaceSession.fire({ from: quickChat, to: otherAgentQuickChat });
+			harness.activeSessionObs.set(otherAgentQuickChat, undefined);
+			await timeout(0);
+
+			assert.deepStrictEqual(await chooseWorkspace(otherAgentQuickChat), { editor: false, auxiliaryBar: true });
+		});
+
+		test(`[desktop] ${mode}: closing and reopening the side pane in No workspace keeps it Editor-only when a workspace is chosen`, async () => {
+			const quickChat = await enterNoWorkspaceFromDetailsOnlyDraft(mode);
+			harness.layoutService.toggleSidePane();
+			harness.layoutService.toggleSidePane();
+
+			assert.deepStrictEqual(await chooseWorkspace(quickChat), { editor: true, auxiliaryBar: false });
 		});
 	}
 
