@@ -120,7 +120,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 	const MICROSOFT_ACCOUNT: vscode.AuthenticationSessionAccountInformation = { id: 'entra-oid', label: 'mona@contoso.com' };
 	const GITHUB_ACCOUNT: IGitHubUserInfo = { id: '42', accountName: 'mona_contoso', avatarUrl: undefined };
 	/** The secret mona's account link is kept under. */
-	const MONA_ROW_KEY = `${STORAGE_KEY}/${GITHUB_ACCOUNT.accountName}`;
+	const MONA_LINK_KEY = `${STORAGE_KEY}/${GITHUB_ACCOUNT.accountName}`;
 	const ACCOUNT_LABEL_SUFFIX = type === AuthProviderType.githubEnterprise ? ` - ${baseUri.authority}${baseUri.path.replace(/\/+$/, '')}` : '';
 	const GITHUB_ACCOUNT_LABEL = `${GITHUB_ACCOUNT.accountName}${ACCOUNT_LABEL_SUFFIX}`;
 
@@ -331,7 +331,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	async function withLink(harness: IHarness): Promise<IHarness> {
 		await harness.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
-		// Storage tells of the write, so the row is read back once, as the window that agreed to it does.
+		// Storage tells of the write, so the link is read back once, as the window that confirmed it does.
 		await harness.accountLinks.linkedAccounts();
 		return harness;
 	}
@@ -492,10 +492,10 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	});
 
-	/** Mona's GitHub account, renamed since the row was agreed to: the same id under a new login. */
+	/** Mona's GitHub account, renamed since the link was confirmed: the same id under a new login. */
 	const RENAMED: IGitHubUserInfo = { id: GITHUB_ACCOUNT.id, accountName: 'mona_renamed', avatarUrl: 'https://avatars.example/42' };
 
-	/** A row for mona, whose exchange answers with her account under its new login. */
+	/** A link for mona, whose exchange answers with her account under its new login. */
 	function renamedSinceAgreed(): Promise<IHarness> {
 		return withLink(createHarness({
 			renew: async (_call, renewal) => ({ token: 'gho_renamed', expiresAfter: 7_200_000, account: RENAMED, scopes: renewal.scopes ?? SCOPES })
@@ -508,7 +508,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		return () => writes().filter(key => key.startsWith(STORAGE_KEY));
 	}
 
-	test('a session restored for an account renamed since its link was agreed to keeps the login of its link', async () => {
+	test('a session restored for an account renamed since its link was confirmed keeps the login of its link', async () => {
 		const harness = await renamedSinceAgreed();
 		const writes = linkWrites(harness);
 
@@ -523,7 +523,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			held: harness.heldSessions(),
 			linkWrites: writes()
 		}, {
-			// The id and the avatar are GitHub's answer; only the name is the row's.
+			// The id and the avatar are GitHub's answer; only the name is the link's.
 			first: [{ id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT_LABEL, icon: RENAMED.avatarUrl }],
 			secondIsTheSame: true,
 			renewals: 1,
@@ -544,13 +544,13 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		assert.deepStrictEqual({
 			signedOut: restored.length,
 			linkWrites: writes(),
-			row: await harness.secrets.get(MONA_ROW_KEY),
+			link: await harness.secrets.get(MONA_LINK_KEY),
 			next: next.length,
 			renewals: harness.renewals.length
 		}, {
 			signedOut: 1,
-			linkWrites: [MONA_ROW_KEY],
-			row: undefined,
+			linkWrites: [MONA_LINK_KEY],
+			link: undefined,
 			next: 0,
 			renewals: 1
 		});
@@ -605,7 +605,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 	});
 
 	test('throws away a token minted from an account link that was removed while it was in flight', async () => {
-		// The sign out can happen in any window, so the only thing this one can rely on is the row
+		// The sign out can happen in any window, so the only thing this one can rely on is the link
 		// itself having gone by the time the token arrives.
 		const restoring: IHarness = await withLink(createHarness({
 			renew: async (call, renewal) => {
@@ -617,7 +617,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		}));
 		const restored = await restoring.provider.getSessions(SCOPES);
 		const restoredAnnounced = [...restoring.announced];
-		// Not a restore that failed, so agreeing to the account again is enough to mint it.
+		// Not a restore that failed, so confirming the account again is enough to mint it.
 		await withLink(restoring);
 		const afterAgreeingAgain = await restoring.provider.getSessions(SCOPES);
 
@@ -647,7 +647,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 	const HUBOT_MICROSOFT_ACCOUNT = { id: 'hubot-oid', label: 'hubot@contoso.com' };
 	const HUBOT: IGitHubUserInfo = { id: '7', accountName: 'hubot_contoso', avatarUrl: undefined };
 
-	/** Mona's session, usable for longer than the renewal window, and a row for hubot with no session, so a request restores hubot. */
+	/** Mona's session, usable for longer than the renewal window, and a link for hubot with no session, so a request restores hubot. */
 	async function monaHeldWhileHubotRestores(renew: (harness: IHarness) => Promise<void>): Promise<IHarness> {
 		const harness: IHarness = createHarness({
 			microsoftAccounts: () => [MICROSOFT_ACCOUNT, HUBOT_MICROSOFT_ACCOUNT],
@@ -676,7 +676,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		await withLink(harness);
 		const stores = sinon.spy(harness.secrets, 'store');
 
-		// Restores mona, and proves that hubot's row points at somebody else.
+		// Restores mona, and proves that hubot's link points at somebody else.
 		const [restored] = await harness.provider.getSessions(SCOPES);
 		// Renews mona.
 		await harness.provider.getSessions(SCOPES);
@@ -685,11 +685,11 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		assert.deepStrictEqual({
 			renewals: harness.renewals.map(renewal => renewal.gitHubAccountId).sort(),
 			linkStores: stores.getCalls().filter(call => call.args[0].startsWith(STORAGE_KEY)).length,
-			rows: await harness.accountLinks.linkedAccounts()
+			links: await harness.accountLinks.linkedAccounts()
 		}, {
 			renewals: [GITHUB_ACCOUNT.id, GITHUB_ACCOUNT.id, HUBOT.id],
 			linkStores: 0,
-			rows: []
+			links: []
 		});
 	});
 
@@ -736,21 +736,21 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	test('a usable session whose link another window removes while the request reads another account\'s link at its end is not answered', async () => {
 		const harness = await monaHeldWhileHubotRestores(async () => { });
-		const hubotRowKey = `${STORAGE_KEY}/${HUBOT.accountName}`;
+		const hubotLinkKey = `${STORAGE_KEY}/${HUBOT.accountName}`;
 		const announce = harness.state._sessionChangeEmitter.fire;
 		const announcing = sinon.stub(harness.state._sessionChangeEmitter, 'fire').callsFake(e => {
 			announce(e);
 			announcing.restore();
-			// As the restore is announced another window writes hubot's row again, so the request's
+			// As the restore is announced another window writes hubot's link again, so the request's
 			// last look at the links reads it from storage.
-			void harness.secrets.store(hubotRowKey, JSON.stringify({ microsoftAccountLabel: HUBOT_MICROSOFT_ACCOUNT.label, gitHubAccountLabel: HUBOT.accountName, gitHubAccountId: HUBOT.id }, undefined, 1));
+			void harness.secrets.store(hubotLinkKey, JSON.stringify({ microsoftAccountLabel: HUBOT_MICROSOFT_ACCOUNT.label, gitHubAccountLabel: HUBOT.accountName, gitHubAccountId: HUBOT.id }, undefined, 1));
 		});
-		const held = holdNextRead(harness.secrets, hubotRowKey);
+		const held = holdNextRead(harness.secrets, hubotLinkKey);
 
 		const request = harness.provider.getSessions(SCOPES);
 		await held.started;
 		// While that read is under way, another window signs out of mona.
-		await harness.secrets.delete(MONA_ROW_KEY);
+		await harness.secrets.delete(MONA_LINK_KEY);
 		held.release();
 		const sessions = await request;
 
@@ -767,9 +767,9 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	test('account links that cannot be read once a request has done its work drop nothing from the answer', async () => {
 		const harness = await monaHeldWhileHubotRestores(async harness => {
-			// Another window writes the same row, so it is read again, and from now on that read fails.
-			await rewriteSameValue(harness.secrets, MONA_ROW_KEY);
-			sinon.stub(harness.secrets, 'get').withArgs(MONA_ROW_KEY).rejects(new Error('the keychain is locked'));
+			// Another window writes the same link, so it is read again, and from now on that read fails.
+			await rewriteSameValue(harness.secrets, MONA_LINK_KEY);
+			sinon.stub(harness.secrets, 'get').withArgs(MONA_LINK_KEY).rejects(new Error('the keychain is locked'));
 		});
 
 		const sessions = await harness.provider.getSessions(SCOPES);
@@ -797,8 +797,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				signedIn.splice(signedIn.indexOf(MICROSOFT_ACCOUNT), 1);
 				harness.state._microsoftGeneration++;
 				await harness.state.evictUnreachable();
-				await rewriteSameValue(harness.secrets, MONA_ROW_KEY);
-				sinon.stub(harness.secrets, 'get').withArgs(MONA_ROW_KEY).rejects(new Error('the keychain is locked'));
+				await rewriteSameValue(harness.secrets, MONA_LINK_KEY);
+				sinon.stub(harness.secrets, 'get').withArgs(MONA_LINK_KEY).rejects(new Error('the keychain is locked'));
 				return { token: 'gho_hubot', expiresAfter: 7_200_000, account: HUBOT, scopes: renewal.scopes ?? SCOPES };
 			}
 		});
@@ -812,7 +812,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			announced: harness.announced,
 			held: harness.heldSessions()
 		}, {
-			// What is still held does not depend on the rows, so the dropped session is not answered.
+			// What is still held does not depend on the links, so the dropped session is not answered.
 			sessions: [],
 			announced: [`removed ${GITHUB_ACCOUNT_LABEL}`],
 			held: []
@@ -845,8 +845,8 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 	/**
 	 * Holds the next read of the account links open and, while it is, signs out of the Microsoft
-	 * account the way the provider's own event does. The read then answers with the row still
-	 * there, because signing out of Microsoft removes no row. Resolves once the eviction has run.
+	 * account the way the provider's own event does. The read then answers with the link still
+	 * there, because signing out of Microsoft removes no link. Resolves once the eviction has run.
 	 */
 	function signOutOfMicrosoftDuringNextLinksRead(harness: IHarness, signedIn: vscode.AuthenticationSessionAccountInformation[]): Promise<void> {
 		return new Promise<void>(resolve => {
@@ -862,12 +862,12 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		});
 	}
 
-	/** An exchange after which the account links are read again, as after another window writes the same rows. */
+	/** An exchange after which the account links are read again, as after another window writes the same links. */
 	function renewThenForgetLinks(harness: () => IHarness) {
 		return async (_call: number, renewal: IEntraRenewal): Promise<IEntraRenewedToken> => {
-			const rows = await harness().accountLinks.linkedAccounts();
-			for (const row of rows ?? []) {
-				await harness().secrets.store(`${STORAGE_KEY}/${row.gitHubAccountLabel}`, JSON.stringify(row, undefined, 1));
+			const links = await harness().accountLinks.linkedAccounts();
+			for (const link of links ?? []) {
+				await harness().secrets.store(`${STORAGE_KEY}/${link.gitHubAccountLabel}`, JSON.stringify(link, undefined, 1));
 			}
 			return { token: 'gho_late', expiresAfter: 3_600_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES };
 		};
@@ -960,9 +960,9 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			renew: async (call, renewal) => {
 				const renewed = await renewThenForgetLinks(() => harness)(call, renewal);
 				if (call === 0) {
-					// The rows are no longer held, so the check reads them, and that read fails.
+					// The links are no longer held, so the check reads them, and that read fails.
 					const read = sinon.stub(harness.secrets, 'get');
-					read.withArgs(MONA_ROW_KEY).onFirstCall().rejects(new Error('the keychain is locked'));
+					read.withArgs(MONA_LINK_KEY).onFirstCall().rejects(new Error('the keychain is locked'));
 					read.callThrough();
 				}
 				return renewed;
@@ -979,7 +979,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			renewals: harness.renewals.length,
 			announced: harness.announced
 		}, {
-			// Rows that cannot be read do not show the link still holds, so the token is not published.
+			// Links that cannot be read do not show the link still holds, so the token is not published.
 			atFailedCheck: { sessions: 0, announced: [], held: [] },
 			next: [GITHUB_ACCOUNT_LABEL],
 			renewals: 2,
@@ -1133,10 +1133,10 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			return (await window.engine.getCachedSessions()).map(session => session.account.label);
 		}
 
-		test('an account agreed to in one window signs in silently in another', async () => {
+		test('an account confirmed in one window signs in silently in another', async () => {
 			const editor = openWindow();
 			const agents = openWindow();
-			// The Agents window looks before anything is agreed to, so what it read then has no rows,
+			// The Agents window looks before anything is confirmed, so what it read then has no links,
 			// and only learning that the account links changed lets it see the new one.
 			const beforeAgreeing = await agents.engine.getSessions([...SCOPES]);
 
@@ -1169,7 +1169,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 
 			assert.deepStrictEqual({
 				sessions: [...together, ...afterwards],
-				// With no rows, listing the keys is the whole read.
+				// With no links, listing the keys is the whole read.
 				linkReads: lists.callCount + reads.getCalls().filter(call => call.args[0].startsWith(`${LINKS_KEY}/`)).length
 			}, {
 				sessions: [[], [], [], [], []],
@@ -1180,7 +1180,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 		test('signing out of the GitHub account in one window ends it in the other at its next request for sessions', async () => {
 			const editor = openWindow();
 			const agents = openWindow();
-			// Agreed to in both windows, so that each one holds the row wherever it is kept and the
+			// Confirmed in both windows, so that each one holds the link wherever it is kept and the
 			// only thing under test is whether the sign out reaches the other window.
 			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 			await agents.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
@@ -1199,7 +1199,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			}, {
 				// Nothing tells the window; it finds out when it is next asked.
 				beforeAsking: { announced: [`added ${GITHUB_ACCOUNT_LABEL}`], held: [GITHUB_ACCOUNT_LABEL] },
-				// The row is what lets a window mint the account again with nothing shown, so an answer
+				// The link is what lets a window mint the account again with nothing shown, so an answer
 				// with the session would hand out an account the user has just signed out of.
 				answered: [],
 				announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `removed ${GITHUB_ACCOUNT_LABEL}`],
@@ -1239,7 +1239,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			const editor = openWindow();
 			const agents = openWindow();
 			const hubotLabel = `${HUBOT.accountName}${ACCOUNT_LABEL_SUFFIX}`;
-			// Signed in in the Agents window too, so that its row would be restored if it were read.
+			// Signed in in the Agents window too, so that its link would be restored if it were read.
 			editor.microsoftAccounts.push(HUBOT_MICROSOFT_ACCOUNT);
 			agents.microsoftAccounts.push(HUBOT_MICROSOFT_ACCOUNT);
 			// Sessions with more than the renewal window left, so that the request renews nothing.
@@ -1251,7 +1251,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 			await settle();
 			await agents.engine.getSessions([...SCOPES]);
-			// A second account agreed to elsewhere, which also makes the Agents window read the rows again.
+			// A second account confirmed elsewhere, which also makes the Agents window read the links again.
 			await editor.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
 			await settle();
 			const read = sinon.stub(secrets, 'get');
@@ -1272,10 +1272,10 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			}, {
 				// A change to one link reads them all again, the first listed first.
 				failedRead: `${LINKS_KEY}/${GITHUB_ACCOUNT.accountName}`,
-				// Rows that cannot be read are not rows that are gone, nor rows to restore.
+				// Links that cannot be read are not links that are gone, nor links to restore.
 				answered: [GITHUB_ACCOUNT_LABEL],
 				renewalsAtFailedRead: [GITHUB_ACCOUNT.id],
-				// Once the rows can be read, the second account is restored.
+				// Once the links can be read, the second account is restored.
 				next: [hubotLabel, GITHUB_ACCOUNT_LABEL].sort(),
 				renewals: [GITHUB_ACCOUNT.id, HUBOT.id],
 				announced: [`added ${GITHUB_ACCOUNT_LABEL}`, `added ${hubotLabel}`]
@@ -1296,7 +1296,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			secrets.writeError = undefined;
 			await settle();
 			const answered = await agents.engine.getSessions([...SCOPES]);
-			// The row never reached storage, so another window has nothing to restore from.
+			// The link never reached storage, so another window has nothing to restore from.
 			const answeredElsewhere = await editor.engine.getSessions([...SCOPES]);
 
 			assert.deepStrictEqual({
@@ -1312,7 +1312,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			});
 		});
 
-		test('an agreement whose write lands after another window signed out does not sign that account back in anywhere', async () => {
+		test('a confirmation whose write lands after another window signed out does not sign that account back in anywhere', async () => {
 			const editor = openWindow();
 			const agents = openWindow();
 			const hubotLabel = `${HUBOT.accountName}${ACCOUNT_LABEL_SUFFIX}`;
@@ -1329,14 +1329,14 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			await editor.engine.getSessions([...SCOPES]);
 			const [mona] = await agents.engine.getSessions([...SCOPES]);
 
-			// The editor window agrees to a second account, and its write reaches storage only after
+			// The editor window confirms a second account, and its write reaches storage only after
 			// the Agents window has signed out of the first.
 			const held = holdNextWrite(secrets);
-			const agreeing = editor.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
+			const confirming = editor.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
 			await held.started;
 			await agents.engine.removeSession(mona.id);
 			held.release();
-			await agreeing;
+			await confirming;
 			await settle();
 
 			const answered = {
@@ -1381,22 +1381,22 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 				// minted from them stays.
 				sessionsChange: { sessionReads: 1, held: [GITHUB_ACCOUNT_LABEL], announced: [`added ${GITHUB_ACCOUNT_LABEL}`] },
 				// And the account links say nothing about the stored sessions, which are not read again.
-				// The session the row is gone for stays until this window is next asked.
+				// The session the link is gone for stays until this window is next asked.
 				linksChange: { sessionReads: 0, held: [GITHUB_ACCOUNT_LABEL], announced: [`added ${GITHUB_ACCOUNT_LABEL}`] }
 			});
 		});
 
-		test('a restore given up on is tried again when the account is agreed to through another Microsoft account', async () => {
+		test('a restore given up on is tried again when the account is confirmed through another Microsoft account', async () => {
 			const editor = openWindow();
 			const agents = openWindow();
-			// The row names a Microsoft account that is not signed in in the Agents window, so its
+			// The link names a Microsoft account that is not signed in in the Agents window, so its
 			// restore there is given up on.
 			await agents.accountLinks.link('other@contoso.com', { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 			const withOtherAccount = await agents.engine.getSessions([...SCOPES]);
 
-			// The editor agrees to the same GitHub account through a Microsoft account that is signed
+			// The editor confirms the same GitHub account through a Microsoft account that is signed
 			// in in both windows. No Microsoft session event is raised; what was given up on is the
-			// restore through the other Microsoft account, so the new row is one not tried yet.
+			// restore through the other Microsoft account, so the new link is one not tried yet.
 			await editor.accountLinks.link(MICROSOFT_ACCOUNT.label, { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT.accountName });
 			await settle();
 			const afterAgreeingAgain = await agents.engine.getSessions([...SCOPES]);

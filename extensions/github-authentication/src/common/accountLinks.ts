@@ -39,6 +39,12 @@ function isLinkFor(gitHubAccountLabel: string, row: unknown): row is IAccountLin
 		&& typeof link.gitHubAccountId === 'string';
 }
 
+function isSameLink(one: IAccountLink, other: IAccountLink): boolean {
+	return one.gitHubAccountLabel === other.gitHubAccountLabel
+		&& one.microsoftAccountLabel === other.microsoftAccountLabel
+		&& one.gitHubAccountId === other.gitHubAccountId;
+}
+
 /**
  * Which Microsoft account each GitHub account was reached through, for every mapping the user has
  * agreed to sign in as.
@@ -138,10 +144,10 @@ export class AccountLinks {
 			// The user has just agreed to this account again, which is the one thing that undoes an
 			// earlier sign out of it.
 			this._unlinkedButStillStored.delete(gitHubAccount.label);
-			await this.deleteOwedRows();
+			await this.deleteOwedLinks();
 			// Stored before the other rows of this Microsoft account are removed, so that no window
 			// finds the person with no row in between.
-			await this.write({
+			await this.store({
 				microsoftAccountLabel,
 				gitHubAccountLabel: gitHubAccount.label,
 				gitHubAccountId: gitHubAccount.id
@@ -158,7 +164,7 @@ export class AccountLinks {
 					this._unlinkedButStillStored.add(link.gitHubAccountLabel);
 				}
 			}
-			await this.deleteOwedRows();
+			await this.deleteOwedLinks();
 		});
 	}
 
@@ -170,19 +176,14 @@ export class AccountLinks {
 	}
 
 	/**
-	 * Forgets the row for a GitHub account only if it still names the given Microsoft account, so
-	 * that a mismatch proven through an old row does not remove a row the user has agreed to since.
+	 * Removes this link. A link confirmed since for the same GitHub account is a different link and
+	 * stays, and nothing is removed when the links cannot be read.
 	 */
-	unlinkIfLinkedThrough(gitHubAccountLabel: string, microsoftAccountLabel: string): Promise<void> {
+	unlink(link: IAccountLink): Promise<void> {
 		return this._changes.queue(async () => {
-			await this.deleteOwedRows();
-			// When the rows cannot be read this removes nothing: it depends on what the row says, which
-			// is not known; unlike a sign out, nobody asked for the account to go, and a row that still
-			// points at the wrong account cannot sign anyone in as it, because every restore checks the
-			// GitHub account it gets.
-			const links = await this.linkedAccounts();
-			if (links?.some(link => link.gitHubAccountLabel === gitHubAccountLabel && link.microsoftAccountLabel === microsoftAccountLabel)) {
-				await this.remove(gitHubAccountLabel);
+			await this.deleteOwedLinks();
+			if ((await this.linkedAccounts())?.some(stored => isSameLink(stored, link))) {
+				await this.remove(link.gitHubAccountLabel);
 			}
 		});
 	}
@@ -192,11 +193,11 @@ export class AccountLinks {
 		// Recorded before the delete, and only cleared by it, so that the removal holds whether or
 		// not the delete does.
 		this._unlinkedButStillStored.add(gitHubAccountLabel);
-		await this.deleteOwedRows();
+		await this.deleteOwedLinks();
 	}
 
 	/** Deletes every row this window has removed and storage may still hold. */
-	private async deleteOwedRows(): Promise<void> {
+	private async deleteOwedLinks(): Promise<void> {
 		for (const gitHubAccountLabel of [...this._unlinkedButStillStored]) {
 			try {
 				await this.memento.update(gitHubAccountLabel, undefined);
@@ -207,7 +208,7 @@ export class AccountLinks {
 		}
 	}
 
-	private async write(link: IAccountLink): Promise<void> {
+	private async store(link: IAccountLink): Promise<void> {
 		try {
 			await this.memento.update(link.gitHubAccountLabel, link);
 		} catch (e) {

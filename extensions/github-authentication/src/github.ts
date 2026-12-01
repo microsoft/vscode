@@ -322,8 +322,8 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		const describedScopes = sortedScopes.length ? sortedScopes.join(',') : 'all scopes';
 		this._logger.info(`Getting sessions for ${describedScopes}...`);
 
-		const rows = await this._accountLinks.linkedAccounts();
-		this.evictUnlinked(rows);
+		const links = await this._accountLinks.linkedAccounts();
+		this.evictUnlinked(links);
 
 		// Narrowed to what the caller asked for before anything looks at the clock, so that we only
 		// ever renew a session, or drop one that cannot be renewed, when somebody actually wants it.
@@ -337,7 +337,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 			&& (!sortedScopes.length || arrayEquals([...session.scopes].sort(), sortedScopes)));
 
 		const finalSessions = await this.stillGood(wanted);
-		const restored = await this.restore(rows, sortedScopes, options?.account, finalSessions);
+		const restored = await this.restore(links, sortedScopes, options?.account, finalSessions);
 		const answer = [...finalSessions, ...restored.filter(matchesServer)];
 
 		// Another window may have removed a link while renewals and restores were awaited, so the
@@ -393,7 +393,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * no scopes in particular gets a session labelled with whatever GitHub grants.
 	 */
 	private async restore(
-		rows: readonly IAccountLink[] | undefined,
+		links: readonly IAccountLink[] | undefined,
 		scopes: readonly string[],
 		account: vscode.AuthenticationSessionAccountInformation | undefined,
 		already: readonly vscode.AuthenticationSession[]
@@ -401,7 +401,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 		// A row whose account already answered this request needs nothing minting for it. The check
 		// is per account rather than across all of them, so one account having a session does not
 		// keep a second linked account signed out.
-		const missing = (rows ?? []).filter(link =>
+		const missing = (links ?? []).filter(link =>
 			(!account || link.gitHubAccountLabel === this.accountName(account.label))
 			&& !already.some(session => this.accountName(session.account.label) === link.gitHubAccountLabel)
 			&& !this._restoresTried.has(this.restoreKey(link, scopes)));
@@ -469,7 +469,7 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 				// `GET /user` that could not be reached, says nothing about who the row points at.
 				// The row is shared by every window of the application, so acting on an ambiguous
 				// failure would sign the user out everywhere with no way back.
-				await this._accountLinks.unlinkIfLinkedThrough(link.gitHubAccountLabel, link.microsoftAccountLabel);
+				await this._accountLinks.unlink(link);
 			}
 			return undefined;
 		}
@@ -574,12 +574,12 @@ export class GitHubSessionEngine implements vscode.AuthenticationProvider, vscod
 	 * where this window catches up with it: at its next request for sessions, before the answer.
 	 * Rows that could not be read are not rows that are gone, so then nothing is dropped.
 	 */
-	private evictUnlinked(rows: readonly IAccountLink[] | undefined): void {
-		if (!rows) {
+	private evictUnlinked(links: readonly IAccountLink[] | undefined): void {
+		if (!links) {
 			return;
 		}
 		this.evict(
-			this.transientSessions.filter(session => !rows.some(link => link.gitHubAccountLabel === this.accountName(session.account.label))),
+			this.transientSessions.filter(session => !links.some(link => link.gitHubAccountLabel === this.accountName(session.account.label))),
 			'their account link is gone');
 	}
 

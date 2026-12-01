@@ -71,7 +71,7 @@ interface IHarness {
 	readonly lookups: string[];
 	/** The real mapping table the exchange wrote to. */
 	readonly accountLinks: AccountLinks;
-	/** The storage that table keeps its rows in. */
+	/** The storage that accountLinks keeps its links in. */
 	readonly secrets: TestSecretStorage;
 	readonly confirmations: string[];
 	/** The token each `DELETE /applications/{client_id}/token` asked to revoke, in order. */

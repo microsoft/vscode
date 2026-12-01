@@ -98,7 +98,7 @@ export function spyOnWrites(secrets: TestSecretStorage): () => string[] {
 	return () => [...stores.getCalls(), ...deletes.getCalls()].map(call => call.args[0]);
 }
 
-/** Another window writing the same rows as a different string, so that every window reads them again. */
+/** Another window writing the same value as a different string, so that every window reads it again. */
 export async function rewriteSameValue(secrets: vscode.SecretStorage, key: string): Promise<void> {
 	await secrets.store(key, JSON.stringify(JSON.parse((await secrets.get(key))!), undefined, 1));
 }
