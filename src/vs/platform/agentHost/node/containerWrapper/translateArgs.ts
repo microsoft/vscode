@@ -139,9 +139,9 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 				args.push('--cpus', String(Math.max(1, Math.ceil(Number(value)))));
 				break;
 			case '--network':
-				// Docker's default network is Apple's default network; Apple has no host network.
+				// Docker's default network is Apple's default network, and both use `none` for no network; Apple has no host network.
 				if (value !== 'bridge' && value !== 'default') {
-					if (value === 'host' || value === 'none') {
+					if (value === 'host') {
 						ignored.push(`--network ${value}`);
 					} else {
 						args.push('--network', value!);

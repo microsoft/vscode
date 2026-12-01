@@ -123,7 +123,7 @@ suite('Container wrapper', () => {
 				'--security-opt', 'seccomp=unconfined', '--privileged', '--network=host', '--entrypoint', '/bin/sh',
 				'vsc-project-uid', '-c', 'echo Container started', '-',
 			], resources),
-			create: toAppleRunCommand('create', ['-d', '--rm=false', '-m', '4g', 'alpine'], resources),
+			create: toAppleRunCommand('create', ['-d', '--rm=false', '-m', '4g', '--network', 'none', 'alpine'], resources),
 			exec: toAppleExecCommand(['-i', '-t', '-u', 'vscode', '-e', 'A=1', '-w', '/workspaces', '--privileged', 'id', 'sh', '-c', 'echo -e']),
 			build: toAppleBuildCommand(['-f', 'Dockerfile', '-t', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--load', '--cache-from', 'x', '.']),
 			buildContext: errorOf(() => toAppleBuildCommand(['--build-context', 'a=/b', '.'])),
@@ -138,7 +138,7 @@ suite('Container wrapper', () => {
 				interactive: false,
 				sigProxy: false,
 			},
-			create: { args: ['create', '--memory', '4g', '--cpus', '10', '--progress', 'none', 'alpine'], ignored: [], detach: true, interactive: false, sigProxy: true },
+			create: { args: ['create', '--memory', '4g', '--network', 'none', '--cpus', '10', '--progress', 'none', 'alpine'], ignored: [], detach: true, interactive: false, sigProxy: true },
 			exec: { args: ['exec', '--interactive', '--tty', '--user', 'vscode', '--env', 'A=1', '--workdir', '/workspaces', 'id', 'sh', '-c', 'echo -e'], ignored: ['--privileged'], interactive: true },
 			build: { args: ['build', '--file', 'Dockerfile', '--tag', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--progress', 'plain', '.'], ignored: ['--cache-from'] },
 			buildContext: 'Error: --build-context is not supported by Apple container.',
@@ -213,6 +213,13 @@ suite('Container wrapper', () => {
 			['start', 'project', '/Users/me/project'],
 			['start', 'other', undefined],
 		]);
+	});
+
+	test('reports the start of a container that started while events subscribed, but not earlier starts', async () => {
+		const host = new TestHost();
+		host.containers = [[container('earlier', 'running', {}, '2026-11-30T09:30:02Z'), container('project', 'running', {}, '2026-11-30T09:40:02Z')]];
+		await assert.rejects(runContainerWrapper(['events', '--format', '{{.Action}} {{.Actor.ID}}', '--filter', 'event=start'], host), /stop polling/);
+		assert.deepStrictEqual(host.stdout, 'start project\n');
 	});
 
 	test('translates Apple\'s errors to Docker\'s, passing other partial output through right away', () => {

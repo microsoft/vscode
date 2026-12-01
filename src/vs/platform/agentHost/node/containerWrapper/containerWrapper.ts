@@ -449,7 +449,20 @@ async function events(args: readonly string[], host: IContainerWrapperHost): Pro
 			host.writeStdout(`${template ? template.execute(event) : format === 'json' ? JSON.stringify(event) : `${new Date(host.now()).toISOString()} container ${action} ${container.id} (image=${event.from}, name=${container.id})`}\n`);
 		}
 	};
-	let previous = new Map((await listContainers(host)).map(container => [container.id, container]));
+	// A container that is created or started while the first list runs is already in it, so its events are reported from
+	// the time of subscribing. Apple's dates have whole seconds, so that includes the second before subscribing.
+	const subscribed = Math.floor(host.now() / 1000) * 1000;
+	const isSinceSubscribed = (date: string | undefined) => date !== undefined && Date.parse(date) >= subscribed;
+	const initial = await listContainers(host);
+	for (const container of initial) {
+		if (isSinceSubscribed(container.configuration.creationDate)) {
+			report('create', container);
+		}
+		if (getContainerState(container) === 'running' && isSinceSubscribed(getContainerStartedDate(container))) {
+			report('start', container);
+		}
+	}
+	let previous = new Map(initial.map(container => [container.id, container]));
 	for (; ;) {
 		await host.delay(eventsPollIntervalMs);
 		let current: Map<string, IAppleContainer>;
