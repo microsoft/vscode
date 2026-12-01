@@ -19,7 +19,7 @@ import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
 import { InboxPriorityOrder } from '../../../common/sessionConfig.js';
 import { SessionInboxSection } from '../../../common/sessionInbox.js';
-import { IRecentSessionWorkspace } from '../../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 
 suite('Sessions - SessionsListModel', () => {
 
