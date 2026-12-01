@@ -23,7 +23,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IHistoryService } from '../../../services/history/common/history.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
 import { ensureSessionWorktreesTrusted } from '../../../services/sessions/browser/worktreeTrust.js';
-import { ISessionWorkspace } from '../../../services/sessions/common/session.js';
+import { ISessionWorkspace, ISessionWorkspaceConfig } from '../../../services/sessions/common/session.js';
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
@@ -258,10 +258,30 @@ class SessionWorkspaceFolderMount extends Disposable {
 		// The workspace is named as the sessions list groups the session: by the workspace file it was created in, and with
 		// two or more folders and no workspace file, by its workspace's label. One folder names the window itself.
 		const name = folders.length === 0 ? undefined : folders.length > 1 ? sessionWorkspaceGroupLabel(workspace) : workspace?.workspaceConfig?.name;
-		// An editor window shows the workspace file the session was created in while the session's folders are still its folders
-		const workspaceConfig = workspace?.workspaceConfig;
-		const workspaceFile = workspaceConfig && folders.length === workspaceConfig.folders.length && folders.every((folder, index) => this.uriIdentityService.extUri.isEqual(folder.uri, workspaceConfig.folders[index])) ? workspaceConfig.uri : undefined;
-		return { folders, name, isFallback: false, requiresTrust, workspace: workspaceFile ? { folders, workspaceFile } : undefined };
+		const shownWorkspace = this.fallBackWhenNoChat ? await this.resolveSessionWorkspaceFile(folders, workspace?.workspaceConfig) : undefined;
+		return { folders, name, isFallback: false, requiresTrust, workspace: shownWorkspace };
+	}
+
+	/**
+	 * The workspace file a session was created in, with all its folders, as an editor window shows it while the session works
+	 * in place in folders of it: also in only some of them, as a session of a provider without chat folders works in its
+	 * default folder alone. A session in a worktree, or in a folder the workspace doesn't have, shows its own folders, as
+	 * does one while another folder of the workspace can't be read or isn't trusted.
+	 */
+	private async resolveSessionWorkspaceFile(folders: readonly IFolderToShow[], workspaceConfig: ISessionWorkspaceConfig | undefined): Promise<IAgentsModeWorkspace | undefined> {
+		const extUri = this.uriIdentityService.extUri;
+		if (!workspaceConfig || folders.length === 0 || !folders.every(folder => workspaceConfig.folders.some(uri => extUri.isEqual(uri, folder.uri)))) {
+			return undefined;
+		}
+		const workspaceFolders = workspaceConfig.folders.map(uri => folders.find(folder => extUri.isEqual(folder.uri, uri)) ?? { uri, name: basename(uri) });
+		const others = workspaceFolders.filter(folder => !folders.includes(folder));
+		if (others.length > 0) {
+			const readable = await this.getReadableFolders(others);
+			if (readable.length !== others.length || !await this.areTrusted(others)) {
+				return undefined;
+			}
+		}
+		return { folders: workspaceFolders, workspaceFile: workspaceConfig.uri };
 	}
 
 	private async getReadableFolders<T extends IWorkspaceFolderCreationData>(folders: readonly T[]): Promise<T[]> {
