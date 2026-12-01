@@ -28,6 +28,7 @@ import { createDecorator, IInstantiationService } from '../../instantiation/comm
 import { ILifecycleMainService, IRelaunchOptions } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../log/common/log.js';
 import { FocusMode, IApplicationBadge, ICommonNativeHostService, INativeAppWindow, INativeAppWindows, INativeHostOptions, INativeSystemWideKeybinding, INativeSystemWideKeybindingResult, INativeZipFile, INativeZipOptions, INativeZipProgress, INativeZipResult, IOpenAgentsWindowOptions, IOSProperties, IOSProxy, IOSProxyConfig, IOSStatistics, IStartTracingOptions, IToastOptions, IToastResult, PowerSaveBlockerType, SystemIdleState, ThermalState } from '../common/native.js';
+import type { IGlobalScreenCaptureControlEvent, IGlobalScreenCaptureRecordingOverlayOptions, IGlobalScreenCaptureRecordingOverlayState, IGlobalScreenCaptureSelectionOptions, IGlobalScreenCaptureSelectionResult } from '../common/globalScreenCapture.js';
 import { excludeOwnWindowSources, getScreenWindowId, getWindowSourceId, OrderedAppWindow, orderAppWindows } from '../common/appWindows.js';
 import { AppWindowCaptureFeedback, IAppWindowCaptureFeedbackOptions, IAppWindowCaptureOverlay } from './appWindowCaptureFeedback.js';
 import { captureMacWindow, getMacScreenWindows } from './macScreenWindows.js';
@@ -228,6 +229,9 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	readonly onDidUnlockScreen: Event<void>;
 
 	readonly onDidChangeColorScheme: Event<IColorScheme>;
+
+	private readonly _onDidGlobalScreenCaptureControl = this._register(new Emitter<IGlobalScreenCaptureControlEvent>());
+	readonly onDidGlobalScreenCaptureControl: Event<IGlobalScreenCaptureControlEvent> = this._onDidGlobalScreenCaptureControl.event;
 
 	private readonly _onDidChangePassword = this._register(new Emitter<{ account: string; service: string }>());
 	readonly onDidChangePassword = this._onDidChangePassword.event;
@@ -1038,6 +1042,39 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 			destination = { ...screenshot.destination, x: content.x + screenshot.destination.x, y: content.y + screenshot.destination.y };
 		}
 		await this.appWindowCaptureFeedback?.end(screenshot && { image: screenshot.image, destination, radius: screenshot.radius });
+	}
+
+	async startGlobalScreenCaptureSelection(windowId: number | undefined, options: IGlobalScreenCaptureSelectionOptions): Promise<IGlobalScreenCaptureSelectionResult> {
+		const { startGlobalScreenCaptureSelection } = await import('./globalScreenCapture.js');
+		const triggeringWindow = this.windowById(options.targetWindowId, windowId)?.win ?? undefined;
+		return startGlobalScreenCaptureSelection(triggeringWindow, options, this.logService);
+	}
+
+	async startGlobalScreenCaptureRecordingOverlay(windowId: number | undefined, options: IGlobalScreenCaptureRecordingOverlayOptions): Promise<string> {
+		const { startGlobalScreenCaptureRecordingOverlay } = await import('./globalScreenCapture.js');
+		const triggeringWindow = this.windowById(options.targetWindowId, windowId)?.win ?? undefined;
+		return startGlobalScreenCaptureRecordingOverlay(
+			triggeringWindow,
+			options,
+			event => this._onDidGlobalScreenCaptureControl.fire(event),
+			this.logService
+		);
+	}
+
+	async updateGlobalScreenCaptureRecordingOverlay(_windowId: number | undefined, sessionId: string, state: IGlobalScreenCaptureRecordingOverlayState): Promise<void> {
+		const { updateGlobalScreenCaptureRecordingOverlay } = await import('./globalScreenCapture.js');
+		await updateGlobalScreenCaptureRecordingOverlay(sessionId, state);
+	}
+
+	async stopGlobalScreenCaptureRecordingOverlay(_windowId: number | undefined, sessionId: string): Promise<void> {
+		const { stopGlobalScreenCaptureRecordingOverlay } = await import('./globalScreenCapture.js');
+		await stopGlobalScreenCaptureRecordingOverlay(sessionId);
+	}
+
+	async restoreGlobalScreenCaptureTriggerWindow(windowId: number | undefined, options?: INativeHostOptions): Promise<void> {
+		const { restoreGlobalScreenCaptureTriggerWindow } = await import('./globalScreenCapture.js');
+		const triggeringWindow = this.windowById(options?.targetWindowId, windowId)?.win ?? undefined;
+		restoreGlobalScreenCaptureTriggerWindow(triggeringWindow);
 	}
 
 	async isAdmin(): Promise<boolean> {

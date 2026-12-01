@@ -15,6 +15,7 @@ import { IV8Profile } from '../../profiling/common/profiling.js';
 import { AuthInfo, Credentials } from '../../request/common/request.js';
 import { IPartsSplash } from '../../theme/common/themeService.js';
 import { AgentsWindowOpenSource, IAgentsLauncherOptions, IAgentsWindowDraft, IColorScheme, IOpenedAuxiliaryWindow, IOpenedMainWindow, IOpenEmptyWindowOptions, IOpenWindowOptions, IPoint, IRectangle, IWindowFolderLocation, IWindowOpenable } from '../../window/common/window.js';
+import { IGlobalScreenCaptureControlEvent, IGlobalScreenCaptureRecordingOverlayOptions, IGlobalScreenCaptureRecordingOverlayState, IGlobalScreenCaptureSelectionOptions, IGlobalScreenCaptureSelectionResult } from './globalScreenCapture.js';
 
 export interface IToastOptions {
 	readonly id: string;
@@ -319,6 +320,8 @@ export interface ICommonNativeHostService {
 
 	readonly onDidChangeColorScheme: Event<IColorScheme>;
 
+	readonly onDidGlobalScreenCaptureControl: Event<IGlobalScreenCaptureControlEvent>;
+
 	readonly onDidChangePassword: Event<{ readonly service: string; readonly account: string }>;
 
 	readonly onDidTriggerWindowSystemContextMenu: Event<{ readonly windowId: number; readonly x: number; readonly y: number }>;
@@ -499,6 +502,13 @@ export interface ICommonNativeHostService {
 
 	// Screenshots
 	getScreenshot(rect?: IRectangle, options?: INativeHostOptions): Promise<VSBuffer | undefined>;
+
+	// Global Screen Capture (lazy-loaded in main process)
+	startGlobalScreenCaptureSelection(options: IGlobalScreenCaptureSelectionOptions): Promise<IGlobalScreenCaptureSelectionResult>;
+	startGlobalScreenCaptureRecordingOverlay(options: IGlobalScreenCaptureRecordingOverlayOptions): Promise<string>;
+	updateGlobalScreenCaptureRecordingOverlay(sessionId: string, state: IGlobalScreenCaptureRecordingOverlayState): Promise<void>;
+	stopGlobalScreenCaptureRecordingOverlay(sessionId: string): Promise<void>;
+	restoreGlobalScreenCaptureTriggerWindow(options?: INativeHostOptions): Promise<void>;
 
 	// GitHub mobile upload API (runs in main process to avoid CORS)
 	uploadFileViaMobileApi(token: string, repoId: string, fileName: string, fileBytes: VSBuffer, contentType: string): Promise<{ fileName: string; assetUrl: string; contentType: string }>;

@@ -27,6 +27,7 @@ import { IInstantiationService } from '../../../platform/instantiation/common/in
 import { ISharedProcessService } from '../../../platform/ipc/electron-browser/services.js';
 import { NullLogService } from '../../../platform/log/common/log.js';
 import { IApplicationBadge, INativeAppWindows, INativeHostOptions, INativeHostService, INativeSystemWideKeybinding, INativeSystemWideKeybindingResult, INativeZipFile, INativeZipResult, IOSProperties, IOSStatistics, IToastOptions, IToastResult, PowerSaveBlockerType, SystemIdleState, ThermalState } from '../../../platform/native/common/native.js';
+import { IGlobalScreenCaptureSelectionResult } from '../../../platform/native/common/globalScreenCapture.js';
 import { IProductService } from '../../../platform/product/common/productService.js';
 import { AuthInfo, Credentials } from '../../../platform/request/common/request.js';
 import { IStorageService } from '../../../platform/storage/common/storage.js';
@@ -109,6 +110,7 @@ export class TestNativeHostService implements INativeHostService {
 	async showAgentsLauncher(): Promise<void> { }
 
 	readonly onDidChangeAgentHostEditorState = Event.None;
+	readonly onDidGlobalScreenCaptureControl = Event.None;
 	async getAgentHostEditorState(): Promise<IAgentHostEditorState> { return { revision: 0, editorSessionCount: 0, sessions: [], lastShown: undefined, lastCopilotHarnessIntroductionSessionCount: undefined, invitation: undefined }; }
 	async updateAgentHostEditorState(): Promise<void> { }
 	async claimAgentsWindowInvitation(): Promise<IAgentsWindowInvitation | undefined> { return undefined; }
@@ -173,6 +175,11 @@ export class TestNativeHostService implements INativeHostService {
 	async getAppWindows(): Promise<INativeAppWindows> { return { kind: 'windows', windows: [] }; }
 	async captureAppWindow(): Promise<VSBuffer | undefined> { return undefined; }
 	async endAppWindowCaptureFeedback(): Promise<void> { }
+	async startGlobalScreenCaptureSelection(): Promise<IGlobalScreenCaptureSelectionResult> { return { kind: 'cancelled', mode: 'frame', immediateAction: 'screenshot', wasTriggerWindowHidden: false }; }
+	async startGlobalScreenCaptureRecordingOverlay(): Promise<string> { return 'test-session'; }
+	async updateGlobalScreenCaptureRecordingOverlay(): Promise<void> { }
+	async stopGlobalScreenCaptureRecordingOverlay(): Promise<void> { }
+	async restoreGlobalScreenCaptureTriggerWindow(): Promise<void> { }
 	async newWindowTab(): Promise<void> { }
 	async showPreviousWindowTab(): Promise<void> { }
 	async showNextWindowTab(): Promise<void> { }
