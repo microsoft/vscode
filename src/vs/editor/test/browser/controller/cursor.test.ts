@@ -5138,18 +5138,13 @@ suite('Editor Controller', () => {
 		}));
 
 		usingCursor({
-			text: [
-				'',
-				'f<{',
-				'	a: () => b;',
-				'}>();',
-			],
+			text: [''],
 			languageId,
 		}, (editor, model, viewModel) => {
 			model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
 			const testCases = [
-				{ text: '\nf<{\n\ta: () => b;\n}>();', type: '{', expected: '{}' },
-				{ text: '\nf<{\n\ta: b;\n}>();', type: '{', expected: '{}' },
+				{ text: '\nf<{\n\ta: () => b;\n}>();', expected: '{}' },
+				{ text: '\nf<{\n\ta: b;\n}>();', expected: '{}' },
 				{ text: '\n}', expected: '{' },
 				{ text: '\na > b\n}', expected: '{' },
 			];
@@ -5158,7 +5153,7 @@ suite('Editor Controller', () => {
 				model.bracketPairs.getBracketsInRange(model.getFullModelRange()).toArray();
 				viewModel.setSelections('test', [new Selection(1, 1, 1, 1)]);
 				viewModel.type('{', 'keyboard');
- 				return model.getLineContent(1);
+				return model.getLineContent(1);
 			});
 			assert.deepStrictEqual(actual, testCases.map(testCase => testCase.expected));
 		});
