@@ -7,10 +7,11 @@ import { IHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegate.
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
-import { agentsWindowTitleBarIcon } from '../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
+import { agentsWindowTitleBarIcon, observeAgentsWindowTitleBarIconExposure } from '../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
 import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IFolderLocation } from '../../../../platform/workspace/common/folderLocations.js';
 
 /**
@@ -29,6 +30,7 @@ export class CommandCenterLabel extends Disposable {
 		private readonly hoverDelegate: IHoverDelegate,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
 
@@ -68,6 +70,8 @@ export class CommandCenterLabel extends Disposable {
 			icon.classList.toggle('agents-window-logo', agentsWindowIcon === 'logo');
 			icon.ariaHidden = 'true';
 			this.hovers.add(this.hoverService.setupManagedHover(this.hoverDelegate, icon, windowLabel));
+			// The icon shows the experiment's treatment, as the Open in Agents Window button does, which may be hidden
+			this.hovers.add(observeAgentsWindowTitleBarIconExposure(icon, this.configurationService, this.telemetryService));
 			children.push(icon);
 		}
 

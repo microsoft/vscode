@@ -14,6 +14,9 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../../platform/chat/common/chatSettings.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { IResolvedFolderLocation } from '../../../../../platform/workspace/common/folderLocations.js';
 import { CommandCenterLabel } from '../../../../browser/parts/titlebar/commandCenterLabel.js';
 
@@ -27,7 +30,7 @@ suite('CommandCenterLabel', () => {
 		return { uri: URI.file('/work/repo.worktrees/feature'), label: 'feature', description, icon, providerId: 'test', builtIn: true };
 	}
 
-	function createLabel(hovers: string[] = [], configurationService = new TestConfigurationService()) {
+	function createLabel(hovers: string[] = [], configurationService = new TestConfigurationService(), telemetryService: ITelemetryService = NullTelemetryService) {
 		const element = document.createElement('div');
 		const hoverService = new class extends mock<IHoverService>() {
 			override setupManagedHover(_delegate: IHoverDelegate, _element: HTMLElement, content: string | HTMLElement | (() => string | HTMLElement)) {
@@ -35,7 +38,7 @@ suite('CommandCenterLabel', () => {
 				return toDisposable(() => hovers.push('disposed')) as ReturnType<IHoverService['setupManagedHover']>;
 			}
 		}();
-		return { element, label: disposables.add(new CommandCenterLabel(element, hoverDelegate, hoverService, configurationService)) };
+		return { element, label: disposables.add(new CommandCenterLabel(element, hoverDelegate, hoverService, configurationService, telemetryService)) };
 	}
 
 	test('renders the name, then the location icon and label, read once and described by the hover with the description', () => {
@@ -108,5 +111,22 @@ suite('CommandCenterLabel', () => {
 			reset: { aria: null, html: 'repo', hasIcon: false },
 			hovers: ['Empty Window, repo', 'disposed', 'Empty Window, repo', 'disposed', 'Empty Window, repo', `feature (alternate location of 'repo')`, 'disposed', 'disposed'],
 		});
+	});
+
+	test('records the Agents window icon experiment exposure while the icon shows in the empty window', async () => {
+		const events: { eventName: string }[] = [];
+		const telemetryService = new class extends mock<ITelemetryService>() {
+			override publicLog2(eventName: string) { events.push({ eventName }); }
+		}();
+		const { element, label } = createLabel([], new TestConfigurationService(), telemetryService);
+		mainWindow.document.body.appendChild(element);
+		disposables.add(toDisposable(() => element.remove()));
+
+		label.update('repo', undefined, true);
+		// The title bar's styles, which size the icon, are not loaded here
+		element.querySelector<HTMLElement>('.agents-window-icon')!.style.cssText = 'display: inline-block; width: 14px; height: 14px;';
+		await new Promise(resolve => setTimeout(resolve, 100));
+
+		assert.deepStrictEqual(events.map(event => event.eventName), ['experimentTrigger']);
 	});
 });
