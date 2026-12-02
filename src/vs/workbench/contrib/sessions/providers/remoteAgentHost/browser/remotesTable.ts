@@ -87,7 +87,7 @@ type RemoteCellTemplate = {
 } & (
 		| { readonly column: 'name'; readonly content: HTMLElement; readonly chevron: HTMLElement; readonly nameRow: HTMLElement; readonly icon: HTMLElement; readonly label: HTMLElement; readonly detail: HTMLElement; readonly indicators: HTMLElement; readonly gitHubEnvironment: HTMLElement; readonly serverUpdate: HTMLElement; readonly pickerHidden: HTMLElement; readonly count: HTMLElement; readonly countBadge: CountBadge; readonly warning: HTMLElement; readonly description: HTMLElement; readonly links: HTMLElement; readonly actionContainer: HTMLElement; actionLink?: Link; actionProgress?: HTMLElement; link?: Link }
 		| { readonly column: 'type' | 'system' | 'status' | 'sessions' | 'activity'; readonly label: HTMLElement }
-		| { readonly column: 'sandboxProfile'; readonly select: SelectBox; readonly picker: HTMLElement; options: readonly SandboxProfileOption[] }
+		| { readonly column: 'sandboxProfile'; readonly select: SelectBox; readonly picker: HTMLElement; readonly sync: ButtonWithIcon; options: readonly SandboxProfileOption[]; syncProfile: ISandboxProfile | undefined; syncTooltip: string }
 		| { readonly column: 'actions'; readonly connect: ButtonWithIcon; readonly newSession: ButtonWithIcon; readonly newSessionAction: Action; readonly toolbar: WorkbenchToolBar; primary: IRemoteRowActionState | undefined; actionLayout: string }
 	);
 
@@ -510,7 +510,26 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				// The select box draws its chevron at the right edge of the element it renders into, so give it its own sized container.
 				const picker = dom.append(container, dom.$('.remotes-sandbox-profile-picker'));
 				select.render(picker);
-				template = { ...base, column: 'sandboxProfile', select, picker, options: [] };
+				const sync = disposables.add(new ButtonWithIcon(container, {
+					...defaultButtonStyles, secondary: true, hoverDelegate: this.actionHoverDelegate, title: false,
+				}));
+				sync.icon = Codicon.sync;
+				sync.element.classList.add('remotes-sandbox-profile-sync');
+				sync.element.hidden = true;
+				template = { ...base, column: 'sandboxProfile', select, picker, sync, options: [], syncProfile: undefined, syncTooltip: '' };
+				disposables.add(this.hoverService.setupDelayedHover(sync.element, () => ({
+					content: template.column === 'sandboxProfile' ? template.syncTooltip : '',
+					style: HoverStyle.Pointer,
+				}), { groupId: this.hoverGroupId }));
+				disposables.add(sync.onDidClick(event => {
+					event?.stopPropagation();
+					if (template.row?.entry.type === 'remote' && template.column === 'sandboxProfile' && template.syncProfile) {
+						const connection = this.connections.getConnectionByAddress(template.row.entry.remote.id);
+						if (connection && readHostSandboxProfile(connection) !== undefined) {
+							assignHostSandboxProfile(connection, template.syncProfile);
+						}
+					}
+				}));
 				disposables.add(select.onDidSelect(({ index }) => {
 					if (template.row?.entry.type === 'remote' && template.column === 'sandboxProfile') {
 						this.onDidSelectSandboxProfile(template.row.entry.remote.id, template.options[index]);
@@ -652,11 +671,18 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 						const localProfile = selectedOption?.kind === 'assign' ? selectedOption.profile : undefined;
 						const outOfSync = supported && !!assigned && !!localProfile && isSandboxProfileOutOfSync(assigned, localProfile);
 						const hostNewer = outOfSync && (assigned.updatedAt ?? 0) > (localProfile.updatedAt ?? 0);
+						template.syncProfile = outOfSync ? localProfile : undefined;
+						template.sync.element.hidden = !outOfSync;
+						template.syncTooltip = outOfSync
+							? hostNewer
+								? localize('remotes.syncSandboxProfileHostNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host has a newer version from another device; select to apply this machine's version instead.", localProfile.name, name)
+								: localize('remotes.syncSandboxProfileLocalNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host does not have your latest local changes.", localProfile.name, name)
+							: '';
+						template.sync.element.setAttribute('aria-label', template.syncTooltip);
+						this.updateFocus(template);
 						tooltip = supported
 							? outOfSync
-								? hostNewer
-									? localize('remotes.sandboxProfileOutOfSyncHostNewerTooltip', "Sandbox profile for new sessions on {0}: {1} (out of sync — this host has a newer version from another device). To apply this machine's version instead, choose Default and then re-select \"{1}\".", name, localProfile.name)
-									: localize('remotes.sandboxProfileOutOfSyncLocalNewerTooltip', "Sandbox profile for new sessions on {0}: {1} (out of sync — this host does not have your latest local changes). Reconnect to {0}, or choose Default and then re-select \"{1}\" to apply them.", name, localProfile.name)
+								? localize('remotes.sandboxProfileOutOfSyncTooltip', "Sandbox profile for new sessions on {0}: {1} (out of sync)", name, localProfile.name)
 								: localize('remotes.sandboxProfileTooltip', "Sandbox profile for new sessions on {0}: {1}", name, items[selected]?.text ?? '')
 							: connection
 								? localize('remotes.sandboxProfileUnsupportedTooltip', "The server on {0} doesn't support sandbox profiles yet. It needs a newer server version.", name)
@@ -665,9 +691,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 									: localize('remotes.sandboxProfileUnavailableTooltip', "Connect to {0} to see or choose its sandbox profile.", name);
 						template.select.setAriaLabel(supported
 							? outOfSync
-								? hostNewer
-									? localize('remotes.selectSandboxProfileOutOfSyncHostNewer', "Sandbox profile for {0}: {1}, out of sync because this host has a newer version. Choose Default and then re-select {1} to apply this machine's version.", name, localProfile.name)
-									: localize('remotes.selectSandboxProfileOutOfSyncLocalNewer', "Sandbox profile for {0}: {1}, out of sync because this host does not have your latest local changes. Reconnect to {0}, or choose Default and then re-select {1} to apply them.", name, localProfile.name)
+								? localize('remotes.selectSandboxProfileOutOfSync', "Sandbox profile for {0}: {1}, out of sync", name, localProfile.name)
 								: localize('remotes.selectSandboxProfile', "Sandbox profile for {0}", name)
 							: connection
 								? localize('remotes.sandboxProfileUnsupported', "Sandbox profile for {0}. This host doesn't support sandbox profiles.", name)
@@ -1007,7 +1031,9 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 	private updateFocus(template: RemoteCellTemplate): void {
 		const focused = template.row?.id === this.focusedId;
 		if (template.column === 'sandboxProfile') {
-			template.select.setFocusable(focused && !template.container.classList.contains('remotes-cell-action-hidden'));
+			const hidden = template.container.classList.contains('remotes-cell-action-hidden');
+			template.select.setFocusable(focused && !hidden);
+			template.sync.element.tabIndex = focused && !hidden && !template.sync.element.hidden ? 0 : -1;
 		} else if (template.column === 'actions') {
 			template.toolbar.setFocusable(focused && !template.container.classList.contains('remotes-cell-action-hidden'));
 			if (template.column === 'actions') {
@@ -1030,6 +1056,11 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 	disposeElement(_row: IRemoteTableRow, _index: number, template: RemoteCellTemplate): void {
 		template.elementDisposables.clear();
 		template.row = undefined;
+		if (template.column === 'sandboxProfile') {
+			template.syncProfile = undefined;
+			template.syncTooltip = '';
+			template.sync.element.hidden = true;
+		}
 	}
 
 	disposeTemplate(template: RemoteCellTemplate): void {

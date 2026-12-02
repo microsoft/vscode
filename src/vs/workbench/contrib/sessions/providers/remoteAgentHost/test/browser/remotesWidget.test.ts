@@ -2192,25 +2192,29 @@ suite('RemotesWidget', () => {
 		});
 	});
 
-	test('shows out-of-sync recovery details when host and local sandbox profile differ, and preserves updatedAt on save', () => {
+	test('shows a sync button when host and local sandbox profile differ, pushes on click, and preserves updatedAt on save', () => {
 		const host = store.add(new TestSandboxProfilesHost());
 		const { parent, storageService, addHost } = createWidget();
 		const strict: ISandboxProfile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false }, updatedAt: 200 };
 		writeSandboxProfiles(storageService, [strict]);
 		addHost('tunnel:laptop', host);
-		const label = () => parent.querySelector<HTMLSelectElement>('[data-remote-id="tunnel:laptop"] select')!.getAttribute('aria-label');
+		const syncButton = () => parent.querySelector<HTMLElement>('[data-remote-id="tunnel:laptop"] .remotes-sandbox-profile-sync')!;
+		const syncState = () => ({ hidden: syncButton().hidden, label: syncButton().getAttribute('aria-label') });
 
-		// Host has older copy than local -> local-newer out-of-sync guidance.
+		// Host has older copy than local -> sync button appears with local-newer guidance.
 		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 100 });
-		const localNewer = label();
+		const localNewer = syncState();
 
-		// Host has newer copy than local -> host-newer out-of-sync guidance.
+		// Host has newer copy than local -> sync button appears with host-newer guidance.
 		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 300 });
-		const hostNewer = label();
+		const hostNewer = syncState();
 
-		// Back in sync -> standard label.
-		assignHostSandboxProfile(host, strict);
-		const inSync = label();
+		// Clicking the sync button pushes this machine's profile to the host and hides the button.
+		syncButton().click();
+		const afterSync = {
+			sync: syncState(),
+			hostProfile: host.values[AgentHostSandboxConfigKey.SandboxProfile],
+		};
 
 		// Save to My Profiles preserves host updatedAt, and a local name disambiguation with identical settings is not out of sync.
 		assignHostSandboxProfile(host, { id: 'remote-only', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 450 });
@@ -2219,13 +2223,16 @@ suite('RemotesWidget', () => {
 		select.dispatchEvent(new Event('change'));
 		const saved = readSandboxProfiles(storageService).find(p => p.id === 'remote-only');
 
-		assert.deepStrictEqual({ localNewer, hostNewer, inSync, savedName: saved?.name, savedTimestamp: saved?.updatedAt, afterDisambiguatedSave: label() }, {
-			localNewer: 'Sandbox profile for Laptop: Strict, out of sync because this host does not have your latest local changes. Reconnect to Laptop, or choose Default and then re-select Strict to apply them.',
-			hostNewer: 'Sandbox profile for Laptop: Strict, out of sync because this host has a newer version. Choose Default and then re-select Strict to apply this machine\'s version.',
-			inSync: 'Sandbox profile for Laptop',
+		assert.deepStrictEqual({ localNewer, hostNewer, afterSync, savedName: saved?.name, savedTimestamp: saved?.updatedAt, afterDisambiguatedSaveHidden: syncButton().hidden }, {
+			localNewer: { hidden: false, label: 'Sync sandbox profile "Strict" to Laptop. This host does not have your latest local changes.' },
+			hostNewer: { hidden: false, label: 'Sync sandbox profile "Strict" to Laptop. This host has a newer version from another device; select to apply this machine\'s version instead.' },
+			afterSync: {
+				sync: { hidden: true, label: '' },
+				hostProfile: { id: 'strict', name: 'Strict', sandbox: { allowNetwork: false }, updatedAt: 200 },
+			},
 			savedName: 'Strict (2)',
 			savedTimestamp: 450,
-			afterDisambiguatedSave: 'Sandbox profile for Laptop',
+			afterDisambiguatedSaveHidden: true,
 		});
 	});
 
