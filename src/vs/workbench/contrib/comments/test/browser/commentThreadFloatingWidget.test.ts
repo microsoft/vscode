@@ -8,22 +8,35 @@ import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js
 import * as dom from '../../../../../base/browser/dom.js';
 import { Menu } from '../../../../../base/browser/ui/menu/menu.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { Event as VSCodeEvent } from '../../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../base/common/observable.js';
+import { installFakeRunWhenIdle } from '../../../../../base/common/async.js';
+import { Event as VSCodeEvent, ValueWithChangeEvent } from '../../../../../base/common/event.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { constObservable, waitForState } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { IDiffProviderFactoryService } from '../../../../../editor/browser/widget/diffEditor/diffProviderFactoryService.js';
+import { RefCounted } from '../../../../../editor/browser/widget/diffEditor/utils.js';
 import { CompressedVirtualizedScrollView } from '../../../../../editor/browser/widget/multiDiffEditor/compressedVirtualizedScrollView.js';
+import { DiffItemSource, IDocumentDiffItem } from '../../../../../editor/browser/widget/multiDiffEditor/model.js';
+import { MultiDiffEditorWidget } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js';
+import { IWorkbenchUIElementFactory } from '../../../../../editor/browser/widget/multiDiffEditor/workbenchUIElementFactory.js';
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { Comment, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { TestDiffProviderFactoryService } from '../../../../../editor/test/browser/diff/testDiffProviderFactoryService.js';
 import { createCodeEditorServices } from '../../../../../editor/test/browser/testCodeEditor.js';
-import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { createTextModel, instantiateTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
+import { IActionViewItemService, NullActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { emptyProgressRunner, IEditorProgressService } from '../../../../../platform/progress/common/progress.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { defaultMenuStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { TestMenuService } from '../../../../test/browser/workbenchTestServices.js';
 import { CommentMenus } from '../../browser/commentMenus.js';
@@ -58,6 +71,11 @@ suite('Comment thread floating widget', () => {
 		 * the widget below the editor's content.
 		 */
 		readonly viewHeight?: number;
+		/**
+		 * Shows the thread in the modified editor of a real multi diff editor of the given size, for a file with the given
+		 * original text, and the text of the options as its modified text.
+		 */
+		readonly multiDiffEditor?: { readonly size: dom.IDimension; readonly originalText: string };
 		readonly text?: string;
 		/** The code that the thread is about, which a thread for the whole file has none of. */
 		readonly range?: IRange;
@@ -107,8 +125,13 @@ suite('Comment thread floating widget', () => {
 			view.style.height = `${options.viewHeight}px`;
 			view.style.overflow = 'hidden';
 		}
-		const editor = store.add(instantiationService.createInstance(CodeEditorWidget, view ?? container, { dimension: options.editorSize ?? { width: 1200, height: 600 }, lineHeight: 20 }, { contributions: [] }));
-		editor.setModel(store.add(createTextModel(options.text ?? 'example')));
+		let editor: ICodeEditor;
+		if (options.multiDiffEditor) {
+			editor = await createMultiDiffEditor(instantiationService, container, options.multiDiffEditor.originalText, options.text ?? 'example', options.multiDiffEditor.size);
+		} else {
+			editor = store.add(instantiationService.createInstance(CodeEditorWidget, view ?? container, { dimension: options.editorSize ?? { width: 1200, height: 600 }, lineHeight: 20 }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel(options.text ?? 'example')));
+		}
 		const thread = new class extends mock<CommentThread<IRange>>() {
 			override readonly onDidChangeComments = VSCodeEvent.None;
 			override readonly onDidChangeCanReply = VSCodeEvent.None;
@@ -125,7 +148,7 @@ suite('Comment thread floating widget', () => {
 			override isDocumentCommentThread(): this is CommentThread<IRange> { return true; }
 		}();
 		// The room asks for the widget's area when it makes room for it, at an animation frame after the widget is shown.
-		const room = view ? store.add(new FloatingWidgetRoom(editor, () => [widget.getDocumentRect()])) : undefined;
+		const room = view || options.multiDiffEditor ? store.add(new FloatingWidgetRoom(editor, () => [widget.getDocumentRect()])) : undefined;
 		const host: ICommentThreadFloatingWidgetHost = {
 			getLayout: () => undefined,
 			setLayout: () => { },
@@ -145,6 +168,51 @@ suite('Comment thread floating widget', () => {
 	}
 
 	/**
+	 * Shows a file in the inline view of a real multi diff editor of the given size, and returns the editor of its
+	 * modified text.
+	 */
+	async function createMultiDiffEditor(instantiationService: TestInstantiationService, container: HTMLElement, originalText: string, modifiedText: string, size: dom.IDimension): Promise<ICodeEditor> {
+		// Unlike test editors, the editors of a multi diff editor have every registered editor contribution, and create
+		// most of them when the window is idle. A run of all test files registers contributions that need services that
+		// this test does not provide.
+		store.add(installFakeRunWhenIdle(() => Disposable.None));
+		instantiationService.stub(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
+		instantiationService.stub(IActionViewItemService, new NullActionViewItemService());
+		instantiationService.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show() { return emptyProgressRunner; }
+		}());
+		instantiationService.stub(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+		const original = instantiateTextModel(instantiationService, originalText, undefined, undefined, URI.parse('inmemory://original/file.js'));
+		const modified = instantiateTextModel(instantiationService, modifiedText, undefined, undefined, URI.parse('inmemory://modified/file.js'));
+		const document = store.add(RefCounted.createOfNonDisposable<IDocumentDiffItem>({
+			original: new DiffItemSource(original.uri, original),
+			modified: new DiffItemSource(modified.uri, modified),
+		}, { dispose() { } }));
+		// Like an editor pane, the element that the multi diff editor is shown in has the size it's laid out at.
+		const host = dom.append(container, dom.$('div'));
+		host.style.width = `${size.width}px`;
+		host.style.height = `${size.height}px`;
+		const multiDiffEditor = instantiationService.createInstance(MultiDiffEditorWidget, host, {} satisfies IWorkbenchUIElementFactory, { variant: 'noCardsNonCompact' });
+		multiDiffEditor.setRenderSideBySide(false);
+		multiDiffEditor.layout(new dom.Dimension(size.width, size.height));
+		const viewModel = multiDiffEditor.createViewModel({ documents: new ValueWithChangeEvent<readonly RefCounted<IDocumentDiffItem>[]>([document]) });
+		// The diff editors release the models once the multi diff editor no longer shows them.
+		store.add(toDisposable(() => {
+			multiDiffEditor.setViewModel(undefined);
+			multiDiffEditor.dispose();
+			viewModel.dispose();
+			original.dispose();
+			modified.dispose();
+		}));
+		const [item] = await waitForState(viewModel.items, items => items.length === 1);
+		await waitForState(item.diffEditorViewModel.isDiffUpToDate, isUpToDate => isUpToDate);
+		multiDiffEditor.setViewModel(viewModel);
+		await waitForState(multiDiffEditor.getLayoutDebugState(), state => state.items[0]?.hasTemplate === true);
+		return multiDiffEditor.tryGetCodeEditor(modified.uri)!.editor;
+	}
+
+	/**
 	 * Waits, a frame at a time, for the widget and its reply to stop moving and resizing, which they do as the browser
 	 * renders and the resize observers report the changes.
 	 * @returns Whether they settled within a few frames.
@@ -153,7 +221,8 @@ suite('Comment thread floating widget', () => {
 		const measure = () => JSON.stringify([card.getBoundingClientRect(), card.querySelector('.comment-form .monaco-editor')?.getBoundingClientRect()]);
 		let previous = measure();
 		for (let frame = 0; frame < 10; frame++) {
-			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			// The resize observers report the changes after the animation frame callbacks, so the widget is measured after the frame.
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.setTimeout(resolve, 0)));
 			const current = measure();
 			if (current === previous) {
 				return true;
@@ -264,21 +333,24 @@ suite('Comment thread floating widget', () => {
 
 		/**
 		 * Expands the reply of the widget, writes a reply of the given number of lines in it, and measures how far the
-		 * widget is from the edges of the editor, and the reply's comment editor, once they settled.
+		 * widget is from the edges of the part of the editor that is in view, and the reply's comment editor, once they
+		 * settled.
 		 */
 		async function writeReply(container: HTMLElement, editor: ICodeEditor, replyModel: ITextModel, lineCount: number) {
 			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
 			card.querySelector<HTMLElement>('.review-thread-reply-button')!.click();
 			replyModel.setValue(Array(lineCount).fill('Reply').join('\n'));
 			const settled = await waitForWidgetToSettle(card);
-			const editorRect = editor.getDomNode()!.getBoundingClientRect();
+			// The multi diff view that an editor is shown in shows part of the editor.
+			const viewRect = (container.querySelector('.multiDiffEditor') ?? editor.getDomNode()!).getBoundingClientRect();
 			const cardRect = card.getBoundingClientRect();
 			const replyRect = card.querySelector('.comment-form .monaco-editor')!.getBoundingClientRect();
 			return {
 				settled,
 				docked: card.classList.contains('docked'),
-				marginAbove: Math.round(cardRect.top - editorRect.top),
-				marginBelow: Math.round(editorRect.bottom - cardRect.bottom),
+				marginAbove: Math.round(cardRect.top - viewRect.top),
+				marginBelow: Math.round(viewRect.bottom - cardRect.bottom),
+				bottomInView: cardRect.bottom <= viewRect.bottom,
 				replyInCard: replyRect.top >= cardRect.top && replyRect.bottom <= cardRect.bottom,
 				replyHeight: replyRect.height,
 			};
@@ -304,6 +376,15 @@ suite('Comment thread floating widget', () => {
 			const { settled, docked, marginBelow, replyInCard } = await writeReply(container, editor, replyModel, 6);
 
 			assert.deepStrictEqual({ settled, docked, scrolled: editor.getScrollTop() > scrollTop, marginBelow, replyInCard }, { settled: true, docked: true, scrolled: true, marginBelow: 8, replyInCard: true });
+		});
+
+		test('scrolls a multi diff editor down to show a docked widget as its reply grows past the end of the last file', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { multiDiffEditor: { size: { width: 400, height: 300 }, originalText: 'one\ntwo\nthree' }, text: 'one\n2\nthree', range: new Range(3, 1, 3, 1), canReply: true });
+			// The multi diff editor's scroll range can end a fraction of a pixel short of the editor's content, so the widget
+			// is checked to be in view rather than at its margin from the bottom of the view.
+			const { settled, docked, bottomInView, replyInCard } = await writeReply(container, editor, replyModel, 8);
+
+			assert.deepStrictEqual({ settled, docked, bottomInView, replyInCard }, { settled: true, docked: true, bottomInView: true, replyInCard: true });
 		});
 	});
 
