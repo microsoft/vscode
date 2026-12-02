@@ -79,6 +79,24 @@ export const MODEL_ROUTER_FOLDER = 'model-routers';
 export function userModelRouterFolder(userHome: URI): URI {
 	return joinPath(userHome, '.agents', MODEL_ROUTER_FOLDER);
 }
+
+/**
+ * The definition format of a model router that a client registers with an agent host as a
+ * model source (see {@link IModelRouterDefinition}). It is private to VS Code and its agent
+ * host: the protocol treats it as opaque.
+ */
+export const MODEL_ROUTER_MODEL_SOURCE_FORMAT = 'code.visualstudio.com/model-router@1';
+
+/**
+ * A model router in {@link MODEL_ROUTER_MODEL_SOURCE_FORMAT}: a router file as the client has
+ * it, which the agent host reads as it reads a file of its own.
+ */
+// A type rather than an interface, so it is a registration's `Record<string, unknown>` definition.
+export type IModelRouterDefinition = {
+	/** The file's name, ending in one of {@link MODEL_ROUTER_FILE_SUFFIXES}. It names the router when the content doesn't. */
+	readonly fileName: string;
+	readonly content: string;
+};
 /** The only file-format version this build reads. */
 export const MODEL_ROUTER_VERSION = 1;
 
@@ -591,9 +609,9 @@ export function withRoutedModel(chat: Pick<ChatState, 'turns' | 'activeTurn'>, m
 const MODEL_ROUTER_DESCRIPTION_META_KEY = 'modelRouterDescription';
 const MODEL_ROUTER_URI_META_KEY = 'modelRouterUri';
 
-/** The `_meta` of a router's model row: its description and file, for the model picker. */
-export function createModelRouterModelMeta(description: string, uri: { toString(): string }): Record<string, unknown> {
-	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, [MODEL_ROUTER_URI_META_KEY]: uri.toString() };
+/** The `_meta` of a router's model row, for the model picker: its description, and its file when it has one on the agent host. */
+export function createModelRouterModelMeta(description: string, uri: { toString(): string } | undefined): Record<string, unknown> {
+	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, ...(uri ? { [MODEL_ROUTER_URI_META_KEY]: uri.toString() } : {}) };
 }
 
 /** A router row's file on the agent host, or `undefined` for other models. */

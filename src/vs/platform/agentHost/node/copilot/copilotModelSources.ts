@@ -8,10 +8,12 @@ import { createHash } from 'crypto';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelSource, IAgentModelSourceDescription } from '../../common/agent.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, readByokEndpointsDefinition, type IByokEndpointModel } from '../../common/byokModelSource.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../common/modelRouter.js';
+import { readRegisteredModelRouter } from './copilotModelRouterCatalog.js';
 import type { ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 
 /** The definition formats the Copilot agent reads registered model sources in. */
-export const COPILOT_MODEL_SOURCE_FORMATS: readonly string[] = [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT];
+export const COPILOT_MODEL_SOURCE_FORMATS: readonly string[] = [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MODEL_ROUTER_MODEL_SOURCE_FORMAT];
 
 const MODEL_SOURCE_PROVIDER_PREFIX = 'modelsource~';
 const MODEL_SOURCE_PLACEHOLDER_BASE_URL = 'https://model-source-unavailable.invalid/v1';
@@ -88,7 +90,12 @@ export interface ICopilotModelSourceModel {
 }
 
 /** Reads a registered model source's definition. Throws, with a message for the user, when the agent can't serve it. */
-export function describeCopilotModelSource(source: Pick<IAgentModelSource, 'format' | 'definition'>): IAgentModelSourceDescription {
+export function describeCopilotModelSource(source: Pick<IAgentModelSource, 'id' | 'format' | 'definition'>): IAgentModelSourceDescription {
+	if (source.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT) {
+		// A router takes no credential: it routes between the models the agent already has.
+		readRegisteredModelRouter(source);
+		return {};
+	}
 	if (source.format !== BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT) {
 		throw new Error(localize('copilotModelSource.unsupportedFormat', "Copilot can't read model sources in the format {0}.", source.format));
 	}

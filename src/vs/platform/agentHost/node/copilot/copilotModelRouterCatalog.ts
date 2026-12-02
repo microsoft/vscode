@@ -9,21 +9,26 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, MutableDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { basename, dirname, extUriBiasedIgnorePathCase, isEqual } from '../../../../base/common/resources.js';
+import { equals } from '../../../../base/common/objects.js';
 import type { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { FileChangeType, FileOperationResult, IFileService, toFileOperationResult, type FileChangesEvent } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
-import { MODEL_ROUTER_MAX_FILE_BYTES, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterDiagnosticSeverity, parseModelRouter, type IModelRouter, type IModelRouterDiagnostic, type IModelRouterParseResult, type ModelRouterSkippedRoute, type ModelRouterUnusableModel } from '../../common/modelRouter.js';
+import type { IAgentModelSource } from '../../common/agent.js';
+import { MODEL_ROUTER_MAX_FILE_BYTES, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterDiagnosticSeverity, parseModelRouter, type IModelRouter, type IModelRouterDefinition, type IModelRouterDiagnostic, type IModelRouterParseResult, type ModelRouterSkippedRoute, type ModelRouterUnusableModel } from '../../common/modelRouter.js';
 
-export type ModelRouterScope = 'user' | 'workspace' | 'plugin';
+export type ModelRouterScope = 'user' | 'workspace' | 'plugin' | 'client';
 
 export interface IModelRouterFile {
-	readonly uri: URI;
+	/** The router's file on this host. A router a client registered has none. */
+	readonly uri: URI | undefined;
 	readonly scope: ModelRouterScope;
 	readonly name: string;
 	/** Undefined when the file has errors. */
 	readonly router: IModelRouter | undefined;
 	readonly diagnostics: readonly IModelRouterDiagnostic[];
+	/** The registered model source a client's router came from. */
+	readonly modelSourceId?: string;
 }
 
 export interface IModelRouterSnapshot {
@@ -31,7 +36,7 @@ export interface IModelRouterSnapshot {
 	readonly files: readonly IModelRouterFile[];
 }
 
-/** Where routers come from. v1 reads only the user's folders; workspace and plugin sources can be added later. */
+/** Where routers come from: the user's folders, and the routers clients registered. Workspace and plugin sources can be added later. */
 export interface IModelRouterSource extends IDisposable {
 	readonly scope: ModelRouterScope;
 	readonly onDidChange: Event<void>;
@@ -151,6 +156,69 @@ export class UserModelRouterSource extends Disposable implements IModelRouterSou
 }
 
 /**
+ * Reads a model router that a client registered as a model source: an
+ * {@link IModelRouterDefinition}. Throws, with a message for the user, when the definition is
+ * not a router file or the router has errors.
+ */
+export function readRegisteredModelRouter(source: Pick<IAgentModelSource, 'id' | 'definition'>): IModelRouterFile {
+	const { fileName, content } = source.definition;
+	if (typeof fileName !== 'string' || typeof content !== 'string' || modelRouterNameFromFileName(fileName) === undefined) {
+		throw new Error(localize('modelRouter.source.invalid', "The model router definition is not valid."));
+	}
+	const { router, diagnostics } = parseModelRouter(content, fileName);
+	const file: IModelRouterFile = { uri: undefined, scope: 'client', name: router?.name ?? modelRouterNameFromFileName(fileName)!, router, diagnostics, modelSourceId: source.id };
+	if (!router) {
+		throw new Error(localize({ key: 'modelRouter.source.errors', comment: ['{0} is the name of a model router file', '{1} is the first error found in it'] }, "{0} has errors: {1}", fileName, firstModelRouterError(file) ?? ''));
+	}
+	return file;
+}
+
+/**
+ * The routers clients registered with the host as model sources. The catalog reads it after the
+ * user's folders, so a router on this host wins over a registered one with the same name.
+ */
+export class RegisteredModelRouterSource extends Disposable implements IModelRouterSource {
+	readonly scope = 'client';
+
+	private readonly _onDidChange = this._register(new Emitter<void>());
+	readonly onDidChange = this._onDidChange.event;
+
+	private _sources: readonly Pick<IAgentModelSource, 'id' | 'definition'>[] = [];
+	private _files: readonly IModelRouterFile[] = [];
+
+	constructor(
+		sources: readonly IAgentModelSource[],
+		@ILogService private readonly _logService: ILogService,
+	) {
+		super();
+		this.set(sources);
+	}
+
+	/** Replaces the registered routers. A source that is going away is left out, so no new turn routes with it. */
+	set(sources: readonly IAgentModelSource[]): void {
+		const next = sources.filter(source => !source.draining).map(({ id, definition }) => ({ id, definition }));
+		if (equals(next, this._sources)) {
+			return;
+		}
+		this._sources = next;
+		this._files = next.flatMap(source => {
+			try {
+				return [readRegisteredModelRouter(source)];
+			} catch (error) {
+				// The host declines a router it cannot read, so this is a registration that changed underneath it.
+				this._logService.warn(`[ModelRouter] The registered router ${source.id} is ignored`, error);
+				return [];
+			}
+		});
+		this._onDidChange.fire();
+	}
+
+	async read(): Promise<readonly IModelRouterFile[]> {
+		return this._files;
+	}
+}
+
+/**
  * The model routers on this host. It rescans when a source changes, and a newer scan
  * always wins, so a slow scan never publishes stale routers.
  */
@@ -218,10 +286,12 @@ export class CopilotModelRouterCatalog extends Disposable {
 				continue;
 			}
 			for (const file of read) {
-				if (!names.has(file.name)) {
-					names.add(file.name);
-					files.push(file);
+				if (names.has(file.name)) {
+					this._logService.warn(`[ModelRouter] The ${file.scope} router ${file.name} is ignored: an earlier router has the same name`);
+					continue;
 				}
+				names.add(file.name);
+				files.push(file);
 			}
 		}
 		const invalid = files.filter(file => !file.router).length;
