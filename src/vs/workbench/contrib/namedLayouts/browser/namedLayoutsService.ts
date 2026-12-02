@@ -105,6 +105,19 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 */
 	private baseline: INamedLayoutState | undefined;
 
+	/**
+	 * View containers that were registered or deregistered since the window took its baseline, with whether they are registered, until
+	 * the bar of their location stores them so: then they are taken into the baseline (see {@link takeRegisteredViewContainersIntoBaseline}).
+	 * A bar can store them after this service learns of them, as a bar that was created again after this service listens after it.
+	 */
+	private readonly registeredViewContainers = new Map<ViewContainerLocation, Map<string, boolean>>();
+
+	/**
+	 * View containers that a part closed after they were deregistered: the part showed them, and opened another one in their place, or
+	 * hid as it had no other one left. The part closes them while they are deregistered, before this service learns of it.
+	 */
+	private readonly closedDeregisteredViewContainers = new Set<string>();
+
 	/** Switches and other changes of the layouts run one after another. */
 	private readonly sequencer = new Sequencer();
 
@@ -158,6 +171,11 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 		}));
 
+		this._register(this.paneCompositePartService.onDidPaneCompositeClose(({ composite }) => {
+			if (!this.viewDescriptorService.getViewContainerById(composite.getId())) {
+				this.closedDeregisteredViewContainers.add(composite.getId());
+			}
+		}));
 		this._register(this.viewDescriptorService.onDidChangeViewContainers(({ added, removed }) => this.onDidChangeViewContainers(added, removed)));
 
 		this._register(this.storageService.onWillSaveState(e => {
@@ -296,45 +314,76 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * A part whose view container goes away, as an extension is uninstalled or the profile switches, shows another one. That is not
-	 * a change of the layout: the layout keeps the view container, until the window opens another one in that part. Neither is it a
-	 * change that a bar adds or removes a view container as it is registered or deregistered: the layout keeps those that the window
-	 * does not have, in their place. Only those view containers are taken into the baseline, so that what the user changed in the bars
-	 * since the layout was saved stays a change. The views service and the bars learn of the change first, as they are created before
-	 * this service, and the part opens the other view container right away.
+	 * What the parts and bars change as view containers are registered and deregistered, as an extension is installed or uninstalled or
+	 * the profile switches, is not a change of the layout. A part that showed a view container that goes away opens another one, or hides
+	 * as it has no other one left: the layout keeps the view container and the part visible, until the user opens another view container
+	 * in that part. A part that showed another one keeps it, which the user opened, and which replaces the view container in the layout.
+	 * A bar adds or removes the view container: the layout keeps those that the window does not have, in their place. What the user
+	 * changed since the layout was saved stays a change.
 	 */
 	private onDidChangeViewContainers(added: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[], removed: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[]): void {
-		const baseline = this.baseline;
-		if (!baseline) {
+		const shown = removed.filter(({ container }) => this.closedDeregisteredViewContainers.has(container.id));
+		this.closedDeregisteredViewContainers.clear();
+		if (!this.baseline) {
 			return;
 		}
 
-		const changed = [...added, ...removed];
-		const rebasePinned = (pinned: readonly IPinnedViewContainerState[] | undefined, location: ViewContainerLocation) => {
-			const ids = new Set(changed.filter(viewContainer => viewContainer.location === location).map(({ container }) => container.id));
-			return pinned && ids.size ? withRegisteredViewContainers(pinned, this.paneCompositePartService.getPinnedViewContainers(location), ids) : pinned;
-		};
-		this.baseline = {
-			...baseline,
-			sideBarPinnedViewContainers: rebasePinned(baseline.sideBarPinnedViewContainers, ViewContainerLocation.Sidebar),
-			panelPinnedViewContainers: rebasePinned(baseline.panelPinnedViewContainers, ViewContainerLocation.Panel),
-			auxiliaryBarPinnedViewContainers: rebasePinned(baseline.auxiliaryBarPinnedViewContainers, ViewContainerLocation.AuxiliaryBar),
-		};
+		for (const [registered, viewContainers] of [[true, added], [false, removed]] as const) {
+			for (const { container, location } of viewContainers) {
+				let ids = this.registeredViewContainers.get(location);
+				if (!ids) {
+					ids = new Map();
+					this.registeredViewContainers.set(location, ids);
+				}
+				ids.set(container.id, registered);
+			}
+		}
+		this.takeRegisteredViewContainersIntoBaseline();
 
 		// Zen mode hides the parts, which still report the view container that they showed last
 		const parts = this.layoutService.getPartsLayoutState();
-		if (!parts) {
+		const baseline = this.baseline;
+		if (!parts || !baseline || !shown.length) {
 			return;
 		}
 
-		const removedIds = new Set(removed.map(({ container }) => container.id));
-		const rebase = <T extends { readonly viewContainerId?: string }>(part: T, current: T): T => part.viewContainerId && removedIds.has(part.viewContainerId) ? { ...part, viewContainerId: current.viewContainerId } : part;
-		this.baseline = {
-			...this.baseline,
-			...(baseline.sideBar ? { sideBar: rebase(baseline.sideBar, parts.sideBar) } : {}),
-			...(baseline.panel ? { panel: rebase(baseline.panel, parts.panel) } : {}),
-			...(baseline.auxiliaryBar ? { auxiliaryBar: rebase(baseline.auxiliaryBar, parts.auxiliaryBar) } : {}),
+		const rebase = <T extends { readonly visible: boolean }>(part: T | undefined, current: T, location: ViewContainerLocation): T | undefined => {
+			if (!part || !shown.some(viewContainer => viewContainer.location === location)) {
+				return part;
+			}
+			// A part that hid keeps its size and position, which the user can have changed
+			const keys = current.visible ? ['viewContainerId'] : ['viewContainerId', 'visible', 'maximized'];
+			return { ...part, ...Object.fromEntries(Object.entries(current).filter(([key]) => keys.includes(key))) };
 		};
+		const sideBar = rebase(baseline.sideBar, parts.sideBar, ViewContainerLocation.Sidebar);
+		const panel = rebase(baseline.panel, parts.panel, ViewContainerLocation.Panel);
+		const auxiliaryBar = rebase(baseline.auxiliaryBar, parts.auxiliaryBar, ViewContainerLocation.AuxiliaryBar);
+		this.baseline = {
+			...baseline,
+			...(sideBar ? { sideBar } : {}),
+			...(panel ? { panel } : {}),
+			...(auxiliaryBar ? { auxiliaryBar } : {}),
+		};
+	}
+
+	/**
+	 * Takes the view containers that were registered or deregistered into the pinned view containers of the baseline, once the bar of
+	 * their location stores them so, at the index where the bar has them, so that a bar adding or removing them is not a change.
+	 */
+	private takeRegisteredViewContainersIntoBaseline(): void {
+		for (const [key, location] of PINNED_VIEW_CONTAINERS) {
+			const pinned = this.baseline?.[key];
+			const registered = this.registeredViewContainers.get(location);
+			if (!this.baseline || !pinned || !registered?.size) {
+				continue;
+			}
+			const current = this.paneCompositePartService.getPinnedViewContainers(location);
+			const stored = new Set([...registered].filter(([id, isRegistered]) => current.some(viewContainer => viewContainer.id === id) === isRegistered).map(([id]) => id));
+			if (stored.size) {
+				this.baseline = { ...this.baseline, [key]: withRegisteredViewContainers(pinned, current, stored) };
+				stored.forEach(id => registered.delete(id));
+			}
+		}
 	}
 
 	/**
@@ -343,6 +392,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * groups change.
 	 */
 	private saveActiveLayout(): void {
+		this.takeRegisteredViewContainersIntoBaseline();
 		if (!this.baseline) {
 			return;
 		}
@@ -396,6 +446,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this.storeActiveLayoutId();
 		this.updateWindowPinnedViewContainers();
 		this.baseline = this.captureState();
+		this.registeredViewContainers.clear();
 		this._onDidChangeActiveLayout.fire(this.activeLayout);
 	}
 

@@ -14,6 +14,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { IPaneComposite } from '../../../../common/panecomposite.js';
 import { EditorGroupLayout, GroupOrientation, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
@@ -101,9 +102,11 @@ suite('NamedLayoutsService', () => {
 		const getPinned = (location: ViewContainerLocation) => window.windowPinned.get(location) ?? window.profilePinned.get(location)!;
 		/** Changes the pinned view containers that a bar shows, which are the window's own while it has them. */
 		const setPinned = (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[]) => (window.windowPinned.has(location) ? window.windowPinned : window.profilePinned).set(location, pinned);
+		const onDidPaneCompositeClose = store.add(new Emitter<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>());
 		instantiationService.stub(IPaneCompositePartService, {
 			getPinnedViewContainers: (location: ViewContainerLocation) => [...getPinned(location)],
 			setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => pinned ? window.windowPinned.set(location, pinned) : window.windowPinned.delete(location),
+			onDidPaneCompositeClose: onDidPaneCompositeClose.event,
 		});
 		const toggleZenMode = () => {
 			if (window.zenMode) {
@@ -186,23 +189,38 @@ suite('NamedLayoutsService', () => {
 			}
 		};
 		/**
-		 * Removes a view container of the primary side bar, as an extension is uninstalled or the profile switches. The side bar
-		 * opens the fallback in its place when it shows it, and its bar removes it, before the window learns of the removal, as
-		 * the views service and the bar do.
+		 * Removes a view container of a part, as an extension is uninstalled or the profile switches. A part that shows it closes it, and
+		 * opens the fallback in its place, or hides without one. Its bar removes it. All before the window learns of the removal, as the
+		 * views service, the part and the bar do.
 		 */
-		const removeSideBarViewContainer = (id: string, fallback: string) => {
+		const removeViewContainer = (id: string, location: ViewContainerLocation, fallback?: string) => {
 			window.missingViewContainers.add(id);
-			if (window.parts.sideBar.viewContainerId === id) {
-				window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: fallback } };
-			}
-			setPinned(ViewContainerLocation.Sidebar, getPinned(ViewContainerLocation.Sidebar).filter(viewContainer => viewContainer.id !== id));
-			onDidChangeViewContainers.fire({ added: [], removed: [{ container: upcastPartial<ViewContainer>({ id }), location: ViewContainerLocation.Sidebar }] });
+			const remove = <T extends { readonly visible: boolean; readonly viewContainerId?: string; readonly maximized?: boolean }>(part: T): T => {
+				if (!part.visible || part.viewContainerId !== id) {
+					return part;
+				}
+				onDidPaneCompositeClose.fire({ composite: upcastPartial<IPaneComposite>({ getId: () => id }), viewContainerLocation: location });
+				return fallback ? { ...part, viewContainerId: fallback } : { ...part, visible: false, ...(part.maximized !== undefined ? { maximized: false } : {}) };
+			};
+			const { sideBar, panel, auxiliaryBar } = window.parts;
+			window.parts = location === ViewContainerLocation.Sidebar ? { ...window.parts, sideBar: remove(sideBar) } : location === ViewContainerLocation.Panel ? { ...window.parts, panel: remove(panel) } : { ...window.parts, auxiliaryBar: remove(auxiliaryBar) };
+			setPinned(location, getPinned(location).filter(viewContainer => viewContainer.id !== id));
+			onDidChangeViewContainers.fire({ added: [], removed: [{ container: upcastPartial<ViewContainer>({ id }), location }] });
 		};
-		/** Adds a view container to the bar of a part, as an extension is installed: the bar pins it last, before the window learns of it. */
-		const addViewContainer = (id: string, location: ViewContainerLocation) => {
+		/**
+		 * Adds a view container to the bar of a part, as an extension is installed: the bar pins it last, before the window learns of it,
+		 * or with `storedLater`, after, as a bar that was created again after the window listens after it.
+		 */
+		const addViewContainer = (id: string, location: ViewContainerLocation, storedLater = false) => {
 			window.missingViewContainers.delete(id);
-			setPinned(location, [...getPinned(location), { id, pinned: true }]);
+			const pin = () => setPinned(location, [...getPinned(location), { id, pinned: true }]);
+			if (!storedLater) {
+				pin();
+			}
 			onDidChangeViewContainers.fire({ added: [{ container: upcastPartial<ViewContainer>({ id }), location }], removed: [] });
+			if (storedLater) {
+				pin();
+			}
 		};
 
 		if (restore) {
@@ -223,7 +241,7 @@ suite('NamedLayoutsService', () => {
 
 		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
 
-		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeSideBarViewContainer, addViewContainer, getPinned, setPinned };
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, getPinned, setPinned };
 	}
 
 	/** Collects the keys of the layouts that this window writes. */
@@ -302,11 +320,11 @@ suite('NamedLayoutsService', () => {
 	});
 
 	test('a view container that goes away while its layout is active, as an extension is uninstalled or the profile switches, stays in the layout until another view container opens in its part, and shows when the layout next applies where the window has it', async () => {
-		const { service, window, storedLayouts, removeSideBarViewContainer } = createWindow();
+		const { service, window, storedLayouts, removeViewContainer } = createWindow();
 		const review = (await service.createLayout('Review'))!;
 		window.parts = partsState(true, Position.BOTTOM, 'gitlens');
 		await service.saveLayout();
-		removeSideBarViewContainer('gitlens', 'workbench.view.explorer');
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
 		await service.saveLayout();
 		const kept = { shown: window.parts.sideBar.viewContainerId, stored: storedLayouts()[0].sideBar };
 
@@ -315,7 +333,7 @@ suite('NamedLayoutsService', () => {
 		await service.switchLayout(review);
 		const shownAgain = window.parts.sideBar.viewContainerId;
 
-		removeSideBarViewContainer('gitlens', 'workbench.view.explorer');
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
 		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'workbench.view.search' } };
 		await service.saveLayout();
 
@@ -324,6 +342,31 @@ suite('NamedLayoutsService', () => {
 			shownAgain: 'gitlens',
 			replaced: partsState(true, Position.BOTTOM, 'workbench.view.search').sideBar,
 		});
+	});
+
+	test('a view container that the user opened before the view container of the layout goes away replaces it in the layout, as the part did not show the one that went away', async () => {
+		const { service, window, storedLayouts, removeViewContainer } = createWindow();
+		window.parts = partsState(true, Position.BOTTOM, 'gitlens');
+		await service.createLayout('Review');
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'workbench.view.extensions' } };
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		await service.saveLayout();
+
+		assert.deepStrictEqual(storedLayouts()[0].sideBar, partsState(true, Position.BOTTOM, 'workbench.view.extensions').sideBar);
+	});
+
+	test('a part that hides as its last view container goes away stays visible in the layout, and keeps the size that the user changed', async () => {
+		const { service, window, storedLayouts, removeViewContainer } = createWindow();
+		const auxiliaryBar = { visible: true, size: 300, maximized: true, viewContainerId: 'extension.chat' };
+		window.parts = { ...window.parts, auxiliaryBar };
+		await service.createLayout('Review');
+		window.parts = { ...window.parts, auxiliaryBar: { ...auxiliaryBar, size: 400 } };
+
+		removeViewContainer('extension.chat', ViewContainerLocation.AuxiliaryBar);
+		await service.saveLayout();
+
+		assert.deepStrictEqual({ hidden: !window.parts.auxiliaryBar.visible, stored: storedLayouts()[0].auxiliaryBar }, { hidden: true, stored: { ...auxiliaryBar, size: 400 } });
 	});
 
 	test('the pinned view containers of a named layout are the window\'s own while it is active, so that pinning one changes only the layout, and the default layout shares those of the profile, also as other windows change them', async () => {
@@ -350,12 +393,12 @@ suite('NamedLayoutsService', () => {
 	});
 
 	test('a layout keeps the pinned view containers that the window does not have in their place, while the window saves other changes of their bar, and the bar adding a view container that is registered is not a change of the layout', async () => {
-		const { service, window, storedLayouts, setPinned, removeSideBarViewContainer, addViewContainer } = createWindow();
+		const { service, window, storedLayouts, setPinned, removeViewContainer, addViewContainer } = createWindow();
 		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, gitlens, search]);
 		await service.createLayout('Review');
 		const unpinnedSearch = { ...search, pinned: false };
 
-		removeSideBarViewContainer('gitlens', 'workbench.view.explorer');
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
 		setPinned(ViewContainerLocation.Sidebar, [explorer, unpinnedSearch]);
 		await service.saveLayout();
 		const unpinned = storedLayouts()[0].sideBarPinnedViewContainers;
@@ -384,6 +427,20 @@ suite('NamedLayoutsService', () => {
 			sideBarPinnedViewContainers: [...unpinnedSearch, gitlens],
 			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
 		});
+	});
+
+	test('a bar that stores a registered view container only after the window learned of it, as a bar created again does, does not change the layout either', async () => {
+		const { service, window, storedLayouts, removeViewContainer, addViewContainer } = createWindow();
+		const unpinnedGitlens = { ...gitlens, pinned: false };
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, unpinnedGitlens]);
+		await service.createLayout('Review');
+
+		// The bar pins the view container again, as it is new to the bar
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		addViewContainer('gitlens', ViewContainerLocation.Sidebar, true);
+		await service.saveLayout();
+
+		assert.deepStrictEqual(storedLayouts()[0].sideBarPinnedViewContainers, [explorer, search, unpinnedGitlens]);
 	});
 
 	test('the window saves the active layout as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {
