@@ -165,6 +165,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	readonly onDidChangeConfiguredEntries = Event.fromObservableLight(this._configuredEntries);
 	private readonly _trustAuthorityMappings = this._register(new DisposableMap<string, IDisposable>());
 	private readonly _trustAuthorityMappingKeys = new Map<string, string>();
+	private readonly _trustRemoteAuthorities = new Map<string, readonly string[]>();
 	/** In-flight connection attempts, keyed by normalized address. */
 	private readonly _pendingConnects = new Map<string, IPendingConnectionAttempt>();
 	/**
@@ -279,6 +280,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 				continue;
 			}
 			this._trustAuthorityMappingKeys.set(address, key);
+			const authorities = [remoteAuthorities.primary, ...remoteAuthorities.alternates];
+			this._trustRemoteAuthorities.set(address, authorities);
+			this._entries.get(address)?.client?.setRemoteTrustAuthorities?.(authorities);
 			this._trustAuthorityMappings.set(address, this._workspaceTrustManagementService.registerTrustAuthorityMapping({
 				scheme: AGENT_HOST_SCHEME,
 				authority,
@@ -290,6 +294,8 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		for (const address of [...this._trustAuthorityMappingKeys.keys()]) {
 			if (!desiredAddresses.has(address)) {
 				this._trustAuthorityMappingKeys.delete(address);
+				this._trustRemoteAuthorities.delete(address);
+				this._entries.get(address)?.client?.setRemoteTrustAuthorities?.([]);
 				this._trustAuthorityMappings.deleteAndDispose(address);
 			}
 		}
@@ -872,6 +878,10 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 
 		const store = new DisposableStore();
 		const client = store.add(createdConnection.connection);
+		const remoteTrustAuthorities = this._trustRemoteAuthorities.get(address);
+		if (remoteTrustAuthorities?.length) {
+			client.setRemoteTrustAuthorities?.(remoteTrustAuthorities);
+		}
 		store.add(client.onDidConnectionDiagnostic(event => this._diagnostics.record(address, event)));
 		const entry: IConnectionEntry = {
 			store,
@@ -1279,6 +1289,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		}
 		this._labelFormatters.clear();
 		this._trustAuthorityMappingKeys.clear();
+		this._trustRemoteAuthorities.clear();
 		super.dispose();
 	}
 }

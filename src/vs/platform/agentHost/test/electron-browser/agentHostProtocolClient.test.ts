@@ -13,6 +13,7 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationError, errorHandler, getErrorCode, setUnexpectedErrorHandler, transformErrorForSerialization, transformErrorFromSerialization } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -1713,6 +1714,151 @@ suite('AgentHostProtocolClient', () => {
 		const client = disposables.add(new AgentHostProtocolClient(LOCAL_AGENT_HOST_RESOURCE_IDENTITY, transport, undefined, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, { _serviceBrand: undefined, isWorkspaceTrustEnabled: () => false }, new TestWorkspaceTrustManagementService(), createWorkspaceTrustServices().request));
 		await connectClient(client, transport);
 		assert.deepStrictEqual(findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey), { enabled: false, trustedUris: [] });
+	});
+
+	test('workspace trust evaluates remote workspace candidates via getUriTrustInfo for Dev Containers', async () => {
+		const transport = disposables.add(new TestProtocolTransport());
+		const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+		const identity = `vscode-remote://${authority}`;
+		const containerFolder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/repo' });
+		const secondFolder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/other' });
+		const onDidChangeTrustedFolders = disposables.add(new Emitter<void>());
+		const onDidChangeFolders = disposables.add(new Emitter<void>());
+		let folders: URI[] = [containerFolder];
+		const trustedFolders = new Set<string>([containerFolder.toString()]);
+		const trustService = new class extends TestWorkspaceTrustManagementService {
+			override onDidChangeTrustedFolders = onDidChangeTrustedFolders.event;
+			override getTrustedUris() { return [URI.file('/Users/alex/repo')]; }
+			override async getUriTrustInfo(uri: URI) {
+				return { uri, trusted: trustedFolders.has(uri.toString()) };
+			}
+		};
+		const client = disposables.add(new AgentHostProtocolClient(
+			identity,
+			transport,
+			{
+				resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
+				workspaceTrustCandidates: { getUris: () => folders, onDidChange: onDidChangeFolders.event },
+			},
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			trustService,
+			createWorkspaceTrustServices().request,
+		));
+		await connectClient(client, transport);
+		await timeout(0);
+		const afterConnect = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		// Unrelated folder trust change must not transiently revoke the Dev Container folder.
+		transport.sentMessages.length = 0;
+		onDidChangeTrustedFolders.fire();
+		await timeout(0);
+		const messagesAfterUnrelatedChange = transport.sentMessages.length;
+
+		// Adding a second trusted folder updates the forwarded list; revoking trust clears it.
+		folders = [containerFolder, secondFolder];
+		trustedFolders.add(secondFolder.toString());
+		onDidChangeFolders.fire();
+		await timeout(0);
+		const afterAddFolder = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		transport.sentMessages.length = 0;
+		trustedFolders.clear();
+		onDidChangeTrustedFolders.fire();
+		await timeout(0);
+		const afterRevoke = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		assert.deepStrictEqual({ afterConnect, messagesAfterUnrelatedChange, afterAddFolder, afterRevoke }, {
+			afterConnect: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+			messagesAfterUnrelatedChange: 0,
+			afterAddFolder: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString(), URI.file('/workspaces/other').toString()] },
+			afterRevoke: { enabled: true, trustedUris: [] },
+		});
+	});
+
+	test('workspace trust matches remote trust authorities and canonical SSH authorities from getTrustedUris', async () => {
+		const hexPlainMybox = 'ssh-remote+7b22686f73744e616d65223a226d79626f78227d';
+		const mappedTransport = disposables.add(new TestProtocolTransport());
+		const mappedTrust = new TestWorkspaceTrustManagementService();
+		mappedTrust.trustedUris = [
+			URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev/repo' }),
+			URI.from({ scheme: Schemas.vscodeRemote, authority: hexPlainMybox, path: '/home/dev/hex' }),
+			URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+other', path: '/other' }),
+		];
+		const mappedClient = disposables.add(new AgentHostProtocolClient('ssh://mybox', mappedTransport, undefined, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, mappedTrust, createWorkspaceTrustServices().request));
+		mappedClient.setRemoteTrustAuthorities(['ssh-remote+mybox']);
+		await connectClient(mappedClient, mappedTransport);
+
+		const hexEditorTransport = disposables.add(new TestProtocolTransport());
+		const hexEditorIdentity = `vscode-remote://${hexPlainMybox}`;
+		const hexEditorClient = disposables.add(new AgentHostProtocolClient(
+			hexEditorIdentity,
+			hexEditorTransport,
+			{ resourceUris: createEditorRemoteAgentHostResourceUriMapper(hexPlainMybox, agentHostAuthority(hexEditorIdentity)) },
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			mappedTrust,
+			createWorkspaceTrustServices().request,
+		));
+		await connectClient(hexEditorClient, hexEditorTransport);
+
+		assert.deepStrictEqual({
+			mapped: findRootConfigValue(mappedTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+			hexEditor: findRootConfigValue(hexEditorTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+		}, {
+			mapped: { enabled: true, trustedUris: [URI.file('/home/dev/repo').toString(), URI.file('/home/dev/hex').toString()] },
+			hexEditor: { enabled: true, trustedUris: [URI.file('/home/dev/repo').toString(), URI.file('/home/dev/hex').toString()] },
+		});
+	});
+
+	test('workspace trust tracks folders approved via RequestAgentHostWorkspaceTrustExtensionMethod for canonical-backed remotes', async () => {
+		const transport = disposables.add(new TestProtocolTransport());
+		const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+		const identity = `vscode-remote://${authority}`;
+		const approved = new Set<string>();
+		const trustService = new class extends TestWorkspaceTrustManagementService {
+			override getTrustedUris() { return []; }
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: approved.has(uri.toString()) }; }
+		};
+		const requestService = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				approved.add(options.uri.toString());
+				return true;
+			}
+		};
+		const client = disposables.add(new AgentHostProtocolClient(
+			identity,
+			transport,
+			{ resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)) },
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			trustService,
+			requestService,
+		));
+		await connectClient(client, transport);
+		transport.sentMessages.length = 0;
+
+		transport.fireExtensionRequest(91, RequestAgentHostWorkspaceTrustExtensionMethod, {
+			workspace: URI.file('/workspaces/extra').toString(),
+		});
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			forwardedTrust: findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+			response: transport.sentMessages.at(-1),
+		}, {
+			forwardedTrust: { enabled: true, trustedUris: [URI.file('/workspaces/extra').toString()] },
+			response: { jsonrpc: '2.0', id: 91, result: { trusted: true } },
+		});
 	});
 
 	test('exposes client-owned connection kind independently of host identity', async () => {

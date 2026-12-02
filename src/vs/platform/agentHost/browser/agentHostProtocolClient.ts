@@ -68,7 +68,8 @@ import type { IChatUserInteractionTiming } from '../../otel/common/chatUserInter
 import { AMBIENT_AGENT_HOST_AUTHORITY } from '../common/agentHostConnectionsService.js';
 import { createRemoteWatchHandle, type IRemoteWatchHandle } from '../common/agentHostFileSystemProvider.js';
 import { AgentSubscriptionManager, ChatStateSubscription, type IActiveSubscriptionInfo, type IAgentSubscription } from '../common/state/agentSubscription.js';
-import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper, fromAgentHostUri, type IAgentHostResourceUriMapper, toAgentHostUri } from '../common/agentHostUri.js';
+import { agentHostAuthority, createAgentHostResourceUriMapper, fromAgentHostUri, type IAgentHostResourceUriMapper, toAgentHostUri } from '../common/agentHostUri.js';
+import { AgentHostWorkspaceTrustForwarder, type IAgentHostWorkspaceTrustCandidates } from './agentHostWorkspaceTrustForwarder.js';
 import { AgentHostResourceIdentity, AgentHostResourcePermissionError, IAgentHostResourceService, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
 import type { ClientNotificationMap, CommandMap, JsonRpcErrorResponse, JsonRpcRequest, JsonRpcResponse } from '../common/state/protocol/messages.js';
 import { ActionType, AuthRequiredReason, type ActionEnvelope, type ChatAction, type ClientAnnotationsAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientChangesetAction, type ClientModelSourceAction, type INotification, type IRootConfigChangedAction, type SessionAction, type TerminalAction } from '../common/state/sessionActions.js';
@@ -299,6 +300,12 @@ export interface IAgentHostProtocolClientOptions {
 	readonly clientProxy?: IAgentHostClientProxyProvider;
 	/** Forwards the client's Git configuration and identity, Git credentials and agents, e.g., to a Dev Container's agent host. */
 	readonly clientForwarding?: IAgentHostClientForwardingProvider;
+	/**
+	 * Supplies client-space workspace folder URIs belonging to this connection whose
+	 * trust may be backed by a canonical URI on another authority (such as a Dev Container's
+	 * host folder). Evaluated via {@link IWorkspaceTrustManagementService.getUriTrustInfo}.
+	 */
+	readonly workspaceTrustCandidates?: IAgentHostWorkspaceTrustCandidates;
 	/** Releases resources owned by the logical protocol client after its final disposal. */
 	readonly onDispose?: () => void;
 }
@@ -406,6 +413,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private _reinitializedForChatProviders = false;
 	private readonly _connectionAuthority: string;
 	readonly resourceUris: IAgentHostResourceUriMapper;
+	private readonly _workspaceTrustForwarder: AgentHostWorkspaceTrustForwarder;
 	private _serverSeq = 0;
 	private _nextClientSeq = 1;
 	private _defaultDirectory: string | undefined;
@@ -752,11 +760,21 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			}
 		}));
 
-		this._register(Event.any(this._workspaceTrustManagementService.onDidChangeTrustedFolders, this._workspaceTrustManagementService.onDidChangeTrust)(() => {
-			if (this._state.kind === AgentHostClientState.Connected) {
-				this._updateWorkspaceTrust();
-			}
-		}));
+		this._workspaceTrustForwarder = this._register(new AgentHostWorkspaceTrustForwarder(
+			{
+				resourceIdentity: this._resourceIdentity,
+				address: this._address,
+				connectionAuthority: this._connectionAuthority,
+				resourceUris: this.resourceUris,
+				candidates: options?.workspaceTrustCandidates,
+				isConnected: () => this._state.kind === AgentHostClientState.Connected,
+				isClosed: () => this._state.kind === AgentHostClientState.Closed || this._state.kind === AgentHostClientState.Incompatible,
+				dispatch: trust => this._dispatchRootConfig({ [AgentHostWorkspaceTrustConfigKey]: trust }),
+			},
+			this._workspaceTrustEnablementService,
+			this._workspaceTrustManagementService,
+			this._logService,
+		));
 
 		if (!isClientTransport(this._transport)) {
 			// Passive transports are already connected when constructed.
@@ -1777,7 +1795,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._updateTelemetryLevel();
 		this._updateTerminalAutoApproveEnabled();
 		this._updateAutoApprovePolicyRestriction();
-		this._updateWorkspaceTrust();
+		void this._workspaceTrustForwarder.update(true);
 		this._updateDisableRepoInfoTelemetry();
 		if (includeManagedSettings) {
 			void this._updateManagedSettingsPermissions();
@@ -1851,23 +1869,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._dispatchRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: policyRestricted });
 	}
 
-	private _updateWorkspaceTrust(): void {
-		const remoteAuthority = typeof this._resourceIdentity === 'string' && this._resourceIdentity.startsWith(`${Schemas.vscodeRemote}://`)
-			? URI.parse(this._resourceIdentity).authority : undefined;
-		const trustedUris = this._workspaceTrustManagementService.getTrustedUris()
-			.filter(uri => this._resourceIdentity === LOCAL_AGENT_HOST_RESOURCE_IDENTITY
-				? uri.scheme === Schemas.file
-				: (uri.scheme === AGENT_HOST_SCHEME && uri.authority === this._connectionAuthority)
-				|| (remoteAuthority !== undefined && uri.scheme === Schemas.vscodeRemote && uri.authority === remoteAuthority))
-			.map(uri => this.resourceUris.toAgentHost(uri))
-			.filter(uri => uri.scheme === Schemas.file)
-			.map(uri => uri.toString());
-		this._dispatchRootConfig({
-			[AgentHostWorkspaceTrustConfigKey]: {
-				enabled: this._workspaceTrustEnablementService.isWorkspaceTrustEnabled(),
-				trustedUris,
-			},
-		});
+	setRemoteTrustAuthorities(authorities: readonly string[]): void {
+		this._workspaceTrustForwarder.setRemoteTrustAuthorities(authorities);
 	}
 
 	/**
@@ -3870,6 +3873,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 								if (!workspaceTrust.trusted) {
 									await this._workspaceTrustManagementService.setUrisTrust([workspace], true);
 								}
+								this._workspaceTrustForwarder.trackCandidate(workspace);
+								if (this._state.kind === AgentHostClientState.Connected) {
+									await this._workspaceTrustForwarder.update();
+								}
 								sendResult({ trusted: true } satisfies IAgentHostExtensionServerCommandMap[typeof RequestAgentHostWorkspaceTrustExtensionMethod]['result']);
 								return;
 							}
@@ -3878,6 +3885,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 							uri: workspace,
 							message: localize('agentHost.trustWorkspaceMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
 						});
+						if (trusted === true) {
+							this._workspaceTrustForwarder.trackCandidate(workspace);
+							if (this._state.kind === AgentHostClientState.Connected) {
+								await this._workspaceTrustForwarder.update();
+							}
+						}
 						sendResult({ trusted: trusted === true } satisfies IAgentHostExtensionServerCommandMap[typeof RequestAgentHostWorkspaceTrustExtensionMethod]['result']);
 						return;
 					}
