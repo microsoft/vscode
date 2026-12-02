@@ -6,6 +6,8 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { isDefined } from '../../../../base/common/types.js';
+import { URI } from '../../../../base/common/uri.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
@@ -45,6 +47,7 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 
 	constructor(
 		@ISCMService private readonly _scmService: ISCMService,
+		@ICommandService private readonly _commandService: ICommandService,
 	) { }
 
 	async collect({ since }: IAiToolSnapshotOptions, token: CancellationToken): Promise<IAiToolSnapshot> {
@@ -69,7 +72,7 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 				evidence.push({ tool: branchTool, signal: AiToolSignal.Branch, strength: 1 });
 			}
 
-			for (const tool of await this._getOwnCommitAttributions(historyProvider, ref.id, cutoff, token)) {
+			for (const tool of await this._getOwnCommitAttributions(provider.rootUri, historyProvider, ref.id, cutoff, token)) {
 				attributedCommits.set(tool, (attributedCommits.get(tool) ?? 0) + 1);
 			}
 		}));
@@ -81,18 +84,20 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 	}
 
 	/**
-	 * Attributions of recent commits that exist only on the checked out branch,
-	 * not on its base or upstream branch. Those are the user's own (or their
-	 * agent's) work; commits that teammates merged into a shared branch are not.
-	 * Without a base or upstream branch, the user's own commits cannot be told
-	 * apart, so none are counted.
+	 * Attributions of the user's own recent commits: commits that exist only on
+	 * the checked out branch, not on its base or upstream branch, and whose
+	 * author is the user's git identity. Commits of teammates, whether merged
+	 * into a shared branch or on a teammate's branch the user checked out, are
+	 * not counted. Without a base or upstream branch, or without a git author
+	 * email, the user's own commits cannot be told apart, so none are counted.
 	 */
-	private async _getOwnCommitAttributions(historyProvider: ISCMHistoryProvider, refId: string, cutoff: number, token: CancellationToken): Promise<AiTool[]> {
+	private async _getOwnCommitAttributions(rootUri: URI | undefined, historyProvider: ISCMHistoryProvider, refId: string, cutoff: number, token: CancellationToken): Promise<AiTool[]> {
 		const baseRef = historyProvider.historyItemBaseRef.get() ?? historyProvider.historyItemRemoteRef.get();
-		if (!baseRef || baseRef.id === refId) {
+		if (!rootUri || !baseRef || baseRef.id === refId) {
 			return [];
 		}
-		const commonAncestor = await historyProvider.resolveHistoryItemRefsCommonAncestor([refId, baseRef.id], token);
+		const authorEmail = (await this._getAuthorEmail(rootUri))?.toLowerCase();
+		const commonAncestor = authorEmail && await historyProvider.resolveHistoryItemRefsCommonAncestor([refId, baseRef.id], token);
 		if (!commonAncestor) {
 			return [];
 		}
@@ -107,11 +112,19 @@ export class ScmCollector implements IAiToolSnapshotCollector {
 				for (const parentId of commit.parentIds) {
 					shared.add(parentId);
 				}
-			} else if (commit.timestamp !== undefined && commit.timestamp >= cutoff) {
+			} else if (commit.timestamp !== undefined && commit.timestamp >= cutoff && commit.authorEmail?.toLowerCase() === authorEmail) {
 				tools.push(...getCommitAttributionTools(commit));
 			}
 		}
 		return tools;
+	}
+
+	private async _getAuthorEmail(rootUri: URI): Promise<string | undefined> {
+		try {
+			return await this._commandService.executeCommand<string>('_git.getAuthorEmail', rootUri.fsPath);
+		} catch {
+			return undefined;
+		}
 	}
 }
 

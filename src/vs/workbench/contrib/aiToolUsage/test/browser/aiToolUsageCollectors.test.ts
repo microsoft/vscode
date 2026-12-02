@@ -8,6 +8,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ISCMHistoryItem, ISCMHistoryProvider } from '../../../scm/common/history.js';
 import { ISCMProvider, ISCMRepository, ISCMService } from '../../../scm/common/scm.js';
@@ -20,9 +21,9 @@ suite('AI Tool Usage - ScmCollector', () => {
 
 	const now = Date.now();
 	const claudeTrailer = '\n\nCo-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>';
-	const commit = (id: string, parentIds: string[], message: string, author = 'me'): ISCMHistoryItem => ({ id, parentIds, subject: message, message, author, timestamp: now - 60 * 60 * 1000 });
+	const commit = (id: string, parentIds: string[], message: string, authorEmail = 'me@example.com'): ISCMHistoryItem => ({ id, parentIds, subject: message, message, authorEmail, timestamp: now - 60 * 60 * 1000 });
 
-	function collect(rootPath: string, branch: string, baseRef: string | undefined, commits: ISCMHistoryItem[]) {
+	function collect(rootPath: string, branch: string, baseRef: string | undefined, gitAuthorEmail: string | undefined, commits: ISCMHistoryItem[]) {
 		const historyProvider = upcastPartial<ISCMHistoryProvider>({
 			historyItemRef: constObservable({ id: `refs/heads/${branch}`, name: branch }),
 			historyItemBaseRef: constObservable(baseRef ? { id: baseRef, name: baseRef } : undefined),
@@ -31,16 +32,18 @@ suite('AI Tool Usage - ScmCollector', () => {
 			provideHistoryItems: async () => commits,
 		});
 		const provider = upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: URI.file(rootPath), historyProvider: constObservable(historyProvider) });
-		return new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] })).collect({ since: undefined }, CancellationToken.None);
+		const commandService = upcastPartial<ICommandService>({ executeCommand: async <R>(id: string) => (id === '_git.getAuthorEmail' ? gitAuthorEmail : undefined) as R });
+		return new ScmCollector(upcastPartial<ISCMService>({ repositories: [upcastPartial<ISCMRepository>({ provider })] }), commandService).collect({ since: undefined }, CancellationToken.None);
 	}
 
-	test('counts attribution only in commits of the checked out branch, not commits from its base', async () => {
+	test('counts attribution only in the user\'s own commits of the checked out branch', async () => {
 		// Merging the base branch in lists the base's commits before the branch's earlier own commits.
-		assert.deepStrictEqual(await collect('/work/.claude/worktrees/search', 'claude/search', 'refs/remotes/origin/main', [
+		assert.deepStrictEqual(await collect('/work/.claude/worktrees/search', 'claude/search', 'refs/remotes/origin/main', 'Me@Example.com', [
 			commit('merge', ['own2', 'base'], 'Merge main into claude/search'),
 			commit('base', ['teammate'], 'Merge pull request #1'),
-			commit('teammate', ['old'], 'Refactor\n\nCo-authored-by: Codex <noreply@openai.com>', 'teammate'),
-			commit('own2', ['own1'], `Fix search${claudeTrailer}`),
+			commit('teammate', ['old'], 'Refactor\n\nCo-authored-by: Codex <noreply@openai.com>', 'teammate@example.com'),
+			commit('own2', ['pairing'], `Fix search${claudeTrailer}`),
+			commit('pairing', ['own1'], `Tune ranking${claudeTrailer}`, 'teammate@example.com'),
 			commit('own1', ['old'], `Add search${claudeTrailer}`),
 			commit('old', [], 'Initial commit'),
 		]), {
@@ -52,9 +55,11 @@ suite('AI Tool Usage - ScmCollector', () => {
 		});
 	});
 
-	test('counts no commit attribution without a base or upstream branch', async () => {
-		assert.deepStrictEqual(await collect('/work/search', 'main', undefined, [
-			commit('teammate', [], `Refactor${claudeTrailer}`, 'teammate'),
-		]), { evidence: [] });
+	test('counts no commit attribution without a base or upstream branch or a git author email', async () => {
+		const commits = [commit('own', [], `Refactor${claudeTrailer}`)];
+		assert.deepStrictEqual([
+			await collect('/work/search', 'main', undefined, 'me@example.com', commits),
+			await collect('/work/search', 'fix', 'refs/remotes/origin/main', undefined, commits),
+		], [{ evidence: [] }, { evidence: [] }]);
 	});
 });

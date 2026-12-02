@@ -264,7 +264,7 @@ export class ExternalChangeObserver extends Disposable {
 }
 
 /**
- * Counts diff and multi-file diff editors the user opens, a sign of reviewing changes.
+ * Counts how often a diff or multi-file diff editor becomes the active editor, a sign of reviewing changes.
  */
 export class DiffViewObserver extends Disposable {
 

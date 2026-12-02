@@ -172,7 +172,6 @@ export type AiToolUsageTelemetryEvent = {
 	externalChangeBursts: number;
 	diffViews: number;
 	copilotPlan: string;
-	copilotPaidByOrganization: boolean;
 
 	claudeCodeScore: number;
 	claudeCodeSignals: string;
@@ -221,9 +220,8 @@ export type AiToolUsageTelemetryClassification = {
 	externalSharePercent: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Percentage of retained edited characters that changed outside VS Code, or -1 without enough edits.' };
 	inEditorAiSharePercent: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Percentage of retained edited characters that AI wrote inside VS Code, or -1 without enough edits.' };
 	externalChangeBursts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of bursts of tracked workspace files changing outside VS Code, excluding branch switches and VS Code chat requests.' };
-	diffViews: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of diff or multi-file diff editors the user opened.' };
+	diffViews: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of times a diff or multi-file diff editor became the active editor.' };
 	copilotPlan: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The GitHub Copilot plan of the signed-in user, or their sign-in state.' };
-	copilotPaidByOrganization: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the Copilot plan is a Business or Enterprise plan.' };
 
 	claudeCodeScore: ToolScoreClassification;
 	claudeCodeSignals: ToolSignalsClassification;
@@ -283,7 +281,6 @@ export function toAiToolUsageTelemetryEvent(profile: IAiToolUsageProfile): AiToo
 		externalChangeBursts: cap(profile.externalChangeBursts),
 		diffViews: cap(profile.diffViews),
 		copilotPlan: profile.copilotPlan,
-		copilotPaidByOrganization: isCopilotPlanPaidByOrganization(profile.copilotPlan),
 
 		claudeCodeScore: claudeCode.score,
 		claudeCodeSignals: claudeCode.signals,

@@ -38,7 +38,7 @@ export const enum AiToolSignal {
 	VSCodeSessions = 'vscodeSessions',
 	/** Workspace files changed outside VS Code while the tool's CLI ran in an integrated terminal. Strength: number of change bursts. */
 	ExternalChanges = 'externalChanges',
-	/** Commits from the last 7 days carry the tool's attribution. Strength: number of commits. */
+	/** The user's own commits from the last 7 days carry the tool's attribution. Strength: number of commits. */
 	CommitAttribution = 'commitAttribution',
 	/** The checked out branch follows the tool's branch naming. */
 	Branch = 'branch',

@@ -123,7 +123,6 @@ interface ICommitAttributionPattern {
 	readonly tool: AiTool;
 	readonly message?: RegExp;
 	readonly author?: RegExp;
-	readonly authorEmail?: RegExp;
 }
 
 const commitAttributionPatterns: readonly ICommitAttributionPattern[] = [
@@ -132,9 +131,7 @@ const commitAttributionPatterns: readonly ICommitAttributionPattern[] = [
 	{ tool: AiTool.Codex, message: /^co-authored-by:[^\n]*<noreply@openai\.com>/im },
 	{ tool: AiTool.Codex, message: /generated with \[codex\]/i },
 	{ tool: AiTool.Copilot, message: /^co-authored-by:[^\n]*<\d+\+copilot@users\.noreply\.github\.com>/im },
-	{ tool: AiTool.Copilot, authorEmail: /^\d+\+copilot@users\.noreply\.github\.com$/i },
 	{ tool: AiTool.Cursor, message: /^made with cursor\b/im },
-	{ tool: AiTool.Cursor, authorEmail: /^cursoragent@cursor\.com$/i },
 	{ tool: AiTool.Aider, message: /<aider@aider\.chat>/i },
 	{ tool: AiTool.Aider, message: /^aider: /i },
 	{ tool: AiTool.Aider, author: /\(aider\)$/i },
@@ -143,7 +140,6 @@ const commitAttributionPatterns: readonly ICommitAttributionPattern[] = [
 export interface ICommitInfo {
 	readonly message: string;
 	readonly author?: string;
-	readonly authorEmail?: string;
 }
 
 /**
@@ -151,10 +147,9 @@ export interface ICommitInfo {
  */
 export function getCommitAttributionTools(commit: ICommitInfo): AiTool[] {
 	const tools = new Set<AiTool>();
-	for (const { tool, message, author, authorEmail } of commitAttributionPatterns) {
+	for (const { tool, message, author } of commitAttributionPatterns) {
 		if ((message && message.test(commit.message))
-			|| (author && commit.author !== undefined && author.test(commit.author))
-			|| (authorEmail && commit.authorEmail !== undefined && authorEmail.test(commit.authorEmail))) {
+			|| (author && commit.author !== undefined && author.test(commit.author))) {
 			tools.add(tool);
 		}
 	}
