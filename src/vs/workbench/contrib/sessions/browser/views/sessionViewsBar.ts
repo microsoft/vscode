@@ -270,13 +270,17 @@ export class SessionViewsBar extends Disposable {
 		if (outside > 0) {
 			DOM.append(this.outside, renderIcon(Codicon.bellDot));
 			DOM.append(this.outside, $('span', undefined, outside === 1
-				? localize('outsideOne', "1 session outside this view needs you")
-				: localize('outsideMany', "{0} sessions outside this view need you", outside)));
-			const show = DOM.append(this.outside, $('a.session-views-outside-show', { role: 'button', tabindex: '0' }, localize('showOutside', "Show")));
-			const showNeedsMe = () => {
-				const needsMe = this.viewsService.views.get().find(view => view.id === 'needs-me');
-				this.viewsService.setActiveView(needsMe?.id ?? ALL_SESSIONS_VIEW_ID);
-			};
+				? localize('outsideOne', "1 outside this view needs you")
+				: localize('outsideMany', "{0} outside this view need you", outside)));
+			// Show them in the first saved view that lists all of them; All Sessions may hide some behind its section caps.
+			const target = this.viewsService.views.get().find(view => {
+				const query = parseSessionQuery(view.query);
+				return view.id !== ALL_SESSIONS_VIEW_ID && !isEmptySessionQuery(query) && this.host.countSessionsNeedingInputOutside(query) === 0;
+			});
+			const show = DOM.append(this.outside, $('a.session-views-outside-show', { role: 'button', tabindex: '0' }, target
+				? localize('showOutsideIn', "Show in {0}", target.label)
+				: localize('showOutside', "Show")));
+			const showNeedsMe = () => this.viewsService.setActiveView(target?.id ?? ALL_SESSIONS_VIEW_ID);
 			this.pills.add(DOM.addDisposableListener(show, DOM.EventType.CLICK, showNeedsMe));
 			this.pills.add(DOM.addDisposableListener(show, DOM.EventType.KEY_DOWN, e => {
 				const event = new StandardKeyboardEvent(e);

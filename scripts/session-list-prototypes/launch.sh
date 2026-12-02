@@ -4,9 +4,12 @@
 # mock session catalog, in a dedicated profile that keeps its state between
 # launches.
 #
-#   scripts/session-list-prototypes/launch.sh [--reset] [--user-data-dir <dir>] [-- <extra code.sh args>]
+#   scripts/session-list-prototypes/launch.sh [--reset] [--prototypes <list>] [--user-data-dir <dir>] [-- <extra code.sh args>]
 #
 #   --reset            Recreate the profile: fresh prototype state, reseeded from mockSessions.json.
+#   --prototypes       The prototypes to show, comma-separated: tags (Tags and Views), quiet (Quiet List),
+#                      autodone (Auto Done), all, or none. The profile keeps the choice; a new profile
+#                      shows tags only.
 #   --user-data-dir    Profile folder. Defaults to ~/.vscode-oss-session-list-prototypes.
 #
 # The profile's User/mockSessions.json lists the mock sessions; edit it and
@@ -19,11 +22,15 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HERE="$ROOT/scripts/session-list-prototypes"
 USER_DATA_DIR="$HOME/.vscode-oss-session-list-prototypes"
 RESET=0
+PROTOTYPES=""
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--reset) RESET=1; shift ;;
+		--prototypes)
+			[[ -n "${2:-}" ]] || { echo "--prototypes needs a list, such as tags or all" >&2; exit 1; }
+			PROTOTYPES="$2"; shift 2 ;;
 		--user-data-dir) USER_DATA_DIR="$2"; shift 2 ;;
 		--) shift; EXTRA_ARGS=("$@"); break ;;
 		*) echo "Unknown argument: $1" >&2; exit 1 ;;
@@ -42,15 +49,27 @@ if [[ ! -f "$USER_DATA_DIR/User/mockSessions.json" ]]; then
 	echo "[prototypes] wrote $USER_DATA_DIR/User/mockSessions.json" >&2
 fi
 
-# Turn on the mock sessions and the prototypes, keeping any setting the profile changed since.
+# Turn on the mock sessions and the chosen prototypes, keeping any other setting the profile changed since.
 node -e '
 const fs = require("fs");
-const file = process.argv[1];
+const [file, list] = process.argv.slice(1);
+const prototypes = {
+	tags: "sessions.prototype.tagsAndViews.enabled",
+	quiet: "sessions.prototype.quietList.enabled",
+	autodone: "sessions.prototype.autoDone.enabled",
+};
+const chosen = list === "all" ? Object.keys(prototypes) : list === "none" ? [] : list ? list.split(",").map(name => name.trim().toLowerCase()).filter(Boolean) : undefined;
+const unknown = (chosen ?? []).filter(name => !(name in prototypes));
+if (unknown.length) {
+	console.error(`[prototypes] unknown prototype ${unknown.join(", ")}: use tags, quiet, autodone, all or none.`);
+	process.exit(1);
+}
+// A new profile shows Tags and Views alone, so a demo of it does not mix in the other prototypes.
 const defaults = {
 	"sessions.prototype.mockSessions.enabled": true,
-	"sessions.prototype.tagsAndViews.enabled": true,
-	"sessions.prototype.quietList.enabled": true,
-	"sessions.prototype.autoDone.enabled": true,
+	[prototypes.tags]: true,
+	[prototypes.quiet]: false,
+	[prototypes.autodone]: false,
 	"telemetry.telemetryLevel": "off",
 	"workbench.tips.enabled": false,
 };
@@ -60,12 +79,15 @@ try {
 } catch (error) {
 	if (fs.existsSync(file)) {
 		console.error(`[prototypes] ${file} is not plain JSON; leaving it unchanged.`);
-		process.exit(0);
+		process.exit(chosen ? 1 : 0);
 	}
 }
-const next = { ...defaults, ...settings, "sessions.prototype.mockSessions.enabled": true };
+const choice = chosen ? Object.fromEntries(Object.entries(prototypes).map(([name, key]) => [key, chosen.includes(name)])) : {};
+const next = { ...defaults, ...settings, ...choice, "sessions.prototype.mockSessions.enabled": true };
 fs.writeFileSync(file, JSON.stringify(next, undefined, "\t") + "\n");
-' "$USER_DATA_DIR/User/settings.json"
+const shown = Object.entries(prototypes).filter(([, key]) => next[key]).map(([name]) => name);
+console.error(`[prototypes] showing ${shown.join(", ") || "no prototype"}`);
+' "$USER_DATA_DIR/User/settings.json" "$PROTOTYPES"
 
 unset ELECTRON_RUN_AS_NODE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
 export COPILOT_HOME="$USER_DATA_DIR/copilot-home"

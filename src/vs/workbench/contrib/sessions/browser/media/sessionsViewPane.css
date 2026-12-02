@@ -393,7 +393,9 @@
 		}
 
 		.session-views-outside-show {
+			flex-shrink: 0;
 			color: var(--vscode-textLink-foreground);
+			white-space: nowrap;
 			cursor: pointer;
 		}
 	}
