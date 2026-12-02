@@ -10,6 +10,8 @@ import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { CommandCenterLabel } from '../../../../browser/parts/titlebar/commandCenterLabel.js';
+import '../../../../browser/media/style.css';
+import '../../../../browser/parts/titlebar/media/titlebarpart.css';
 import { URI } from '../../../../../base/common/uri.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -345,11 +347,20 @@ suite('Folder Location in Window Title and Command Center', () => {
 				'commandCenter.activeBackground': '#ffffff',
 			}, ColorScheme.DARK)));
 
-			const commandCenter = mainWindow.document.createElement('div');
-			commandCenter.style.cssText = '--vscode-foreground: rgb(255, 255, 255); --vscode-commandCenter-foreground: rgb(0, 0, 0); color: var(--vscode-commandCenter-foreground);';
-			const element = commandCenter.appendChild(mainWindow.document.createElement('div'));
-			mainWindow.document.body.appendChild(commandCenter);
-			disposables.add(toDisposable(() => commandCenter.remove()));
+			// The command center label in the workbench, where codicons are painted in the icon foreground
+			const workbench = mainWindow.document.createElement('div');
+			workbench.className = 'monaco-workbench';
+			workbench.style.cssText = '--vscode-foreground: rgb(255, 255, 255); --vscode-icon-foreground: rgb(255, 0, 0); --vscode-commandCenter-foreground: rgb(0, 0, 0);';
+			const commandCenter = ['part titlebar', 'command-center', 'command-center-quick-pick'].reduce((parent, className) => {
+				const child = parent.appendChild(mainWindow.document.createElement('div'));
+				child.className = className;
+				return child;
+			}, workbench);
+			commandCenter.style.color = 'var(--vscode-commandCenter-foreground)';
+			const element = commandCenter.appendChild(mainWindow.document.createElement('span'));
+			element.className = 'search-label';
+			mainWindow.document.body.appendChild(workbench);
+			disposables.add(toDisposable(() => workbench.remove()));
 			const hoverService = new class extends mock<IHoverService>() {
 				override setupManagedHover() { return toDisposable(() => { }) as ReturnType<IHoverService['setupManagedHover']>; }
 			}();
