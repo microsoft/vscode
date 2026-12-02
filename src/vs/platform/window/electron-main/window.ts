@@ -30,19 +30,10 @@ export interface IBaseWindow extends IDisposable {
 	readonly lastFocusTime: number;
 	focus(options?: { mode: FocusMode }): void;
 
-	/**
-	 * Fires synchronously when `focus()` is called with `FocusMode.Transfer` or
-	 * `FocusMode.Force`, before focus is applied and also when the window is
-	 * already focused. Not fired in hidden window mode. Lets an owner that hid
-	 * the window on purpose reveal it first; listeners may call `focus()` again.
-	 */
+	/** Fires synchronously when `focus()` is called to take focus, before focus is applied. Not fired in hidden window mode. */
 	readonly onWillFocus: Event<void>;
 
-	/**
-	 * Fires when `focus()` is called with `FocusMode.Notify`, before the dock
-	 * bounce or taskbar flash: the window asks for the user's attention without
-	 * taking focus. Not fired in hidden window mode.
-	 */
+	/** Fires when `focus()` is called with `FocusMode.Notify`, to ask for attention without taking focus. Not fired in hidden window mode. */
 	readonly onDidRequestAttention: Event<void>;
 
 	setRepresentedFilename(name: string): void;

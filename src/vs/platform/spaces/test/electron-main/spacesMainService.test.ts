@@ -7,6 +7,7 @@ import assert from 'assert';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAuxiliaryWindowsMainService } from '../../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { ConfigurationTarget, IConfigurationChangeEvent } from '../../../configuration/common/configuration.js';
@@ -196,13 +197,15 @@ class FakeWindowsMainService {
 
 class FakeAuxiliaryWindow {
 	readonly win: FakeBrowserWindow;
+	isFullScreen = false;
 
 	private readonly _onWillFocus: Emitter<void>;
 	readonly onWillFocus;
 	private readonly _onDidRequestAttention: Emitter<void>;
 	readonly onDidRequestAttention;
 
-	constructor(readonly id: number, readonly parentId: number, store: Pick<DisposableStore, 'add'>) {
+	/** `parentId` is -1 until the window registered with its main window. */
+	constructor(readonly id: number, public parentId: number, store: Pick<DisposableStore, 'add'>) {
 		this.win = new FakeBrowserWindow({ x: 0, y: 0, width: 400, height: 300 });
 		this._onWillFocus = store.add(new Emitter<void>());
 		this.onWillFocus = this._onWillFocus.event;
@@ -228,6 +231,7 @@ suite('SpacesMainService', () => {
 
 	let windowsMainService: FakeWindowsMainService;
 	let auxiliaryWindows: FakeAuxiliaryWindow[];
+	let auxiliaryWindowParentAssigned: Emitter<FakeAuxiliaryWindow>;
 	let beforeShutdown: Emitter<void>;
 	let lifecycleMainService: { quitRequested: boolean; readonly onBeforeShutdown: Event<void> };
 	let configurationService: TestConfigurationService;
@@ -237,6 +241,7 @@ suite('SpacesMainService', () => {
 	setup(() => {
 		windowsMainService = new FakeWindowsMainService(store);
 		auxiliaryWindows = [];
+		auxiliaryWindowParentAssigned = store.add(new Emitter<FakeAuxiliaryWindow>());
 		beforeShutdown = store.add(new Emitter<void>());
 		lifecycleMainService = { quitRequested: false, onBeforeShutdown: beforeShutdown.event };
 		configurationService = new TestConfigurationService({ [SPACES_ENABLED_SETTING]: true });
@@ -244,9 +249,9 @@ suite('SpacesMainService', () => {
 
 		service = store.add(new SpacesMainService(
 			windowsMainService as unknown as IWindowsMainService,
-			{ getWindows: () => auxiliaryWindows } as unknown as IAuxiliaryWindowsMainService,
-			{ args: { _: [] }, untitledWorkspacesHome: URI.file('/user-data/Workspaces') } as unknown as IEnvironmentMainService,
-			lifecycleMainService as unknown as ILifecycleMainService,
+			{ getWindows: () => auxiliaryWindows, onDidAssignParent: auxiliaryWindowParentAssigned.event } as unknown as IAuxiliaryWindowsMainService,
+			upcastPartial<IEnvironmentMainService>({ args: { _: [] }, untitledWorkspacesHome: URI.file('/user-data/Workspaces') }),
+			upcastPartial<ILifecycleMainService>(lifecycleMainService),
 			configurationService,
 			new NullLogService()
 		));
@@ -282,33 +287,36 @@ suite('SpacesMainService', () => {
 
 		const result = await service.addCurrentWindowAsSpace(a.id);
 
-		assert.strictEqual(result.result, SpaceOperationResult.Ok);
 		const snapshot = await service.getSpaces(a.id);
-		assert.deepStrictEqual(snapshot.spaces.map(space => [space.windowId, space.name, space.state]), [[1, 'project-a', 'active']]);
-		assert.strictEqual(a.win.visible, true);
-		assert.strictEqual(changes.at(-1)?.activeSpaceId, snapshot.spaces[0].id);
+		assert.deepStrictEqual(
+			{ result: result.result, spaces: snapshot.spaces.map(space => [space.windowId, space.name, space.state]), visible: a.win.visible, lastChangeActiveSpaceId: changes.at(-1)?.activeSpaceId },
+			{ result: SpaceOperationResult.Ok, spaces: [[1, 'project-a', 'active']], visible: true, lastChangeActiveSpaceId: snapshot.spaces[0].id }
+		);
 	});
 
 	test('does not adopt extension development host windows', async () => {
 		const host = windowsMainService.createWindow(1, '/work/extension', undefined, { extensionDevelopmentHost: true });
 
-		assert.strictEqual((await service.addCurrentWindowAsSpace(host.id)).result, SpaceOperationResult.UnsupportedWindow);
-		assert.strictEqual((await service.getSpaces(host.id)).spaces.length, 0);
+		assert.deepStrictEqual(
+			{ result: (await service.addCurrentWindowAsSpace(host.id)).result, spaces: (await service.getSpaces(host.id)).spaces.length },
+			{ result: SpaceOperationResult.UnsupportedWindow, spaces: 0 }
+		);
 	});
 
 	test('opening a folder as space opens a new window in the same frame and hides the caller', async () => {
 		const { a, b } = await createTwoSpaces();
 
-		assert.strictEqual(windowsMainService.openCalls.length, 1);
-		assert.strictEqual(windowsMainService.openCalls[0].forceNewWindow, true);
-		assert.strictEqual(windowsMainService.openCalls[0].urisToOpen?.length, 1);
-
-		assert.deepStrictEqual((await service.getSpaces(a.id)).spaces.map(space => space.name), ['project-a', 'project-b']);
-		assert.strictEqual(await activeWindowId(), b.id);
-		assert.strictEqual(a.win.visible, false);
-		assert.strictEqual(b.win.visible, true);
-		assert.ok(b.focusCalls > 0);
-		assert.deepStrictEqual(b.win.bounds, a.win.bounds, 'target takes over the frame');
+		assert.deepStrictEqual(
+			{
+				openCalls: windowsMainService.openCalls.map(config => ({ forceNewWindow: config.forceNewWindow, urisToOpen: config.urisToOpen?.length })),
+				spaces: (await service.getSpaces(a.id)).spaces.map(space => space.name),
+				active: await activeWindowId(),
+				visible: [a.win.visible, b.win.visible],
+				focused: b.focusCalls > 0,
+				bounds: b.win.bounds
+			},
+			{ openCalls: [{ forceNewWindow: true, urisToOpen: 1 }], spaces: ['project-a', 'project-b'], active: b.id, visible: [false, true], focused: true, bounds: a.win.bounds }
+		);
 	});
 
 	test('switching hides the previous space and shows and focuses the target', async () => {
@@ -317,13 +325,10 @@ suite('SpacesMainService', () => {
 
 		const result = await service.switchToSpace(b.id, (await spaceOf(a)).id);
 
-		assert.strictEqual(result.result, SpaceOperationResult.Ok);
-		assert.strictEqual(await activeWindowId(), a.id);
-		assert.strictEqual(a.win.visible, true);
-		assert.strictEqual(b.win.visible, false);
-		assert.ok(a.focusCalls > focusCallsBefore);
-		assert.strictEqual((await spaceOf(a)).state, 'active');
-		assert.strictEqual((await spaceOf(b)).state, 'inactive');
+		assert.deepStrictEqual(
+			{ result: result.result, active: await activeWindowId(), visible: [a.win.visible, b.win.visible], focused: a.focusCalls > focusCallsBefore, states: [(await spaceOf(a)).state, (await spaceOf(b)).state] },
+			{ result: SpaceOperationResult.Ok, active: a.id, visible: [true, false], focused: true, states: ['active', 'inactive'] }
+		);
 	});
 
 	test('closing the active space reveals the most recently active space in the same frame', async () => {
@@ -332,10 +337,10 @@ suite('SpacesMainService', () => {
 
 		windowsMainService.closeWindow(b);
 
-		assert.deepStrictEqual((await service.getSpaces(a.id)).spaces.map(space => space.windowId), [a.id]);
-		assert.strictEqual(await activeWindowId(), a.id);
-		assert.strictEqual(a.win.visible, true);
-		assert.deepStrictEqual(a.win.bounds, { x: 5, y: 6, width: 900, height: 600 });
+		assert.deepStrictEqual(
+			{ spaces: (await service.getSpaces(a.id)).spaces.map(space => space.windowId), active: await activeWindowId(), visible: a.win.visible, bounds: a.win.bounds },
+			{ spaces: [a.id], active: a.id, visible: true, bounds: { x: 5, y: 6, width: 900, height: 600 } }
+		);
 	});
 
 	test('closing an inactive space does not affect the active space', async () => {
@@ -344,10 +349,10 @@ suite('SpacesMainService', () => {
 
 		windowsMainService.closeWindow(a);
 
-		assert.deepStrictEqual((await service.getSpaces(b.id)).spaces.map(space => space.windowId), [b.id]);
-		assert.strictEqual(await activeWindowId(), b.id);
-		assert.strictEqual(b.win.visible, true);
-		assert.strictEqual(b.focusCalls, focusCallsBefore);
+		assert.deepStrictEqual(
+			{ spaces: (await service.getSpaces(b.id)).spaces.map(space => space.windowId), active: await activeWindowId(), visible: b.win.visible, focusCalls: b.focusCalls },
+			{ spaces: [b.id], active: b.id, visible: true, focusCalls: focusCallsBefore }
+		);
 	});
 
 	test('programmatic focus of a hidden space activates and reveals it', async () => {
@@ -355,9 +360,7 @@ suite('SpacesMainService', () => {
 
 		a.focus(); // e.g. Switch Window, `code <folder>`, opening a file into that window
 
-		assert.strictEqual(await activeWindowId(), a.id);
-		assert.strictEqual(a.win.visible, true);
-		assert.strictEqual(b.win.visible, false);
+		assert.deepStrictEqual({ active: await activeWindowId(), visible: [a.win.visible, b.win.visible] }, { active: a.id, visible: [true, false] });
 	});
 
 	test('native focus event of a hidden space activates it', async () => {
@@ -365,9 +368,7 @@ suite('SpacesMainService', () => {
 
 		a.win.emit('focus');
 
-		assert.strictEqual(await activeWindowId(), a.id);
-		assert.strictEqual(a.win.visible, true);
-		assert.strictEqual(b.win.visible, false);
+		assert.deepStrictEqual({ active: await activeWindowId(), visible: [a.win.visible, b.win.visible] }, { active: a.id, visible: [true, false] });
 	});
 
 	test('opening a folder that already belongs to a hidden space switches to it instead of duplicating', async () => {
@@ -380,11 +381,10 @@ suite('SpacesMainService', () => {
 		};
 		const result = await service.openFolderAsSpace(b.id, URI.file('/work/project-a'));
 
-		assert.strictEqual(result.result, SpaceOperationResult.Ok);
-		assert.strictEqual((await service.getSpaces(b.id)).spaces.length, 2);
-		assert.strictEqual(await activeWindowId(), a.id);
-		assert.strictEqual(a.win.visible, true);
-		assert.strictEqual(b.win.visible, false);
+		assert.deepStrictEqual(
+			{ result: result.result, spaces: (await service.getSpaces(b.id)).spaces.length, active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
+			{ result: SpaceOperationResult.Ok, spaces: 2, active: a.id, visible: [true, false] }
+		);
 	});
 
 	test('auxiliary windows are hidden and restored with their space', async () => {
@@ -396,13 +396,14 @@ suite('SpacesMainService', () => {
 		auxiliaryWindows.push(auxiliary, minimizedAuxiliary, otherAuxiliary);
 
 		await service.switchToSpace(b.id, (await spaceOf(a)).id);
-		assert.strictEqual(auxiliary.win.visible, false);
-		assert.strictEqual(minimizedAuxiliary.win.visible, true, 'minimized auxiliary windows are left alone');
-		assert.strictEqual(otherAuxiliary.win.visible, true);
+		const afterHide = [auxiliary.win.visible, minimizedAuxiliary.win.visible, otherAuxiliary.win.visible]; // minimized auxiliary windows are left alone
 
 		await service.switchToSpace(a.id, (await spaceOf(b)).id);
-		assert.strictEqual(auxiliary.win.visible, true);
-		assert.strictEqual(auxiliary.win.focused, false, 'restored without taking focus');
+
+		assert.deepStrictEqual(
+			{ afterHide, afterRestore: { visible: auxiliary.win.visible, focused: auxiliary.win.focused } },
+			{ afterHide: [false, true, true], afterRestore: { visible: true, focused: false } }
+		);
 	});
 
 	test('does not reveal another space while the application quits', async () => {
@@ -411,8 +412,7 @@ suite('SpacesMainService', () => {
 
 		windowsMainService.closeWindow(b);
 
-		assert.strictEqual(a.win.visible, false);
-		assert.strictEqual(await activeWindowId(), undefined);
+		assert.deepStrictEqual({ visible: a.win.visible, active: await activeWindowId() }, { visible: false, active: undefined });
 	});
 
 	test('revealCurrentSpace shows a hidden space, e.g. for a save prompt during shutdown', async () => {
@@ -420,9 +420,7 @@ suite('SpacesMainService', () => {
 
 		await service.revealCurrentSpace(a.id);
 
-		assert.strictEqual(await activeWindowId(), a.id);
-		assert.strictEqual(a.win.visible, true);
-		assert.strictEqual(b.win.visible, false);
+		assert.deepStrictEqual({ active: await activeWindowId(), visible: [a.win.visible, b.win.visible] }, { active: a.id, visible: [true, false] });
 	});
 
 	test('a space revealed for a prompt while quitting hands over to the next space when it closes', async () => {
@@ -433,6 +431,22 @@ suite('SpacesMainService', () => {
 		windowsMainService.closeWindow(a);
 
 		assert.deepStrictEqual({ active: await activeWindowId(), visible: b.win.visible }, { active: b.id, visible: true });
+	});
+
+	test('when the active space closes while quitting, a hidden space that showed a dialog is shown', async () => {
+		const { a, b } = await createTwoSpaces();
+		const c = windowsMainService.createWindow(3, '/work/project-c');
+		await service.addCurrentWindowAsSpace(c.id);
+		a.focus({ mode: FocusMode.Notify }); // needs attention without a dialog, e.g. chat waiting for input
+		await service.requestAttention(b.id); // e.g. its unsaved changes prompt was open when it was hidden
+		lifecycleMainService.quitRequested = true;
+
+		windowsMainService.closeWindow(c);
+
+		assert.deepStrictEqual(
+			{ active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
+			{ active: b.id, visible: [false, true] }
+		);
 	});
 
 	test('a cancelled quit does not make the next quit reveal hidden spaces', async () => {
@@ -498,7 +512,7 @@ suite('SpacesMainService', () => {
 		const auxiliary = new FakeAuxiliaryWindow(10, b.id, store);
 		auxiliaryWindows.push(auxiliary);
 		await service.switchToSpace(b.id, (await spaceOf(a)).id);
-		assert.deepStrictEqual([a.win.visible, b.win.visible, auxiliary.win.visible], [true, false, false]);
+		const afterSwitch = [a.win.visible, b.win.visible, auxiliary.win.visible];
 
 		await configurationService.setUserConfiguration(SPACES_ENABLED_SETTING, false);
 		const change: IConfigurationChangeEvent = {
@@ -510,8 +524,8 @@ suite('SpacesMainService', () => {
 		configurationService.onDidChangeConfigurationEmitter.fire(change);
 
 		assert.deepStrictEqual(
-			{ visible: [a.win.visible, b.win.visible, auxiliary.win.visible], spaces: (await service.getSpaces(a.id)).spaces.length },
-			{ visible: [true, true, true], spaces: 0 }
+			{ afterSwitch, visible: [a.win.visible, b.win.visible, auxiliary.win.visible], spaces: (await service.getSpaces(a.id)).spaces.length },
+			{ afterSwitch: [true, false, false], visible: [true, true, true], spaces: 0 }
 		);
 	});
 
@@ -531,13 +545,15 @@ suite('SpacesMainService', () => {
 		const { a, b } = await createTwoSpaces();
 		b.isFullScreen = true;
 
-		assert.strictEqual((await service.switchToSpace(b.id, (await spaceOf(a)).id)).result, SpaceOperationResult.FullScreen);
-		assert.strictEqual(b.win.visible, true);
-		assert.strictEqual(a.win.visible, false);
+		const switchAway = { result: (await service.switchToSpace(b.id, (await spaceOf(a)).id)).result, visible: [a.win.visible, b.win.visible] };
 
 		const openCallsBefore = windowsMainService.openCalls.length;
-		assert.strictEqual((await service.openFolderAsSpace(b.id, URI.file('/work/project-c'))).result, SpaceOperationResult.FullScreen);
-		assert.strictEqual(windowsMainService.openCalls.length, openCallsBefore);
+		const openNext = (await service.openFolderAsSpace(b.id, URI.file('/work/project-c'))).result;
+
+		assert.deepStrictEqual(
+			{ switchAway, openNext, openCalls: windowsMainService.openCalls.length },
+			{ switchAway: { result: SpaceOperationResult.FullScreen, visible: [false, true] }, openNext: SpaceOperationResult.FullScreen, openCalls: openCallsBefore }
+		);
 	});
 
 	test('a space that has to be seen is shown next to a full screen space, which stays visible until the user switches back', async () => {
@@ -563,19 +579,59 @@ suite('SpacesMainService', () => {
 		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
 		auxiliaryWindows.push(auxiliary);
 		b.isFullScreen = true;
-		a.focus(); // reveal a next to the full screen space b
+		a.focus(); // reveal a next to the full screen space b, whose windowed auxiliary window is hidden
 
 		auxiliary.focus({ mode: FocusMode.Notify });
 		const afterAttention = { needsAttention: (await spaceOf(b)).needsAttention, auxiliaryVisible: auxiliary.win.visible };
 		auxiliary.focus();
-		const afterAuxiliaryFocus = await activeWindowId();
+		const afterAuxiliaryFocus = { active: await activeWindowId(), auxiliaryVisible: auxiliary.win.visible };
 
 		a.focus();
 		b.win.emit('focus'); // the user clicks the full screen window
 
 		assert.deepStrictEqual(
-			{ afterAttention, afterAuxiliaryFocus, active: await activeWindowId(), visible: [a.win.visible, b.win.visible] },
-			{ afterAttention: { needsAttention: true, auxiliaryVisible: true }, afterAuxiliaryFocus: b.id, active: b.id, visible: [false, true] }
+			{ afterAttention, afterAuxiliaryFocus, active: await activeWindowId(), visible: [a.win.visible, b.win.visible, auxiliary.win.visible] },
+			{ afterAttention: { needsAttention: true, auxiliaryVisible: false }, afterAuxiliaryFocus: { active: b.id, auxiliaryVisible: true }, active: b.id, visible: [false, true, true] }
+		);
+	});
+
+	test('an auxiliary window in full screen blocks switching like its space; a space that has to be seen is shown and only the full screen window stays visible', async () => {
+		const { a, b } = await createTwoSpaces();
+		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
+		auxiliary.isFullScreen = true; // e.g. an editor moved into its own window, in macOS native full screen
+		auxiliaryWindows.push(auxiliary);
+
+		const switchAway = (await service.switchToSpace(b.id, (await spaceOf(a)).id)).result;
+		const openNext = (await service.openFolderAsSpace(b.id, URI.file('/work/project-c'))).result;
+		a.focus();
+
+		assert.deepStrictEqual(
+			{ switchAway, openNext, active: await activeWindowId(), visible: [a.win.visible, b.win.visible, auxiliary.win.visible] },
+			{ switchAway: SpaceOperationResult.FullScreen, openNext: SpaceOperationResult.FullScreen, active: a.id, visible: [true, false, true] }
+		);
+	});
+
+	test('an auxiliary window that a hidden space opens is hidden with the space and shown when the space becomes active', async () => {
+		const { a, b } = await createTwoSpaces();
+		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+
+		// Opened visible; the parent is known once the window registered with its main window
+		const ofHiddenSpace = new FakeAuxiliaryWindow(100, -1, store);
+		const ofActiveSpace = new FakeAuxiliaryWindow(101, -1, store);
+		const inFullScreen = new FakeAuxiliaryWindow(102, -1, store);
+		inFullScreen.isFullScreen = true;
+		auxiliaryWindows.push(ofHiddenSpace, ofActiveSpace, inFullScreen);
+		for (const [auxiliary, parent] of [[ofHiddenSpace, b], [ofActiveSpace, a], [inFullScreen, b]] as const) {
+			auxiliary.parentId = parent.id;
+			auxiliaryWindowParentAssigned.fire(auxiliary);
+		}
+		const afterOpen = [ofHiddenSpace.win.visible, ofActiveSpace.win.visible, inFullScreen.win.visible];
+
+		ofHiddenSpace.focus();
+
+		assert.deepStrictEqual(
+			{ afterOpen, active: await activeWindowId(), visible: [a.win.visible, b.win.visible, ofHiddenSpace.win.visible] },
+			{ afterOpen: [false, true, true], active: b.id, visible: [false, true, true] }
 		);
 	});
 
@@ -616,14 +672,17 @@ suite('SpacesMainService', () => {
 		const { a, b } = await createTwoSpaces();
 
 		a.focus({ mode: FocusMode.Notify });
-		assert.strictEqual((await spaceOf(a)).needsAttention, true);
-		assert.strictEqual(a.win.visible, false, 'attention requests do not switch spaces');
+		const afterHiddenRequest = { needsAttention: (await spaceOf(a)).needsAttention, visible: a.win.visible };
 
 		b.focus({ mode: FocusMode.Notify });
-		assert.strictEqual((await spaceOf(b)).needsAttention, false, 'the active space is visible');
+		const afterActiveRequest = (await spaceOf(b)).needsAttention;
 
 		await service.switchToSpace(b.id, (await spaceOf(a)).id);
-		assert.strictEqual((await spaceOf(a)).needsAttention, false);
+
+		assert.deepStrictEqual(
+			{ afterHiddenRequest, afterActiveRequest, afterSwitch: (await spaceOf(a)).needsAttention },
+			{ afterHiddenRequest: { needsAttention: true, visible: false }, afterActiveRequest: false, afterSwitch: false }
+		);
 	});
 
 	test('loading another folder in a space updates its name', async () => {
@@ -651,17 +710,18 @@ suite('SpacesMainService', () => {
 		);
 	});
 
-	test('native focus of an auxiliary window of a hidden space reveals the space', async () => {
+	test('native focus of an auxiliary window of a hidden space reveals the space and leaves the focus in that window', async () => {
 		const { a, b } = await createTwoSpaces();
 		const auxiliary = new FakeAuxiliaryWindow(100, b.id, store);
 		auxiliaryWindows.push(auxiliary);
 		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+		const focusCallsBefore = b.focusCalls;
 
 		auxiliary.win.emit('focus'); // e.g. picked in App Exposé
 
 		assert.deepStrictEqual(
-			{ active: await activeWindowId(), visible: [a.win.visible, b.win.visible, auxiliary.win.visible] },
-			{ active: b.id, visible: [false, true, true] }
+			{ active: await activeWindowId(), visible: [a.win.visible, b.win.visible, auxiliary.win.visible], mainWindowFocusCalls: b.focusCalls - focusCallsBefore },
+			{ active: b.id, visible: [false, true, true], mainWindowFocusCalls: 0 }
 		);
 	});
 
@@ -691,6 +751,7 @@ suite('SpacesMainService', () => {
 
 	test('reopening a crashed active space keeps the space in the replacement window', async () => {
 		const { a, b } = await createTwoSpaces();
+		const spaceA = await spaceOf(a);
 		const spaceB = await spaceOf(b);
 		b.win.setBounds({ x: 7, y: 8, width: 1100, height: 750 });
 
@@ -703,17 +764,26 @@ suite('SpacesMainService', () => {
 		b.fireDidClose();
 
 		const snapshot = await service.getSpaces(undefined);
-		assert.deepStrictEqual(snapshot.spaces.map(space => [space.id, space.windowId]), [[(await spaceOf(a)).id, a.id], [spaceB.id, replacement.id]]);
-		assert.strictEqual(snapshot.activeSpaceId, spaceB.id);
-		assert.strictEqual(replacement.win.visible, true);
-		assert.strictEqual(a.win.visible, false, 'no second space is revealed next to the replacement');
-		assert.deepStrictEqual(replacement.win.bounds, { x: 7, y: 8, width: 1100, height: 750 });
+		const afterReopen = {
+			spaces: snapshot.spaces.map(space => [space.id, space.windowId]),
+			activeSpaceId: snapshot.activeSpaceId,
+			visible: [a.win.visible, replacement.win.visible], // no second space is revealed next to the replacement
+			bounds: replacement.win.bounds
+		};
 
 		// The replacement behaves like any other space window afterwards
 		a.focus();
-		assert.strictEqual(replacement.win.visible, false);
+		const afterFocusingOther = replacement.win.visible;
 		windowsMainService.closeWindow(a);
-		assert.strictEqual(replacement.win.visible, true);
+
+		assert.deepStrictEqual(
+			{ afterReopen, afterFocusingOther, afterClosingOther: replacement.win.visible },
+			{
+				afterReopen: { spaces: [[spaceA.id, a.id], [spaceB.id, replacement.id]], activeSpaceId: spaceB.id, visible: [false, true], bounds: { x: 7, y: 8, width: 1100, height: 750 } },
+				afterFocusingOther: false,
+				afterClosingOther: true
+			}
+		);
 	});
 
 	test('reopening a crashed hidden space activates the replacement window', async () => {
@@ -726,10 +796,10 @@ suite('SpacesMainService', () => {
 		replacement.fireWillLoad('/work/project-a');
 		a.fireDidClose();
 
-		assert.strictEqual((await service.getSpaces(undefined)).activeSpaceId, spaceA.id);
-		assert.strictEqual((await spaceOf(replacement)).id, spaceA.id);
-		assert.strictEqual(replacement.win.visible, true);
-		assert.strictEqual(b.win.visible, false);
+		assert.deepStrictEqual(
+			{ activeSpaceId: (await service.getSpaces(undefined)).activeSpaceId, replacementSpaceId: (await spaceOf(replacement)).id, visible: [replacement.win.visible, b.win.visible] },
+			{ activeSpaceId: spaceA.id, replacementSpaceId: spaceA.id, visible: [true, false] }
+		);
 	});
 
 	test('a window opened for another workspace while a crashed space reopens does not take over the space', async () => {
@@ -753,6 +823,37 @@ suite('SpacesMainService', () => {
 		);
 	});
 
+	test('closing a crashed active space instead of reopening it shows the next space in the frame of the crashed window', async () => {
+		const { a, b } = await createTwoSpaces();
+		b.win.setBounds({ x: 5, y: 6, width: 900, height: 600 }); // moved after the last switch
+
+		b.fireDidDestroy();
+		b.win.destroyed = true; // `destroy()` emits no `close` event while the window is alive
+		windowsMainService.closeWindow(b);
+
+		assert.deepStrictEqual(
+			{ active: await activeWindowId(), visible: a.win.visible, bounds: a.win.bounds },
+			{ active: a.id, visible: true, bounds: { x: 5, y: 6, width: 900, height: 600 } }
+		);
+	});
+
+	test('switching away from a minimized space leaves it minimized and keeps the maximized state of the group', async () => {
+		const { a, b } = await createTwoSpaces();
+		b.win.maximize();
+		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+		await service.switchToSpace(a.id, (await spaceOf(b)).id);
+		b.win.minimized = true;
+		b.win.maximized = false; // a minimized window is not reported as maximized
+		a.win.unmaximize();
+
+		await service.switchToSpace(b.id, (await spaceOf(a)).id);
+
+		assert.deepStrictEqual(
+			{ active: await activeWindowId(), visible: [a.win.visible, b.win.visible], maximized: a.win.maximized },
+			{ active: a.id, visible: [true, true], maximized: true }
+		);
+	});
+
 	test('closing a crashed space instead of reopening it removes the space', async () => {
 		const { a, b } = await createTwoSpaces();
 
@@ -760,11 +861,14 @@ suite('SpacesMainService', () => {
 		windowsMainService.windows.delete(b.id);
 		b.fireDidClose();
 
-		assert.deepStrictEqual((await service.getSpaces(undefined)).spaces.map(space => space.windowId), [a.id]);
-		assert.strictEqual(a.win.visible, true);
+		const afterClose = { spaces: (await service.getSpaces(undefined)).spaces.map(space => space.windowId), visible: a.win.visible };
 
 		// A window opened later is not mistaken for a replacement
 		windowsMainService.createWindow(4, '/work/project-b').fireWillLoad('/work/project-b');
-		assert.strictEqual((await service.getSpaces(undefined)).spaces.length, 1);
+
+		assert.deepStrictEqual(
+			{ afterClose, spacesAfterLaterWindow: (await service.getSpaces(undefined)).spaces.length },
+			{ afterClose: { spaces: [a.id], visible: true }, spacesAfterLaterWindow: 1 }
+		);
 	});
 });

@@ -9,6 +9,7 @@ import { Disposable, DisposableMap, DisposableStore } from '../../../base/common
 import { isMacintosh } from '../../../base/common/platform.js';
 import { AddFirstParameterToFunctions } from '../../../base/common/types.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
+import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryWindow.js';
 import { IAuxiliaryWindowsMainService } from '../../auxiliaryWindow/electron-main/auxiliaryWindows.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
@@ -36,21 +37,10 @@ interface ISpaceFrame {
 }
 
 /**
- * Hosts Spaces as regular code windows that share one on-screen frame:
- * the active Space's window is shown, all other Space windows are hidden
- * with `BrowserWindow.hide()`. The exception is a Space in full screen,
- * which stays visible when another Space has to be revealed.
- *
- * Hiding a window runs none of the unload/load lifecycle, so extension hosts
- * (bound to window load/close in `WindowUtilityProcess`), terminals (killed
- * only on renderer shutdown) and all workbench state of inactive Spaces stay
- * alive.
- *
- * There is one Space group per application and windows only join it through
- * Spaces commands. The service is created at startup to serve the `spaces`
- * channel and holds no windows until one is added to a Space. While
- * `workbench.spaces.enabled` is off, operations return `Disabled`; turning
- * the setting off shows every Space window again and empties the group.
+ * Hosts Spaces as regular code windows that share one on-screen frame: the active Space is
+ * shown and the others are hidden with `BrowserWindow.hide()` (unless minimized or in full
+ * screen), which runs none of the unload/load lifecycle, so their extension hosts, terminals
+ * and workbench state stay alive. Turning `workbench.spaces.enabled` off shows them all again.
  */
 export class SpacesMainService extends Disposable implements ISpacesMainService {
 
@@ -69,8 +59,8 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	/** Auxiliary windows (e.g. editors moved into a new window) hidden together with their Space, by Space window id. */
 	private readonly hiddenAuxiliaryWindows = new Map<number, number[]>();
 
-	/** Focus and attention listeners on the auxiliary windows of inactive Spaces, by Space window id. */
-	private readonly auxiliaryWindowListeners = this._register(new DisposableMap<number, DisposableStore>());
+	/** Focus and attention listeners on the auxiliary windows of inactive Spaces, by Space window id and auxiliary window id. */
+	private readonly auxiliaryWindowListeners = this._register(new DisposableMap<number, DisposableMap<number, DisposableStore>>());
 
 	/**
 	 * Space whose window is being destroyed after its renderer crashed. When the
@@ -88,11 +78,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	/** Load listeners on windows opened while `destroyedSpace` waits for its replacement. */
 	private readonly replacementCandidates = this._register(new DisposableStore());
 
-	/**
-	 * Set when a hidden Space had to be revealed while quitting, e.g. to ask
-	 * about unsaved changes. Other Spaces may be waiting with a prompt too, so
-	 * the next Space is shown when the revealed one closes.
-	 */
+	/** Inactive Spaces that showed a dialog, which quitting may wait for. */
+	private readonly spacesWithDialog = new Set<string>();
+
+	/** Set when a hidden Space was shown for a prompt while quitting, so that the next Space is shown when it closes. */
 	private revealedDuringQuit = false;
 
 	/** Windows created while native tabs were on can be tabbed until the next restart. */
@@ -113,6 +102,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		this._register(this.model.onDidChange(() => this._onDidChangeSpaces.fire(this.model.snapshot())));
 		this._register(this.windowsMainService.onDidOpenWindow(window => this.onDidOpenWindow(window)));
 		this._register(this.windowsMainService.onDidSignalReadyWindow(window => this.onDidSignalReadyWindow(window)));
+		this._register(this.auxiliaryWindowsMainService.onDidAssignParent(auxiliaryWindow => this.onDidAssignAuxiliaryWindowParent(auxiliaryWindow)));
 		this._register(this.lifecycleMainService.onBeforeShutdown(() => this.revealedDuringQuit = false)); // every quit attempt starts over
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(SPACES_ENABLED_SETTING) && !this.isEnabled()) {
@@ -192,8 +182,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			return activation;
 		}
 
-		// Regular window close: goes through the lifecycle and may be vetoed.
-		// Removal and activation of the next Space happen in `onDidCloseWindow`.
+		// May be vetoed; `onDidCloseWindow` removes the Space
 		window.close();
 
 		return { result: SpaceOperationResult.Ok, space };
@@ -219,8 +208,10 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	async requestAttention(windowId: number | undefined): Promise<void> {
-		if (typeof windowId === 'number') {
-			this.onDidRequestAttention(windowId);
+		const space = typeof windowId === 'number' ? this.model.getSpaceByWindowId(windowId) : undefined;
+		if (space && space.state !== 'active') {
+			this.spacesWithDialog.add(space.id);
+			this.markNeedsAttention(space.id);
 		}
 	}
 
@@ -264,8 +255,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			return { result: SpaceOperationResult.OpenFailed };
 		}
 
-		// The windows service may return an existing window, e.g. one that has
-		// the folder open already, and the active Space may have changed meanwhile
+		// `open` may return an existing window, and the active Space may have changed meanwhile
 		if (!this.model.getSpaceByWindowId(window.id)) {
 			const blockedAfterOpen = this.getBlockingResult([this.getActiveSpaceWindow(), window]);
 			if (blockedAfterOpen) {
@@ -289,10 +279,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			return SpaceOperationResult.NativeTabs;
 		}
 
-		// Spaces share one windowed frame, which a full screen window does not
-		// follow. On macOS, hiding a native full screen window also leaves an
-		// empty desktop behind.
-		if (windows.some(window => window?.isFullScreen)) {
+		if (windows.some(window => window && this.isInFullScreen(window))) {
 			return SpaceOperationResult.FullScreen;
 		}
 
@@ -301,8 +288,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 	/**
 	 * Adds the window as Space and makes it the active one. A window that joins
-	 * keeps its own frame and the previously active Space is hidden; a window
-	 * that already is a hidden Space takes over the frame of the active Space.
+	 * keeps its own frame; a hidden Space takes over the frame of the active Space.
 	 */
 	private adoptAsActiveSpace(window: ICodeWindow): ISpaceOperationResult {
 		const isNewSpace = !this.model.getSpaceByWindowId(window.id);
@@ -337,7 +323,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			// Remember the frame before the window is destroyed so the next Space can take its place
 			disposables.add(Event.fromNodeEventEmitter(win, 'close')(() => {
 				if (this.model.getSpaceByWindowId(window.id)?.state === 'active' && !win.isDestroyed()) {
-					this.lastFrame = captureFrame(win);
+					this.lastFrame = this.captureFrame(win);
 				}
 			}));
 		}
@@ -349,7 +335,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 				windowId: window.id,
 				workspaceId: window.openedWorkspace?.id,
 				remoteAuthority: window.remoteAuthority,
-				frame: win && !win.isDestroyed() ? captureFrame(win) : undefined
+				frame: win && !win.isDestroyed() ? this.captureFrame(win) : undefined
 			};
 		}));
 		disposables.add(window.onWillLoad(e => this.model.updateWorkspace(spaceId, this.toSpaceWorkspace(e.workspace))));
@@ -357,28 +343,19 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	/**
-	 * Listens for a window of a Space, its main window or one of its auxiliary
-	 * windows, being focused, shown or asking for attention.
+	 * A hidden Space whose main or auxiliary window gets focused or shown by any
+	 * route becomes the active Space; attention requests mark it in the Spaces UI.
 	 */
 	private registerVisibilityListeners(window: IBaseWindow, spaceWindowId: number, disposables: DisposableStore): void {
-
-		// A hidden Space that gets focused by any other route (window switcher,
-		// opening a file into it, dock, CLI) becomes the active Space. Programmatic
-		// focus of a hidden window emits no Electron events on macOS, so listen
-		// on the window's own focus request; the native `focus` and `show` events
-		// cover the user focusing the window and code that shows it directly.
-		disposables.add(window.onWillFocus(() => this.onDidRevealWindow(spaceWindowId)));
-
-		// Attention requests (dock bounce / taskbar flash, e.g. chat waiting for
-		// input or a finished task) of a hidden Space are surfaced in the Spaces UI
+		disposables.add(window.onWillFocus(() => this.onDidRevealWindow(spaceWindowId, window))); // programmatic focus of a hidden window emits no Electron events on macOS
 		disposables.add(window.onDidRequestAttention(() => this.onDidRequestAttention(spaceWindowId)));
 
 		const win = window.win;
 		if (win) {
-			disposables.add(Event.fromNodeEventEmitter(win, 'focus')(() => this.onDidRevealWindow(spaceWindowId)));
+			disposables.add(Event.fromNodeEventEmitter(win, 'focus')(() => this.onDidRevealWindow(spaceWindowId, window)));
 			disposables.add(Event.fromNodeEventEmitter(win, 'show')(() => {
 				if (!win.isDestroyed() && win.isVisible()) {
-					this.onDidRevealWindow(spaceWindowId); // ignore a late `show` of a window that was hidden again
+					this.onDidRevealWindow(spaceWindowId, window); // ignore a late `show` of a window that was hidden again
 				}
 			}));
 		}
@@ -387,10 +364,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	/**
 	 * Shows the Space in the shared frame and hides the previously active Space.
 	 * @param options.keepTargetFrame the target keeps its own bounds, e.g. a window that joins
-	 * @param options.reveal the Space has to be seen, e.g. because it was focused by another
-	 * route or shows a prompt, rather than switched to with a Spaces command
+	 * @param options.reveal the Space has to be seen, e.g. it was focused or shows a prompt;
+	 * unlike a Spaces command, this is not refused when the previous Space is in full screen
+	 * @param options.focusWindow the window to focus instead of the target's main window, e.g. the auxiliary window that revealed it
 	 */
-	private activate(spaceId: string, options?: { keepTargetFrame?: boolean; reveal?: boolean }): ISpaceOperationResult {
+	private activate(spaceId: string, options?: { keepTargetFrame?: boolean; reveal?: boolean; focusWindow?: IBaseWindow }): ISpaceOperationResult {
 		const target = this.model.getSpace(spaceId);
 		const targetWindow = target ? this.windowsMainService.getWindowById(target.windowId) : undefined;
 		const targetWin = targetWindow?.win;
@@ -409,44 +387,42 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 			return { result: SpaceOperationResult.Ok, space: target };
 		}
 
-		// A full screen window does not follow the shared frame, and hiding a
-		// macOS native full screen window leaves an empty desktop behind. Spaces
-		// commands are refused. A Space that has to be seen is shown anyway and
-		// the full screen Space stays visible until the user switches back to it.
-		const keepPreviousVisible = !!previousWindow?.isFullScreen;
-		if (keepPreviousVisible && !options?.reveal) {
+		if (previousWindow && !options?.reveal && this.isInFullScreen(previousWindow)) {
 			return { result: SpaceOperationResult.FullScreen };
 		}
 
 		const previousWin = previousWindow?.win && !previousWindow.win.isDestroyed() ? previousWindow.win : undefined;
 
-		// Update the model first: the `show` and `focus` events and the
-		// `onWillFocus` call fired below re-enter `onDidRevealWindow`, which
-		// must see the target as already active and do nothing
+		// Update the model first: the events fired below re-enter `onDidRevealWindow`
 		const activation = this.model.activate(target.id);
+		this.spacesWithDialog.delete(target.id);
 		this.logService.trace(`[spaces] switching from '${activation?.previous?.name}' to '${target.name}'`);
 
 		if (!options?.keepTargetFrame && !targetWindow.isFullScreen) {
-			const frame = previousWin ? captureFrame(previousWin) : this.lastFrame;
+			const frame = previousWin ? this.captureFrame(previousWin) : this.lastFrame;
 			if (frame) {
 				applyFrame(targetWin, frame);
 			}
 		}
 
-		// Show the target before hiding the previous Space so that the
-		// application never ends up without a visible window mid-switch
+		// Show and focus the target before hiding the previous Space, so that no other window takes the focus
+		const focusWindow = options?.focusWindow ?? targetWindow;
 		if (!targetWin.isVisible()) {
-			targetWin.show();
+			if (focusWindow === targetWindow) {
+				targetWin.show();
+			} else {
+				targetWin.showInactive();
+			}
 		}
 		this.showAuxiliaryWindows(targetWindow.id);
-		targetWindow.focus();
+		focusWindow.focus();
 
-		if (previousWindow && keepPreviousVisible) {
-			this.deactivateAuxiliaryWindows(previousWindow.id, false);
-		} else if (previousWindow && previousWin?.isVisible()) {
-			this.lastFrame = captureFrame(previousWin);
-			this.deactivateAuxiliaryWindows(previousWindow.id, true);
-			previousWin.hide();
+		if (previousWindow) {
+			this.deactivateAuxiliaryWindows(previousWindow.id);
+			if (previousWin && !previousWindow.isFullScreen && !previousWin.isMinimized()) {
+				this.lastFrame = this.captureFrame(previousWin);
+				previousWin.hide(); // also when not reported as visible, e.g. while the application is hidden on macOS
+			}
 		}
 
 		return { result: SpaceOperationResult.Ok, space: this.model.getSpace(target.id) };
@@ -475,6 +451,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 
 		this.lastFrame = undefined;
+		this.spacesWithDialog.clear();
 		this.clearDestroyedSpace();
 		this.revealedDuringQuit = false;
 		this.logService.info(`[spaces] Spaces turned off, ${spaces.length} window(s) shown again`);
@@ -482,30 +459,42 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 
 	/**
 	 * Auxiliary windows are independent Electron windows (not child windows),
-	 * so they have to follow the visibility of their Space explicitly. Focus
-	 * and attention requests can target them directly, so those are routed
-	 * through the Space while it is inactive.
-	 * @param hide whether to hide them with the Space; a full screen Space stays visible
+	 * so they have to follow the visibility of their Space explicitly.
 	 */
-	private deactivateAuxiliaryWindows(spaceWindowId: number, hide: boolean): void {
-		const hidden: number[] = [];
-		const disposables = new DisposableStore();
-		for (const auxiliaryWindow of this.auxiliaryWindowsMainService.getWindows()) {
-			if (auxiliaryWindow.parentId !== spaceWindowId) {
-				continue;
-			}
+	private deactivateAuxiliaryWindows(spaceWindowId: number): void {
+		for (const auxiliaryWindow of this.getAuxiliaryWindows(spaceWindowId)) {
+			this.deactivateAuxiliaryWindow(auxiliaryWindow, spaceWindowId);
+		}
+	}
 
-			this.registerVisibilityListeners(auxiliaryWindow, spaceWindowId, disposables);
-
-			const win = auxiliaryWindow.win;
-			if (hide && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()) {
-				win.hide();
-				hidden.push(auxiliaryWindow.id);
-			}
+	/**
+	 * Hides an auxiliary window of an inactive Space, unless it is minimized or
+	 * in full screen. Focus and attention requests can target the window
+	 * directly, so those are routed through its Space.
+	 */
+	private deactivateAuxiliaryWindow(auxiliaryWindow: IAuxiliaryWindow, spaceWindowId: number): void {
+		let listeners = this.auxiliaryWindowListeners.get(spaceWindowId);
+		if (!listeners) {
+			listeners = new DisposableMap<number, DisposableStore>();
+			this.auxiliaryWindowListeners.set(spaceWindowId, listeners);
 		}
 
-		this.hiddenAuxiliaryWindows.set(spaceWindowId, hidden);
-		this.auxiliaryWindowListeners.set(spaceWindowId, disposables);
+		if (listeners.has(auxiliaryWindow.id)) {
+			return; // already deactivated
+		}
+
+		const disposables = new DisposableStore();
+		listeners.set(auxiliaryWindow.id, disposables);
+		this.registerVisibilityListeners(auxiliaryWindow, spaceWindowId, disposables);
+
+		const win = auxiliaryWindow.win;
+		if (win && !win.isDestroyed() && !win.isMinimized() && !auxiliaryWindow.isFullScreen) {
+			win.hide();
+
+			const hidden = this.hiddenAuxiliaryWindows.get(spaceWindowId) ?? [];
+			hidden.push(auxiliaryWindow.id);
+			this.hiddenAuxiliaryWindows.set(spaceWindowId, hidden);
+		}
 	}
 
 	private showAuxiliaryWindows(spaceWindowId: number): void {
@@ -531,10 +520,19 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		return hidden;
 	}
 
-	private onDidRevealWindow(spaceWindowId: number): void {
+	/** Hides an auxiliary window that an inactive Space opens, e.g. to restore editors that were in their own window. */
+	private onDidAssignAuxiliaryWindowParent(auxiliaryWindow: IAuxiliaryWindow): void {
+		const space = this.model.getSpaceByWindowId(auxiliaryWindow.parentId);
+		if (space?.state === 'inactive') {
+			this.deactivateAuxiliaryWindow(auxiliaryWindow, space.windowId);
+		}
+	}
+
+	/** The window that was focused or shown, the main window or an auxiliary window, gets the focus. */
+	private onDidRevealWindow(spaceWindowId: number, window: IBaseWindow): void {
 		const space = this.model.getSpaceByWindowId(spaceWindowId);
 		if (space && space.state !== 'active') {
-			this.activate(space.id, { reveal: true });
+			this.activate(space.id, { reveal: true, focusWindow: window });
 		}
 	}
 
@@ -545,11 +543,7 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 	}
 
-	/**
-	 * Entering a workspace, e.g. after adding a folder to a single-folder
-	 * window or with Save Workspace As, changes the workspace of a window
-	 * without loading it again. The windows service signals this as ready.
-	 */
+	/** Entering a workspace, e.g. with Add Folder to Workspace or Save Workspace As, does not load the window again. */
 	private onDidSignalReadyWindow(window: ICodeWindow): void {
 		const space = this.model.getSpaceByWindowId(window.id);
 		if (space) {
@@ -558,17 +552,8 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 
 	/**
-	 * "Reopen" after a renderer crash destroys the crashed window and opens a
-	 * new one for the same workspace (`CodeWindow.destroyWindow`). Move the
-	 * Space to that window instead of dropping it, so that the replacement does
-	 * not end up as a separate window next to another revealed Space.
-	 *
-	 * A window has no configuration yet when it opens, so the replacement is
-	 * recognized when it loads the workspace of the crashed window, with the
-	 * same remote authority. Windows that open meanwhile for other workspaces,
-	 * e.g. from the command line, are left alone. An empty window that opens
-	 * at the same moment as the replacement of an empty Space cannot be told
-	 * apart from it.
+	 * "Reopen" after a renderer crash replaces the window (`CodeWindow.destroyWindow`). The
+	 * replacement takes over the Space when it loads the crashed window's workspace and remote authority.
 	 */
 	private onDidOpenWindow(window: ICodeWindow): void {
 		if (this.destroyedSpace) {
@@ -612,7 +597,11 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	private onDidCloseWindow(windowId: number): void {
 		this.windowListeners.deleteAndDispose(windowId);
 		this.forgetAuxiliaryWindows(windowId);
-		if (this.destroyedSpace?.windowId === windowId) {
+		const destroyed = this.destroyedSpace?.windowId === windowId ? this.destroyedSpace : undefined;
+		if (destroyed) {
+			if (destroyed.frame && this.model.getSpace(destroyed.spaceId)?.state === 'active') {
+				this.lastFrame = destroyed.frame; // `destroy()` emits no `close` event, which captures the frame otherwise
+			}
 			this.clearDestroyedSpace(); // closed instead of reopened, or the replacement did not load
 		}
 
@@ -622,18 +611,36 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 		}
 
 		const removal = this.model.remove(space.id);
+		this.spacesWithDialog.delete(space.id);
 		this.logService.trace(`[spaces] Space '${space.name}' (${space.id}) closed`);
 
-		// Do not flash hidden Spaces while the application is quitting, unless a
-		// hidden Space had to be revealed for a prompt: others may be waiting too
 		const quitting = this.lifecycleMainService.quitRequested;
 		if (!quitting) {
 			this.revealedDuringQuit = false;
 		}
 
-		if (removal?.nextActiveSpace && (!quitting || this.revealedDuringQuit)) {
-			this.activate(removal.nextActiveSpace.id);
+		// While quitting, show another Space only when hidden Spaces may wait with a prompt
+		const next = !quitting || this.revealedDuringQuit ? removal?.nextActiveSpace : removal?.nextActiveSpace && this.model.snapshot().spaces.find(space => this.spacesWithDialog.has(space.id));
+		if (next) {
+			this.activate(next.id);
 		}
+	}
+
+	/** A minimized window keeps its normal bounds but is not reported as maximized. */
+	private captureFrame(win: electron.BrowserWindow): ISpaceFrame {
+		return { bounds: win.getNormalBounds(), maximized: win.isMinimized() ? !!this.lastFrame?.maximized : win.isMaximized() };
+	}
+
+	private getAuxiliaryWindows(spaceWindowId: number): IAuxiliaryWindow[] {
+		return this.auxiliaryWindowsMainService.getWindows().filter(auxiliaryWindow => auxiliaryWindow.parentId === spaceWindowId);
+	}
+
+	/**
+	 * Whether the window or one of its auxiliary windows is in full screen. Such a window does
+	 * not follow the shared frame, and hiding it on macOS leaves an empty desktop behind.
+	 */
+	private isInFullScreen(window: ICodeWindow): boolean {
+		return window.isFullScreen || this.getAuxiliaryWindows(window.id).some(auxiliaryWindow => auxiliaryWindow.isFullScreen);
 	}
 
 	private getActiveSpaceWindow(): ICodeWindow | undefined {
@@ -680,9 +687,6 @@ export class SpacesMainService extends Disposable implements ISpacesMainService 
 	}
 }
 
-function captureFrame(win: electron.BrowserWindow): ISpaceFrame {
-	return { bounds: win.getNormalBounds(), maximized: win.isMaximized() };
-}
 
 function applyFrame(win: electron.BrowserWindow, frame: ISpaceFrame): void {
 	if (frame.maximized) {

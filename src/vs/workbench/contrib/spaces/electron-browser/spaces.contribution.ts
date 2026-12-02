@@ -68,6 +68,7 @@ registerAction2(TitleBarSpacesPickerAction);
 
 //#region Labels
 
+/** The label of the Spaces entry point for the given Space of this window. */
 function getSpaceLabel(space: ISpace | undefined): string {
 	return space ? localize('spaces.label', "Space: {0}", space.name) : localize('spaces.noSpace', "Spaces");
 }
@@ -92,6 +93,7 @@ function getAriaLabel(space: ISpace | undefined, attentionCount: number): string
 
 //#region Title bar
 
+/** The Spaces picker in the title bar: the current Space and whether other Spaces need attention. */
 class SpacesTitleBarWidget extends BaseActionViewItem {
 
 	private labelElement: HTMLElement | undefined;
@@ -122,7 +124,15 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 
 		this.update(undefined);
 		this._register(this.spacesService.onDidChangeSpaces(snapshot => this.update(snapshot)));
-		this.spacesService.getSpaces().then(snapshot => this.update(snapshot), onUnexpectedError);
+		this.refresh();
+	}
+
+	private async refresh(): Promise<void> {
+		try {
+			this.update(await this.spacesService.getSpaces());
+		} catch (error) {
+			onUnexpectedError(error);
+		}
 	}
 
 	private update(snapshot: ISpacesSnapshot | undefined): void {
@@ -141,6 +151,7 @@ class SpacesTitleBarWidget extends BaseActionViewItem {
 	}
 }
 
+/** Renders the title bar picker action as `SpacesTitleBarWidget`. */
 class SpacesTitleBarContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.spaces.titleBar';
@@ -157,13 +168,18 @@ class SpacesTitleBarContribution extends Disposable implements IWorkbenchContrib
 	}
 }
 
-registerWorkbenchContribution2(SpacesTitleBarContribution.ID, SpacesTitleBarContribution, WorkbenchPhase.AfterRestored);
+// Before the title bar renders: registering the factory later does not update the toolbar
+registerWorkbenchContribution2(SpacesTitleBarContribution.ID, SpacesTitleBarContribution, WorkbenchPhase.BlockRestore);
 
 //#endregion
 
 //#region Status bar, announcements and dialog guard
 
-class SpacesStatusContribution extends Disposable implements IWorkbenchContribution {
+/**
+ * The status bar entry while the title bar is hidden, screen reader announcements, and the
+ * guard that shows or marks this window's Space when it shows a dialog while hidden.
+ */
+export class SpacesStatusContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.spaces.status';
 
@@ -211,36 +227,47 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		const store = this.enablementListeners.value = new DisposableStore();
 
 		store.add(this.spacesService.onDidChangeSpaces(snapshot => this.updateStatus(snapshot)));
-		this.spacesService.getSpaces().then(snapshot => this.updateStatus(snapshot), onUnexpectedError);
+		this.refresh(store);
 		store.add(this.layoutService.onDidChangePartVisibility(e => {
 			if (e.partId === Parts.TITLEBAR_PART && this.snapshot) {
 				this.updateStatus(this.snapshot);
 			}
 		}));
 
-		// A dialog in a hidden Space is invisible. When the Space is asked to shut
-		// down (e.g. on quit, asking about unsaved changes) show it first; otherwise
-		// mark it as needing attention in the Spaces UI of the visible Space.
 		store.add(this.lifecycleService.onBeforeShutdown(() => this.shutdownRequested = true));
 		store.add(this.lifecycleService.onShutdownVeto(() => {
 			this.shutdownRequested = false;
-
-			// A cancelled quit must not leave the application with hidden windows only
 			if (this.snapshot && !this.snapshot.activeSpaceId) {
-				this.spacesService.revealCurrentSpace().catch(onUnexpectedError);
+				this.spacesService.revealCurrentSpace().catch(onUnexpectedError); // a cancelled quit must not leave only hidden windows
 			}
 		}));
-		store.add(this.dialogService.onWillShowDialog(() => {
-			if (getSpaceOfWindow(this.snapshot?.spaces ?? [], this.nativeHostService.windowId)?.state !== 'inactive') {
-				return;
-			}
 
-			if (this.shutdownRequested) {
-				this.spacesService.revealCurrentSpace().catch(onUnexpectedError);
-			} else {
-				this.spacesService.requestAttention().catch(onUnexpectedError);
+		// After dispatch: a shutdown participant that registered earlier can show a dialog while `onBeforeShutdown` fires
+		store.add(this.dialogService.onWillShowDialog(() => queueMicrotask(() => this.onWillShowDialog())));
+	}
+
+	private async refresh(store: DisposableStore): Promise<void> {
+		try {
+			const snapshot = await this.spacesService.getSpaces();
+			if (this.enablementListeners.value === store) {
+				this.updateStatus(snapshot); // not after the setting was turned off, or off and on again
 			}
-		}));
+		} catch (error) {
+			onUnexpectedError(error);
+		}
+	}
+
+	/** A dialog in a hidden Space is invisible: show the Space when it is asked to shut down, otherwise mark it. */
+	private onWillShowDialog(): void {
+		if (getSpaceOfWindow(this.snapshot?.spaces ?? [], this.nativeHostService.windowId)?.state !== 'inactive') {
+			return;
+		}
+
+		if (this.shutdownRequested) {
+			this.spacesService.revealCurrentSpace().catch(onUnexpectedError);
+		} else {
+			this.spacesService.requestAttention().catch(onUnexpectedError);
+		}
 	}
 
 	private updateStatus(snapshot: ISpacesSnapshot): void {
@@ -248,10 +275,15 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 			return;
 		}
 
+		const previous = getSpaceOfWindow(this.snapshot?.spaces ?? [], this.nativeHostService.windowId);
 		this.snapshot = snapshot;
 
 		const current = getSpaceOfWindow(snapshot.spaces, this.nativeHostService.windowId);
 		const attentionCount = getAttentionCount(snapshot);
+
+		if (previous?.state === 'active' && current?.state === 'inactive' && this.dialogService.hasDialog) {
+			this.spacesService.requestAttention().catch(onUnexpectedError); // a dialog that is open already is hidden with the Space
+		}
 
 		// Screen readers learn about Spaces that start to need attention from the visible Space
 		if (this.lastAttentionCount !== undefined && attentionCount > this.lastAttentionCount && current?.state === 'active') {
@@ -259,8 +291,7 @@ class SpacesStatusContribution extends Disposable implements IWorkbenchContribut
 		}
 		this.lastAttentionCount = attentionCount;
 
-		// The title bar widget is the entry point. The status bar entry stands in
-		// while the title bar is hidden.
+		// The status bar entry stands in for the title bar widget while the title bar is hidden
 		if (this.layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
 			this.statusEntry.clear();
 			return;

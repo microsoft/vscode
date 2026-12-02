@@ -30,27 +30,30 @@ suite('SpacesModel', () => {
 		const model = createModel();
 
 		const a = model.add({ windowId: 1, workspace: folderA });
-		assert.strictEqual(a.id, 'space-1');
-		assert.strictEqual(a.name, 'project-a');
-		assert.strictEqual(a.windowId, 1);
-		assert.strictEqual(a.state, 'inactive');
-		assert.strictEqual(a.createdAt, 1000);
-		assert.strictEqual(model.getActiveSpace(), undefined);
+		const activeAfterAdd = model.getActiveSpace();
 
 		const again = model.add({ windowId: 1, workspace: folderB });
-		assert.strictEqual(again.id, a.id);
-		assert.strictEqual(model.snapshot().spaces.length, 1);
+
+		assert.deepStrictEqual(
+			{ id: a.id, name: a.name, windowId: a.windowId, state: a.state, createdAt: a.createdAt, active: activeAfterAdd, againId: again.id, spaces: model.snapshot().spaces.length },
+			{ id: 'space-1', name: 'project-a', windowId: 1, state: 'inactive', createdAt: 1000, active: undefined, againId: 'space-1', spaces: 1 }
+		);
 	});
 
 	test('default names for folders, workspaces and empty spaces', () => {
-		assert.strictEqual(getDefaultSpaceName(folderA, 1), 'project-a');
-		assert.strictEqual(getDefaultSpaceName(workspaceC, 1), 'project-c');
-		assert.strictEqual(getDefaultSpaceName(undefined, 3), 'Empty Space 3');
-		assert.strictEqual(getDefaultSpaceName({ kind: 'untitledWorkspace', uri: URI.file('/user-data/Workspaces/1/workspace.json') }, 1), 'Untitled (Workspace)');
-
 		const model = createModel();
-		assert.strictEqual(model.add({ windowId: 1 }).name, 'Empty Space 1');
-		assert.strictEqual(model.add({ windowId: 2 }).name, 'Empty Space 2');
+
+		assert.deepStrictEqual(
+			[
+				getDefaultSpaceName(folderA, 1),
+				getDefaultSpaceName(workspaceC, 1),
+				getDefaultSpaceName(undefined, 3),
+				getDefaultSpaceName({ kind: 'untitledWorkspace', uri: URI.file('/user-data/Workspaces/1/workspace.json') }, 1),
+				model.add({ windowId: 1 }).name,
+				model.add({ windowId: 2 }).name
+			],
+			['project-a', 'project-c', 'Empty Space 3', 'Untitled (Workspace)', 'Empty Space 1', 'Empty Space 2']
+		);
 	});
 
 	test('activate is exclusive and returns previous space', () => {
@@ -59,20 +62,29 @@ suite('SpacesModel', () => {
 		const b = model.add({ windowId: 2, workspace: folderB });
 
 		const first = model.activate(a.id);
-		assert.strictEqual(first?.previous, undefined);
-		assert.strictEqual(first?.current.id, a.id);
 
 		clock = 2000;
 		const second = model.activate(b.id);
-		assert.strictEqual(second?.previous?.id, a.id);
-		assert.strictEqual(second?.current.id, b.id);
 
 		const snapshot = model.snapshot();
-		assert.strictEqual(snapshot.activeSpaceId, b.id);
-		assert.deepStrictEqual(snapshot.spaces.map(s => [s.id, s.state]), [[a.id, 'inactive'], [b.id, 'active']]);
-		assert.strictEqual(model.getSpace(b.id)?.lastActiveAt, 2000);
-
-		assert.strictEqual(model.activate('unknown'), undefined);
+		assert.deepStrictEqual(
+			{
+				first: { previous: first?.previous, current: first?.current.id },
+				second: { previous: second?.previous?.id, current: second?.current.id },
+				activeSpaceId: snapshot.activeSpaceId,
+				states: snapshot.spaces.map(s => [s.id, s.state]),
+				lastActiveAt: model.getSpace(b.id)?.lastActiveAt,
+				unknown: model.activate('unknown')
+			},
+			{
+				first: { previous: undefined, current: a.id },
+				second: { previous: a.id, current: b.id },
+				activeSpaceId: b.id,
+				states: [[a.id, 'inactive'], [b.id, 'active']],
+				lastActiveAt: 2000,
+				unknown: undefined
+			}
+		);
 	});
 
 	test('activating the active space does not fire change', () => {
@@ -83,8 +95,7 @@ suite('SpacesModel', () => {
 		let changes = 0;
 		store.add(model.onDidChange(() => changes++));
 		const result = model.activate(a.id);
-		assert.strictEqual(result?.previous?.id, a.id);
-		assert.strictEqual(changes, 0);
+		assert.deepStrictEqual({ previous: result?.previous?.id, changes }, { previous: a.id, changes: 0 });
 	});
 
 	test('removing the active space suggests most recently active remaining space', () => {
@@ -98,10 +109,10 @@ suite('SpacesModel', () => {
 		clock = 4000; model.activate(c.id);
 
 		const removal = model.remove(c.id);
-		assert.strictEqual(removal?.removed.id, c.id);
-		assert.strictEqual(removal?.nextActiveSpace?.id, a.id);
-		assert.strictEqual(model.getActiveSpace(), undefined);
-		assert.strictEqual(model.getSpaceByWindowId(3), undefined);
+		assert.deepStrictEqual(
+			{ removed: removal?.removed.id, nextActiveSpace: removal?.nextActiveSpace?.id, active: model.getActiveSpace(), byWindowId: model.getSpaceByWindowId(3) },
+			{ removed: c.id, nextActiveSpace: a.id, active: undefined, byWindowId: undefined }
+		);
 	});
 
 	test('removing an inactive space keeps active space', () => {
@@ -111,9 +122,10 @@ suite('SpacesModel', () => {
 		model.activate(a.id);
 
 		const removal = model.remove(b.id);
-		assert.strictEqual(removal?.nextActiveSpace, undefined);
-		assert.strictEqual(model.getActiveSpace()?.id, a.id);
-		assert.strictEqual(model.remove(b.id), undefined);
+		assert.deepStrictEqual(
+			{ nextActiveSpace: removal?.nextActiveSpace, active: model.getActiveSpace()?.id, removeAgain: model.remove(b.id) },
+			{ nextActiveSpace: undefined, active: a.id, removeAgain: undefined }
+		);
 	});
 
 	test('removing last space leaves empty model', () => {
@@ -122,24 +134,27 @@ suite('SpacesModel', () => {
 		model.activate(a.id);
 
 		const removal = model.remove(a.id);
-		assert.strictEqual(removal?.nextActiveSpace, undefined);
-		assert.deepStrictEqual(model.snapshot(), { spaces: [], activeSpaceId: undefined });
+		assert.deepStrictEqual(
+			{ nextActiveSpace: removal?.nextActiveSpace, snapshot: model.snapshot() },
+			{ nextActiveSpace: undefined, snapshot: { spaces: [], activeSpaceId: undefined } }
+		);
 	});
 
 	test('rename sets custom name; blank name restores default', () => {
 		const model = createModel();
 		const a = model.add({ windowId: 1, workspace: folderA });
 
-		assert.strictEqual(model.rename(a.id, '  Frontend  '), true);
-		assert.strictEqual(model.getSpace(a.id)?.name, 'Frontend');
+		const afterRename = { result: model.rename(a.id, '  Frontend  '), name: model.getSpace(a.id)?.name };
 
 		model.updateWorkspace(a.id, folderB);
-		assert.strictEqual(model.getSpace(a.id)?.name, 'Frontend', 'custom name survives workspace change');
+		const afterWorkspaceChange = model.getSpace(a.id)?.name;
 
-		assert.strictEqual(model.rename(a.id, '   '), true);
-		assert.strictEqual(model.getSpace(a.id)?.name, 'project-b');
+		const afterBlankRename = { result: model.rename(a.id, '   '), name: model.getSpace(a.id)?.name };
 
-		assert.strictEqual(model.rename('unknown', 'x'), false);
+		assert.deepStrictEqual(
+			{ afterRename, afterWorkspaceChange, afterBlankRename, unknown: model.rename('unknown', 'x') },
+			{ afterRename: { result: true, name: 'Frontend' }, afterWorkspaceChange: 'Frontend', afterBlankRename: { result: true, name: 'project-b' }, unknown: false }
+		);
 	});
 
 	test('workspace change updates default name and fires change', () => {
@@ -150,12 +165,14 @@ suite('SpacesModel', () => {
 		store.add(model.onDidChange(() => changes++));
 
 		model.updateWorkspace(a.id, workspaceC);
-		assert.strictEqual(model.getSpace(a.id)?.name, 'project-c');
-		assert.strictEqual(model.getSpace(a.id)?.workspace?.kind, 'workspace');
-		assert.strictEqual(changes, 1);
+		const afterChange = { name: model.getSpace(a.id)?.name, kind: model.getSpace(a.id)?.workspace?.kind, changes };
 
 		model.updateWorkspace(a.id, workspaceC);
-		assert.strictEqual(changes, 1, 'same workspace is a no-op');
+
+		assert.deepStrictEqual(
+			{ afterChange, changesAfterSameWorkspace: changes },
+			{ afterChange: { name: 'project-c', kind: 'workspace', changes: 1 }, changesAfterSameWorkspace: 1 }
+		);
 	});
 
 	test('snapshots are detached from later mutations', () => {
@@ -166,9 +183,10 @@ suite('SpacesModel', () => {
 		model.activate(a.id);
 		model.rename(a.id, 'Renamed');
 
-		assert.strictEqual(before.activeSpaceId, undefined);
-		assert.strictEqual(before.spaces[0].name, 'project-a');
-		assert.strictEqual(before.spaces[0].state, 'inactive');
+		assert.deepStrictEqual(
+			{ activeSpaceId: before.activeSpaceId, name: before.spaces[0].name, state: before.spaces[0].state },
+			{ activeSpaceId: undefined, name: 'project-a', state: 'inactive' }
+		);
 	});
 
 	test('attention is only recorded for inactive spaces and cleared on activation', () => {
@@ -177,19 +195,16 @@ suite('SpacesModel', () => {
 		const b = model.add({ windowId: 2, workspace: folderB });
 		model.activate(a.id);
 
-		assert.strictEqual(model.getSpace(b.id)?.needsAttention, false);
-
-		assert.strictEqual(model.setNeedsAttention(a.id), false, 'active space never needs attention');
-		assert.strictEqual(model.getSpace(a.id)?.needsAttention, false);
-
-		assert.strictEqual(model.setNeedsAttention(b.id), true);
-		assert.strictEqual(model.getSpace(b.id)?.needsAttention, true);
-		assert.strictEqual(model.snapshot().spaces.find(space => space.id === b.id)?.needsAttention, true);
+		const initial = model.getSpace(b.id)?.needsAttention;
+		const markActive = { result: model.setNeedsAttention(a.id), needsAttention: model.getSpace(a.id)?.needsAttention };
+		const markInactive = { result: model.setNeedsAttention(b.id), needsAttention: model.getSpace(b.id)?.needsAttention, inSnapshot: model.snapshot().spaces.find(space => space.id === b.id)?.needsAttention };
 
 		model.activate(b.id);
-		assert.strictEqual(model.getSpace(b.id)?.needsAttention, false);
 
-		assert.strictEqual(model.setNeedsAttention('unknown'), false);
+		assert.deepStrictEqual(
+			{ initial, markActive, markInactive, afterActivation: model.getSpace(b.id)?.needsAttention, unknown: model.setNeedsAttention('unknown') },
+			{ initial: false, markActive: { result: false, needsAttention: false }, markInactive: { result: true, needsAttention: true, inSnapshot: true }, afterActivation: false, unknown: false }
+		);
 	});
 
 	test('attention fires change only when the marker changes', () => {
@@ -203,10 +218,10 @@ suite('SpacesModel', () => {
 
 		model.setNeedsAttention(b.id);
 		model.setNeedsAttention(b.id);
-		assert.strictEqual(changes, 1);
+		const afterMark = changes;
 
 		model.activate(b.id);
-		assert.strictEqual(changes, 2);
+		assert.deepStrictEqual({ afterMark, afterActivation: changes }, { afterMark: 1, afterActivation: 2 });
 	});
 
 	test('rebindWindow moves a space to a replacement window and keeps its identity', () => {
@@ -216,17 +231,14 @@ suite('SpacesModel', () => {
 		model.activate(a.id);
 		model.rename(a.id, 'Frontend');
 
-		assert.strictEqual(model.rebindWindow(a.id, 3), true);
+		const result = model.rebindWindow(a.id, 3);
 		const rebound = model.getSpace(a.id);
-		assert.strictEqual(rebound?.windowId, 3);
-		assert.strictEqual(rebound?.name, 'Frontend');
-		assert.strictEqual(rebound?.state, 'active');
-		assert.strictEqual(model.getSpaceByWindowId(1), undefined);
-		assert.strictEqual(model.getSpaceByWindowId(3)?.id, a.id);
+		const afterRebind = { result, windowId: rebound?.windowId, name: rebound?.name, state: rebound?.state, oldWindow: model.getSpaceByWindowId(1), newWindow: model.getSpaceByWindowId(3)?.id };
 
-		assert.strictEqual(model.rebindWindow(a.id, 2), false, 'window already hosts another space');
-		assert.strictEqual(model.getSpace(b.id)?.windowId, 2);
-		assert.strictEqual(model.rebindWindow('unknown', 4), false);
+		assert.deepStrictEqual(
+			{ afterRebind, ontoWindowOfOtherSpace: model.rebindWindow(a.id, 2), otherSpaceWindowId: model.getSpace(b.id)?.windowId, unknown: model.rebindWindow('unknown', 4) },
+			{ afterRebind: { result: true, windowId: 3, name: 'Frontend', state: 'active', oldWindow: undefined, newWindow: a.id }, ontoWindowOfOtherSpace: false, otherSpaceWindowId: 2, unknown: false }
+		);
 	});
 
 	test('fires change for add, activate, rename and remove', () => {

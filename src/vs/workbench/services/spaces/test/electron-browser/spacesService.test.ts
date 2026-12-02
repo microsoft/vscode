@@ -7,6 +7,7 @@ import assert from 'assert';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IChannel } from '../../../../../base/parts/ipc/common/ipc.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMainProcessService } from '../../../../../platform/ipc/common/mainProcessService.js';
 import { INativeHostService } from '../../../../../platform/native/common/native.js';
@@ -51,8 +52,8 @@ suite('SpacesService', () => {
 		};
 
 		return new SpacesService(
-			{ getChannel: () => channel } as unknown as IMainProcessService,
-			{ windowId: 7 } as unknown as INativeHostService
+			upcastPartial<IMainProcessService>({ getChannel: () => channel }),
+			upcastPartial<INativeHostService>({ windowId: 7 })
 		);
 	}
 
@@ -64,10 +65,11 @@ suite('SpacesService', () => {
 		store.add(service.onDidChangeSpaces(snapshot => received.push(snapshot)));
 		emitter.fire(serialize(createSnapshot()));
 
-		assert.strictEqual(received.length, 1);
 		const uri = received[0].spaces[0].workspace?.uri;
-		assert.ok(URI.isUri(uri));
-		assert.strictEqual(uri.fsPath, URI.file('/work/project-a').fsPath);
+		assert.deepStrictEqual(
+			{ received: received.length, isUri: URI.isUri(uri), fsPath: uri?.fsPath },
+			{ received: 1, isUri: true, fsPath: URI.file('/work/project-a').fsPath }
+		);
 	});
 
 	test('passes the window id as context and revives call results', async () => {
@@ -77,7 +79,9 @@ suite('SpacesService', () => {
 
 		const snapshot = await service.getSpaces();
 
-		assert.deepStrictEqual(calls, [{ command: 'getSpaces', args: [7] }]);
-		assert.ok(URI.isUri(snapshot.spaces[0].workspace?.uri));
+		assert.deepStrictEqual(
+			{ calls, isUri: URI.isUri(snapshot.spaces[0].workspace?.uri) },
+			{ calls: [{ command: 'getSpaces', args: [7] }], isUri: true }
+		);
 	});
 });

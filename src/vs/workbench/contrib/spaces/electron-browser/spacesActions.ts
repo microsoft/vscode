@@ -45,7 +45,7 @@ function reportResult(notificationService: INotificationService, operation: ISpa
 		case SpaceOperationResult.Ok:
 			return;
 		case SpaceOperationResult.FullScreen:
-			notificationService.info(localize('spaces.fullScreen', "Exit full screen before switching, creating or closing Spaces."));
+			notificationService.info(localize('spaces.fullScreen', "Exit full screen in all windows of the Space, including editor windows, before switching, creating or closing Spaces."));
 			return;
 		case SpaceOperationResult.NewWindowFullScreen:
 			notificationService.info(localize('spaces.newWindowFullScreen', "Spaces are not available while new windows open in full screen ('window.newWindowDimensions')."));
@@ -183,6 +183,7 @@ export class AddCurrentWindowAsSpaceAction extends Action2 {
 	}
 }
 
+/** Shows the Spaces picker, or switches to the given Space. */
 export class SwitchSpaceAction extends Action2 {
 	constructor() {
 		super({
@@ -213,6 +214,7 @@ export class SwitchSpaceAction extends Action2 {
 	}
 }
 
+/** The Spaces picker in the title bar. */
 export class TitleBarSpacesPickerAction extends Action2 {
 	constructor() {
 		super({
@@ -291,6 +293,7 @@ export class RenameCurrentSpaceAction extends Action2 {
 	}
 }
 
+/** Shows the Spaces picker with details and rename and close buttons. */
 export class ManageSpacesAction extends Action2 {
 	constructor() {
 		super({
@@ -307,6 +310,7 @@ export class ManageSpacesAction extends Action2 {
 	}
 }
 
+/** Renames the Space to the given name, or to the name the user enters. */
 async function renameSpace(spacesService: ISpacesService, quickInputService: IQuickInputService, notificationService: INotificationService, space: ISpace, newName?: string): Promise<void> {
 	const name = newName ?? await quickInputService.input({
 		title: localize('spaces.renameTitle', "Rename Space"),
@@ -319,11 +323,18 @@ async function renameSpace(spacesService: ISpacesService, quickInputService: IQu
 	}
 }
 
+/** A Space or a Spaces command in the Spaces picker. */
 interface ISpacePickItem extends IQuickPickItem {
 	readonly space?: ISpace;
 	readonly commandId?: SpacesCommandId;
 }
 
+/** A command in the Spaces picker; screen readers read the label without its icon. */
+function toCommandItem(commandId: SpacesCommandId, icon: ThemeIcon, label: string): ISpacePickItem {
+	return { commandId, label: `$(${icon.id}) ${label}`, ariaLabel: label };
+}
+
+/** Whether both items stand for the same Space or command. */
 function isSamePickItem(a: ISpacePickItem, b: ISpacePickItem): boolean {
 	return a.space ? a.space.id === b.space?.id : !!a.commandId && a.commandId === b.commandId;
 }
@@ -359,36 +370,42 @@ async function showSpacesPicker(accessor: ServicesAccessor, mode: 'switch' | 'ma
 				: space.workspace.kind === 'untitledWorkspace'
 					? localize('spaces.untitledWorkspace', "Workspace not saved")
 					: labelService.getUriLabel(space.workspace.uri);
+			const detail = mode === 'manage'
+				? space.state === 'active'
+					? localize('spaces.stateActive', "Active")
+					: space.lastActiveAt
+						? localize('spaces.stateInactiveSince', "Running in the background, last active {0}", fromNow(space.lastActiveAt, true))
+						: localize('spaces.stateInactive', "Running in the background")
+				: undefined;
+			const ariaLabel = isCurrent
+				? localize({ key: 'spaces.currentAria', comment: ['{0} is the Space name, {1} is its folder or workspace path'] }, "{0}, current Space, {1}", space.name, description)
+				: space.needsAttention
+					? localize({ key: 'spaces.needsAttentionAria', comment: ['{0} is the Space name, {1} is its folder or workspace path'] }, "{0}, needs attention, {1}", space.name, description)
+					: localize({ key: 'spaces.spaceAria', comment: ['{0} is the Space name, {1} is its folder or workspace path'] }, "{0}, {1}", space.name, description);
 			items.push({
 				space,
 				label: space.needsAttention
 					? `$(${Codicon.reportQuestion.id}) ${localize({ key: 'spaces.needsAttention', comment: ['{0} is the Space name'] }, "{0} — needs attention", name)}`
 					: `$(${isCurrent ? Codicon.check.id : Codicon.blank.id}) ${name}`,
-				ariaLabel: isCurrent ? localize({ key: 'spaces.currentAria', comment: ['{0} is the Space name, {1} is its folder or workspace path'] }, "{0}, current Space, {1}", space.name, description) : undefined,
+				ariaLabel: detail ? localize({ key: 'spaces.ariaWithDetail', comment: ['{0} describes a Space, {1} says whether it is active or running in the background'] }, "{0}, {1}", ariaLabel, detail) : ariaLabel,
 				description,
-				detail: mode === 'manage'
-					? space.state === 'active'
-						? localize('spaces.stateActive', "Active")
-						: space.lastActiveAt
-							? localize('spaces.stateInactiveSince', "Running in the background, last active {0}", fromNow(space.lastActiveAt, true))
-							: localize('spaces.stateInactive', "Running in the background")
-					: undefined,
+				detail,
 				buttons: mode === 'manage' ? [renameButton, closeButton] : [closeButton]
 			});
 		}
 
 		items.push({ type: 'separator' });
-		items.push({ commandId: SpacesCommandId.NewEmptySpace, label: `$(${Codicon.add.id}) ${localize('spaces.pick.new', "New Empty Space")}` });
-		items.push({ commandId: SpacesCommandId.OpenFolderAsNewSpace, label: `$(${Codicon.folderOpened.id}) ${localize('spaces.pick.openFolder', "Open Folder as New Space...")}` });
-		items.push({ commandId: SpacesCommandId.OpenWorkspaceAsNewSpace, label: `$(${Codicon.fileCode.id}) ${localize('spaces.pick.openWorkspace', "Open Workspace as New Space...")}` });
+		items.push(toCommandItem(SpacesCommandId.NewEmptySpace, Codicon.add, localize('spaces.pick.new', "New Empty Space")));
+		items.push(toCommandItem(SpacesCommandId.OpenFolderAsNewSpace, Codicon.folderOpened, localize('spaces.pick.openFolder', "Open Folder as New Space...")));
+		items.push(toCommandItem(SpacesCommandId.OpenWorkspaceAsNewSpace, Codicon.fileCode, localize('spaces.pick.openWorkspace', "Open Workspace as New Space...")));
 		if (current) {
-			items.push({ commandId: SpacesCommandId.RenameCurrentSpace, label: `$(${Codicon.edit.id}) ${localize('spaces.pick.rename', "Rename Current Space...")}` });
-			items.push({ commandId: SpacesCommandId.CloseCurrentSpace, label: `$(${Codicon.close.id}) ${localize('spaces.pick.close', "Close Current Space")}` });
+			items.push(toCommandItem(SpacesCommandId.RenameCurrentSpace, Codicon.edit, localize('spaces.pick.rename', "Rename Current Space...")));
+			items.push(toCommandItem(SpacesCommandId.CloseCurrentSpace, Codicon.close, localize('spaces.pick.close', "Close Current Space")));
 		} else {
-			items.push({ commandId: SpacesCommandId.AddCurrentWindowAsSpace, label: `$(${Codicon.window.id}) ${localize('spaces.pick.addCurrent', "Add Current Window as Space")}` });
+			items.push(toCommandItem(SpacesCommandId.AddCurrentWindowAsSpace, Codicon.window, localize('spaces.pick.addCurrent', "Add Current Window as Space")));
 		}
 		if (mode === 'switch') {
-			items.push({ commandId: SpacesCommandId.ManageSpaces, label: `$(${Codicon.listUnordered.id}) ${localize('spaces.pick.manage', "Manage Spaces...")}` });
+			items.push(toCommandItem(SpacesCommandId.ManageSpaces, Codicon.listUnordered, localize('spaces.pick.manage', "Manage Spaces...")));
 		}
 
 		return items;

@@ -9,11 +9,7 @@ import { URI, UriComponents } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
-/**
- * Application scoped setting that enables Spaces. It is read by the renderer
- * (commands and UI) and by the main process, which rejects Space operations
- * and turns all Spaces back into regular windows while it is off.
- */
+/** Application scoped setting that enables Spaces, in the renderer and in the main process. */
 export const SPACES_ENABLED_SETTING = 'workbench.spaces.enabled';
 
 export const SPACES_CHANNEL_NAME = 'spaces';
@@ -47,10 +43,7 @@ export interface ISpace {
 	/** Epoch milliseconds; `0` until the Space is activated for the first time. */
 	readonly lastActiveAt: number;
 	readonly state: SpaceState;
-	/**
-	 * `true` when the Space asked for attention (a modal dialog or a window
-	 * attention request) while it was inactive. Cleared when it becomes active.
-	 */
+	/** Set when the inactive Space showed a dialog or requested attention, cleared when it becomes active. */
 	readonly needsAttention: boolean;
 }
 
@@ -68,11 +61,7 @@ export const enum SpaceOperationResult {
 	UnknownSpace = 'unknownSpace',
 	/** The window cannot be a Space: the Agents window, an extension development host or an extension test host. */
 	UnsupportedWindow = 'unsupportedWindow',
-	/**
-	 * A window that would be hidden or become the active Space is in full
-	 * screen. Spaces share one windowed frame; on macOS, hiding a native full
-	 * screen window also leaves an empty desktop behind.
-	 */
+	/** A window that would be hidden or become the active Space, or one of its auxiliary windows, is in full screen. */
 	FullScreen = 'fullScreen',
 	/** New windows open in full screen (`window.newWindowDimensions`), so a new Space cannot share the frame. */
 	NewWindowFullScreen = 'newWindowFullScreen',
@@ -92,23 +81,14 @@ export interface ISpaceOperationResult {
 }
 
 /**
- * Spaces group several independent workbench windows behind one on-screen
- * frame. Each Space is a regular window with its own renderer, extension
- * host, terminals, storage and lifecycle. Only the active Space is visible;
- * the others are hidden and keep running, and switching never reloads a
- * window. There is one Space group per application.
- *
- * The main process implements this as `ISpacesMainService`. The renderer
- * proxy (`ISpacesService`) passes its own window id as the calling window.
+ * Groups regular workbench windows behind one on-screen frame: the active Space is shown,
+ * the others keep running in the background. Implemented by `ISpacesMainService` in the main process.
  */
 export interface ICommonSpacesService {
 
 	readonly _serviceBrand: undefined;
 
-	/**
-	 * Fires with the full snapshot on every change. Events are not replayed:
-	 * call `getSpaces` for the initial state.
-	 */
+	/** Fires with the full snapshot on every change; call `getSpaces` for the initial state. */
 	readonly onDidChangeSpaces: Event<ISpacesSnapshot>;
 
 	getSpaces(): Promise<ISpacesSnapshot>;
@@ -137,7 +117,7 @@ export interface ICommonSpacesService {
 	/** Makes the calling window the active Space if it is a hidden Space. */
 	revealCurrentSpace(): Promise<void>;
 
-	/** Marks the calling window's Space as needing attention if it is inactive. */
+	/** Marks the calling window's Space as needing attention if it is inactive, because it shows a dialog. */
 	requestAttention(): Promise<void>;
 }
 
@@ -151,11 +131,7 @@ export function getSpaceOfWindow(spaces: readonly ISpace[], windowId: number): I
 	return spaces.find(space => space.windowId === windowId);
 }
 
-/**
- * The name of a Space without a custom name: the folder name, the name of the
- * `.code-workspace` file without its extension, "Untitled (Workspace)" or
- * "Empty Space {n}".
- */
+/** The name of a Space without a custom name, e.g. its folder name or "Empty Space {n}". */
 export function getDefaultSpaceName(workspace: ISpaceWorkspace | undefined, emptyIndex: number): string {
 	if (!workspace) {
 		return localize('emptySpaceName', "Empty Space {0}", emptyIndex);

@@ -49,19 +49,15 @@ suite('Spaces actions', () => {
 	test('folder dialog button label has no raw mnemonic markers', async () => {
 		const labels = openLabelsOf(await runAndCaptureDialog(new OpenFolderAsNewSpaceAction()));
 
-		assert.ok(labels.length > 0);
-		for (const label of labels) {
-			assert.ok(!label.includes('&&'), `unexpected '&&' in '${label}'`);
-			assert.ok(label.replace(/[&_]/g, '').includes('Open as Space'), label);
-		}
+		assert.deepStrictEqual(
+			labels.map(label => ({ rawMnemonic: label.includes('&&'), opensAsSpace: label.replace(/[&_]/g, '').includes('Open as Space') })),
+			[{ rawMnemonic: false, opensAsSpace: true }, { rawMnemonic: false, opensAsSpace: true }]
+		);
 	});
 
 	test('workspace dialog button label has no raw mnemonic markers', async () => {
 		const labels = openLabelsOf(await runAndCaptureDialog(new OpenWorkspaceAsNewSpaceAction()));
 
-		assert.ok(labels.length > 0);
-		for (const label of labels) {
-			assert.ok(!label.includes('&&'), `unexpected '&&' in '${label}'`);
-		}
+		assert.deepStrictEqual(labels.map(label => ({ rawMnemonic: label.includes('&&') })), [{ rawMnemonic: false }, { rawMnemonic: false }]);
 	});
 });
