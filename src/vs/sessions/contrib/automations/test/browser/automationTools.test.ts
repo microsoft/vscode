@@ -23,16 +23,16 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { AutomationTarget, IAutomationDescriptor, IAutomationRun, IAutomationSchedule } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationRunDispatch, IAutomationRunner, IAutomationRunOperation } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { type AutomationCatalogueState, AutomationMutationGuard, AutomationMutationUncertainError, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IDeleteAutomationOptions, IGuardedAutomationUpdateResult, IUpdateAutomationOptions } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
-import { ChatAutomationsEnabledContext, CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
+import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IToolImpl, IToolInvocation, IToolResult, ToolProgress } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IPendingScheduledChatRequest, IScheduledChatsService, IScheduledChatRequestOptions, ScheduledChatSubmission } from '../../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
 import { IChat, ISession, ISessionType, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { IProviderSessionType, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { ConfigureAutomationTool, ConfigureAutomationToolId, DeleteAutomationTool, DeleteAutomationToolId, ListAutomationsTool, ListAutomationsToolId, RunAutomationTool, RunAutomationToolId } from '../../browser/automationTools.js';
+import { ConfigureAutomationTool, ConfigureAutomationToolId, DeleteAutomationTool, DeleteAutomationToolId, ListAutomationsTool, ListAutomationsToolId, RunAutomationTool, RunAutomationToolId } from '../../../../../workbench/contrib/sessions/browser/automations/automationTools.js';
 import { TestDataTelemetryService } from '../../../../../platform/telemetry/test/common/testTelemetryService.js';
-import { AutomationRunner } from '../../browser/automationRunner.js';
+import { AutomationRunner } from '../../../../../workbench/contrib/sessions/browser/automations/automationRunner.js';
 
 const FOLDER = URI.parse('file:///workspace');
 const SESSION_RESOURCE = URI.parse('agent-session://local/session');
@@ -481,7 +481,7 @@ suite('AutomationTools', () => {
 			id: tool.id,
 			referenceName: tool.toolReferenceName,
 			aiEnabledGate: serialize(tool).includes(ChatContextKeys.enabled.key),
-			automationsEnabledGate: serialize(tool).includes(ChatAutomationsEnabledContext.key),
+			automationsEnabledGate: serialize(tool).includes(`config.${CHAT_AUTOMATIONS_ENABLED_SETTING}`),
 			runsInWorkspace: tool.runsInWorkspace,
 		})), [
 			{

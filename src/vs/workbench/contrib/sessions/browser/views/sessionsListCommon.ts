@@ -70,13 +70,23 @@ export const SessionItemIsCloudContext = new RawContextKey<boolean>('sessionItem
 export const SessionItemCanImportContext = new RawContextKey<boolean>('sessionItem.canImport', false);
 /** Whether the session item is the session of an automation run. */
 export const SessionItemIsAutomationContext = new RawContextKey<boolean>('sessionItem.isAutomation', false);
+/** Whether a canvas of the session item is pinned to the sidebar. */
+export const SessionItemHasPinnedCanvasContext = new RawContextKey<boolean>('sessionItem.hasPinnedCanvas', false);
 /** Whether the session item belongs in the Sessions list. Automation sessions only do once they are shown there. */
 export const SessionItemIsInSessionsListContext = new RawContextKey<boolean>('sessionItem.isInSessionsList', false);
 export const SessionSectionTypeContext = new RawContextKey<string>('sessionSection.type', '');
 export const SessionSectionHasGitHubRepositoryContext = new RawContextKey<boolean>('sessionSection.hasGitHubRepository', false);
 export const SessionSectionHasNonCloudRepositoryContext = new RawContextKey<boolean>('sessionSection.hasNonCloudRepository', false);
+/** Whether a section lists sessions, unlike the row of a workspace without any. */
+export const SessionSectionHasSessionsContext = new RawContextKey<boolean>('sessionSection.hasSessions', false);
 /** Whether a section has a {@link ISessionSection.rootFolder}. */
 export const SessionSectionHasRootFolderContext = new RawContextKey<boolean>('sessionSection.hasRootFolder', false);
+/** What a workspace row under the separate Workspaces header lists: a workspace the workspaces service knows (`known`), or a folder (`folder`). */
+export const SessionSectionWorkspaceKindContext = new RawContextKey<'known' | 'folder' | ''>('sessionSection.workspaceKind', '');
+/** Whether a workspace row under the separate Workspaces header lists a workspace on this computer, which an editor window can open. */
+export const SessionSectionWorkspaceIsLocalContext = new RawContextKey<boolean>('sessionSection.workspaceIsLocal', false);
+/** Whether what a section opens in a window is on this computer: its workspace file or folder, else its {@link ISessionSection.rootFolder}. */
+export const SessionSectionOpensLocallyContext = new RawContextKey<boolean>('sessionSection.opensLocally', false);
 export const SessionGroupHasVisibleSessionsContext = new RawContextKey<boolean>('sessionGroup.hasVisibleSessions', false);
 export const SessionGroupIsEmptyContext = new RawContextKey<boolean>('sessionGroup.isEmpty', false);
 export const SessionGroupIsComparisonContext = new RawContextKey<boolean>('sessionGroup.isComparison', false);
@@ -101,6 +111,8 @@ export interface ISessionSection {
 	readonly navigationCollapsed?: boolean;
 	readonly label: string;
 	readonly sessions: ISession[];
+	/** The sessions the header counts and summarizes when they differ from its own {@link sessions}, such as those of the groups and sections pinned in the Pinned section too. */
+	readonly summarySessions?: readonly ISession[];
 	readonly pendingItems?: readonly IPendingSessionItem[];
 	/** The repository of a repository section. */
 	readonly repository?: ISessionRepository;
@@ -113,6 +125,28 @@ export interface ISessionSection {
 	 * folder.
 	 */
 	readonly rootFolder?: URI;
+	/**
+	 * The local `.code-workspace` file that the session of {@link rootFolder} records as created in, of a workspace section:
+	 * what opening the section opens, rather than the root folder. Unset for a session created for folders alone.
+	 */
+	readonly workspaceFile?: URI;
+	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
+	readonly workspace?: ISessionSectionWorkspace;
+	/**
+	 * The user's workspaces that a workspace row without sessions lists under its label while Group by Workspace keeps
+	 * groups and workspaces together: several when their names are the same. New sessions of the row start in one of them.
+	 */
+	readonly listedWorkspaces?: readonly URI[];
+}
+
+/** A workspace that a section lists: its `.code-workspace` file, or the folder a standalone workspace is. */
+export interface ISessionSectionWorkspace {
+	readonly uri: URI;
+	/** The workspace's icon and color, from its workspace file: a theme color ID or a custom `#rrggbb`. */
+	readonly icon?: string;
+	readonly color?: string;
+	/** Whether the workspaces service knows the workspace, which it can edit and remove, rather than only its folder. */
+	readonly known: boolean;
 }
 
 /** A GitHub repository that sessions work in, whichever environment they run in. */
@@ -159,6 +193,19 @@ export interface ISessionShowMore {
 	readonly remainingCount: number;
 }
 
+/**
+ * The {@link ISessionShowMore.stateId} of the row at the end of the list that switches an Agents-mode window between its
+ * own workspace, whose name is its {@link ISessionShowMore.sectionLabel}, and all workspaces.
+ */
+export const OTHER_WORKSPACES_SHOW_MORE_ID = 'sessions.otherWorkspaces';
+
+/** The label of the row that switches an Agents-mode window between its own workspace and all workspaces. */
+export function getOtherWorkspacesShowMoreLabel(element: ISessionShowMore): string {
+	return element.mode === 'less'
+		? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
+		: localize('showAllWorkspaces', "Show All Workspaces");
+}
+
 /** Synthetic muted row shown when a section is empty. */
 export interface ISessionPlaceholder {
 	readonly placeholder: true;
@@ -189,6 +236,9 @@ export class SessionChatItem {
 }
 
 export type ISessionChatItem = SessionChatItem;
+
+/** Where a comparison participant session sits in its group's connector line. */
+export type SessionGroupConnectorPosition = 'middle' | 'last';
 
 export type SessionListItem = ISession | SessionChatItem | ISessionSection | ISessionGroupItem | ISessionShowMore | ISessionPlaceholder | IPendingSessionItem;
 

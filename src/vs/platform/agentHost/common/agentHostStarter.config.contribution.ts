@@ -15,7 +15,7 @@ import {
 	AgentHostAgentOrchestrationLimitsSettingId,
 	AgentHostSessionModelOptionsSettingId,
 	AgentHostAutoAttachPullRequestsSettingId,
-	AgentHostGitCoalesceReadsSettingId,
+	AgentHostGitTurnCheckpointsSettingId,
 	AgentHostByokModelsEnabledSettingId,
 	CanvasesEnabledSettingId,
 	AgentHostGitHubMcpServerEnabledSettingId,
@@ -49,7 +49,7 @@ import {
 	AgentHostSessionModelOptionsConfigKey,
 	agentHostSessionModelOptionsValues,
 	AgentHostAutoAttachPullRequestsConfigKey,
-	AgentHostGitCoalesceReadsConfigKey,
+	AgentHostGitTurnCheckpointsConfigKey,
 	AgentHostByokModelsEnabledConfigKey,
 	AgentHostByokModelsEnabledDefault,
 	AgentHostCanvasesEnabledConfigKey,
@@ -73,7 +73,7 @@ import { computerUseConfigurationProperties } from './computerUseConfiguration.j
 import { chatMoveConfigurationProperties } from './chatMoveConfiguration.js';
 import { titleGenerationConfigurationProperties } from './titleGenerationConfiguration.js';
 import { isAhpJsonlLoggingEnabled } from './ahpJsonlLogger.js';
-import { ModelRouterEnabledConfigKey, ModelRouterEnabledSettingId } from './modelRouterConfig.js';
+import { MODEL_ROUTER_DEFAULT_DECISION_MODEL, ModelRouterDecisionModelConfigKey, ModelRouterDecisionModelSettingId, ModelRouterEnabledConfigKey, ModelRouterEnabledSettingId } from './modelRouterConfig.js';
 
 // Settings consumed by the agent host starter (`electronAgentHostStarter.ts`
 // and `nodeAgentHostStarter.ts`) to populate the spawned agent host process's
@@ -278,14 +278,14 @@ configurationRegistry.registerConfiguration({
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostAutoAttachPullRequestsConfigKey },
 		},
-		[AgentHostGitCoalesceReadsSettingId]: {
+		[AgentHostGitTurnCheckpointsSettingId]: {
 			type: 'boolean',
-			description: nls.localize('chat.agentHost.git.coalesceReads', "Controls whether the Agent Host shares one process between identical read-only git commands that run at the same time, and limits how many read-only git commands run at once. This reduces git process pile-ups and timeouts when many sessions refresh together."),
+			description: nls.localize('chat.agentHost.git.turnCheckpoints', "Controls whether the Agent Host captures git checkpoints when a session starts and at the start and end of each turn. Changes are computed from tracked file edits and do not use these checkpoints."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
-			agentHost: { key: AgentHostGitCoalesceReadsConfigKey },
+			agentHost: { key: AgentHostGitTurnCheckpointsConfigKey },
 		},
 		[AgentHostMarkdownPlanRichLinksEnabledSettingId]: {
 			type: 'boolean',
@@ -303,6 +303,14 @@ configurationRegistry.registerConfiguration({
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['preview', 'advanced', 'experimental'],
 			agentHost: { key: ModelRouterEnabledConfigKey },
+		},
+		[ModelRouterDecisionModelSettingId]: {
+			type: 'string',
+			markdownDescription: nls.localize('chat.copilot.modelRouter.decisionModel', "The id of the Copilot decision model that picks a model router's route for each turn, such as `{0}` or `{1}`. The model must be one your account can use; otherwise routers use their first route. Empty uses the default decision model. Requires `#{2}#`.", MODEL_ROUTER_DEFAULT_DECISION_MODEL, 'microsoft-decision-1-1', ModelRouterEnabledSettingId),
+			default: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['preview', 'advanced', 'experimental'],
+			agentHost: { key: ModelRouterDecisionModelConfigKey },
 		},
 		[AgentHostOverlapProviderPreparationSettingId]: {
 			type: 'boolean',
@@ -346,7 +354,7 @@ configurationRegistry.registerConfiguration({
 				nls.localize('chat.agentHost.agentOrchestrationLimits.on', "Enforce the limits."),
 				nls.localize('chat.agentHost.agentOrchestrationLimits.off', "Do not enforce the limits."),
 			],
-			description: nls.localize('chat.agentHost.agentOrchestrationLimits', "Controls per-session limits, over a sliding one-hour window, on sessions and chats created and messages sent, and the depth of recursive session spawning, by Agent Host session tools. Remote session messages have the same limit, counted separately in each Agents window. Confirmation requirements and input validation are unchanged."),
+			description: nls.localize('chat.agentHost.agentOrchestrationLimits', "Controls per-session limits, over a sliding one-hour window, on sessions and chats created and messages sent, and the depth of recursive session spawning, by Agent Host session tools. When a session reaches its limit on sessions, chats, or messages, you're asked whether to allow more, except in Autopilot or with auto-reply on, where the tool is refused. Remote session messages have the same limit, counted separately in each Agents window. Confirmation requirements and input validation are unchanged."),
 			default: 'on',
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],

@@ -12,6 +12,7 @@ import { IViewEditorRegistry, ViewEditorExtensions } from '../../../../../workbe
 import { ChatWindowLayoutMode } from '../../../../../workbench/contrib/chatWindow/common/chatWindowLayout.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { setARIAContainer } from '../../../../../base/browser/ui/aria/aria.js';
+import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { INewSessionDraftHost } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
@@ -287,6 +288,9 @@ suite('Session chat view editor', () => {
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = Event.None;
 			override readonly onDidChangeSessionTypes = Event.None;
+			override getSession() {
+				return undefined;
+			}
 			override getSessionForChatResource() {
 				const chat = new class extends mock<IChat>() {
 					override readonly resource = other.mainChat.get().resource;
@@ -323,7 +327,7 @@ suite('Session chat view editor', () => {
 		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer }), 'other', URI.parse('test-chat://other'));
 
 		view.element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer }));
-		const overlay = view.element.querySelector<HTMLElement>('.chat-window-session-drop-overlay');
+		const overlay = view.element.querySelector<HTMLElement>('.session-chat-drop-overlay');
 		overlay?.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
 		await timeout(0);
 
@@ -510,8 +514,8 @@ suite('Session chat view editor', () => {
 		const withPullRequest = read();
 
 		assert.deepStrictEqual({ inProgress, unchanged, unread, withPullRequest }, {
-			inProgress: { icon: 'loading~spin', title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
-			unchanged: { icon: 'loading~spin', title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
+			inProgress: { icon: pixelSpinnerIcon.id, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
+			unchanged: { icon: pixelSpinnerIcon.id, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
 			unread: { icon: `${SessionStatus.Completed}-unread`, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: Completed, unread', labelChanges: 2 },
 			withPullRequest: { icon: `${SessionStatus.Completed}-${Codicon.gitPullRequest.id}`, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: Completed', labelChanges: 3 },
 		});

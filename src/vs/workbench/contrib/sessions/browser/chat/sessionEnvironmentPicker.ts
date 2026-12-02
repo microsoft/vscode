@@ -18,7 +18,7 @@ import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cl
 import { IExtensionRemoteAgentHostsService, toExtensionRemoteAgentHostEntry } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
@@ -160,6 +160,8 @@ export class SessionEnvironmentPicker extends Disposable {
 		private readonly selected: IObservable<ISessionCreationEnvironment | undefined>,
 		private readonly select: (environment: ISessionCreationEnvironment) => Promise<void>,
 		private readonly getActions: (environment: ISessionCreationEnvironment) => IAction[] = () => [],
+		/** A line shown below an environment, such as what switching to it changes for the draft. */
+		private readonly getDetail: (environment: ISessionCreationEnvironment) => string | undefined = () => undefined,
 		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
@@ -248,11 +250,14 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 		const remotesEnabled = this.configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId);
 		const environmentPickerEnabled = this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING);
-		const showManage = remotesEnabled && environmentPickerEnabled && this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
+		// Only a window that can open the Remote Environments editor, such as the Agents window, manages remotes there
+		const canManage = remotesEnabled && environmentPickerEnabled && !!CommandsRegistry.getCommand(OPEN_REMOTES_EDITOR_COMMAND_ID);
+		const showManage = canManage && this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 		const items: IActionListItem<IEnvironmentPickerItem>[] = this.environments.get().map(environment => ({
 			kind: ActionListItemKind.Action,
 			label: environment.label,
 			description: environment.description,
+			detail: this.getDetail(environment),
 			hover: { content: this.getEnvironmentHover(environment, escapeMarkdownSyntaxTokens) },
 			ariaDescription: this.getEnvironmentHover(environment, text => text),
 			submenuActions: showManage && this.isManagedInRemotes(environment) ? undefined : this.getActions(environment),
@@ -278,7 +283,7 @@ export class SessionEnvironmentPicker extends Disposable {
 				}
 			}
 		}
-		if (remotesEnabled && environmentPickerEnabled) {
+		if (canManage) {
 			logSettingExperimentTrigger(this.telemetryService, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 			if (showManage) {
 				const manageHover = getManageRemoteEnvironmentsDescription();
@@ -308,7 +313,7 @@ export class SessionEnvironmentPicker extends Disposable {
 				}
 			},
 		}, trigger, undefined, [], {
-			getAriaLabel: item => [item.description, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
+			getAriaLabel: item => [item.description, item.detail, item.ariaDescription].reduce<string>((label, part) => typeof part === 'string' && part
 				? localize('environmentPicker.item', "{0}, {1}", label, part) : label, item.label ?? ''),
 			getWidgetAriaLabel: () => localize('environmentPicker.title', "Environment"),
 		}, ENVIRONMENT_PICKER_LIST_OPTIONS);

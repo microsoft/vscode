@@ -469,7 +469,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 					status: toStatusString(sessionCustomization.load),
 					statusMessage: toStatusMessage(sessionCustomization.load),
 					enabled: isCustomizationEnabled(sessionCustomization),
-					disabledReason: getCustomizationDisabledReason(sessionCustomization),
+					disabledReason: getCustomizationDisabledReason(sessionCustomization, isBundleItem ? undefined : sessionCustomization),
 					delivery,
 					isBundleItem,
 					isDraft: draftPlugins.has(sessionCustomization),

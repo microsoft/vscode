@@ -854,6 +854,25 @@ suite('MarkdownRenderer', () => {
 		assert.strictEqual(anchor.title, 'Go to definition');
 	});
 
+	test('Should pass click event with modifier keys to actionHandler', () => {
+		const md = new MarkdownString(`[web](https://example.com/page)`, {});
+		const calls: { href: string; altKey: boolean | undefined }[] = [];
+
+		const result = store.add(renderMarkdown(md, {
+			actionHandler: (href, _mdStr, event) => {
+				calls.push({ href, altKey: event?.altKey });
+			}
+		})).element;
+		const anchor = result.querySelector('a')!;
+		anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+		anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, altKey: true }));
+
+		assert.deepStrictEqual(calls, [
+			{ href: 'https://example.com/page', altKey: false },
+			{ href: 'https://example.com/page', altKey: true },
+		]);
+	});
+
 	suite('PlaintextMarkdownRender', () => {
 
 		test('test code, blockquote, heading, list, listitem, paragraph, table, tablerow, tablecell, strong, em, br, del, text are rendered plaintext', () => {

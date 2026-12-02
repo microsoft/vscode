@@ -1511,6 +1511,11 @@ export class ChatService extends Disposable implements IChatService {
 			return;
 		}
 
+		const decision = this.chatSessionService.confirmLegacySandboxMigration(model.sessionResource);
+		if (decision && (!await decision || model.isReadOnly.get() || model.isInputBlocked.get())) {
+			return;
+		}
+
 		const cts = this._pendingRequests.get(request.session.sessionResource);
 		if (cts) {
 			this.trace('resendRequest', `Session ${request.session.sessionResource} already has a pending request, cancelling...`);
@@ -1647,6 +1652,11 @@ export class ChatService extends Disposable implements IChatService {
 				reason: model.isInputBlocked.get() ? 'Session input is blocked' : 'Session is read-only',
 				...(newSessionResource ? { newSessionResource } : {}),
 			};
+		}
+
+		const decision = this.chatSessionService.confirmLegacySandboxMigration(sessionResource);
+		if (decision && !await decision) {
+			return { kind: 'rejected', reason: localize('legacySandbox.cancelled', "Sandboxing choice canceled. No message was sent."), newSessionResource };
 		}
 
 		const savedMode = model.inputModel.state.get()?.mode;

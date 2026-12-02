@@ -161,6 +161,11 @@ declare module 'vscode' {
 		 * standard external opener to be used.
 		 */
 		readonly allowContributedOpeners?: boolean | string;
+
+		/**
+		 * Opens the uri to the side of the active editor group when handled inside the editor.
+		 */
+		readonly openToSide?: boolean;
 	}
 
 	namespace env {

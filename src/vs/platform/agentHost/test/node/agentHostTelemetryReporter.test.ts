@@ -14,7 +14,7 @@ import { NullAgentHostOTelService } from '../../common/otel/agentHostOTelService
 import { AgentSession } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { toAgentMergeMessageMeta } from '../../common/meta/agentMergeMessageMeta.js';
-import type { Message, ToolDefinition } from '../../common/state/protocol/state.js';
+import { SessionInputRequestKind, type Message, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, MessageKind } from '../../common/state/sessionState.js';
 import { IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetry, IAgentHostRestrictedTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../node/agentHostRestrictedTelemetry.js';
 import { AgentHostTelemetryReporter, toTelemetryModel, type IAgentHostTurnCompletedReport, type IAgentHostTurnHungReport } from '../../node/agentHostTelemetryReporter.js';
@@ -709,6 +709,63 @@ suite('AgentHostTelemetryReporter', () => {
 		assert.strictEqual(service.internalEvents.length, 2);
 		assert.strictEqual(service.internalEvents[0].eventName, 'toolCallDetailsInternal');
 		assert.strictEqual(service.internalEvents[1].eventName, 'toolCallDetailsInternal');
+	});
+
+	test('MCP routing proxy names are normalized in tool telemetry', async () => {
+		const service = new TestRestrictedTelemetryService();
+		const reporter = new AgentHostTelemetryReporter(service);
+		const toolId = 'mcp_route_private_server_configuration_hash';
+		reporter.toolInvoked({
+			provider: 'copilot', session, owner: session, turnId: 'turn', toolId, toolSourceKind: 'agentHost',
+			mcpSourceKind: undefined, toolCallId: 'call', result: 'error', resultSizeInCharacters: 0,
+			model: undefined, modelTelemetryKind: undefined, errorCode: 'failure',
+		});
+		reporter.toolApproval({
+			provider: 'copilot', session, owner: session, turnId: 'turn', toolId, toolSourceKind: 'agentHost',
+			confirmKind: 'userAction', confirmationNotNeededReason: undefined, requestUnsandboxedExecution: undefined,
+		});
+		const stalled = {
+			provider: 'copilot', session, owner: session, toolId, toolCallId: 'call',
+			toolSourceKind: 'agentHost', blockerKind: SessionInputRequestKind.ToolConfirmation, executorClientConnectionState: undefined,
+		} as const;
+		reporter.toolCallStalled({ ...stalled, stalledTimeMs: 1 });
+		reporter.stalledToolCallCompleted({ ...stalled, result: 'error', totalTimeMs: 2, timeAfterStallMs: 1 });
+		reporter.turnHung({
+			provider: 'copilot', session, owner: session, turnId: 'turn', messageOriginKind: undefined,
+			hangReason: 'stalledAfterProgress', hadAnyProgress: true, lastActivityKind: ActionType.ChatToolCallStart,
+			currentStage: 'provider', providerDiagnosticState: 'unsupported', providerDiagnosticSnapshot: undefined,
+			initiatorClientConnectionState: 'unknown', blockedOn: undefined, toolId, toolSourceKind: 'agentHost',
+			inFlightToolCallCount: 1, quietTimeMs: 1, turnElapsedMs: 2, model: undefined, modelTelemetryKind: undefined,
+			modelSelectionKind: 'default', permissionLevel: undefined,
+		});
+		await reporter.toolCallDetails({
+			provider: 'copilot', session, owner: session, chat, turnId: 'turn', clientType: AgentHostClientType.Unknown,
+			model: undefined, responseType: 'success',
+			toolCounts: { grep: 1, [toolId]: 2, mcp_route_another_private_hash: 3 },
+			availableTools: ['grep', toolId, 'mcp_route_another_private_hash'],
+			numRequests: 1, turnIndex: 0, turnDuration: 2, messageCharLen: undefined,
+			totalToolCalls: 6, parallelToolCallRounds: 0, parallelToolCallsTotal: 0,
+		});
+		assert.deepStrictEqual({
+			toolIds: service.standardEvents.filter(event => event.data?.toolId !== undefined).map(event => ({
+				eventName: event.eventName, toolId: event.data?.toolId,
+			})),
+			standardCounts: JSON.parse(service.standardEvents.find(event => event.eventName === 'toolCallDetails')!.data!.toolCounts as string),
+			restrictedCounts: JSON.parse(service.enhancedEvents[0].properties!.toolCounts!),
+			restrictedTools: JSON.parse(service.enhancedEvents[0].properties!.availableTools!),
+		}, {
+			toolIds: [
+				{ eventName: 'languageModelToolInvoked', toolId: 'mcp_route_redacted' },
+				{ eventName: 'agentHost.toolInvoked', toolId: 'mcp_route_redacted' },
+				{ eventName: 'chat.toolApproval', toolId: 'mcp_route_redacted' },
+				{ eventName: 'agentHost.toolCallStalled', toolId: 'mcp_route_redacted' },
+				{ eventName: 'agentHost.stalledToolCallCompleted', toolId: 'mcp_route_redacted' },
+				{ eventName: 'agentHost.turnHung', toolId: 'mcp_route_redacted' },
+			],
+			standardCounts: { grep: 1, mcp_route_redacted: 5 },
+			restrictedCounts: { grep: 1, mcp_route_redacted: 5 },
+			restrictedTools: ['grep', 'mcp_route_redacted', 'mcp_route_redacted'],
+		});
 	});
 
 	test('compatibility telemetry separates chats without changing conversationId', async () => {

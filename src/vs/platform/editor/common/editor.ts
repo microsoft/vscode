@@ -456,7 +456,9 @@ export interface IModalEditorOptions {
 	 * When true and the modal holds more than one editor, its header
 	 * lists the editors as tabs to switch between, in place of the
 	 * title of the active editor. One editor asking is enough, whether
-	 * it is the active one or not. The tabs cannot be closed or moved.
+	 * it is the active one or not. The tabs cannot be moved. The tabs of
+	 * the editors that ask for them cannot be closed; any other editor,
+	 * such as a file opened beside them, can be closed from its tab.
 	 * Has no effect while the modal shows the tabs of its editor group.
 	 */
 	readonly showEditorsInHeader?: boolean;

@@ -40,11 +40,11 @@ import type { CompletionsParams, CompletionsResult, CreateTerminalParams, Resolv
 import type { AutomationCapabilities, InitializeResult } from './state/protocol/common/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from './state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from './state/protocol/channels-automation/commands.js';
-import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
+import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
 import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
 import type { ISessionArtifact } from './sessionArtifacts.js';
-import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions } from './agent.js';
+import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions } from './agent.js';
 
 // ---- Provider-model re-exports (compatibility) ------------------------------
 // New provider code imports these from agent.ts.
@@ -106,6 +106,8 @@ export interface IAgentHostIpcConnectionOptions {
 	readonly env?: Readonly<Record<string, string | null>>;
 	/** Kept separate so the server can apply resolver precedence using its own environment casing. */
 	readonly debugEnv?: Readonly<Record<string, string | null>>;
+	/** Asks a server to start its agent host with {@link AgentHostClientForwardingEnvVar}. */
+	readonly clientForwarding?: boolean;
 }
 
 /** Configuration key that controls whether AHP JSONL logs are written for agent host transports. */
@@ -200,8 +202,8 @@ export const CanvasesEnabledSettingId = 'chat.canvases.enabled';
 /** Configuration key controlling automatic pull request association for the checked-out branch. */
 export const AgentHostAutoAttachPullRequestsSettingId = 'chat.agentHost.experimental.autoAttachPullRequests';
 
-/** Configuration key controlling whether the host shares identical read-only git commands and caps how many run at once. */
-export const AgentHostGitCoalesceReadsSettingId = 'chat.agentHost.git.coalesceReads';
+/** Configuration key controlling whether the host captures git checkpoints when a session starts and at the start and end of each turn. */
+export const AgentHostGitTurnCheckpointsSettingId = 'chat.agentHost.git.turnCheckpoints';
 
 /** Configuration key controlling whether providers prepare a turn alongside the turn-start checkpoint. */
 export const AgentHostOverlapProviderPreparationSettingId = 'chat.agentHost.experimental.overlapProviderPreparation';
@@ -238,6 +240,15 @@ export const AgentHostCodexAgentEnabledSettingId = 'chat.agentHost.codexAgent.en
  * Changes are synchronized to the running agent host.
  */
 export const AgentHostByokModelsEnabledSettingId = 'chat.agentHost.byokModels.enabled';
+
+/**
+ * Configuration key controlling whether the window registers BYOK provider
+ * groups that the Copilot agent can call directly with agent hosts as model
+ * sources, so their agents call the endpoints with the provider group's API key
+ * instead of sending each request back through the window. Read in the window,
+ * which decides which models are registered and delivers their keys.
+ */
+export const AgentHostByokDirectEndpointsSettingId = 'chat.agentHost.byokModels.directEndpoints.enabled';
 
 /**
  * Optional override that points at an **SDK root directory** containing a
@@ -283,6 +294,14 @@ export const AgentHostSessionReleaseRetryMsEnvVar = 'VSCODE_AGENT_HOST_SESSION_R
 
 /** Overrides how long a changeset read waits for the file snapshots of a running Codex turn. Primarily used by integration tests. */
 export const AgentHostCodexTurnEditsWaitMsEnvVar = 'VSCODE_AGENT_HOST_CODEX_TURN_EDITS_WAIT_MS';
+
+/**
+ * Set to `1` to have the agent host forward what clients advertising `vscode.clientForwarding` offer to the processes
+ * it starts. The VS Code CLI sets it for the server of `code agent host --client-forwarding`, as the Dev Container
+ * launcher starts it, and a server for the agent host it starts when an editor window asks for it with
+ * {@link IAgentHostIpcConnectionOptions.clientForwarding}. The agent host removes it from its environment.
+ */
+export const AgentHostClientForwardingEnvVar = 'VSCODE_AGENT_HOST_CLIENT_FORWARDING';
 
 /**
  * Resolves the effective enable state for a Claude/Codex provider from the
@@ -936,6 +955,10 @@ export interface IAgentHostManagementService {
 	createChatWithExtensions(session: URI, chat: URI, options: IAgentCreateChatRequestOptions): Promise<void>;
 	/** Manages a provider's host CA through trusted local IPC after user consent, without creating a chat. */
 	manageHostSandboxCertificate(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
+	/** Lists a provider's command-sandbox host dependencies through trusted local IPC. Changes nothing. */
+	checkSandboxRequirements(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
+	/** Runs a provider's command sandbox for real through trusted local IPC to check its host dependencies. */
+	verifySandboxRequirements(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
 	/** Installs the chat's sandbox CA through trusted local management IPC after user consent, preserving its advertised identity. */
 	installSandboxCertificate(chat: string, scopeId: string): Promise<void>;
 	rotateSandboxCertificate(chat: string, scopeId: string): Promise<void>;
@@ -1039,7 +1062,15 @@ export interface IAgentService {
 	 */
 	authenticate(params: AuthenticateParams, scope?: IAgentHostAuthenticationScope, clientId?: string): Promise<AuthenticateResult>;
 
-	/** Resolves a provider's connection-scoped model catalog without authenticating the shared provider. */
+	/**
+	 * Applies a client's change to the host's model source registry, or rejects
+	 * it through the action's `rejectionReason`. Absent on hosts that don't
+	 * serve registered model sources.
+	 */
+	dispatchModelSourceAction?(action: ClientModelSourceAction, clientId: string, clientSeq: number, clientContext?: IAgentHostClientTelemetryContext): void;
+
+	/** Stops counting a departed client as a contributor of its model sources, removing those it was the last contributor to under `contributingClient` retention. */
+	removeClientModelSources?(clientId: string): void;
 	getModelsForCredentials(provider: string, credentials: IAgentHostCredentialSource, token?: CancellationToken): Promise<readonly IAgentModelInfo[]>;
 
 	/** List all available sessions from the Copilot CLI. */
@@ -1062,9 +1093,18 @@ export interface IAgentService {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<ISessionArtifact | undefined>;
 	/** Stops a chat's background work entry. Resolves false when it had already finished or is not tracked. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
+	/**
+	 * Removes the multi-root workspace record (`_meta.multiRoot`) from every session, loaded or stored, whose record is
+	 * one of `workspaceFiles` (host URI space), persists that and publishes it to every client. The sessions keep their
+	 * working directories. Resolves to the sessions that were detached. Rejects when any of them could not be detached,
+	 * after detaching the others; a failed session keeps its record, so detaching again retries it.
+	 */
+	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Answers a chat's pending shell authentication prompt; `undefined` cancels it. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
 	manageHostSandboxCertificate?(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
+	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
+	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
 	installSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
 	rotateSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
 	removeSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
@@ -1442,14 +1482,14 @@ export interface IAgentConnection {
 	 * Dispatch a client-originated action. `channel` is the protocol URI
 	 * string identifying the channel the action targets (a session URI for
 	 * session actions, terminal URI for terminal actions, or
-	 * `ROOT_STATE_URI` for root-config actions). Strings are used rather
+	 * `ROOT_STATE_URI` for root actions). Strings are used rather
 	 * than {@link URI} objects so authority-less scheme URIs like
 	 * `ahp-root://` survive the wire format without normalization.
 	 */
-	dispatch(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction): void;
+	dispatch(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction): void;
 
 	/** Wait for the authoritative action echo, including any rejection, or cancellation; the caller must hold the subscription until settlement. */
-	dispatchConfirmed<T>(channel: string, subscription: IAgentSubscription<T>, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction, token: CancellationToken): Promise<ActionEnvelope>;
+	dispatchConfirmed<T>(channel: string, subscription: IAgentSubscription<T>, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction, token: CancellationToken): Promise<ActionEnvelope>;
 
 	// ---- Events (connection-level) ------------------------------------------
 	readonly onDidNotification: Event<INotification>;
@@ -1514,6 +1554,13 @@ export interface IAgentConnection {
 	removeSessionArtifact?(session: URI, artifactId: string): Promise<void>;
 	/** Only for background work whose `_meta` the host marked stoppable. Resolves false when it had already finished. */
 	stopBackgroundWork?(chat: URI, id: string): Promise<boolean>;
+	/**
+	 * Detaches every session, loaded or stored, that records one of `workspaceFiles` (host URI space) as its multi-root
+	 * workspace, and resolves to those sessions. Rejects when any could not be detached, after detaching the others. A
+	 * host without `vscode/detachSessionsFromWorkspace` rejects with method-not-found: callers treat that as no session
+	 * detached.
+	 */
+	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Only for shell authentication prompts. `undefined` cancels the prompt. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
 	/** Whether this connection can install through trusted local management or an advertised remote capability. */
@@ -1529,6 +1576,16 @@ export interface IAgentConnection {
 	readonly sandboxCertificateRefreshSupported?: IObservable<boolean>;
 	/** Checks fresh status on this host and publishes it without changing certificate trust. */
 	refreshSandboxCertificate?(chat: string, scopeId: string): Promise<void>;
+	/** Whether this connection can check and verify the command sandbox's host dependencies. */
+	readonly sandboxRequirementsSupported?: IObservable<boolean>;
+	/** Lists a provider's command-sandbox host dependencies on this connection's host. Changes nothing. */
+	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
+	/** Runs a provider's command sandbox for real on this connection's host to check its dependencies. */
+	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
+	/** Whether this connection's host can restart itself for this client. */
+	readonly agentHostRestartSupported?: IObservable<boolean>;
+	/** Asks this connection's host to shut down and be started again by its launcher. The connection then reconnects. */
+	requestAgentHostRestart?(): Promise<void>;
 	/** Refresh a held subscription through the standard subscribe request, preserving pending actions. */
 	refreshSubscription?(resource: URI): Promise<void>;
 	createDetachedWorktree?(session: URI, prompt: string): Promise<{ handle: string; worktree: URI }>;
