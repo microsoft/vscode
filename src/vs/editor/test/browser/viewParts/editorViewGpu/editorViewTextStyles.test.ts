@@ -47,6 +47,18 @@ suite('applyTextStyleRuns', () => {
 		assert.deepStrictEqual(compact(applyTextStyleRuns(tokens, [{ start: 7, end: 9, style: { bold: true } }])), ['0 5 111111ff  ']);
 	});
 
+	test('font changes draw the covered pieces in their family and size', () => {
+		const tokens = [token(0, 6, 0x111111ff)];
+		assert.deepStrictEqual(applyTextStyleRuns(tokens, [
+			{ start: 0, end: 2, style: { fontSize: 28 } },
+			{ start: 4, end: 6, style: { fontFamily: 'Georgia, serif' } },
+		]), [
+			token(0, 2, 0x111111ff, { fontSize: 28 }),
+			token(2, 4, 0x111111ff),
+			token(4, 6, 0x111111ff, { fontFamily: 'Georgia, serif' }),
+		]);
+	});
+
 	test('recolored pieces keep the token\'s own color as their base foreground', () => {
 		const tokens = [token(0, 6, 0x111111ff)];
 		const inline = applyTextStyleRuns(tokens, [

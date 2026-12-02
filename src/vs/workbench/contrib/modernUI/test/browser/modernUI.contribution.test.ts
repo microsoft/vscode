@@ -12,7 +12,8 @@ import { HorizontalDirection, Menu, unthemedMenuStyles, VerticalDirection } from
 import { MenuBar } from '../../../../../base/browser/ui/menu/menubar.js';
 import { Orientation } from '../../../../../base/browser/ui/sash/sash.js';
 import { DEFAULT_PANE_HEADER_SIZE, Pane, setGlobalPaneHeaderSize } from '../../../../../base/browser/ui/splitview/paneview.js';
-import { DEFAULT_SCROLLBAR_SIZE, setGlobalDefaultScrollbarSize } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { DEFAULT_SCROLLBAR_SIZE, ScrollableElement, setGlobalDefaultScrollbarSize } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Action, Separator } from '../../../../../base/common/actions.js';
 import { Color } from '../../../../../base/common/color.js';
@@ -291,8 +292,35 @@ suite('ModernUIContribution', () => {
 		store.add(toDisposable(() => layoutService.mainContainer.remove()));
 
 		const auxiliaryContainer = document.createElement('div');
+		auxiliaryContainer.classList.add('floating-panels');
+		auxiliaryContainer.style.cssText = 'position: fixed; left: 10px; top: 10px; width: 400px; height: 200px;';
+		document.body.appendChild(auxiliaryContainer);
+		store.add(toDisposable(() => auxiliaryContainer.remove()));
 		const auxiliaryDisposables = store.add(new DisposableStore());
 		layoutService.addContainer(auxiliaryContainer, auxiliaryDisposables);
+
+		const cell = document.createElement('div');
+		cell.className = 'split-view-view';
+		cell.style.cssText = 'position: relative; width: 100%; height: 100%;';
+		auxiliaryContainer.appendChild(cell);
+		const part = document.createElement('div');
+		part.className = 'part editor floating-editor-outer-right';
+		part.style.cssText = 'position: relative; width: calc(100% - 4px); height: 100%; border: 1px solid black;';
+		cell.appendChild(part);
+		const scrollableContent = document.createElement('div');
+		scrollableContent.style.cssText = 'width: 100%; height: 100%;';
+		const scrollable = store.add(new ScrollableElement(scrollableContent, { vertical: ScrollbarVisibility.Auto }));
+		const scrollableNode = scrollable.getDomNode();
+		scrollableNode.style.cssText = 'position: relative; width: 100%; height: 100%; overflow: hidden;';
+		part.appendChild(scrollableNode);
+		scrollable.setScrollDimensions({ width: 394, height: 198, scrollWidth: 394, scrollHeight: 1000 });
+		const edgeX = auxiliaryContainer.getBoundingClientRect().right - 0.5;
+		const edgeY = auxiliaryContainer.getBoundingClientRect().top + 20;
+		const edgeTarget = document.elementFromPoint(edgeX, edgeY);
+		assert.ok(edgeTarget);
+		const edgePointerDown = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: edgeX, clientY: edgeY });
+		edgeTarget.dispatchEvent(edgePointerDown);
+		edgeTarget.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons: 0, clientX: edgeX, clientY: edgeY }));
 
 		const startupState = {
 			mainEnabled: layoutService.mainContainer.classList.contains('modern-ui'),
@@ -305,6 +333,7 @@ suite('ModernUIContribution', () => {
 			auxiliaryTabsEnabled: auxiliaryContainer.classList.contains('modern-ui-tabs'),
 			auxiliaryNotificationsDialogsEnabled: auxiliaryContainer.classList.contains('modern-ui-notifications-dialogs'),
 			auxiliaryUppercaseViewHeaders: auxiliaryContainer.classList.contains('modern-ui-uppercase-view-headers'),
+			auxiliaryEdgeScrollbarHandled: edgePointerDown.defaultPrevented,
 			paneHeaderSize: pane.minimumSize,
 			paneHeaderLineHeight: getWindow(pane.draggableElement!).getComputedStyle(pane.draggableElement!).lineHeight,
 			paneHeaderInlineLineHeight: pane.draggableElement!.style.lineHeight,
@@ -366,6 +395,7 @@ suite('ModernUIContribution', () => {
 				auxiliaryTabsEnabled: true,
 				auxiliaryNotificationsDialogsEnabled: true,
 				auxiliaryUppercaseViewHeaders: true,
+				auxiliaryEdgeScrollbarHandled: true,
 				paneHeaderSize: 28,
 				paneHeaderLineHeight: '28px',
 				paneHeaderInlineLineHeight: '',

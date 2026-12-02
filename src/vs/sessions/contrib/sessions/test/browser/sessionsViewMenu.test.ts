@@ -35,14 +35,14 @@ import { IContextKey, IContextKeyService } from '../../../../../platform/context
 import { ContextMenuHandler } from '../../../../../platform/contextview/browser/contextMenuHandler.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IInputOptions, IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../workbench/common/contextkeys.js';
-import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
 import { ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -87,7 +87,7 @@ suite('Sessions - View Menu', () => {
 		environments: readonly ISessionEnvironment[] = [],
 		wording = ChatSessionArchiveActionWording.MarkAsDone,
 		providers?: readonly ISessionsProvider[],
-		windowOptions?: { readonly sessionsWindow?: boolean; readonly emptyWindow?: boolean; readonly offersWorktreeFilter?: IObservable<boolean>; readonly scopesWindow?: IObservable<boolean> },
+		windowOptions?: { readonly sessionsWindow?: boolean; readonly emptyWindow?: boolean; readonly offersWorktreeFilter?: IObservable<boolean>; readonly scopePickFixed?: IObservable<boolean> },
 	) {
 		const configurationService = new class extends TestConfigurationService {
 			readonly updates: unknown[][] = [];
@@ -127,7 +127,7 @@ suite('Sessions - View Menu', () => {
 			onDidUpdate: sessionsChanged.event,
 			isSessionInScope: (session, reader) => !session.isAutomation?.read(reader),
 			ignoresEnvironmentExclusions: () => grouping.get() === SessionsGrouping.Inbox,
-			appliesScopeBarPick: reader => grouping.get() === SessionsGrouping.Inbox || windowOptions?.scopesWindow?.read(reader) === true,
+			appliesScopeBarPick: reader => grouping.get() === SessionsGrouping.Inbox || windowOptions?.scopePickFixed?.read(reader) === true,
 			isExcludeArchived: () => excludeArchived,
 			setExcludeArchived: excluded => { excludeArchived = excluded; },
 			isWorkspaceGroupCapped: () => workspaceGroupCapped,
@@ -165,7 +165,7 @@ suite('Sessions - View Menu', () => {
 			get grouping() { return contextKeyService.getContextKeyValue<string>(SessionsViewGroupingContext.key); },
 			scopedContextKeyService: contextKeyService,
 			configurationService,
-			windowScope: { isScopeBarWindow: constObservable(true), scopesWindow: windowOptions?.scopesWindow ?? constObservable(false) },
+			windowScope: { isScopeBarWindow: constObservable(true), scopePickFixed: windowOptions?.scopePickFixed ?? constObservable(false) },
 			instantiationService: viewInstantiationService,
 			uriIdentityService,
 			workspaceContextService: { getWorkbenchScope: () => windowOptions?.sessionsWindow || windowOptions?.emptyWindow ? undefined : URI.file('/workspace'), getWorkbenchMode: () => windowOptions?.sessionsWindow ? WorkbenchMode.Agents : WorkbenchMode.Editor },
@@ -673,7 +673,7 @@ suite('Sessions - View Menu', () => {
 
 	test('a window scoped to a fixed pick keeps the environment submenu and its environment filtering', () => {
 		const sessions = [buildTestSession({ id: 'remote', title: 'Remote', environment: 'ssh:work' }).session];
-		const menu = createMenu(sessions, [{ id: 'ssh:work', label: 'Workstation' }], undefined, undefined, { scopesWindow: constObservable(true) });
+		const menu = createMenu(sessions, [{ id: 'ssh:work', label: 'Workstation' }], undefined, undefined, { scopePickFixed: constObservable(true) });
 		menu.grouping.set(SessionsGrouping.Workspace);
 		menu.filters.setInboxEnvironment({ id: 'local', label: 'This Computer' });
 		assert.deepStrictEqual({
@@ -778,8 +778,8 @@ suite('Sessions - View Menu', () => {
 		return snapshot(Menus.SidebarSessionsHeader).some(item => item.title === 'Separate Groups and Workspaces');
 	}
 
-	test('Separate Groups and Workspaces is not offered in Stable, also with workspaces enabled by hand in settings.json', async () => {
-		assert.strictEqual(await isSeparateGroupsAndWorkspacesOffered('stable'), false);
+	test('Separate Groups and Workspaces is offered in Stable with workspaces enabled', async () => {
+		assert.strictEqual(await isSeparateGroupsAndWorkspacesOffered('stable'), true);
 	});
 
 	test('Separate Groups and Workspaces is offered in Insiders with workspaces enabled', async () => {
@@ -1885,9 +1885,12 @@ suite('Sessions - View Menu', () => {
 			getWorkbenchMode: () => mode,
 			onDidChangeWorkbenchScope: Event.None,
 			getWorkbenchScope: () => undefined,
+			onDidChangeWorkspaceFolders: Event.None,
+			getWorkspace: () => upcastPartial<IWorkspace>({ folders: [] }),
 		});
 		const setMode = (value: WorkbenchMode) => { mode = value; onDidChangeWorkbenchMode.fire(value); };
-		const groupings = new ChatViewSessionsListProvider(window).groupings;
+		// Without workspaces enabled, a window about all sessions groups as before
+		const groupings = new ChatViewSessionsListProvider(window, new MockContextKeyService()).groupings;
 		const createOffersWorktreeFilter = Reflect.get(SessionsView.prototype, 'createOffersWorktreeFilter') as (this: { readonly workspaceContextService: IWorkspaceContextService }) => IObservable<boolean>;
 		const menu = createMenu(sessions, [], undefined, undefined, { emptyWindow: true, offersWorktreeFilter: createOffersWorktreeFilter.call({ workspaceContextService: window }) });
 		const state = () => ({
@@ -2237,7 +2240,7 @@ suite('Sessions - View Menu', () => {
 			buildTestSession({ id: 'local', title: 'Local' }).session,
 			buildTestSession({ id: 'cloud', title: 'Cloud', environment: 'cloud' }).session,
 		];
-		const { snapshot, filters } = createMenu(sessions, [], undefined, undefined, { scopesWindow: constObservable(false) });
+		const { snapshot, filters } = createMenu(sessions, [], undefined, undefined, { scopePickFixed: constObservable(false) });
 		filters.setExcluded({ kind: 'environment', id: 'cloud' }, true);
 		assert.deepStrictEqual({
 			environment: snapshot(Menus.SessionsViewFilter).find(item => item.submenu === Menus.SessionsViewEnvironment.id)?.title,

@@ -113,8 +113,8 @@ export interface IWorkspaceEditingService {
 
 	/**
 	 * Names the workspace after what its folders follow, such as the workspace file of the session whose folders the
-	 * Agents workspace mounts; `undefined` gives it its own name back. Only a workspace whose folders follow something
-	 * else can be named (only in Agents mode); others ignore it.
+	 * Agents window's workspace mounts; `undefined` gives it its own name back. Only the Agents window's workspace can
+	 * be named.
 	 */
 	setWorkspaceName?(name: string | undefined): void;
 

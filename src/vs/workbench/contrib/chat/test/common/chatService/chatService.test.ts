@@ -189,6 +189,24 @@ suite('ChatService', () => {
 		return service;
 	}
 
+	test('canceling sandbox migration prevents send, queue and retry without removing history', async () => {
+		let cancel = false;
+		instantiationService.stub(IChatSessionsService, new class extends MockChatSessionsService {
+			override confirmLegacySandboxMigration() { return cancel ? Promise.resolve(false) : undefined; }
+		}());
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const initial = await service.sendRequest(model.sessionResource, 'history');
+		ChatSendResult.assertSent(initial);
+		await initial.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		cancel = true;
+		const send = await service.sendRequest(model.sessionResource, 'follow-up');
+		const queue = await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued });
+		await service.resendRequest(original);
+		assert.deepStrictEqual([send.kind, queue.kind, model.getPendingRequests().length, model.getRequests().map(r => r.id)], ['rejected', 'rejected', 0, [original.id]]);
+	});
+
 	function startSessionModel(service: IChatService, location: ChatAgentLocation = ChatAgentLocation.Chat): IChatModelReference {
 		const ref = testDisposables.add(service.startNewLocalSession(location));
 		return ref;
