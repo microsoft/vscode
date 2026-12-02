@@ -36,6 +36,17 @@ suite('adaptManagedSettings', () => {
 		}));
 	});
 
+	test('model defaults do not mask unknown server governance', () => {
+		const defaults = { model: 'fusion', fusionTier: 'high', permissions: { model: 'fusion' } };
+		assert.deepStrictEqual({
+			defaults: adaptManagedSettings(defaults),
+			unknown: adaptManagedSettings({ ...defaults, futureControl: {} }),
+		}, {
+			defaults: { managedSettings: { model: 'fusion', fusionTier: '"high"', 'permissions.model': 'fusion' }, managedSettingsActive: false },
+			unknown: { managedSettings: { model: 'fusion', fusionTier: '"high"', 'permissions.model': 'fusion' }, managedSettingsActive: true },
+		});
+	});
+
 	test('preserves an empty telemetry block and explicit identity leaves', () => {
 		assert.deepStrictEqual({
 			empty: adaptManagedSettings({ telemetry: {} }),

@@ -16,6 +16,43 @@ suite('Copilot managed settings projection', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('model defaults do not mask restrictive or unknown managed settings', () => {
+		const defaults = { model: 'fusion', fusionTier: 'high', permissions: { model: 'fusion' } };
+		const cases = [
+			{ model: 'fusion' },
+			{ fusionTier: 'high' },
+			{ permissions: { model: 'fusion' } },
+			defaults,
+			{ ...defaults, permissions: { ...defaults.permissions, disableBypassPermissionsMode: 'disable' } },
+			{ ...defaults, permissions: { ...defaults.permissions, deny: ['Shell'] } },
+			{ ...defaults, permissions: { ...defaults.permissions, future: {} } },
+			{ ...defaults, sandbox: { enabled: true } },
+			{ ...defaults, telemetry: {} },
+			{ ...defaults, futureControl: {} },
+			{ ...defaults, 'model.future': true },
+			{ ...defaults, 'fusionTier.future': true },
+			{ permissions: {} },
+		];
+		assert.deepStrictEqual(cases.map(raw => ({
+			raw: hasRawManagedSettings(raw),
+			normalized: hasRawManagedSettings(normalizeManagedSettings(raw)),
+		})), [
+			{ raw: false, normalized: false },
+			{ raw: false, normalized: false },
+			{ raw: false, normalized: false },
+			{ raw: false, normalized: false },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: false },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: true },
+			{ raw: true, normalized: false },
+		]);
+	});
+
 	test('only non-empty deny rules require Agent Host across delivery channels', () => {
 		const read = (values: ManagedSettingsData): IManagedSettingsService => new class extends NullManagedSettingsService {
 			override getManagedSettingValue(key: string) { return values[key]; }
