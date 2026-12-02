@@ -1,0 +1,194 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { resolveAmdNodeModulePath } from '../../../../amdX.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import type { ISessionPortItem } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
+
+/** The port a computer-use sandbox serves its desktop on, as a VNC WebSocket endpoint. */
+export const SESSION_DESKTOP_PORT = 6080;
+
+interface IRfb {
+	viewOnly: boolean;
+	focusOnClick: boolean;
+	scaleViewport: boolean;
+	resizeSession: boolean;
+	addEventListener(type: string, listener: (event: Event) => void): void;
+	disconnect(): void;
+}
+
+interface IRfbConstructor {
+	new(container: HTMLElement, url: string, options: { readonly shared: boolean; readonly wsProtocols: readonly string[] }): IRfb;
+}
+
+type SessionDesktopRfbLoader = () => Promise<IRfbConstructor>;
+
+/**
+ * Why the desktop can't be shown:
+ * - `invalidAddress`: the forwarded address isn't an HTTPS address that can be opened as a WebSocket.
+ * - `viewerUnavailable`: the VNC viewer couldn't be loaded.
+ * - `connectionFailed`: the connection closed before the desktop was shown, as when the WebSocket is refused.
+ * - `credentialsRequired`, `serverVerification`: the VNC server requires a step this preview doesn't support.
+ * - `securityFailure`: the VNC server rejected the connection.
+ */
+export type SessionDesktopErrorReason = 'invalidAddress' | 'viewerUnavailable' | 'connectionFailed' | 'credentialsRequired' | 'serverVerification' | 'securityFailure';
+
+export type SessionDesktopViewerState =
+	| { readonly kind: 'connecting' }
+	| { readonly kind: 'connected' }
+	| { readonly kind: 'disconnected' }
+	/** `detail` is for the log. It never contains the forwarded address. */
+	| { readonly kind: 'error'; readonly reason: SessionDesktopErrorReason; readonly detail?: string };
+
+async function loadNoVncRfb(): Promise<IRfbConstructor> {
+	const url = resolveAmdNodeModulePath('@novnc/novnc', 'core/rfb.js');
+	const module = await import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as { default: IRfbConstructor };
+	return module.default;
+}
+
+function errorState(reason: SessionDesktopErrorReason, detail: string | undefined): SessionDesktopViewerState {
+	return detail === undefined ? { kind: 'error', reason } : { kind: 'error', reason, detail };
+}
+
+function errorDetail(error: unknown): string {
+	return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
+
+/** The WebSocket address of a forwarded desktop port. Throws, without the address in the message, when it can't be used. */
+export function getSessionDesktopWebSocketUrl(item: ISessionPortItem): string {
+	if (item.port !== SESSION_DESKTOP_PORT) {
+		throw new Error(`Only forwarded port ${SESSION_DESKTOP_PORT} can be used as a desktop stream.`);
+	}
+
+	let url: URL;
+	try {
+		url = new URL(item.url);
+	} catch {
+		throw new Error('The forwarded address is not a valid URL.');
+	}
+	if (url.protocol !== 'https:') {
+		throw new Error(`The forwarded address uses ${url.protocol} instead of https:.`);
+	}
+	if (url.username || url.password) {
+		throw new Error('The forwarded address contains credentials.');
+	}
+
+	url.protocol = 'wss:';
+	// A WebSocket address can't have a fragment.
+	url.hash = '';
+	return url.toString();
+}
+
+/** Shows the desktop of a forwarded VNC WebSocket port in a container, without sending input to it. */
+export class SessionDesktopViewer extends Disposable {
+
+	private disposed = false;
+	private ended = false;
+
+	constructor(
+		private readonly container: HTMLElement,
+		private readonly item: ISessionPortItem,
+		private readonly onDidChangeState: (state: SessionDesktopViewerState) => void,
+		private readonly loadRfb: SessionDesktopRfbLoader = loadNoVncRfb,
+	) {
+		super();
+	}
+
+	/** Connects once. Failures are reported as an `error` state rather than thrown. */
+	async connect(): Promise<void> {
+		let url: string;
+		try {
+			url = getSessionDesktopWebSocketUrl(this.item);
+		} catch (error) {
+			this.end(errorState('invalidAddress', errorDetail(error)));
+			return;
+		}
+
+		this.setState({ kind: 'connecting' });
+
+		let Rfb: IRfbConstructor;
+		try {
+			Rfb = await this.loadRfb();
+		} catch (error) {
+			this.end(errorState('viewerUnavailable', errorDetail(error)));
+			return;
+		}
+		if (this.disposed || this.ended) {
+			return;
+		}
+
+		let rfb: IRfb;
+		try {
+			rfb = new Rfb(this.container, url, { shared: true, wsProtocols: ['binary'] });
+		} catch (error) {
+			this.end(errorState('connectionFailed', errorDetail(error)));
+			return;
+		}
+		let closed = false;
+		this._register(toDisposable(() => {
+			if (!closed) {
+				closed = true;
+				rfb.disconnect();
+			}
+		}));
+		rfb.viewOnly = true;
+		rfb.focusOnClick = false;
+		rfb.scaleViewport = true;
+		rfb.resizeSession = false;
+
+		let connected = false;
+		const fail = (reason: SessionDesktopErrorReason, detail?: string, disconnect = true) => {
+			if (this.end(errorState(reason, detail)) && disconnect && !closed) {
+				closed = true;
+				rfb.disconnect();
+			}
+		};
+		rfb.addEventListener('connect', () => {
+			connected = true;
+			this.setState({ kind: 'connected' });
+		});
+		rfb.addEventListener('disconnect', () => {
+			closed = true;
+			if (connected) {
+				this.end({ kind: 'disconnected' });
+			} else {
+				fail('connectionFailed', 'The connection closed before the desktop was shown.', false);
+			}
+		});
+		rfb.addEventListener('credentialsrequired', () => fail('credentialsRequired'));
+		rfb.addEventListener('serververification', () => fail('serverVerification'));
+		// The viewer closes the connection itself after a security failure.
+		rfb.addEventListener('securityfailure', event => fail('securityFailure', securityFailureDetail(event), false));
+	}
+
+	private setState(state: SessionDesktopViewerState): void {
+		if (!this.disposed && !this.ended) {
+			this.onDidChangeState(state);
+		}
+	}
+
+	/** Reports the final state. Returns whether it was reported, as only the first final state is. */
+	private end(state: SessionDesktopViewerState): boolean {
+		if (this.disposed || this.ended) {
+			return false;
+		}
+		this.ended = true;
+		this.onDidChangeState(state);
+		return true;
+	}
+
+	override dispose(): void {
+		this.disposed = true;
+		super.dispose();
+	}
+}
+
+function securityFailureDetail(event: Event): string | undefined {
+	const detail = (event as CustomEvent<{ readonly status?: number; readonly reason?: string } | undefined>).detail;
+	if (!detail) {
+		return undefined;
+	}
+	return detail.reason ? `status ${detail.status}: ${detail.reason}` : `status ${detail.status}`;
+}

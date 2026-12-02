@@ -23,7 +23,6 @@ export class SessionPortsService extends Disposable implements ISessionPortsServ
 
 	declare readonly _serviceBrand: undefined;
 
-	readonly currentSessionResource: IObservable<URI | undefined>;
 	readonly current: IObservable<ISessionPorts | undefined>;
 
 	private readonly _providers = observableValue<readonly ISessionPortsProvider[]>(this, []);
@@ -31,7 +30,6 @@ export class SessionPortsService extends Disposable implements ISessionPortsServ
 	constructor(currentSessionResource: IObservable<URI | undefined>) {
 		super();
 
-		this.currentSessionResource = currentSessionResource;
 		this.current = derived(this, reader => {
 			const resource = currentSessionResource.read(reader);
 			if (!resource) {

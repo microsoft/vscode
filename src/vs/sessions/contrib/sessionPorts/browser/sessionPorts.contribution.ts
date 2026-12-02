@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import '../../../../workbench/contrib/sessions/browser/sessionPorts/sessionPorts.contribution.js';
+import './sessionDesktop.contribution.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';

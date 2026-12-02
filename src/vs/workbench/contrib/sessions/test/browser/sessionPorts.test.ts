@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Emitter } from '../../../../../base/common/event.js';
-import { autorun, constObservable, IReader, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IReader, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -118,20 +118,6 @@ suite('SessionPortsService', () => {
 			back: { calls: ['refresh sandbox'], current: 'sandbox' },
 			removed: { calls: [], current: undefined },
 		});
-	});
-
-	test('exposes the current session resource independently of shared machine ports', () => {
-		const current = observableValue<URI | undefined>('current', undefined);
-		const service = store.add(new SessionPortsService(current));
-		const first = URI.from({ scheme: 'test-session', path: '/first' });
-		const second = URI.from({ scheme: 'test-session', path: '/second' });
-		const observed: (string | undefined)[] = [];
-		store.add(autorun(reader => observed.push(service.currentSessionResource.read(reader)?.toString())));
-
-		current.set(first, undefined);
-		current.set(second, undefined);
-
-		assert.deepStrictEqual(observed, [undefined, first.toString(), second.toString()]);
 	});
 
 	test('parses a port that can be forwarded', () => {

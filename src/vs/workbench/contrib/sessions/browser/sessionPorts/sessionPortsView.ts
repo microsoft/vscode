@@ -3,36 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import './sessionPortsView.css';
 import * as dom from '../../../../../base/browser/dom.js';
-import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { isActionItem } from '../../../../../base/browser/ui/list/listWidget.js';
 import { ITableColumn, ITableContextMenuEvent, ITableVirtualDelegate } from '../../../../../base/browser/ui/table/table.js';
 import { ActionRunner } from '../../../../../base/common/actions.js';
-import { DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../base/common/observable.js';
-import { isEqual } from '../../../../../base/common/resources.js';
-import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { WorkbenchTable } from '../../../../../platform/list/browser/listService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IViewPaneOptions, ViewPane } from '../../../../browser/parts/views/viewPane.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { appendPortsTableContainer, getPortsTableAddressHover, hasPortsTableOpenLinkModifier, IPortsTableCell, PORTS_TABLE_CELL_TEMPLATE_ID, PORTS_TABLE_ROW_HEIGHT, PortsTableCellRenderer } from '../../../remote/browser/portsTable.js';
-import { ISessionPortItem, ISessionPortsService, SessionPortsCommandId, SessionPortsDesktopViewContext } from '../../common/sessionPorts.js';
+import { ISessionPortItem, ISessionPortsService, SessionPortsCommandId } from '../../common/sessionPorts.js';
 import { Menus } from '../menus.js';
-import { SessionDesktopViewer, SessionDesktopViewerState } from './sessionPortsDesktop.js';
 
 const $ = dom.$;
 
@@ -80,17 +74,8 @@ function isFromRowAction(event: UIEvent | undefined): boolean {
 export class SessionPortsView extends ViewPane {
 
 	private table: WorkbenchTable<ISessionPortItem> | undefined;
-	private tableContainer: HTMLElement | undefined;
 	private ports: readonly ISessionPortItem[] = [];
 	private pendingFocus: { readonly portsId: string; readonly port: number } | undefined;
-	private readonly desktopViewStore = this._register(new MutableDisposable<DisposableStore>());
-	private readonly desktopViewActive: IContextKey<boolean>;
-	private desktopContainer: HTMLElement | undefined;
-	private desktopBackButton: Button | undefined;
-	private desktopItem: ISessionPortItem | undefined;
-	private desktopSessionResource: URI | undefined;
-	private desktopStatusElement: HTMLElement | undefined;
-	private desktopStatus = '';
 
 	constructor(
 		options: IViewPaneOptions,
@@ -107,14 +92,12 @@ export class SessionPortsView extends ViewPane {
 		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super(options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
-		this.desktopViewActive = SessionPortsDesktopViewContext.bindTo(contextKeyService);
-		this._register(toDisposable(() => this.desktopViewActive.reset()));
 	}
 
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 
-		const tableContainer = this.tableContainer = appendPortsTableContainer(dom.append(container, $('.tree-explorer-viewlet-tree-view')));
+		const tableContainer = appendPortsTableContainer(dom.append(container, $('.tree-explorer-viewlet-tree-view')));
 		const renderer = this.instantiationService.createInstance(PortsTableCellRenderer<ISessionPortItem>, {
 			getContextKeys: row => [['sessionPort', row.port]],
 			getActionContext: row => row,
@@ -147,15 +130,10 @@ export class SessionPortsView extends ViewPane {
 		this._register(table.onContextMenu(e => this.showContextMenu(e, actionRunner)));
 
 		this._register(autorun(reader => {
-			const sessionResource = this.portsService.currentSessionResource.read(reader);
 			const ports = this.portsService.current.read(reader);
 			const state = ports?.state.read(reader);
 			const busy = ports?.busy.read(reader) ?? false;
-			const listedPorts = state?.kind === 'loaded' ? state.ports : [];
-			if (this.desktopItem && (!sessionResource || !isEqual(sessionResource, this.desktopSessionResource) || !listedPorts.some(item => item.port === this.desktopItem?.port && item.url === this.desktopItem.url))) {
-				this.closeDesktop();
-			}
-			this.setPorts(listedPorts);
+			this.setPorts(state?.kind === 'loaded' ? state.ports : []);
 			this.revealPendingPort(state?.kind !== 'loading' && !busy);
 		}));
 		this._register(autorun(reader => {
@@ -177,10 +155,6 @@ export class SessionPortsView extends ViewPane {
 
 	override focus(): void {
 		super.focus();
-		if (this.desktopBackButton) {
-			this.desktopBackButton.focus();
-			return;
-		}
 		if (this.table && this.ports.length) {
 			this.table.domFocus();
 			if (!this.table.getFocus().length) {
@@ -193,106 +167,6 @@ export class SessionPortsView extends ViewPane {
 	focusPort(portsId: string, port: number): void {
 		this.pendingFocus = { portsId, port };
 		this.revealPendingPort(false);
-	}
-
-	showDesktop(item: ISessionPortItem): void {
-		const sessionResource = this.portsService.currentSessionResource.get();
-		const ports = this.portsService.current.get();
-		const state = ports?.state.get();
-		if (!sessionResource || item.port !== 6080 || ports?.id !== item.portsId || state?.kind !== 'loaded' || !state.ports.some(port => port.port === item.port && port.url === item.url) || !this.tableContainer?.parentElement) {
-			return;
-		}
-
-		this.closeDesktop(false);
-		const store = new DisposableStore();
-		this.desktopViewStore.value = store;
-		this.desktopSessionResource = sessionResource;
-		this.desktopItem = item;
-		this.tableContainer.hidden = true;
-
-		const desktopContainer = this.desktopContainer = dom.append(this.tableContainer.parentElement, $('.session-ports-desktop-view'));
-		store.add(toDisposable(() => desktopContainer.remove()));
-		const toolbar = dom.append(desktopContainer, $('.session-ports-desktop-toolbar'));
-		const backButton = this.desktopBackButton = store.add(new Button(toolbar, { ...defaultButtonStyles, secondary: true, small: true }));
-		backButton.label = localize('sessionPorts.desktop.back', "Back to Ports");
-		store.add(backButton.onDidClick(() => this.closeDesktop()));
-
-		const statusElement = this.desktopStatusElement = dom.append(toolbar, $('span.session-ports-desktop-status'));
-		statusElement.setAttribute('role', 'status');
-		statusElement.setAttribute('aria-live', 'polite');
-		const screen = dom.append(desktopContainer, $('.session-ports-desktop-screen'));
-		screen.setAttribute('role', 'img');
-		screen.setAttribute('aria-label', localize('sessionPorts.desktop.screen', "Read-only desktop from the current session, forwarded port 6080."));
-
-		this.desktopViewActive.set(true);
-		this.updateDesktopStatus({ kind: 'connecting' });
-		const viewer = store.add(new SessionDesktopViewer(screen, item, state => this.updateDesktopStatus(state)));
-		void viewer.connect().catch(() => {
-			if (this.desktopViewStore.value === store) {
-				this.updateDesktopStatus({ kind: 'error', reason: 'connectionFailed' });
-			}
-		});
-		backButton.focus();
-	}
-
-	getDesktopAccessibleContent(): string | undefined {
-		if (!this.desktopItem) {
-			return undefined;
-		}
-		return localize('sessionPorts.desktop.accessibleView', "Read-only desktop viewer for port {0}.\n{1}\nThe live desktop is visual content and is not available as text.", this.desktopItem.port, this.desktopStatus);
-	}
-
-	private updateDesktopStatus(state: SessionDesktopViewerState): void {
-		switch (state.kind) {
-			case 'connecting':
-				this.desktopStatus = localize('sessionPorts.desktop.connecting', "Connecting to the read-only desktop...");
-				break;
-			case 'connected':
-				this.desktopStatus = localize('sessionPorts.desktop.connected', "Connected to the read-only desktop.");
-				break;
-			case 'disconnected':
-				this.desktopStatus = localize('sessionPorts.desktop.disconnected', "Disconnected from the desktop.");
-				break;
-			case 'error':
-				switch (state.reason) {
-					case 'credentialsRequired':
-						this.desktopStatus = localize('sessionPorts.desktop.credentialsRequired', "The desktop requested additional credentials, which this preview does not support.");
-						break;
-					case 'serverVerification':
-						this.desktopStatus = localize('sessionPorts.desktop.serverVerification', "The desktop requested server verification, which this preview does not support.");
-						break;
-					case 'securityFailure':
-					case 'connectionFailed':
-						this.desktopStatus = localize('sessionPorts.desktop.connectionFailed', "Couldn't connect to the desktop. Confirm that forwarded port 6080 is a read-only VNC WebSocket endpoint.");
-						break;
-				}
-				break;
-		}
-		if (this.desktopStatusElement) {
-			this.desktopStatusElement.textContent = this.desktopStatus;
-		}
-	}
-
-	private closeDesktop(restoreFocus = true): void {
-		const desktopContainer = this.desktopContainer;
-		if (!desktopContainer) {
-			return;
-		}
-		const hadFocus = dom.isAncestorOfActiveElement(desktopContainer);
-		this.desktopViewStore.clear();
-		this.desktopContainer = undefined;
-		this.desktopBackButton = undefined;
-		this.desktopItem = undefined;
-		this.desktopSessionResource = undefined;
-		this.desktopStatusElement = undefined;
-		this.desktopStatus = '';
-		this.desktopViewActive.set(false);
-		if (this.tableContainer) {
-			this.tableContainer.hidden = false;
-		}
-		if (restoreFocus && hadFocus) {
-			this.focus();
-		}
 	}
 
 	private openInBrowser(item: ISessionPortItem): void {

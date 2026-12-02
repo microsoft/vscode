@@ -3,14 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-.session-ports-desktop-view {
+.session-desktop-editor {
 	display: flex;
 	flex-direction: column;
-	height: 100%;
+	min-width: 0;
 	min-height: 0;
+	outline: none;
 }
 
-.session-ports-desktop-toolbar {
+.session-desktop-editor-toolbar {
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
@@ -18,17 +19,21 @@
 	padding: var(--vscode-spacing-size80);
 }
 
-.session-ports-desktop-status {
+.session-desktop-editor-toolbar > .monaco-button {
+	flex: none;
+	width: auto;
+}
+
+.session-desktop-editor-status {
 	min-width: 0;
 	flex: 1;
-	line-height: 1.4em;
 	overflow-wrap: anywhere;
 }
 
-.session-ports-desktop-screen {
+.session-desktop-editor-screen {
 	min-width: 0;
 	min-height: 0;
 	flex: 1;
-	overflow: auto;
+	overflow: hidden;
 	background-color: var(--vscode-editor-background);
 }
