@@ -992,10 +992,10 @@ suite('ClaudeSdkPipeline', () => {
 			await pipeline.setPermissionMode('default');
 			warm.acknowledgePermissionMode = () => Promise.reject(new Error('rejected'));
 
-			const outcome = await Promise.race([
-				pipeline.send(makePrompt('p1'), 'turn-A').then(() => 'completed', (err: Error) => err.message),
-				timeout(0).then(() => 'queued'),
-			]);
+			const sending = pipeline.send(makePrompt('p1'), 'turn-A').then(() => 'completed', (err: Error) => err.message);
+			// A queued prompt never settles here, because the stream stays open.
+			await timeout(0);
+			const outcome = await Promise.race([sending, Promise.resolve('queued')]);
 
 			assert.deepStrictEqual({ outcome, permissionModes: warm.permissionModes }, { outcome: 'rejected', permissionModes: ['default', 'default'] });
 		});
