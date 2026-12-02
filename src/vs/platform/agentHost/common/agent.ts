@@ -1906,6 +1906,8 @@ export interface IAgentToolPendingConfirmationSignal {
 	readonly mcpToolName?: string;
 	/** Host-only command for shell approval when the displayed tool input contains structured arguments. */
 	readonly shellCommand?: string;
+	/** Host-only runtime classification that the outstanding shell work is read-only. */
+	readonly shellReadOnly?: true;
 	/**
 	 * Host-only flag requiring the client to show a confirmation instead of applying host auto-approval.
 	 * The runtime currently sets it for managed Shell, Read, Edit, and Domain selector asks.
