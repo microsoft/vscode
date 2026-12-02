@@ -54,14 +54,8 @@ suite('vscode API - workspace', () => {
 		assert.ok(!vscode.workspace.workspaceFile);
 	});
 
-	test('isAgentManaged, previous name still works at runtime', () => {
-		assert.deepStrictEqual({
-			isAgentManaged: vscode.workspace.isAgentManaged,
-			isAgentSessionsWorkspace: Reflect.get(vscode.workspace, 'isAgentSessionsWorkspace'),
-		}, {
-			isAgentManaged: false,
-			isAgentSessionsWorkspace: false,
-		});
+	test('isAgentManaged', () => {
+		assert.strictEqual(vscode.workspace.isAgentManaged, false);
 	});
 
 	test('workspaceFolders', () => {

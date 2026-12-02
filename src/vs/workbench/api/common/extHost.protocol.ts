@@ -2363,6 +2363,7 @@ export interface MainThreadDebugServiceShape extends IDisposable {
 export interface IOpenUriOptions {
 	readonly allowTunneling?: boolean;
 	readonly allowContributedOpeners?: boolean | string;
+	readonly openToSide?: boolean;
 }
 
 export interface MainThreadWindowShape extends IDisposable {

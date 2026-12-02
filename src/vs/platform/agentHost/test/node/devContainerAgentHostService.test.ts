@@ -160,7 +160,8 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	linkStateResult: { stdout: string; stderr?: string; code: number } = { stdout: '', code: 0 };
 	userCommandsExitCode = 0;
 	upExitCode = 0;
-	upErrorDescription = 'An error occurred setting up the container.';
+	upErrorDescription: string | undefined = 'An error occurred setting up the container.';
+	upErrorMessage: string | undefined = 'Command failed: docker run -e API_KEY=secret image';
 	userStateUpArgs: readonly string[] | undefined;
 	linkedBeforeLifecycle: boolean | undefined;
 	cacheSetupError: Error | undefined;
@@ -354,7 +355,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		}
 		if (this.upExitCode) {
 			return Promise.resolve({
-				stdout: `${JSON.stringify({ outcome: 'error', description: this.upErrorDescription, message: 'Command failed: docker run -e API_KEY=secret image' })}\n`,
+				stdout: `${JSON.stringify({ outcome: 'error', description: this.upErrorDescription, message: this.upErrorMessage })}\n`,
 				stderr: '[5 ms] Start: Run: docker run -e API_KEY=secret image\ndocker: Error response from daemon: invalid mount config.\n',
 				code: this.upExitCode,
 			});
@@ -1756,6 +1757,26 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
+	test('reports the error result of a failed CLI command instead of the raw result', async () => {
+		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void }[] = [
+			{ name: 'up', setup: service => { service.upExitCode = 1; service.upErrorDescription = 'postCreateCommand from devcontainer.json failed.'; service.upErrorMessage = 'Command failed: /bin/sh -c exit 7'; } },
+			{ name: 'userCommands', persistUserState: true, setup: service => { service.userCommandsExitCode = 1; } },
+			{ name: 'malformed', setup: service => { service.upExitCode = 1; service.upErrorDescription = undefined; service.upErrorMessage = undefined; } },
+		];
+		const results: Record<string, string> = {};
+		for (const { name, persistUserState, setup } of scenarios) {
+			const service = store.add(new TestDevContainerAgentHostMainService());
+			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: { scheme: 'file', path: '/workspace/.devcontainer/devcontainer.json' } }, mergedConfiguration: { mounts: [] } });
+			setup(service);
+			results[name] = await service.connect({ connectionId: name, workspaceFolder: '/workspace', name: 'Project', persistUserState }).then(() => 'connected', (error: Error) => error.message);
+		}
+		assert.deepStrictEqual(results, {
+			up: 'postCreateCommand from devcontainer.json failed. Command failed: /bin/sh -c exit 7',
+			userCommands: 'postCreateCommand from devcontainer.json failed. npm ERR! Your cache folder contains root-owned files: /home/node/.npm, run: sudo chown -R node /home/node/.npm',
+			malformed: 'Dev Container CLI returned an invalid result: {"outcome":"error"}',
+		});
+	});
+
 	test('links user state of a container with a state volume when the setting is off', async () => {
 		const stateMount = { Type: 'volume', Source: '/volumes/state', Destination: '/workspaces', Name: `vscode-state-project-${'0'.repeat(12)}` };
 		const scenarios: { name: string; setup: (service: TestDevContainerAgentHostMainService) => void }[] = [
@@ -2184,9 +2205,13 @@ suite('Dev Container Agent Host Main Service', () => {
 			}
 		}());
 		const before = await service.getEngines('/workspace');
+		service.engineExecutables = { wslc: 'C:\\WSL\\wslc.exe' };
+		const wslcOnly = { workspace: await service.getEngines('/workspace'), otherWorkspace: await service.getEngines('/other-workspace') };
 		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
 		assert.deepStrictEqual({
 			dockerOnly: before,
+			// Clients that do not create new WSLc containers keep using an existing one.
+			wslcOnly,
 			available: await service.getEngines(),
 			workspace: await service.getEngines('/workspace'),
 			stateOnlyWorkspace: await service.getEngines('/state-workspace'),
@@ -2196,6 +2221,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			sample: await service.getEngines({ sampleId: 'node' }),
 		}, {
 			dockerOnly: { available: ['docker'] },
+			wslcOnly: { workspace: { available: ['wslc'], existing: 'wslc' }, otherWorkspace: { available: ['wslc'] } },
 			available: { available: ['docker', 'wslc'] },
 			workspace: { available: ['docker', 'wslc'], existing: 'wslc' },
 			stateOnlyWorkspace: { available: ['docker', 'wslc'], existing: 'wslc' },

@@ -218,6 +218,7 @@ export abstract class AbstractScrollableElement extends Widget {
 
 	private _isDragging: boolean;
 	private _mouseIsOver: boolean;
+	private _mouseIsOverEdge: boolean;
 
 	private readonly _hideTimeout: TimeoutTimer;
 	private _shouldRender: boolean;
@@ -253,6 +254,7 @@ export abstract class AbstractScrollableElement extends Widget {
 			onMouseWheel: (mouseWheelEvent: StandardWheelEvent) => this._onMouseWheel(mouseWheelEvent),
 			onDragStart: () => this._onDragStart(),
 			onDragEnd: () => this._onDragEnd(),
+			onEdgeHover: hovered => this._onEdgeHover(hovered),
 		};
 		this._verticalScrollbar = this._register(new VerticalScrollbar(this._scrollable, this._options, scrollbarHost));
 		this._horizontalScrollbar = this._register(new HorizontalScrollbar(this._scrollable, this._options, scrollbarHost));
@@ -295,6 +297,7 @@ export abstract class AbstractScrollableElement extends Widget {
 		this._hideTimeout = this._register(new TimeoutTimer());
 		this._isDragging = false;
 		this._mouseIsOver = false;
+		this._mouseIsOverEdge = false;
 
 		this._shouldRender = true;
 
@@ -658,6 +661,15 @@ export abstract class AbstractScrollableElement extends Widget {
 		this._reveal();
 	}
 
+	private _onEdgeHover(hovered: boolean): void {
+		this._mouseIsOverEdge = hovered;
+		if (hovered) {
+			this._reveal();
+		} else {
+			this._hide();
+		}
+	}
+
 	private _reveal(): void {
 		this._verticalScrollbar.beginReveal();
 		this._horizontalScrollbar.beginReveal();
@@ -665,14 +677,14 @@ export abstract class AbstractScrollableElement extends Widget {
 	}
 
 	private _hide(): void {
-		if (!this._mouseIsOver && !this._isDragging) {
+		if (!this._mouseIsOver && !this._mouseIsOverEdge && !this._isDragging) {
 			this._verticalScrollbar.beginHide();
 			this._horizontalScrollbar.beginHide();
 		}
 	}
 
 	private _scheduleHide(): void {
-		if (!this._mouseIsOver && !this._isDragging) {
+		if (!this._mouseIsOver && !this._mouseIsOverEdge && !this._isDragging) {
 			this._hideTimeout.cancelAndSet(() => this._hide(), HIDE_TIMEOUT);
 		}
 	}

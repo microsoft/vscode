@@ -11,6 +11,7 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
+import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Switch } from '../../../../../base/browser/ui/toggle/switch.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { ITreeNode, ITreeRenderer, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
@@ -19,6 +20,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -33,7 +35,6 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { defaultButtonStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.js';
@@ -233,7 +234,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 				: localize('modelRouters.switchingOn', "Turn On Route Switching for {0}", item.name),
 			item.switching === undefined
 				? localize('modelRouters.switchingUnavailable', "This router has no routes to switch between.")
-				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when the work clearly changes. When off, it keeps the route picked for its first message."),
+				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when a message starts other work, which resets the prompt cache when the model changes. When off, it keeps the route picked for its first message."),
 		);
 	}
 
@@ -292,10 +293,13 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 /** What the routers get from the editor that shows them. */
 interface IModelRoutersWidgetHost {
 	/**
-	 * Gets the editor out of the way of what the routers open next, such as a file or a chat, which a modal editor
+	 * Gets the editor out of the way of what the routers open next, such as a chat, which a modal editor
 	 * would cover. Resolves to false when the editor stays where it is, and the routers then open nothing.
 	 */
 	beforeNavigate(): Promise<boolean>;
+
+	/** Opens a router's file beside the editor, so that a modal editor that shows the routers lists it as a tab. */
+	openFile(file: URI): Promise<void>;
 }
 
 /**
@@ -322,6 +326,8 @@ export class ModelRoutersWidget extends Disposable {
 	private readonly routerRenderer: ModelRouterRenderer;
 	/** Counts the forms asked for, so that a router read for one that is no longer wanted is dropped. */
 	private formRequest = 0;
+	/** Counts router menus asked for, so that one asked for later is not covered by one that had to read its file first. */
+	private menuRequest = 0;
 
 	constructor(
 		private readonly host: IModelRoutersWidgetHost,
@@ -331,7 +337,6 @@ export class ModelRoutersWidget extends Disposable {
 		@IHoverService hoverService: IHoverService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
-		@IEditorService private readonly editorService: IEditorService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
@@ -360,7 +365,7 @@ export class ModelRoutersWidget extends Disposable {
 		const routerRenderer = this.routerRenderer = new ModelRouterRenderer({
 			canSetSwitching: item => this.viewModel.canSetSwitching(item),
 			setSwitching: (item, switching) => this.setSwitching(item, switching),
-			showMenu: (item, anchor) => this.showRouterMenu(item, anchor),
+			showMenu: (item, anchor) => this.showRouterMenu(item, anchor).catch(onUnexpectedError),
 		}, hoverService);
 		this.tree = this._register(instantiationService.createInstance(
 			WorkbenchObjectTree<ModelRouterTreeEntry>,
@@ -390,7 +395,7 @@ export class ModelRoutersWidget extends Disposable {
 		}));
 		this._register(this.tree.onContextMenu(event => {
 			if (event.element) {
-				this.showRouterMenu(event.element.item, event.anchor);
+				this.showRouterMenu(event.element.item, event.anchor).catch(onUnexpectedError);
 			}
 		}));
 		this._register(this.tree.onDidChangeFocus(event => {
@@ -489,7 +494,24 @@ export class ModelRoutersWidget extends Disposable {
 		this.formRequest++;
 		const store = this.form.value = new DisposableStore();
 		DOM.clearNode(this.formPage);
-		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, this.formPage, this.viewModel, existing));
+		// The form scrolls with the workbench's scrollbar, which sits in the page's right padding rather than over the fields.
+		const viewport = $('.model-routers-form-viewport');
+		const scrollable = store.add(new DomScrollableElement(viewport, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto, useShadows: false, className: 'model-routers-form-scrollable' }));
+		this.formPage.appendChild(scrollable.getDomNode());
+		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
+		viewport.style.overflowY = 'auto';
+		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
+		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
+		const sync = () => {
+			const scrollTop = viewport.scrollTop;
+			scrollable.scanDomNode();
+			scrollable.setScrollPosition({ scrollTop });
+		};
+		// The form grows as routes are added and as its fields wrap, and shrinks with the page.
+		const resizeObserver = store.add(new DOM.DisposableResizeObserver('ModelRoutersWidget.form', sync, DOM.getWindow(this.formPage)));
+		store.add(resizeObserver.observe(viewport));
+		store.add(resizeObserver.observe(form.element));
+		store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, sync));
 		store.add(form.onDidCancel(() => this.hideForm()));
 		store.add(form.onDidSave(file => {
 			this.hideForm();
@@ -512,8 +534,16 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/** A router's menu: changing it here or in its file, then what the model router skill can do with it. A router without a file has none. */
-	private showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): void {
+	private async showRouterMenu(item: IModelRouterItem, anchor: ReturnType<IContextMenuDelegate['getAnchor']>): Promise<void> {
 		if (!item.file) {
+			return;
+		}
+		const menuRequest = ++this.menuRequest;
+		const formRequest = this.formRequest;
+		// A router the agent warns about can have a file with errors, which the form can't show. Open File and Fix with AI put it right.
+		const canEdit = this.viewModel.canEdit(item) && (!item.hasWarning || await this.viewModel.readsAsRouter(item));
+		// Another menu, or the form, was asked for while the file was read.
+		if (menuRequest !== this.menuRequest || formRequest !== this.formRequest || this._store.isDisposed) {
 			return;
 		}
 		const fileName = basename(item.file);
@@ -523,7 +553,7 @@ export class ModelRoutersWidget extends Disposable {
 			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName))));
 		}
 		const open = [action('modelRouter.openFile', localize('modelRouters.openFile', "Open File"), () => this.openRouterFile(item))];
-		if (this.viewModel.canEdit(item)) {
+		if (canEdit) {
 			open.unshift(action('modelRouter.edit', localize('modelRouters.edit', "Edit..."), () => this.editRouter(item)));
 		}
 		const actions = Separator.join(open, withSkill);
@@ -607,8 +637,8 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	private async openRouterFile(item: IModelRouterItem): Promise<void> {
-		if (item.file && await this.host.beforeNavigate()) {
-			await this.editorService.openEditor({ resource: item.file, options: { pinned: true } });
+		if (item.file) {
+			await this.host.openFile(item.file);
 		}
 	}
 }

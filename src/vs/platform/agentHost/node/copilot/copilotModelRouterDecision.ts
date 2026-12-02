@@ -84,12 +84,10 @@ function describeSent({ call, request: { followUp } }: IModelRouterDecisionInput
 		rows.push([localize('modelRouterDecision.sent.facts', "Facts"), call.facts.map(inline).join(' · ')]);
 	}
 	if (followUp) {
-		rows.push([
-			localize('modelRouterDecision.sent.current', "Chat is on"),
-			followUp.currentEffort
-				? localize('modelRouterDecision.sent.currentEffort', "{0} · {1} effort", inline(followUp.currentModel), getReasoningEffortLabel(followUp.currentEffort))
-				: inline(followUp.currentModel),
-		]);
+		// The route the chat is on is not sent, so that it does not pull the routes' scores towards it.
+		if (followUp.currentEffort) {
+			rows.push([localize('modelRouterDecision.sent.effort', "Current effort"), getReasoningEffortLabel(followUp.currentEffort)]);
+		}
 		rows.push([
 			localize('modelRouterDecision.sent.soFar', "So far"),
 			localize('modelRouterDecision.sent.soFarValue', "Turns: {0} · Last turn: {1} · Tool calls: {2}, failed: {3}", followUp.turns, inline(followUp.lastTurnState ?? '-'), followUp.lastTurnToolCalls, followUp.lastTurnFailedToolCalls),
@@ -104,10 +102,11 @@ function describeDetails({ call }: IModelRouterDecisionInput): string[] {
 	if (call.recentTurns.length) {
 		const user = localize('modelRouterDecision.turn.user', "User:");
 		const agent = localize('modelRouterDecision.turn.agent', "Agent:");
+		const route = localize('modelRouterDecision.turn.route', "Route:");
 		details.push([
 			localize('modelRouterDecision.turns', "Earlier turns ({0})", call.recentTurns.length),
 			'',
-			...call.recentTurns.map((turn, index) => `${index + 1}. **${user}** ${inline(turn.prompt)}\n\n   **${agent}** ${inline(turn.response)}\n`),
+			...call.recentTurns.map((turn, index) => `${index + 1}. **${user}** ${inline(turn.prompt)}\n\n   **${agent}** ${inline(turn.response)}\n${turn.route ? `\n   **${route}** ${inline(turn.route)}\n` : ''}`),
 		].join('\n'));
 	}
 	details.push([
@@ -125,7 +124,7 @@ function describeDetails({ call }: IModelRouterDecisionInput): string[] {
 	return details;
 }
 
-/** What the router did, each route's score with the route the turn runs on marked, and what became of the effort the decision gave. */
+/** What the router did, which earlier turn a follow-up carries on with, each route's score with the route the turn runs on marked, and what became of the effort the decision gave. */
 function describeAnswer(input: IModelRouterDecisionInput): string {
 	const { call, pick, request, route, routed, routeEffort, note } = input;
 	const outcome = `**${inline(describeOutcome(input))}**`;
@@ -138,6 +137,12 @@ function describeAnswer(input: IModelRouterDecisionInput): string {
 		'',
 		localize('modelRouterDecision.answered', "{0} answered in {1}:", inline(call.decisionModel), getDurationString(call.durationMs)),
 		'',
+		...(pick.carriesOn ? [
+			pick.carriesOn.route
+				? localize('modelRouterDecision.carriesOn', "Carries on with earlier work on {0}: {1}", `**${inline(pick.carriesOn.route)}**`, pick.carriesOn.probability.toFixed(2))
+				: localize('modelRouterDecision.newWork', "New work, not carrying on with an earlier turn: {0}", pick.carriesOn.probability.toFixed(2)),
+			'',
+		] : []),
 		table(
 			[localize('modelRouterDecision.route', "Route"), localize('modelRouterDecision.score', "Score"), ''],
 			Object.entries(pick.probabilities).sort(([, a], [, b]) => b - a).map(([name, probability]) => {

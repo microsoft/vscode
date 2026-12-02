@@ -199,6 +199,12 @@ export interface IChatWindowComposerInit {
 	readonly allowedFolders?: IObservable<readonly URI[]>;
 	/** How it shows one of its {@link allowedFolders}, such as a linked checkout of the window's folder. */
 	readonly getFolderPresentation?: (folderUri: URI) => IAllowedFolderPresentation | undefined;
+	/** The `.code-workspace` file whose default folder is the first of its {@link allowedFolders}, which it creates sessions in as their workspace. */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
+	/** Whether it offers New Worktree itself with its {@link allowedFolders}; otherwise its agent's isolation picker does. */
+	readonly offersNewWorktree?: IObservable<boolean>;
+	/** Whether it offers a chat without a workspace beside its {@link allowedFolders}. */
+	readonly offersQuickChat?: IObservable<boolean>;
 	/**
 	 * The folder its host aimed it at, which it follows to another folder (see `ChatWindowComposerModel.retargetFolder`), or
 	 * `null` when the user picked its folder. The folder of its {@link target} when undefined, as for a new composer.
@@ -259,6 +265,9 @@ export class ChatWindowComposerModel extends Disposable implements INewSessionDr
 	readonly groupId: string | undefined;
 
 	readonly allowedFolders: IObservable<readonly URI[]> | undefined;
+	readonly allowedWorkspace: IObservable<URI | undefined> | undefined;
+	readonly offersNewWorktree: IObservable<boolean> | undefined;
+	readonly offersQuickChat: IObservable<boolean> | undefined;
 	private readonly _getFolderPresentation: ((folderUri: URI) => IAllowedFolderPresentation | undefined) | undefined;
 
 	constructor(
@@ -273,6 +282,9 @@ export class ChatWindowComposerModel extends Disposable implements INewSessionDr
 		super();
 		this.groupId = init.groupId;
 		this._getFolderPresentation = init.getFolderPresentation;
+		this.allowedWorkspace = init.allowedWorkspace;
+		this.offersNewWorktree = init.offersNewWorktree;
+		this.offersQuickChat = init.offersQuickChat;
 		const windowFolders = init.allowedFolders;
 		// Also the folder it aims at, such as one its host retargets it to outside the window's folders
 		this.allowedFolders = windowFolders && derived(this, reader => {
@@ -577,7 +589,7 @@ export class ChatWindowComposers extends Disposable {
 	 * longer follows. It stays stored until the chat it restores as opens in a window ({@link didOpen}), so that a window
 	 * that fails to open loses nothing.
 	 */
-	async restore(resource: URI, openStartedSession: (session: ISession) => Promise<void>, folders?: Pick<IChatWindowComposerInit, 'allowedFolders' | 'getFolderPresentation'>): Promise<RestoredChatWindowComposer | undefined> {
+	async restore(resource: URI, openStartedSession: (session: ISession) => Promise<void>, folders?: Pick<IChatWindowComposerInit, 'allowedFolders' | 'getFolderPresentation' | 'allowedWorkspace' | 'offersNewWorktree' | 'offersQuickChat'>): Promise<RestoredChatWindowComposer | undefined> {
 		const key = resource.toString();
 		const stored = this._stored.get(key);
 		if (!stored || this._live.has(key) || this._restoring.has(key)) {

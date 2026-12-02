@@ -22,7 +22,7 @@ import { SessionsGrouping } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions, registerSessionsListReadStateMenus, SessionsArchiveActionsContribution } from '../views/sessionsListActions.js';
 import { EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, ISessionsViewGroupings, ISessionsViewGroupingStorageKeys, ISessionsViewLocator, ISessionsViewOptions, SessionsView, SessionsViewGroupingState } from '../views/sessionsView.js';
 
-/** The editor window's Sessions view groups only by time or environment, by time until one is chosen. */
+/** The editor window's Sessions view groups by time or environment, by time until one is chosen. */
 export const EDITOR_WINDOW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment], default: SessionsGrouping.Date };
 
 /**
@@ -37,6 +37,15 @@ export const AGENTS_MODE_SESSIONS_GROUPINGS: ISessionsViewGroupings = {
 
 /** The Chat view's sessions list also offers Inbox, while the Inbox setting is on, by time until a grouping is chosen. */
 export const CHAT_VIEW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [...EDITOR_WINDOW_SESSIONS_GROUPINGS.offered, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
+
+/**
+ * While the Chat view's sessions list shows every session outside the Agents mode, with workspaces and Chat enabled, it also
+ * groups by workspace, still by time until a grouping is chosen.
+ */
+export const CHAT_VIEW_ALL_SESSIONS_GROUPINGS: ISessionsViewGroupings = {
+	offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Inbox],
+	default: SessionsGrouping.Date,
+};
 
 /** In Agents mode, the Chat view's sessions list offers Inbox besides {@link AGENTS_MODE_SESSIONS_GROUPINGS}. */
 export const CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [...AGENTS_MODE_SESSIONS_GROUPINGS.offered, SessionsGrouping.Inbox], default: AGENTS_MODE_SESSIONS_GROUPINGS.default };

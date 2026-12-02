@@ -57,6 +57,7 @@ import { ISessionChatMoveTarget, ISessionsManagementService } from '../../../../
 import { SessionMoveRefusedError } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { MOVE_CHAT_TO_SESSION_ACTION_ID, MOVE_SESSION_INTO_SESSION_ACTION_ID, PROMOTE_CHAT_TO_SESSION_ACTION_ID } from '../../browser/sessionsActions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { NEW_SESSION_GROUP_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import '../../../chatWindow/browser/openChatInWindow.js';
 import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import { testGridPanes, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
@@ -151,6 +152,13 @@ suite('Sessions list context menus', () => {
 				return {
 					onDidChange: Event.None,
 					getActions: () => {
+						// The sessions header's New menu, which empty space offers
+						if (id === Menus.SidebarSessionsNew) {
+							return [
+								['1_new', [new MenuItemAction({ id: NEW_SESSION_ACTION_ID, title: 'New Session' }, undefined, undefined, undefined, undefined, contextKeyService, commandService)]],
+								['3_group', [new MenuItemAction({ id: NEW_SESSION_GROUP_COMMAND_ID, title: 'New Group...' }, undefined, undefined, undefined, undefined, contextKeyService, commandService)]],
+							];
+						}
 						const actions = includeExtensionAction ? [...testMenuActions, extensionAction] : testMenuActions;
 						return isItemMenu && actions.length ? [['navigation', actions]] : [];
 					},
@@ -186,7 +194,7 @@ suite('Sessions list context menus', () => {
 		dispatchContextMenu(listRows);
 
 		assert.deepStrictEqual(snapshotActions(contextMenuService.delegate!.getActions()), {
-			ids: ['sessions.createGroup'],
+			ids: [NEW_SESSION_ACTION_ID, 'vs.actions.separator', 'sessions.createGroup'],
 			disposableIds: [],
 		});
 	});
