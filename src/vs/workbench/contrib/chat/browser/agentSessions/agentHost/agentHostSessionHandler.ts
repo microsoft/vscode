@@ -124,7 +124,7 @@ import {
 import { toAttachedContextDynamicVariable, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
 import { ChatErrorLevel, ChatRequestQueueKind, ConfirmedReason, ElicitationState, IChatProgress, IChatQuestionAnswers, IChatService, IChatToolInvocation, IRemotePendingRequest, ToolConfirmKind, type IChatAutoModeResolutionPart, type IChatMcpAuthenticationRequired, type IChatMcpAuthenticationRequiredServer, type IChatMcpStartingServer, type IChatMultiSelectAnswer, type IChatPlanReviewResult, type IChatResponseErrorDetails, type IChatSingleSelectAnswer, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
-import { isInConversationModelChoice } from '../../../common/modelSelection.js';
+import { getRegisteredLanguageModels, isInConversationModelChoice } from '../../../common/modelSelection.js';
 import { readAgentRuntimeModelConfiguration } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelConfigurationReport, type IAgentModelConfigurationReport } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { ChatSessionForkError, getChatSessionInitialMessageVariables, IChatSession, IChatSessionContentProvider, IChatSessionForkOptions, IChatSessionHistoryItem, IChatSessionItem, IChatSessionRequestHistoryItem, isTerminalCommandPrompt, type IChatInputCompletionItem, type IChatInputCompletionsParams, type IChatInputCompletionsResult, type IChatSessionInitialMessage, type IChatSessionServerRequest } from '../../../common/chatSessionsService.js';
@@ -182,6 +182,7 @@ import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnS
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
+import { findBestMatchingModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
@@ -2364,8 +2365,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 
 			// On-device models: a chat bound to an installed model that isn't loaded keeps its draft.
-			if (!this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat) && !request.acceptedConfirmationData?.length && !request.rejectedConfirmationData?.length
-				&& !await this._localModels.checkBeforeSend(request, this._extractRawModelId(request.userSelectedModelId), this._isAutoModelFusion(request.sessionResource))) {
+			const sendsTurn = !this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat) && !request.acceptedConfirmationData?.length && !request.rejectedConfirmationData?.length;
+			const selectedModelId = this._extractRawModelId(request.userSelectedModelId);
+			// Never run a turn on another model than the one selected: it can bill very differently.
+			if (sendsTurn && request.userSelectedModelId && !selectedModelId) {
+				return { errorDetails: { message: localize('agentHost.selectedModelUnavailable', "The selected model is not available in this session. Choose another model and try again."), isExpectedError: true } };
+			}
+			if (sendsTurn && !await this._localModels.checkBeforeSend(request, selectedModelId, this._isAutoModelFusion(request.sessionResource))) {
 				return {};
 			}
 
@@ -7956,14 +7962,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/**
 	 * Extracts the raw model id from a language-model service identifier.
 	 * E.g. "agent-host-copilot:claude-sonnet-4-20250514" → "claude-sonnet-4-20250514".
-	 * Foreign extension-host identifiers (`${vendor}/${id}`) are dropped so
-	 * the agent host falls back to its default model.
+	 * A foreign extension-host identifier (`${vendor}/${id}`) resolves to the
+	 * same model as this host publishes it, or `undefined` when it offers none.
 	 */
 	private _extractRawModelId(languageModelIdentifier: string | undefined): string | undefined {
 		if (!languageModelIdentifier) {
 			return undefined;
 		}
-		for (const vendor of [this._config.sessionType, ...this._config.modelIdentifierAliases ?? []]) {
+		const vendors = [this._config.sessionType, ...this._config.modelIdentifierAliases ?? []];
+		for (const vendor of vendors) {
 			const prefix = vendor + ':';
 			if (languageModelIdentifier.startsWith(prefix)) {
 				return languageModelIdentifier.substring(prefix.length);
@@ -7975,7 +7982,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return languageModelIdentifier.substring(targetSessionType.length + 1);
 		}
 		if (languageModelIdentifier.includes('/')) {
-			this._logService.warn(`[AgentHost] Dropping foreign model identifier '${languageModelIdentifier}' for session type '${this._config.sessionType}'; falling back to default model.`);
+			// Another pool's model, e.g. regular chat's: run it as this host publishes it, billed the same way.
+			const metadata = this._languageModelsService.lookupLanguageModel(languageModelIdentifier);
+			const equivalent = metadata && findBestMatchingModel({ identifier: languageModelIdentifier, metadata }, getRegisteredLanguageModels(this._languageModelsService)
+				.filter(model => vendors.some(vendor => model.identifier.startsWith(`${vendor}:`))));
+			if (equivalent) {
+				return this._extractRawModelId(equivalent.identifier);
+			}
+			this._logService.warn(`[AgentHost] Dropping foreign model identifier '${languageModelIdentifier}' for session type '${this._config.sessionType}': this host does not offer it.`);
 			return undefined;
 		}
 		return languageModelIdentifier;

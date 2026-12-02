@@ -9015,24 +9015,34 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(agentHostService.createSessionCalls[0].model, { id: 'gpt-4o' });
 		}));
 
-		test('drops foreign vendor model id (issue #319583)', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			// When a user picks a model in another mode (e.g. the in-extension
-			// `copilotcli` participant), then switches to the agent-host mode,
-			// the stale `${vendor}/${id}` identifier can leak in as
-			// `userSelectedModelId`. The handler must drop it and fall back
-			// to the agent's default model, not forward an unknown id to
-			// `session.create`.
-			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+		test('runs a foreign vendor model as the host publishes it, and never sends a turn without it (issues #319583, #346823)', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			// A stale `${vendor}/${id}` identifier, e.g. one regular chat remembered, can leak in as
+			// `userSelectedModelId`. Falling back to the host's default could run, and bill, another model.
+			const metadata = (vendor: string, id: string) => upcastPartial<ILanguageModelChatMetadata>({ id, name: id, family: id, vendor });
+			const languageModels = new Map([
+				['copilot/claude-sonnet-4.6', metadata('copilot', 'claude-sonnet-4.6')],
+				['copilot/gpt-6.1-sol', metadata('copilot', 'gpt-6.1-sol')],
+				['agent-host-copilot:claude-fable-5', metadata('agent-host-copilot', 'claude-fable-5')],
+				['agent-host-copilot:claude-sonnet-4.6', metadata('agent-host-copilot', 'claude-sonnet-4.6')],
+			]);
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { languageModels });
 
-			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+			const mapped = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
 				message: 'Hi',
-				userSelectedModelId: 'copilotcli/claude-sonnet-4.6',
+				userSelectedModelId: 'copilot/claude-sonnet-4.6',
 			});
-			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
-			await turnPromise;
+			mapped.fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session: mapped.session, turnId: mapped.turnId } as ChatAction);
+			await mapped.turnPromise;
+			const unavailable = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+				message: 'Hi',
+				sessionResource: URI.from({ scheme: 'agent-host-copilot', path: '/new-unavailable' }),
+				userSelectedModelId: 'copilot/gpt-6.1-sol',
+			});
 
-			assert.strictEqual(agentHostService.createSessionCalls.length, 1);
-			assert.strictEqual(agentHostService.createSessionCalls[0].model, undefined);
+			assert.deepStrictEqual({ createdWith: agentHostService.createSessionCalls.map(call => call.model), unavailable: await unavailable.turnPromise }, {
+				createdWith: [{ id: 'claude-sonnet-4.6' }],
+				unavailable: { errorDetails: { message: 'The selected model is not available in this session. Choose another model and try again.', isExpectedError: true } },
+			});
 		}));
 
 		test('does not create backend session eagerly for untitled sessions', async () => {
