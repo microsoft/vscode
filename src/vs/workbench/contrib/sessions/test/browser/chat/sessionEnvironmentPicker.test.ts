@@ -7,7 +7,6 @@ import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
-import { IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -41,9 +40,7 @@ import { isWindows } from '../../../../../../base/common/platform.js';
 suite('SessionEnvironmentPicker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	// As the Agents window registers it, which opens the Remote Environments editor that Manage Remote Environments opens
-	let remotesEditorCommand: IDisposable | undefined;
-	setup(() => remotesEditorCommand = CommandsRegistry.registerCommand(OPEN_REMOTES_EDITOR_COMMAND_ID, () => { }));
-	teardown(() => remotesEditorCommand?.dispose());
+	setup(() => { store.add(CommandsRegistry.registerCommand(OPEN_REMOTES_EDITOR_COMMAND_ID, () => { })); });
 	const folder = URI.file('/project');
 	const workspace = upcastPartial<ISessionWorkspace>({ uri: folder });
 	const local: ISessionCreationEnvironment = { id: 'local', kind: 'local', label: 'This Computer', icon: Codicon.deviceDesktop, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
@@ -381,7 +378,9 @@ suite('SessionEnvironmentPicker', () => {
 	});
 
 	test('a window that cannot open the Remote Environments editor, such as an editor window, offers no Manage Remote Environments and keeps each remote\'s own actions', () => {
-		remotesEditorCommand?.dispose();
+		class EditorWindowPicker extends SessionEnvironmentPicker {
+			protected override canOpenRemotesEditor(): boolean { return false; }
+		}
 		const instantiation = store.add(new TestInstantiationService());
 		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [ENVIRONMENT_PICKER_SETTING]: true, [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: true });
 		store.add(configuration.onDidChangeConfigurationEmitter);
@@ -408,7 +407,7 @@ suite('SessionEnvironmentPicker', () => {
 			},
 		}));
 		const environments = getSessionCreationEnvironments([remote]);
-		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, ...environments]), observableValue<ISessionCreationEnvironment | undefined>(store, local), async () => { }, environment => environment.id === local.id ? [] : [toAction({ id: 'manage.ssh', label: 'Manage SSH', run: () => { } })], () => undefined));
+		const picker = store.add(instantiation.createInstance(EditorWindowPicker, constObservable([local, ...environments]), observableValue<ISessionCreationEnvironment | undefined>(store, local), async () => { }, environment => environment.id === local.id ? [] : [toAction({ id: 'manage.ssh', label: 'Manage SSH', run: () => { } })], () => undefined));
 		store.add(picker.render(dom.$('div')));
 		picker.showPicker();
 
