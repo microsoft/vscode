@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { restore, stub } from 'sinon';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -105,6 +106,16 @@ suite('ChatStatusBarEntry - computeQuotaResumeState', () => {
 suite('ChatStatusBarEntry', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	setup(() => {
+		assert.ok(product.defaultChatAgent);
+		stub(product, 'defaultChatAgent').value({
+			...product.defaultChatAgent,
+			completionsEnablementSetting: 'github.copilot.enable',
+		});
+	});
+
+	teardown(() => restore());
 
 	function createEntitlement(opts: { quotas?: Quotas; entitlement?: ChatEntitlement; sentiment?: IChatSentiment }) {
 		const quotaExceeded = store.add(new Emitter<void>());
