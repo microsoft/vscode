@@ -5829,7 +5829,7 @@ suite('CodexAgent early subagent events', () => {
 		assert.deepStrictEqual(stored, [['app-turn', 'reused-child-turn']]);
 	});
 
-	async function startCompletedChild(id: string) {
+	async function startCompletedChild(id: string, initialUserMessage = 'Edit the file') {
 		const harness = await startParentTurn(id);
 		const childThreadId = `${id}-thread`;
 		const signals: AgentSignal[] = [];
@@ -5846,7 +5846,7 @@ suite('CodexAgent early subagent events', () => {
 			harness.peer.push({ method: 'item/completed', params: { threadId: harness.threadId, turnId: 'app-turn', completedAtMs: 0, item: { ...item, status: 'completed' } } });
 		};
 		startTurn('child-turn-1');
-		startUserMessage('child-turn-1', 'child-turn-1-user', 'Edit the file');
+		startUserMessage('child-turn-1', 'child-turn-1-user', initialUserMessage);
 		completeTurn('child-turn-1');
 		await timeout(0);
 		const started = signals.find((signal): signal is Extract<AgentSignal, { kind: 'subagent_started' }> => signal.kind === 'subagent_started');
@@ -5878,6 +5878,16 @@ suite('CodexAgent early subagent events', () => {
 			completed: 1,
 			resumed: [{ toolCallId: harness.started.toolCallId, message: { text: 'Edit the file', origin: { kind: MessageKind.User } } }],
 		});
+	});
+
+	test('unwraps delegated child prompts before skipping the opening echo and showing follow-ups', async () => {
+		const wrap = (input: string) => `<codex_delegation><source_thread_id>parent-thread</source_thread_id><input>${input}</input></codex_delegation>`;
+		const harness = await startCompletedChild('delegated-child', wrap('Edit the file'));
+		harness.startTurn('child-turn-2');
+		harness.startUserMessage('child-turn-2', 'child-turn-2-user', wrap('Check &lt;main&gt; &amp; report'));
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.signals.flatMap(signal => signal.kind === 'subagent_resumed' ? [signal.message.text] : []), ['Check <main> & report']);
 	});
 
 	test('attributes a reused child turn to the parent turn that sent it more work', async () => {

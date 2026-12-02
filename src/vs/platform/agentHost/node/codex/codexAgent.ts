@@ -113,7 +113,7 @@ import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CodexSessionMetadataStore } from './codexSessionMetadataStore.js';
 import { buildCodexLaunchConfig, buildCodexResumeParams, codexPermissionProfile, codexPermissionProfileReadRoots, codexServiceTierOverride, CODEX_DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG_KEY } from './codexLaunchConfig.js';
-import { codexDelegationDisplayText } from './codexDelegation.js';
+import { codexDelegationDisplayText, parseCodexDelegation } from './codexDelegation.js';
 import { THREAD_LIST_MAX_PAGES, collectThreadListPages } from './codexThreadList.js';
 import { ICodexRolloutMetadata, ICodexRolloutModel, readCodexRolloutMetadata } from './codexRolloutMetadata.js';
 import { codexAccountRateLimitsFromResponse, codexAccountStateFromResponse, type ICodexAccountState } from './codexAccountState.js';
@@ -3479,7 +3479,8 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 		const subagent = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
 		if (subagent) {
-			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onUserMessage(text));
+			const prompt = parseCodexDelegation(text)?.input ?? text;
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onUserMessage(prompt));
 		}
 		return [];
 	}
