@@ -16,6 +16,7 @@ import { watchForIncompatibleNotifications } from './remoteHostOptions.js';
 
 /** Options supplied by a remote-host kind when creating its sessions provider. */
 export interface IEntryDrivenProviderOptions {
+	readonly automationEnablementSetting?: IRemoteAgentHostSessionsProviderConfig['automationEnablementSetting'];
 	readonly sessionSchemeAlias?: IRemoteAgentHostSessionsProviderConfig['sessionSchemeAlias'];
 	readonly connectOnDemand?: () => Promise<void>;
 	readonly disconnectOnDemand?: () => Promise<void>;
@@ -125,6 +126,7 @@ export abstract class EntryDrivenProviderContribution extends Disposable {
 			RemoteAgentHostSessionsProvider, {
 			address,
 			name,
+			automationEnablementSetting: options.automationEnablementSetting,
 			connectOnDemand: options.connectOnDemand,
 			disconnectOnDemand: options.disconnectOnDemand,
 			removeOnDemand: options.removeOnDemand,

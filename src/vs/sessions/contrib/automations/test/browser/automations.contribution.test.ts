@@ -69,6 +69,12 @@ suite('Automations Contribution', () => {
 			{ id: 'chat.automations.cloud.enabled', default: true, scope: ConfigurationScope.MACHINE, tags: ['preview', 'onExP'], experiment: { mode: 'auto' } });
 	});
 
+	test('GitHub environment Automation opt-in defaults off with automatic config treatment', () => {
+		const property = configurationRegistry.getConfigurationProperties()['chat.automations.githubEnvironments.enabled'];
+		assert.deepStrictEqual(property && { default: property.default, scope: property.scope, tags: property.tags, experiment: property.experiment },
+			{ default: false, scope: ConfigurationScope.MACHINE, tags: ['experimental', 'onExP'], experiment: { mode: 'auto' } });
+	});
+
 	suite('Run Automation', () => {
 		const commandId = 'workbench.action.chat.runAutomation';
 		const automation: IAutomationDescriptor = {

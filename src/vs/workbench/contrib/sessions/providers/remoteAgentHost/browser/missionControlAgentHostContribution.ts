@@ -33,6 +33,7 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { getRemoteAgentHostPickerKey } from './remoteAgentHostPickerVisibility.js';
 import { IAgentHostPredecessor, IAgentHostSessionsProvider, IAgentHostSuccessor, isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { ISession } from '../../../../../services/sessions/common/session.js';
+import { CHAT_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_SETTING } from '../../../../chat/common/automations/automationsEnabled.js';
 
 /** How long sessions wait to move between a shared remote's direct connection and its GitHub environment. */
 const SESSION_HANDOFF_TIMEOUT = 2 * 60 * 1000;
@@ -464,6 +465,7 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 			await operation();
 		};
 		return {
+			automationEnablementSetting: CHAT_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_SETTING,
 			connectOnDemand: () => forCurrentAccount(async () => {
 				this._storageService.remove(suppressionKey, StorageScope.PROFILE);
 				const pending = this._pendingConnects.get(suppressionKey);

@@ -90,6 +90,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	readonly mapSessionResource?: (backendSession: URI) => URI | undefined;
 	readonly address: string;
 	readonly name: string;
+	/** Additional client opt-in; negotiated host capabilities remain authoritative. */
+	readonly automationEnablementSetting?: string;
 	/**
 	 * Stable preference key for this host (see
 	 * {@link IAgentHostSessionsProvider.remoteLocationPreferenceKey}), when
@@ -469,7 +471,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				const prefix = remoteAgentHostSessionTypeAuthorityPrefix(this._connectionAuthority);
 				return scheme.startsWith(prefix) ? scheme.slice(prefix.length) : undefined;
 			},
-		}));
+		}, config.automationEnablementSetting));
 		this._browseActions = [{
 			label: localize('folders', "Folders"),
 			description: displayName,

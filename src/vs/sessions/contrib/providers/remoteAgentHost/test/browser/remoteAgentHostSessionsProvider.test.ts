@@ -573,6 +573,66 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	for (const enabled of [undefined, false, true]) {
+		test(`GitHub environment Automation opt-in ${enabled} preserves negotiated host support`, () => {
+			const setting = 'chat.automations.githubEnvironments.enabled';
+			const configurationService = new TestConfigurationService({
+				'chat.automations.enabled': true,
+				[setting]: enabled,
+			});
+			connection.handshakeState.set({
+				...connection.handshakeState.get(),
+				_meta: getAgentHostExtensionInitializeResultMeta(),
+			}, undefined);
+			const config = { name: 'GitHub environment', automationEnablementSetting: setting };
+			const provider = createProvider(disposables, connection, { configurationService }, config);
+			const optIn = {
+				state: provider.automations?.catalogueState.get(),
+				create: provider.automations?.canCreateAutomation.get(),
+			};
+			connection.handshakeState.set({ ...connection.handshakeState.get(), automations: undefined }, undefined);
+			assert.deepStrictEqual({
+				optIn,
+				withoutHostSupport: provider.automations?.canCreateAutomation.get(),
+			}, {
+				optIn: { state: enabled === true ? 'ready' : 'unavailable', create: enabled === true },
+				withoutHostSupport: false,
+			});
+		});
+	}
+
+	test('GitHub environment Automation opt-in changes revoke access without disabling direct hosts', async () => {
+		const setting = 'chat.automations.githubEnvironments.enabled';
+		const parent = 'chat.automations.enabled';
+		const configurationService = new TestConfigurationService({ [parent]: true, [setting]: true });
+		connection.handshakeState.set({ ...connection.handshakeState.get(), _meta: getAgentHostExtensionInitializeResultMeta() }, undefined);
+		const config = { name: 'GitHub environment', automationEnablementSetting: setting };
+		const environment = createProvider(disposables, connection, { configurationService }, config);
+		const direct = createProvider(disposables, connection, { configurationService });
+		const states: { environment: boolean | undefined; direct: boolean | undefined }[] = [];
+		const snapshot = () => states.push({
+			environment: environment.automations?.canCreateAutomation.get(),
+			direct: direct.automations?.canCreateAutomation.get(),
+		});
+		snapshot();
+		for (const [key, value] of [[setting, false], [setting, true], [parent, false]] as const) {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+				affectsConfiguration: section => section === key,
+			});
+			snapshot();
+		}
+		assert.deepStrictEqual(states, [
+			{ environment: true, direct: true },
+			{ environment: false, direct: true },
+			{ environment: true, direct: true },
+			{ environment: false, direct: false },
+		]);
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
