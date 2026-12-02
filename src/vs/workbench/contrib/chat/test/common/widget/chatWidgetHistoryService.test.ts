@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, WillSaveStateReason } from '../../../../../../platform/storage/common/storage.js';
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { IChatModelInputState } from '../../../common/model/chatModel.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
@@ -98,6 +98,22 @@ suite('ChatWidgetHistoryService', () => {
 		service.clearHistory(ChatAgentLocation.Chat, 'missing');
 
 		assert.deepStrictEqual({ changes, other: service.getHistory(ChatAgentLocation.Chat, 'other').map(entry => entry.inputText) }, { changes: [], other: ['other'] });
+	});
+
+	test('scoped clear removes the history key from persisted storage', () => {
+		const instantiationService = testDisposables.add(new TestInstantiationService());
+		const storageService = testDisposables.add(new TestStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const service = testDisposables.add(instantiationService.createInstance(ChatWidgetHistoryService));
+		service.append(ChatAgentLocation.Chat, createInputState('kept'), 'kept');
+		service.append(ChatAgentLocation.Chat, createInputState('deleted'), 'deleted');
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+
+		service.clearHistory(ChatAgentLocation.Chat, 'deleted');
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+
+		const stored = storageService.getObject('memento/interactive-session', StorageScope.WORKSPACE) as { history?: Record<string, unknown> } | undefined;
+		assert.deepStrictEqual(Object.keys(stored?.history ?? {}), ['copilot:kept']);
 	});
 
 	test('should maintain separate history per history key', () => {

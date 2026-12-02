@@ -9826,7 +9826,7 @@ suite('SessionsManagementService', () => {
 				selectedModel: undefined, selections: [], contrib: {},
 			}, sessionId);
 		}
-		recording.clearHistory = (location, historyKey) => history.clearHistory(location, historyKey);
+		recording.clearHistory = (location?: ChatAgentLocation, historyKey?: string) => location === undefined ? history.clearHistory() : history.clearHistory(location, historyKey);
 		return history;
 	}
 
@@ -9989,7 +9989,7 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual(history.getHistory(ChatAgentLocation.Chat, session.sessionId), []);
 	});
 
-	test('clears confirmed deleted session history after closing its views', () => {
+	test('a listener writing history during the removal does not keep the deleted bucket', () => {
 		const chat = { ...stubChat, resource: URI.parse('test:///removed-chat') };
 		const session = stubSession({ sessionId: 'removed', providerId: 'test', chats: constObservable([chat]) });
 		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
@@ -10001,13 +10001,13 @@ suite('SessionsManagementService', () => {
 		const savedInput = history.getHistory(ChatAgentLocation.Chat, session.sessionId)[0];
 		let historyAtRemoval: string[] | undefined;
 		disposables.add(service.onDidChangeSessions(() => {
-			history.append(ChatAgentLocation.Chat, { ...savedInput, inputText: 'saved while closing' }, session.sessionId);
+			history.append(ChatAgentLocation.Chat, { ...savedInput, inputText: 'written by listener' }, session.sessionId);
 			historyAtRemoval = history.getHistory(ChatAgentLocation.Chat, session.sessionId).map(entry => entry.inputText);
 		}));
 
 		changes.fire({ added: [], removed: [session], changed: [], deleted: [confirmedDeletion(session)] });
 
-		assert.deepStrictEqual(historyAtRemoval, ['draft', 'saved while closing']);
+		assert.deepStrictEqual(historyAtRemoval, ['draft', 'written by listener']);
 		assert.deepStrictEqual(history.getHistory(ChatAgentLocation.Chat, session.sessionId), []);
 	});
 

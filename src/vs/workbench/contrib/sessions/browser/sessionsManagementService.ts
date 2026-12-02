@@ -326,7 +326,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		// The view service reacts to this event to drop removed sessions from
 		// the grid and pick a fallback active session.
 		this._onDidChangeSessions.fire(e);
-		// Clear history after closing views have saved their input.
+		// Clear history after notifying listeners so none of them can re-create the bucket.
 		if (deletedSessionIds) {
 			for (const sessionId of deletedSessionIds) {
 				this.chatWidgetHistoryService.clearHistory(ChatAgentLocation.Chat, sessionId);

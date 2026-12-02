@@ -9153,7 +9153,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	/** Returns the ids of `sessions` that were replaced by a different session with the same id while `store` is alive. */
-	private trackReplacedSessions(sessions: readonly AgentHostSessionAdapter[], store: DisposableStore): ReadonlySet<string> {
+	private _trackReplacedSessions(sessions: readonly AgentHostSessionAdapter[], store: DisposableStore): ReadonlySet<string> {
 		const replaced = new Set<string>();
 		const targets = new Map(sessions.map(session => [session.sessionId, session]));
 		store.add(this._onDidChangeSessionsImmediately(event => {
@@ -9187,7 +9187,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const removed: AgentHostSessionAdapter[] = [];
 		const deleted: { rawId: string; cached: AgentHostSessionAdapter }[] = [];
 		const deletionStore = new DisposableStore();
-		const replaced = this.trackReplacedSessions(targets.map(target => target.cached), deletionStore);
+		const replaced = this._trackReplacedSessions(targets.map(target => target.cached), deletionStore);
 		try {
 			for (const { rawId, cached } of targets) {
 				await connection.disposeSession(cached.backendUri);

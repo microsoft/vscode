@@ -53,7 +53,7 @@ export interface ISessionChangeEvent {
 	readonly added: readonly ISession[];
 	readonly removed: readonly ISession[];
 	readonly changed: readonly ISession[];
-	/** Sessions whose permanent deletion was confirmed, whereas `removed` may only mean hidden. Wrappers that re-project events must forward it. */
+	/** Sessions whose permanent deletion was confirmed, whereas `removed` may only mean hidden. Wrappers that re-project events must forward it; the Mission Control task catalog does not yet. */
 	readonly deleted?: readonly ISessionDeletion[];
 }
 
