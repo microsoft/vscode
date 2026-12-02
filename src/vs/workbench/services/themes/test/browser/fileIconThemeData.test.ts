@@ -161,16 +161,16 @@ suite('FileIconThemeData', () => {
 			let glyphPixels = 0;
 			let maskPixels = 0;
 			let differentPixels = 0;
+			const logoWithCutouts = ['_css', '_javascript', '_reasonml', '_wasm'].includes(id);
 			for (let i = 3; i < glyph.length; i += 4) {
 				glyphPixels += glyph[i] > 0 ? 1 : 0;
 				maskPixels += (mask?.[i] ?? 0) > 0 ? 1 : 0;
 				const colorAlpha = Math.max(image[i], mask?.[i] ?? 0);
-				// Premultiplied color rounding can change edge alpha by one step.
-				if ((glyph[i] > 0) !== (colorAlpha > 0) && Math.abs(glyph[i] - colorAlpha) > 1) {
+				// Ignore edge rounding, but include partial cutout alpha from WebKit's scaled masks.
+				if ((logoWithCutouts || (glyph[i] > 0) !== (colorAlpha > 0)) && Math.abs(glyph[i] - colorAlpha) > 1) {
 					differentPixels++;
 				}
 			}
-			const logoWithCutouts = ['_css', '_javascript', '_reasonml', '_wasm'].includes(id);
 			const labelWithForegroundMask = id === '_csv' || id === '_svg';
 			const hasUnexpectedCoverage = logoWithCutouts ? differentPixels < 100 : !labelWithForegroundMask && differentPixels > 0;
 			if (glyphPixels === 0 || (definition.iconMaskPath !== undefined && maskPixels === 0) || hasUnexpectedCoverage) {
