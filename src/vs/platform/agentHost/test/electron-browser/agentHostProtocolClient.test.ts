@@ -73,6 +73,7 @@ import type { IConnectionDiagnosticEvent } from '../../common/connectionDiagnost
 import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentHostTiming.js';
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
+import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
 
 // Settings used to exercise declarative agent-host mirroring. Registered by this
 // suite rather than pulling in a product configuration contribution: the
@@ -4607,6 +4608,80 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(transport.sentMessages.length, before);
 	});
 
+	test('routes all nine plugin management operations over the existing AHP connection', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const chat = URI.parse('vendor-chat://host/peer');
+		const scope = { provider: 'copilotcli', session: session.toString(), chat: chat.toString() };
+		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
+		const operations = [
+			{ method: 'vscode/installPlugin', invoke: () => client.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat), params: { ...scope, source: 'sample@test' }, result: null },
+			{ method: 'vscode/listPluginInstallations', invoke: () => client.listPluginInstallations!('copilotcli', session, chat), params: scope, result: [] },
+			{ method: 'vscode/uninstallPlugin', invoke: () => client.uninstallPlugin!('copilotcli', { name: 'sample', marketplace: 'test' }, session, chat), params: { ...scope, name: 'sample', marketplace: 'test' }, result: null },
+			{ method: 'vscode/setPluginEnabled', invoke: () => client.setPluginEnabled!('copilotcli', 'sample@test', null, 'repository', session, chat), params: { ...scope, plugin: 'sample@test', enabled: null, scope: 'repository' }, result: null },
+			{ method: 'vscode/listPluginMarketplaces', invoke: () => client.listPluginMarketplaces!('copilotcli'), params: { provider: 'copilotcli' }, result: [marketplace] },
+			{ method: 'vscode/addPluginMarketplace', invoke: () => client.addPluginMarketplace!('copilotcli', session, 'owner/repo', chat), params: { ...scope, source: 'owner/repo' }, result: marketplace },
+			{ method: 'vscode/browsePluginMarketplace', invoke: () => client.browsePluginMarketplace!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'sample' }] },
+			{ method: 'vscode/removePluginMarketplace', invoke: () => client.removePluginMarketplace!('copilotcli', session, 'test', true, chat), params: { ...scope, name: 'test', force: true }, result: { removed: true } },
+			{ method: 'vscode/refreshPluginMarketplaces', invoke: () => client.refreshPluginMarketplaces!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'test', success: true }] },
+		];
+		const results: unknown[] = [];
+		for (const [index, operation] of operations.entries()) {
+			const pending = operation.invoke();
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: operation.result });
+			results.push(await pending);
+		}
+		assert.deepStrictEqual({
+			requests: transport.sentMessages,
+			results,
+		}, {
+			requests: operations.map((operation, index) => ({ jsonrpc: '2.0', id: index + 2, method: operation.method, params: operation.params })),
+			results: [null, [], null, null, [marketplace], marketplace, [{ name: 'sample' }], { removed: true }, [{ name: 'test', success: true }]],
+		});
+	});
+
+	for (const { name, resourceUris, toClient } of agentHostConnectionKinds) {
+		test(`maps plugin inventory to ${name} resources exactly once`, async () => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const client = disposables.add(new AgentHostProtocolClient('plugins-test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+			const resource = URI.file('/plugins/sample');
+			const inventory = client.listPluginInstallations!('copilotcli');
+			transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [{ name: 'sample', marketplace: 'test', resource: resource.toString(), enabled: false, repositoryEnabled: null }] });
+			assert.deepStrictEqual((await inventory).map(plugin => ({ ...plugin, resource: plugin.resource?.toString() })), [{ name: 'sample', marketplace: 'test', resource: toClient(resource).toString(), enabled: false, repositoryEnabled: null }]);
+		});
+	}
+
+	for (const capability of [undefined, false, 'true', {}]) {
+		test(`keeps plugin management unavailable for an absent or malformed capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, capability === undefined ? undefined : { [AgentHostPluginManagementCapability]: capability });
+			transport.sentMessages.length = 0;
+			assert.deepStrictEqual({
+				supported: supportsAgentHostPluginManagement(client.initializeResult.get()),
+				methods: [client.installPlugin, client.listPluginInstallations, client.uninstallPlugin, client.setPluginEnabled, client.listPluginMarketplaces, client.addPluginMarketplace, client.browsePluginMarketplace, client.removePluginMarketplace, client.refreshPluginMarketplaces],
+				requests: transport.sentMessages,
+			}, { supported: false, methods: Array(9).fill(undefined), requests: [] });
+		});
+	}
+
+	test('rejects malformed plugin management responses and propagates runtime refusal', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+		const inventory = client.listPluginInstallations!('copilotcli');
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [{ name: 'sample', marketplace: 'test', enabled: 'true' }] });
+		await assert.rejects(inventory, /Invalid vscode\/listPluginInstallations response/);
+		const marketplaces = client.listPluginMarketplaces!('copilotcli');
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { marketplaces: [] } });
+		await assert.rejects(marketplaces, /Invalid vscode\/listPluginMarketplaces response/);
+		const install = client.installPlugin!('copilotcli', { source: 'sample@test' });
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Disabled by runtime policy' } });
+		await assert.rejects(install, /Disabled by runtime policy/);
+	});
+
 	test('manages Copilot extensions through advertised extension methods', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta(true, false, false, false, false, false, false, false, true));
@@ -8911,7 +8986,7 @@ suite('AgentHostProtocolClient', () => {
 			reconnectTransport.fireMessage({
 				jsonrpc: '2.0',
 				id: initialize.id,
-				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] },
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { [AgentHostPluginManagementCapability]: true } },
 			});
 			while (client.connectionState !== AgentHostClientState.Connected) {
 				await Promise.resolve();
@@ -8921,7 +8996,12 @@ suite('AgentHostProtocolClient', () => {
 			const listRequest = await waitForRequest(reconnectTransport, 'listSessions');
 			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: listRequest.id, result: { items: [] } });
 			await listing;
+			const installation = client.installPlugin!('copilotcli', { source: 'sample@test' });
+			const installRequest = await waitForRequest(reconnectTransport, 'vscode/installPlugin');
+			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: installRequest.id, result: null });
+			await installation;
 			assert.deepStrictEqual({
+				installation: installRequest.params,
 				state: client.connectionState,
 				transportCount: transports.length,
 				transportFailure: diagnostics.find(event => event.phase === 'transport.connect' && event.outcome === 'failed')?.error?.message,
@@ -8929,6 +9009,7 @@ suite('AgentHostProtocolClient', () => {
 				retrySucceeded: diagnostics.some(event => event.phase === 'reconnect.succeeded'),
 				firstRequestOperations: diagnostics.filter(event => event.phase === 'protocol.firstSessionRequest').map(event => event.connectionOperation),
 			}, {
+				installation: { provider: 'copilotcli', source: 'sample@test' },
 				state: AgentHostClientState.Connected,
 				transportCount: 2,
 				transportFailure: 'initial transport failed',
