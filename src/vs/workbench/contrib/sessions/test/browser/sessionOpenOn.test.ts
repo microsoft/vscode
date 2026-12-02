@@ -51,16 +51,16 @@ suite('Open on', () => {
 
 	test('targets the session that each menu passes, if it can be continued elsewhere', () => {
 		const webUrl = cloudSandboxTaskWebUrl('task-1');
-		const session = upcastPartial<ISession>({ sessionId: 'cloud', resource: taskResource, title: constObservable('Fix it'), webUrl: constObservable(webUrl) });
-		const localSession = upcastPartial<ISession>({ sessionId: 'local', resource: URI.parse('agent-host-copilotcli:/local'), title: constObservable('Local') });
-		const item = upcastPartial<IAgentSession>({ resource: taskResource, label: 'Fix it' });
+		const session = upcastPartial<ISession>({ sessionId: 'cloud', resource: taskResource, webUrl: constObservable(webUrl) });
+		const localSession = upcastPartial<ISession>({ sessionId: 'local', resource: URI.parse('agent-host-copilotcli:/local') });
+		const item = upcastPartial<IAgentSession>({ resource: taskResource });
 		const agentSessionsItem: IMarshalledAgentSessionContext = { $mid: MarshalledId.AgentSessionContext, session: item, sessions: [item] };
 		const describe = (arg: unknown) => {
-			const target = resolveOpenOnTarget(arg, resource => resource.toString() === taskResource.toString() ? 'Fix it' : undefined);
-			return target && `${target.sessionResource} ${target.webUrl} ${target.title}`;
+			const target = resolveOpenOnTarget(arg);
+			return target && `${target.sessionResource} ${target.webUrl}`;
 		};
 
-		const expected = 'cloud-sandbox-task:/task-1 https://github.com/copilot/tasks/task-1 Fix it';
+		const expected = 'cloud-sandbox-task:/task-1 https://github.com/copilot/tasks/task-1';
 		assert.deepStrictEqual({
 			sessionsListRow: describe([session]),
 			sessionHeader: describe(session),

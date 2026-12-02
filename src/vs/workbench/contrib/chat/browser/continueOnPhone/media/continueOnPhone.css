@@ -23,7 +23,3 @@
 	height: 200px;
 	border-radius: var(--vscode-cornerRadius-medium);
 }
-
-.continue-on-phone-link {
-	overflow-wrap: anywhere;
-}

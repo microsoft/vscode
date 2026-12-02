@@ -27,11 +27,9 @@ const QUIET_ZONE_MODULES = 4;
 export interface IContinueOnPhoneOptions {
 	/** The page the phone opens, such as a GitHub task page, which GitHub Mobile opens in the app. */
 	readonly url: URI;
-	/** The title of the session the phone continues. */
-	readonly title?: string;
 }
 
-/** Shows a QR code that opens a session in GitHub Mobile, and its link. */
+/** Shows a QR code that opens a session in GitHub Mobile. */
 export class ContinueOnPhoneDialog extends Disposable {
 
 	private readonly _dialog: Dialog;
@@ -71,17 +69,14 @@ export class ContinueOnPhoneDialog extends Disposable {
 	private _renderBody(container: HTMLElement): void {
 		const url = this._options.url.toString(true);
 		const element = append(container, $('.continue-on-phone'));
-		append(element, $('p.continue-on-phone-description', undefined, this._options.title
-			? localize('continueOnPhone.descriptionWithTitle', "Scan with your phone or tablet to open \"{0}\" in GitHub Mobile.", this._options.title)
-			: localize('continueOnPhone.description', "Scan with your phone or tablet to open this session in GitHub Mobile.")));
+		append(element, $('p.continue-on-phone-description', undefined, localize('continueOnPhone.description', "Scan with your phone or tablet to open this session in GitHub Mobile.")));
 
+		// The link is not shown: screen readers read it from the code's label.
 		const qr = append(element, $('.continue-on-phone-qr', {
 			role: 'img',
 			'aria-label': localize('continueOnPhone.qrLabel', "QR code for {0}", url),
 		}));
 		qr.appendChild(renderQrCodeSvg(encodeQrCode(url)));
-
-		this._appendLink(element, url, url, 'continue-on-phone-link');
 
 		const hint = append(element, $('p.continue-on-phone-hint'));
 		const getApp = localize({ key: 'continueOnPhone.getApp', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "Don't have GitHub Mobile? Get it for [iOS]({0}) or [Android]({1}).", APP_STORE_URL, GOOGLE_PLAY_URL);
@@ -94,8 +89,8 @@ export class ContinueOnPhoneDialog extends Disposable {
 		}
 	}
 
-	private _appendLink(container: HTMLElement, label: string, href: string, className?: string): void {
-		const link = append(container, $<HTMLAnchorElement>(className ? `a.${className}` : 'a', { href }, label));
+	private _appendLink(container: HTMLElement, label: string, href: string): void {
+		const link = append(container, $<HTMLAnchorElement>('a', { href }, label));
 		this._register(addDisposableListener(link, EventType.CLICK, e => {
 			e.preventDefault();
 			this._openerService.open(URI.parse(href), { openExternal: true });

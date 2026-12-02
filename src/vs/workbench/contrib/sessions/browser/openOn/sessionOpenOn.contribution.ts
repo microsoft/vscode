@@ -26,10 +26,8 @@ import { ContinueOnPhoneDialog } from '../../../chat/browser/continueOnPhone/con
 import { ChatInputNotificationSeverity, IChatInputNotification, IChatInputNotificationService } from '../../../chat/browser/widget/input/chatInputNotificationService.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { getAgentsWebSessionLink } from '../../common/agentsWebLink.js';
 import { SessionHasWebUrlContext, SessionIsCreatedContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
-import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { Menus, SessionHeaderMenus } from '../menus.js';
 import { ISessionsService } from '../sessionsService.js';
 
@@ -45,12 +43,11 @@ export interface IOpenOnTarget {
 	readonly sessionResource: URI;
 	/** The session's GitHub task page, which GitHub Mobile opens in the app. */
 	readonly webUrl: URI;
-	readonly title?: string;
 }
 
-function fromCloudTask(resource: URI, title?: string): IOpenOnTarget | undefined {
+function fromCloudTask(resource: URI): IOpenOnTarget | undefined {
 	const taskId = getCloudSandboxTaskId(resource);
-	return taskId !== undefined ? { sessionResource: cloudSandboxTaskResource(taskId), webUrl: cloudSandboxTaskWebUrl(taskId), title } : undefined;
+	return taskId !== undefined ? { sessionResource: cloudSandboxTaskResource(taskId), webUrl: cloudSandboxTaskWebUrl(taskId) } : undefined;
 }
 
 function isSession(thing: unknown): thing is ISession {
@@ -60,39 +57,34 @@ function isSession(thing: unknown): thing is ISession {
 /**
  * The session an Open on action targets, from what its menu passes: the sessions of a sessions list row or a session
  * header, the item of the Agent Sessions list, the resource of a chat editor, or the resource a chat link names.
- * A bare resource carries no title, so `getTitle` looks it up.
  */
-export function resolveOpenOnTarget(arg: unknown, getTitle?: (sessionResource: URI) => string | undefined): IOpenOnTarget | undefined {
+export function resolveOpenOnTarget(arg: unknown): IOpenOnTarget | undefined {
 	if (Array.isArray(arg)) {
-		return arg.length === 1 ? resolveOpenOnTarget(arg[0], getTitle) : undefined;
+		return arg.length === 1 ? resolveOpenOnTarget(arg[0]) : undefined;
 	}
 	if (isMarshalledAgentSessionContext(arg)) {
-		return arg.sessions.length <= 1 ? fromCloudTask(arg.session.resource, arg.session.label) : undefined;
+		return arg.sessions.length <= 1 ? fromCloudTask(arg.session.resource) : undefined;
 	}
 	if (isSession(arg)) {
 		const webUrl = arg.webUrl?.get();
-		return webUrl ? { sessionResource: arg.resource, webUrl, title: arg.title.get() } : undefined;
+		return webUrl ? { sessionResource: arg.resource, webUrl } : undefined;
 	}
-	let resource: URI | undefined;
 	if (URI.isUri(arg)) {
-		resource = arg;
-	} else if (typeof arg === 'string') {
+		return fromCloudTask(arg);
+	}
+	if (typeof arg === 'string') {
 		try {
-			resource = URI.parse(arg, true);
+			return fromCloudTask(URI.parse(arg, true));
 		} catch {
 			return undefined;
 		}
 	}
-	const target = resource && fromCloudTask(resource);
-	return target && { ...target, title: getTitle?.(target.sessionResource) };
+	return undefined;
 }
 
 function resolveTarget(accessor: ServicesAccessor, arg: unknown): IOpenOnTarget | undefined {
-	const sessionsManagementService = accessor.get(ISessionsManagementService);
-	const chatService = accessor.get(IChatService);
 	// A session header's toolbar passes its session; without one, the active pane's session is the target.
-	return resolveOpenOnTarget(arg ?? accessor.get(ISessionsService).activePane.get()?.session.get(),
-		resource => sessionsManagementService.getSession(resource)?.title.get() ?? chatService.getSessionTitle(resource));
+	return resolveOpenOnTarget(arg ?? accessor.get(ISessionsService).activePane.get()?.session.get());
 }
 
 const singleTargetPrecondition = ContextKeyExpr.and(SessionItemIsMultiSelectionContext.negate(), ChatContextKeys.hasMultipleAgentSessionsSelected.negate());
@@ -142,7 +134,7 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 		if (!target) {
 			return;
 		}
-		const dialog = accessor.get(IInstantiationService).createInstance(ContinueOnPhoneDialog, { url: cloudSandboxTaskMobileUrl(target.webUrl), title: target.title });
+		const dialog = accessor.get(IInstantiationService).createInstance(ContinueOnPhoneDialog, { url: cloudSandboxTaskMobileUrl(target.webUrl) });
 		try {
 			await dialog.show();
 		} finally {
