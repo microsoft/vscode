@@ -4566,7 +4566,7 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
-	test('chat.useHooks off leaves out repository, custom agent and VS Code-run plugin hooks, but keeps VS Code\'s own callbacks', async () => {
+	test('chat.useHooks off leaves out repository, user, plugin and custom agent hooks, but keeps VS Code\'s own callbacks', async () => {
 		const store = disposables.add(new DisposableStore());
 		const agent = URI.file('/workspace/.github/agents/guard.agent.md');
 		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
@@ -4585,6 +4585,7 @@ suite('CopilotSessionLauncher resume config', () => {
 			}, '---\nname: guard\nhooks:\n  sessionStart:\n    - type: command\n      bash: echo hi\n---\nBody'), undefined, snapshot);
 			return {
 				repositoryHooks: config.hooks?.enableRepositoryHooks,
+				hostHooks: config.hooks?.enableHostHooks,
 				customAgentHooks: config.agents?.definitions?.find(definition => definition.name === getSdkCustomAgentName(agent))?.hooks !== undefined,
 				handlers: Object.keys(config.hooks?.handlers ?? {}).sort(),
 			};
@@ -4595,9 +4596,9 @@ suite('CopilotSessionLauncher resume config', () => {
 			on: await configFor(true),
 			off: await configFor(false),
 		}, {
-			unset: { repositoryHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
-			on: { repositoryHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
-			off: { repositoryHooks: false, customAgentHooks: false, handlers: vscodeCallbacks },
+			unset: { repositoryHooks: true, hostHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
+			on: { repositoryHooks: true, hostHooks: true, customAgentHooks: true, handlers: [...vscodeCallbacks, 'onSessionStart'].sort() },
+			off: { repositoryHooks: false, hostHooks: false, customAgentHooks: false, handlers: vscodeCallbacks },
 		});
 	});
 
@@ -4845,20 +4846,6 @@ suite('CopilotSessionLauncher resume config', () => {
 			userPrompt: { memory: { enabled: true, mode: 'user-prompt' }, eligible: true },
 			explicitUserPrompt: { memory: { enabled: true, mode: 'user-prompt' }, eligible: false },
 			ephemeralUserPrompt: { memory: { enabled: false }, eligible: false },
-		});
-	});
-
-	test('configures the stability-ordered system prompt feature flag', async () => {
-		const store = disposables.add(new DisposableStore());
-		const disabled = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-5' });
-		const enabled = await buildResumeConfig(createLauncher(store, { [CopilotCliConfigKey.StabilityOrderedPrompt]: true }), { id: 'gpt-5' });
-
-		assert.deepStrictEqual({
-			disabled: disabled.experiments?.flags,
-			enabled: enabled.experiments?.flags,
-		}, {
-			disabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
-			enabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, STABILITY_ORDERED_SYSTEM_PROMPT_V2: true },
 		});
 	});
 
@@ -5470,11 +5457,13 @@ suite('CopilotSessionLauncher working directory trust', () => {
 	 * it was opened with (`'absent'` when the field is left out), plus the
 	 * grant the session wrapper recorded.
 	 */
-	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' = 'trust'): Promise<{ calls: string[]; recorded: string | undefined }> {
+	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean): Promise<{ calls: string[]; recorded: string | undefined }> {
 		const calls: string[] = [];
-		const record = (config: CreateSessionOptions | undefined) => calls.push(capture === 'repositoryHooks'
-			? String(config?.hooks?.enableRepositoryHooks)
-			: config?.filesystem && Object.hasOwn(config.filesystem, 'trustWorkingDirectory') ? String(config.filesystem.trustWorkingDirectory) : 'absent');
+		const record = (config: CreateSessionOptions | undefined) => calls.push({
+			hostHooks: () => String(config?.hooks?.enableHostHooks),
+			repositoryHooks: () => String(config?.hooks?.enableRepositoryHooks),
+			trust: () => config?.filesystem && Object.hasOwn(config.filesystem, 'trustWorkingDirectory') ? String(config.filesystem.trustWorkingDirectory) : 'absent',
+		}[capture]());
 		const session = {
 			sessionId: 'session-1',
 			on: () => () => { },
@@ -5499,7 +5488,7 @@ suite('CopilotSessionLauncher working directory trust', () => {
 				return session;
 			},
 		};
-		const launcher = createTestLauncher(undefined, { [AgentHostWorkspaceTrustConfigKey]: trust });
+		const launcher = createTestLauncher(undefined, { [AgentHostWorkspaceTrustConfigKey]: trust, [AgentHostHooksEnabledConfigKey]: hooksEnabled });
 		const base = {
 			client,
 			extensionSdkPath: '/copilot-sdk',
@@ -5570,6 +5559,25 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			resumeTrusted: ['true'],
 			resumeUntrusted: ['false'],
 			workspaceless: ['false'],
+		});
+	});
+
+	test('passes chat.useHooks to user and plugin hooks on every create and resume, whatever the folder trust', async () => {
+		const hostHooksFor = async (kind: 'create' | 'resume' | 'fallback', hooksEnabled: boolean | undefined, trust = trusted(folder)) => (await trustFor(kind, trust, undefined, 'hostHooks', hooksEnabled)).calls;
+		assert.deepStrictEqual({
+			createOff: await hostHooksFor('create', false),
+			resumeOff: await hostHooksFor('resume', false),
+			fallbackOff: await hostHooksFor('fallback', false),
+			untrustedOn: await hostHooksFor('create', true, trusted(URI.file('/repos/other'))),
+			untrustedOff: await hostHooksFor('resume', false, trusted(URI.file('/repos/other'))),
+			unset: await hostHooksFor('resume', undefined),
+		}, {
+			createOff: ['false'],
+			resumeOff: ['false'],
+			fallbackOff: ['false', 'false'],
+			untrustedOn: ['true'],
+			untrustedOff: ['false'],
+			unset: ['true'],
 		});
 	});
 

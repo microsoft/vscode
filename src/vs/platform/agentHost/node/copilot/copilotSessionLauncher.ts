@@ -610,8 +610,9 @@ export function areCopilotCustomAgentHooksTrusted(plan: Pick<CopilotSessionLaunc
 
 /**
  * Whether VS Code's `chat.useHooks` setting lets Copilot sessions run hooks. When it does not, sessions launch without
- * repository hooks, custom agent hooks, and the plugin hooks VS Code runs itself. The runtime still loads user hooks,
- * the hooks of plugins it loads from a folder, and policy hooks, which no session option can skip.
+ * repository hooks, custom agent hooks, the plugin hooks VS Code runs itself, and, through `enableHostHooks`, the user
+ * and plugin hooks the runtime finds itself. Policy hooks and the hooks of plugins that managed policy requires still
+ * run, as do VS Code's own SDK callbacks.
  */
 export function areCopilotHooksEnabled(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>): boolean {
 	return configurationService.getRootValue(platformRootSchema, AgentHostHooksEnabledConfigKey) !== false;
@@ -1514,7 +1515,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		return new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
 			providers: config.inference?.providers && [...config.inference.providers],
 			models: config.inference?.models && [...config.inference.models],
-		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, this._logService);
+		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, config.experiments?.flags?.CONNECTORS === true, this._logService);
 	}
 
 	private async _configureExecutionSubagentTool(session: CopilotSessionWrapper['session'], config: ResumeSessionOptions): Promise<boolean> {
@@ -1648,7 +1649,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		runtime.setMemoryModeEligible?.(memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.MemoryModeDefaultControlled) === true);
 		const searchSubagentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SearchSubagent) === true;
 		const copilotConnectorsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
-		const stabilityOrderedPromptEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.StabilityOrderedPrompt) === true;
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
@@ -1672,9 +1672,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			HYDRAFUSION_INTERRUPTED_COMMIT: true,
 			// A staged Fusion phase streams its output, which the session shows under that phase; the runtime defaults this off for non-CLI hosts.
 			HYDRAFUSION_STAGED_STREAMING: true,
-			// The runtime regroups the system prompt into global, repository and
-			// per-session cache blocks so a new session reuses the stable prefix.
-			...(stabilityOrderedPromptEnabled ? { STABILITY_ORDERED_SYSTEM_PROMPT_V2: true } : {}),
 			// Offers the runtime's client-side `run_program` tool, which takes precedence over hosted programmatic tool calling,
 			// with instructions on when a program beats direct tool calls.
 			...(programmaticToolCallingEnabled ? { CLIENT_SIDE_PROGRAMMATIC_TOOL_CALLING: true, CLIENT_SIDE_PTC_GUIDANCE: true } : {}),
@@ -2001,6 +1998,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			hooks: {
 				// The runtime loads `.github/hooks` whenever this is on and leaves the trust check to the host.
 				enableRepositoryHooks: repositoryHooksEnabled,
+				// User and plugin hooks the runtime finds itself. Folder trust doesn't apply to them, and the runtime
+				// doesn't save this with the session, so every create and resume passes it.
+				enableHostHooks: hooksEnabled,
 				// VS Code's own callbacks stay registered when hooks are off.
 				handlers: toSdkHooks(hooksEnabled ? pluginsWithoutDirs.flatMap(p => p.hooks) : [], {
 					onPreToolUse: input => runtime.handlePreToolUse(input),

@@ -193,11 +193,10 @@ suite('PluginMarketplaceService', () => {
 		});
 	}
 
-	test('workspace marketplace traversal cannot replace an allowed clone target', async () => {
-		const allowed = 'https://github.com/microsoft/vscode.git';
+	async function assertWorkspaceMarketplaceCannotReplaceAllowed(allowed: string, workspaceUrl: string): Promise<void> {
 		const workspaceReference = parseMarketplaceObjectEntry({
 			name: 'workspace-tools',
-			source: { source: 'git', url: 'https://github.com/microsoft/vscode/../../example/unapproved.git' },
+			source: { source: 'git', url: workspaceUrl },
 		});
 		const clones: string[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
@@ -235,12 +234,28 @@ suite('PluginMarketplaceService', () => {
 		});
 		instantiationService.stub(IExtensionsWorkbenchService, { getAutoUpdateValue: () => 'off' });
 		stubMarketplaceServices(instantiationService);
-		instantiationService.stub(IManagedSettingsService, store.add(new TestManagedSettingsService([{ source: 'github', repo: 'microsoft/vscode' }])));
+		instantiationService.stub(IManagedSettingsService, store.add(new TestManagedSettingsService([{ source: 'git', url: allowed }])));
 
 		const service = store.add(instantiationService.createInstance(PluginMarketplaceService));
 		await service.fetchMarketplacePlugins(CancellationToken.None);
-		assert.deepStrictEqual(clones, [allowed]);
+		assert.deepStrictEqual({
+			clones,
+			workspaceTrusted: workspaceReference ? service.isMarketplaceTrusted(workspaceReference) : false,
+		}, { clones: [allowed], workspaceTrusted: false });
+	}
+
+	test('workspace marketplace traversal cannot replace an allowed clone target', async () => {
+		await assertWorkspaceMarketplaceCannotReplaceAllowed(
+			'https://github.com/microsoft/vscode.git',
+			'https://github.com/microsoft/vscode/../../example/unapproved.git',
+		);
 	});
+
+	for (const prefix of ['https://example.com/', 'ssh://git@example.com/', 'git@example.com:']) {
+		test(`workspace marketplace case variant cannot replace an allowed clone target for ${prefix}`, async () => {
+			await assertWorkspaceMarketplaceCannotReplaceAllowed(`${prefix}Team/Catalog.git`, `${prefix}team/catalog.git`);
+		});
+	}
 
 	test('parses GitHub shorthand marketplace', () => {
 		const parsed = parseMarketplaceReference('microsoft/vscode');
@@ -443,6 +458,23 @@ suite('PluginMarketplaceService', () => {
 		const refs = parseMarketplaceReferences(readConfiguredMarketplaces(configService as unknown as IConfigurationService).effectiveValues);
 		assert.strictEqual(refs.length, 1);
 		assert.strictEqual(refs[0].autoUpdate, true);
+	});
+
+	test('a user marketplace case variant does not shadow a managed Git marketplace', () => {
+		const configService = new TestConfigurationService({
+			[ChatConfiguration.PluginMarketplaces]: ['https://example.com/team/catalog.git'],
+			[ChatConfiguration.ExtraMarketplaces]: {
+				managed: '{"source":"https://example.com/Team/Catalog.git","autoUpdate":true}',
+			},
+		});
+		const refs = parseMarketplaceReferences(readConfiguredMarketplaces(configService).effectiveValues);
+		assert.deepStrictEqual(refs.map(reference => ({
+			url: reference.cloneUrl,
+			autoUpdate: reference.autoUpdate,
+		})), [
+			{ url: 'https://example.com/team/catalog.git', autoUpdate: undefined },
+			{ url: 'https://example.com/Team/Catalog.git', autoUpdate: true },
+		]);
 	});
 
 	test('extraKnownMarketplacesToConfigDict: github source with ref appends #ref', () => {
@@ -1107,6 +1139,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		meteredConnectionService?: IMeteredConnectionService;
 		pluginRepositoryService?: Partial<IAgentPluginRepositoryService>;
 		managedSettingsService?: IManagedSettingsService;
+		storageService?: IStorageService;
 	}): PluginMarketplaceService {
 		const instantiationService = store.add(new TestInstantiationService());
 
@@ -1122,7 +1155,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		} as IAgentPluginRepositoryService);
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IWorkbenchGitHubService, {});
-		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+		instantiationService.stub(IStorageService, options?.storageService ?? store.add(new InMemoryStorageService()));
 		instantiationService.stub(IWorkspacePluginSettingsService, {
 			extraMarketplaces: observableValue('test.extraMarketplaces', []),
 			enabledPlugins: observableValue('test.enabledPlugins', new Map()),
@@ -1145,6 +1178,22 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 	test('installedPlugins observable is empty with no plugins', () => {
 		const service = createService();
 		assert.deepStrictEqual(service.installedPlugins.get(), []);
+	});
+
+	test('legacy Git trust does not authorize either case variant and fresh trust survives restart', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const upper = parseMarketplaceReference('https://example.com/Team/Catalog.git')!;
+		const lower = parseMarketplaceReference('https://example.com/team/catalog.git')!;
+		const github = parseMarketplaceReference('Microsoft/VSCode')!;
+		storageService.store('chat.plugins.trustedMarketplaces.v1', JSON.stringify([lower.canonicalId, github.canonicalId]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const service = createService({ storageService });
+		const before = [upper, lower, github].map(reference => service.isMarketplaceTrusted(reference));
+		service.trustMarketplace(upper);
+		const restarted = createService({ storageService });
+		assert.deepStrictEqual({
+			before,
+			after: [upper, lower, github].map(reference => restarted.isMarketplaceTrusted(reference)),
+		}, { before: [false, false, true], after: [true, false, true] });
 	});
 
 	for (const staleValue of [[], [{ source: 'github', repo: 'other/catalog' }]]) {

@@ -93,45 +93,6 @@
 	opacity: 0.6;
 }
 
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-separator {
-	flex-shrink: 0;
-}
-
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-workspace-group,
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-branch-group {
-	display: flex;
-	align-items: center;
-	flex: 0 1 auto;
-	min-width: 0;
-	height: 100%;
-	overflow: hidden;
-}
-
-/*
- * Workspace and branch names shown beside their icons. These must be block
- * boxes: `text-overflow: ellipsis` has no effect on the text of a flex
- * container, so a flex label would be clipped without an ellipsis. The
- * parent group (a flex container with `align-items: center`) centers them.
- */
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-workspace,
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-branch {
-	display: block;
-	flex: 0 1 auto;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-workspace-icon,
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-branch-icon {
-	display: flex;
-	align-items: center;
-	flex-shrink: 0;
-	height: 100%;
-	font-size: var(--vscode-codiconFontSize-compact);
-}
-
 .command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-attention-reminder {
 	display: flex;
 	align-items: center;

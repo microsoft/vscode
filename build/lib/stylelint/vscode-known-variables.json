@@ -1124,6 +1124,7 @@
 		"--chat-conversation-label-left",
 		"--chat-conversation-rail-left",
 		"--chat-current-response-min-height",
+		"--chat-list-scroll-alignment",
 		"--chat-persistent-hook-width",
 		"--chat-persistent-icon-left",
 		"--chat-persistent-icon-top",
