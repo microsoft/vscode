@@ -2045,6 +2045,32 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
+	test('Copilot Fusion as the organization default says so on the line beneath its name, keeping its first line for its discount and effort level', () => {
+		const { popup } = createPicker({ models: [...models, createFusionModel()], policyDefault: 'auto', selectedModelId: models[0].identifier });
+		const row = Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-model')).find(candidate => candidate.querySelector('.title')?.textContent === copilotFusionName)!;
+		const title = element(row, '.title').getBoundingClientRect();
+		const orgDefault = element(row, '.chat-model-picker-org-default-badge').getBoundingClientRect();
+		const detail = element(row, '.detail').getBoundingClientRect();
+		const readout = element(row, '.action-list-item-toolbar .action-label');
+		assert.deepStrictEqual({
+			badges: Array.from(row.querySelectorAll('.action-item-badge'), badge => badge.textContent),
+			detail: row.querySelector('.detail')?.textContent,
+			orgDefaultBeneathName: orgDefault.top >= title.bottom,
+			orgDefaultBeforeDetail: orgDefault.right <= detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			readout: readout.textContent,
+			readoutFits: readout.scrollWidth <= readout.clientWidth,
+			hover: row.title,
+		}, {
+			badges: ['10% discount', 'Org default'],
+			detail: 'Picks or combines the best models for your task',
+			orgDefaultBeneathName: true,
+			orgDefaultBeforeDetail: true,
+			readout: 'Standard',
+			readoutFits: true,
+			hover: 'Copilot Fusion selects a single model or orchestrates multiple models to complete your task.\nYour organization sets Copilot Fusion as the default for new chats. You can choose another model for this chat.',
+		});
+	});
+
 	test('the Copilot Fusion row describes Fusion in its tooltip', () => {
 		const rowTitle = (popup: HTMLElement, label: string) => Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-model')).find(row => row.querySelector('.title')?.textContent === label)?.title;
 		const fusion = createPicker({ models: [...models, createFusionModel()], selectedModelId: models[0].identifier });

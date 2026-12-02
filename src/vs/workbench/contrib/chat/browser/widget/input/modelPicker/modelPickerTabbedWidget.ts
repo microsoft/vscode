@@ -1290,7 +1290,9 @@ export class TabbedModelPicker extends Disposable {
 					detail: fusionDetail,
 					// The row's label replaces its text for screen readers, so it carries the visible line too.
 					ariaDescription: [fusionDetail, item.ariaDescription].filter(Boolean).join(', '),
-					className: [item.className, 'chat-model-picker-featured'].filter(Boolean).join(' '),
+					// Its other badges, e.g. Org default, lead that line, leaving the first room for its
+					// discount and its whole effort level, which would otherwise shrink to an ellipsis.
+					className: [item.className, 'chat-model-picker-featured', item.additionalBadges?.length ? 'chat-model-picker-badges-beneath' : undefined].filter(Boolean).join(' '),
 				}
 				: item);
 		}
