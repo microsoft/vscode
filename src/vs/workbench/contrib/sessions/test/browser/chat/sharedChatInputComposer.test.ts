@@ -17,10 +17,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/virtualSc
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { INotification, INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
-import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
-import { ServiceIdentifier, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
+import { INotification, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { InMemoryStorageService, IStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
 import { ChatDynamicVariableModel } from '../../../../chat/browser/attachments/chatDynamicVariables.js';
@@ -75,11 +72,6 @@ suite('SharedChatInputComposer', () => {
 			warn: (message: string) => { warnings.push(message); },
 			notify: (notification: INotification) => { offers.push(`${Severity.toString(notification.severity)}: ${notification.message} [${notification.actions?.primary?.map(action => action.label).join(', ')}]`); },
 		};
-		const accessor = new class extends mock<ServicesAccessor>() {
-			override get<T>(id: ServiceIdentifier<T>): T {
-				return (id === INotificationService ? notificationService : id === IClipboardService ? { writeText: async () => { } } : id === ISessionsProvidersService ? { getProvider: () => undefined } : undefined) as T;
-			}
-		}();
 		const readinessWait = store.add(new MutableDisposable<DisposableStore>());
 		const attemptIds: (string | undefined)[] = [];
 		let storageWrites = 0;
@@ -173,13 +165,13 @@ suite('SharedChatInputComposer', () => {
 			storageService,
 			logService: new NullLogService(),
 			notificationService,
+			clipboardService: { writeText: async () => { } },
+			sessionsProvidersService: { getProvider: () => undefined },
 			chatSlashCommandService: slashCommands,
 			// As the service answers for its handlers: a handler's `true` handled the request, its `false` went on
 			chatSubmitRequestHandlerService: { tryHandle: async (request: { input: string }) => { const answer = await options.tryHandle?.(request.input) ?? false; return typeof answer === 'boolean' ? { outcome: answer ? ChatSubmitRequestOutcome.Handled : ChatSubmitRequestOutcome.Continue } : answer; } },
-			instantiationService: {
-				createInstance: (ctor: unknown) => ctor === ChatRequestParser ? parser : { cancel: () => { }, disposeSource: () => { } },
-				invokeFunction: <R, TS extends unknown[]>(fn: (accessor: ServicesAccessor, ...args: TS) => R, ...args: TS) => fn(accessor, ...args),
-			},
+			// The composer's scoped instantiation service is gone once its pane closed, when a failed send can still give its prompt back.
+			instantiationService: { createInstance: (ctor: unknown) => ctor === ChatRequestParser ? parser : { cancel: () => { }, disposeSource: () => { } }, invokeFunction: () => { throw new Error('InstantiationService has been disposed'); } },
 		});
 		return { composer, widget, executeToolbarElement, readinessWait, inputTransitions, attemptIds, storageWrites: () => storageWrites, state: () => ({ requests, errors, warnings, offers, commands, restoredReferences, input: { text, attachments: attachments.map(entry => entry.id), enabled: inputEnabled }, draftModelState, focusRestored }) };
 	}

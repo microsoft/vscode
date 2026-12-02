@@ -85,6 +85,7 @@ import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.j
 import { installMobileChipLaneScroll } from '../mobile/mobileChipLaneScroll.js';
 import { shownChatOf } from '../../../../services/sessions/common/sessionPane.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 
 /** Body height the composer lays its chat widget out with; the transcript is hidden, so it only bounds the input. */
 const COMPOSER_LAYOUT_HEIGHT = 200;
@@ -254,6 +255,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		@ISessionHost parentHost: ISessionHost,
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IClipboardService private readonly clipboardService: IClipboardService,
 	) {
 		super();
 		this.host = parentHost;
@@ -899,7 +901,8 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 				return;
 			}
 		}
-		this.instantiationService.invokeFunction(offerUnstartedSessionPrompt, session, { input, isAlive: () => true, restore }, error);
+		// The services of the composer's scope, such as its instantiation service, can be gone by now, such as after its pane closed.
+		offerUnstartedSessionPrompt({ notificationService: this.notificationService, clipboardService: this.clipboardService, sessionsProvidersService: this.sessionsProvidersService }, session, { input, isAlive: () => true, restore }, error);
 	}
 
 	private _writeInputSnapshot(widget: ChatWidget): void {

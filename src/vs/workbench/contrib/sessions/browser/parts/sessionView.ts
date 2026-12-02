@@ -291,11 +291,10 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		if (session && content && !isSessionCreated(session)) {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			// The composer kept while the previous draft's first request is prepared stays with that request, which goes on
-			// when its pane shows another draft and gives the prompt back if it fails: another draft gets a composer of its own.
-			const keptForPreparation = !!previous && previous !== session && !isSessionCreated(previous)
-				&& !!previous.isNewSessionRequestInProgress?.get() && !!previous.preparationProgress?.get();
-			if (!view || view.kind !== 'newSession' || keptForPreparation) {
+			// The composer that sends the previous draft's first request stays with that request, which goes on when its pane
+			// shows another draft and gives the prompt back if it fails: another draft gets a composer of its own.
+			const previousSending = !!previous && previous !== session && !isSessionCreated(previous) && !!previous.isNewSessionRequestInProgress?.get();
+			if (!view || view.kind !== 'newSession' || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}

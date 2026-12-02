@@ -25,7 +25,7 @@ import { NullAgentsModeService } from '../../../../../workbench/services/agentsM
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionAgentRef, ISessionFolder, ISessionGitRepository, ISessionWorkspace, ISessionWorkspaceConfig, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
-import { ICreateNewSessionOptions, INewSessionDraftSlot, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsManagementService, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ICreateNewSessionOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsManagementService, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { INewSessionBackgroundSend, INewSessionDraftHost, INewSessionTarget } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
 import { ISessionModelsSnapshot, ISessionsProvider, ISessionsProviderCreateSessionOptions, ISessionWorktreeConfiguration } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IOpenNewSessionOptions, IOpenNewSessionResult, IOpenSessionOptions } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -417,6 +417,7 @@ interface ISendHarness {
 	readonly agentFeedbackService: { removeFeedback(resource: URI, id: string): void };
 	readonly sessionsManagementService: {
 		readonly onDidSendRequest: Event<ISendRequestSentEvent>;
+		readonly onDidAcceptNewSessionRequest?: Event<INewSessionRequestAcceptedEvent>;
 		readonly onDidReplaceNewDraftSession?: Event<{ readonly from: ISession; readonly to: ISession }>;
 		readonly onDidReplaceSession?: Event<{ readonly from: ISession; readonly to: ISession }>;
 		readonly onDidDispatchNewSessionRequest?: Event<INewSessionRequestDispatchedEvent>;
@@ -6644,6 +6645,56 @@ suite('NewChatWidget', () => {
 					pending: 0,
 					errors: 1,
 				});
+			});
+		}
+
+		for (const { scenario, letGo, errors } of [
+			{ scenario: 'leaves the failure of an Enter send that the host\'s slot let go of while it was prepared, such as as its chat window closed, to the host, which follows it', letGo: 'sent' as const, errors: [] },
+			{ scenario: 'reports the failure of an Enter send that the host\'s slot kept, also while it let go of other drafts', letGo: 'others' as const, errors: ['Failed to start session: container failed'] },
+		]) {
+			test(scenario, async () => {
+				const accepted = disposables.add(new Emitter<INewSessionRequestAcceptedEvent>());
+				const slot = upcastPartial<INewSessionDraftSlot>({ id: 'slot' });
+				const draft = upcastPartial<ISession>({ sessionId: 'draft' });
+				const reported: string[] = [];
+				const harness: ISendHarness = {
+					// Gone, as a chat window's composer is once its window closed
+					_store: { isDisposed: true },
+					_detached: true,
+					_draftHost: host(slot),
+					_backgroundSendStatus: observableValue<BackgroundSendStatus | undefined>('status', undefined),
+					_newChatInput: { hasInput: false },
+					notificationService: { error: error => reported.push(String(error)) },
+					_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
+					recentWorkspacesService: { restoreDismissedWorkspace: () => { } },
+					newSessionComposerService: { notifyWillSendRequest: () => { } },
+					_session: constObservable(draft),
+					_feedbackItems: constObservable([]),
+					_comparisonSelection: { enabled: constObservable(false) },
+					_workspacePicker: { selectedFolderUri: URI.file('/workspace'), validateSelectedWorkspace: async () => true, clearAttachedContext: () => { }, showPicker: () => { } },
+					_isQuickChatComposer: constObservable(false),
+					agentFeedbackService: { removeFeedback: () => { } },
+					sessionsManagementService: {
+						onDidSendRequest: Event.None,
+						onDidAcceptNewSessionRequest: accepted.event,
+						sendNewChatRequest: async () => {
+							accepted.fire({ session: upcastPartial<ISession>({ sessionId: 'other' }), owner: slot, background: true });
+							accepted.fire({ session: draft, owner: upcastPartial<INewSessionDraftSlot>({ id: 'other' }), background: true });
+							accepted.fire({ session: draft, owner: slot, background: letGo === 'sent' });
+							throw new Error('container failed');
+						},
+					},
+					logService: { error: () => { } },
+					_getWorkspaceRoots: () => [],
+					_reconcileDraftBeforeSend: async (session: ISession) => session,
+					_isCurrentSendTarget: () => true,
+					_hasSelectionFollowedFrom: () => false,
+					_getComparisonIntent: () => undefined,
+				};
+
+				const result = await send.call(harness, 'hello');
+
+				assert.deepStrictEqual({ result, reported }, { result: false, reported: errors });
 			});
 		}
 

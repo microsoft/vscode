@@ -18,6 +18,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { getInheritedNewSessionTarget } from '../chat/newSessionAction.js';
 import { getUnstartedSessionErrorMessage, IUnstartedSessionPromptRecovery, offerUnstartedSessionPrompt } from '../chat/unstartedSessionPrompt.js';
@@ -91,12 +92,15 @@ export interface IBackgroundSendRecovery extends IUnstartedSessionPromptRecovery
 export class ChatWindowComposerBackgroundSends extends Disposable {
 
 	private readonly _sends = this._register(new DisposableStore());
+	/** The sessions of the sends it follows, as they were sent. */
+	private readonly _sentSessions = new Set<string>();
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
-		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+		@IClipboardService private readonly _clipboardService: IClipboardService,
+		@ISessionsProvidersService private readonly _sessionsProvidersService: ISessionsProvidersService,
 	) {
 		super();
 	}
@@ -105,6 +109,9 @@ export class ChatWindowComposerBackgroundSends extends Disposable {
 	track(owner: INewSessionDraftSlot, send: INewSessionBackgroundSend, recovery: IBackgroundSendRecovery): IDisposable {
 		const entry = this._sends.add(new DisposableStore());
 		entry.add(toDisposable(() => this._sends.deleteAndLeak(entry)));
+		const sentSessionId = send.session.sessionId;
+		this._sentSessions.add(sentSessionId);
+		entry.add(toDisposable(() => this._sentSessions.delete(sentSessionId)));
 		// Where it was sent, as it is when it ends, for its notification
 		let session = send.session;
 		entry.add(this._sessionsManagementService.onDidReplaceNewDraftSession(({ from, to }) => {
@@ -128,6 +135,11 @@ export class ChatWindowComposerBackgroundSends extends Disposable {
 		return entry;
 	}
 
+	/** Whether it follows a send of `session`, as the send was sent. */
+	isTracking(session: ISession): boolean {
+		return this._sentSessions.has(session.sessionId);
+	}
+
 	/** Gives the prompt of a send that did not start back to its composer; reports `error` when it failed. */
 	private _giveBack(session: ISession, recovery: IBackgroundSendRecovery, error: unknown): void {
 		if (recovery.canRestoreSilently() && recovery.restore() === 'restored') {
@@ -139,7 +151,7 @@ export class ChatWindowComposerBackgroundSends extends Disposable {
 			}
 			return;
 		}
-		this._instantiationService.invokeFunction(offerUnstartedSessionPrompt, session, recovery, error);
+		offerUnstartedSessionPrompt({ notificationService: this._notificationService, clipboardService: this._clipboardService, sessionsProvidersService: this._sessionsProvidersService }, session, recovery, error);
 	}
 }
 
@@ -269,6 +281,11 @@ export class ChatWindowComposerModel extends Disposable implements INewSessionDr
 				// Its send went out, so a reload restores neither it nor what was sent, also while its next draft is created.
 				const attempt = this.input.get().attempt;
 				if (attempt) {
+					if (!this._backgroundSends.isTracking(session)) {
+						// A foreground send that the slot let go of while it was prepared, such as as the composer closes, goes on in
+						// the background: as an ordinary background send, it gives its prompt back when it does not start.
+						this.trackBackgroundSend({ session, query: attempt.input.inputText, attachedContext: attempt.input.attachments, requestedInBackground: false, isLatest: () => true });
+					}
 					this.input.endSendAttempt(attempt.id);
 				}
 				return;

@@ -922,7 +922,7 @@ suite('Sessions - Session View', () => {
 		});
 	});
 
-	test('a composer kept while a draft\'s first request is prepared stays with it: another draft in the pane gets a composer of its own', () => {
+	test('a composer that sends a draft\'s first request stays with it: another draft in the pane gets a composer of its own, also before preparation progress shows', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService, chatViews } = createSessionViewTestServices(store);
 		stubSessionsHostLayout(instantiationService);
@@ -930,9 +930,11 @@ suite('Sessions - Session View', () => {
 			isNewSessionRequestInProgress: constObservable(true),
 			preparationProgress: constObservable({ message: 'Starting Dev Container', cancel: () => { } }),
 		});
+		const sending = createTestActiveSession('sending', false, { isNewSessionRequestInProgress: constObservable(true) });
 		const view = store.add(instantiationService.createInstance(SessionView, undefined));
 
 		view.openPane(testPaneOf(preparing), {});
+		view.openPane(testPaneOf(sending), {});
 		view.openPane(testPaneOf(createTestActiveSession('next', false)), {});
 		view.openPane(testPaneOf(createTestActiveSession('other', false)), {});
 
@@ -940,9 +942,9 @@ suite('Sessions - Session View', () => {
 			views: chatViews.map(chatView => ({ kind: chatView.kind, disposed: chatView.disposed })),
 			shown: chatViews.findIndex(chatView => view.element.contains(chatView.element)),
 		}, {
-			// The composer of the preparing draft and its preparation view go with it; the next drafts share a composer of their own.
-			views: [{ kind: 'newSession', disposed: true }, { kind: 'chat', disposed: true }, { kind: 'newSession', disposed: false }],
-			shown: 2,
+			// The composers of the sending drafts and the preparation view go with them; the next drafts share a composer of their own.
+			views: [{ kind: 'newSession', disposed: true }, { kind: 'chat', disposed: true }, { kind: 'newSession', disposed: true }, { kind: 'newSession', disposed: false }],
+			shown: 3,
 		});
 	});
 

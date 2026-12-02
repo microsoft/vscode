@@ -7,7 +7,6 @@ import { IAction, toAction } from '../../../../../base/common/actions.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { localize } from '../../../../../nls.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
-import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
 import { IChatDraft } from '../../../chat/common/attachments/chatDraft.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
@@ -31,15 +30,19 @@ export function getUnstartedSessionErrorMessage(error: unknown): string {
 	return localize('unstartedSessionPrompt.failed', "Couldn't start the session: {0}", toErrorMessage(error));
 }
 
+/** The services that {@link offerUnstartedSessionPrompt} reports with, which outlive the composer that it reports for. */
+export interface IUnstartedSessionPromptServices {
+	readonly notificationService: INotificationService;
+	readonly clipboardService: IClipboardService;
+	readonly sessionsProvidersService: ISessionsProvidersService;
+}
+
 /**
  * Reports that `session` did not start, failing with `error` or, without one, not started, such as when it was cancelled,
  * and offers the prompt that its composer did not take back: to restore it, once the composer can take it, or to copy it,
- * also once the composer is gone.
+ * also once the composer is gone. Takes its services rather than an accessor, as the composer's scope can be gone by then.
  */
-export function offerUnstartedSessionPrompt(accessor: ServicesAccessor, session: ISession | undefined, recovery: IUnstartedSessionPromptRecovery, error: unknown): void {
-	const notificationService = accessor.get(INotificationService);
-	const clipboardService = accessor.get(IClipboardService);
-	const sessionsProvidersService = accessor.get(ISessionsProvidersService);
+export function offerUnstartedSessionPrompt({ notificationService, clipboardService, sessionsProvidersService }: IUnstartedSessionPromptServices, session: ISession | undefined, recovery: IUnstartedSessionPromptRecovery, error: unknown): void {
 	const actions: IAction[] = [];
 	if (recovery.isAlive()) {
 		actions.push(toAction({

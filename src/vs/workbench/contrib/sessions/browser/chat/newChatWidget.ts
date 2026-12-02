@@ -3684,6 +3684,16 @@ export class NewChatWidget extends Disposable {
 		const hostTracking = background && this._draftHost
 			? this._draftHost.trackBackgroundSend({ session, query, attachedContext: attachedContext?.slice(), requestedInBackground, isLatest: () => composer.deref()?._lastBackgroundSendOptions === sendOptions })
 			: undefined;
+		// A foreground send that the host's slot lets go of while it is prepared, such as as the composer closes, goes on in
+		// the background, where the host follows it and reports how it ends.
+		const draftSlot = !background ? this._draftHost?.slot : undefined;
+		const sentSessionId = session.sessionId;
+		let releasedToHost = false;
+		const releaseListener = draftSlot && this.sessionsManagementService.onDidAcceptNewSessionRequest(event => {
+			if (event.background && event.owner === draftSlot && event.session.sessionId === sentSessionId) {
+				releasedToHost = true;
+			}
+		});
 
 		try {
 			userInteraction?.handoff(session, session.mainChat.get());
@@ -3699,6 +3709,9 @@ export class NewChatWidget extends Disposable {
 			}
 			if (!isCancellationError(e) && !(e instanceof WorkspaceNotTrustedError)) {
 				this.logService.error('Failed to send request:', e);
+				if (releasedToHost) {
+					return false;
+				}
 				// Once the composer is gone, such as after the user left a session that was starting, the composer reports the
 				// failure as it gives the prompt back, offering it when it cannot.
 				if (this._store.isDisposed && !this._detached && !isErrorWithActions(e)) {
@@ -3707,6 +3720,8 @@ export class NewChatWidget extends Disposable {
 				this.notificationService.error(isErrorWithActions(e) ? e : localize('newSession.sendFailed', "Failed to start session: {0}", toErrorMessage(e)));
 			}
 			return false;
+		} finally {
+			releaseListener?.dispose();
 		}
 
 		if (!background) {

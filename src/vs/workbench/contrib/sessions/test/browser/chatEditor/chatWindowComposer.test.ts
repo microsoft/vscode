@@ -889,4 +889,37 @@ suite('Chat window composer', () => {
 			declined: 'sent',
 		});
 	});
+
+	test('a foreground send that the composer\'s slot lets go of while it is prepared, such as as the composer closes, is followed as a background send: one that fails offers its prompt, one that starts offers nothing; a background send is followed once', async () => {
+		const store = disposables.add(new DisposableStore());
+		const { events, actions, onDidAccept, onDidEnd, slots, createComposer } = createServices(store);
+		const send = (name: string, background: boolean) => {
+			const composer = createComposer();
+			const { slot } = slots[slots.length - 1];
+			composer.input.beginSendAttempt({ inputText: `${name} prompt`, attachments: [] });
+			composer.input.set({ inputText: '', attachments: [] });
+			const session = createSession(name, { folder: '/repo' });
+			if (background) {
+				composer.trackBackgroundSend({ session, query: `${name} prompt`, attachedContext: undefined, requestedInBackground: true, isLatest: () => true });
+			}
+			onDidAccept.fire({ session, owner: slot, background: true });
+			composer.dispose();
+			return { session, slot };
+		};
+		const released = send('released', false);
+		const started = send('started', false);
+		const background = send('background', true);
+		events.length = 0;
+
+		onDidEnd.fire({ session: released.session, owner: released.slot, started: false, readopted: false, error: new Error('container failed') });
+		await actions[0].run();
+		onDidEnd.fire({ session: started.session, owner: started.slot, started: true, readopted: false });
+		onDidEnd.fire({ session: background.session, owner: background.slot, started: false, readopted: false, error: new Error('no agent') });
+
+		assert.deepStrictEqual(events, [
+			'notify: Couldn\'t start the session in repo with type: container failed [Copy Prompt]',
+			'copied: released prompt',
+			'notify: Couldn\'t start the session in repo with type: no agent [Copy Prompt]',
+		]);
+	});
 });
