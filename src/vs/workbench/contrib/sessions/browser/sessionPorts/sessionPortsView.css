@@ -1,0 +1,34 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.session-ports-desktop-view {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+
+.session-ports-desktop-toolbar {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+	padding: var(--vscode-spacing-size80);
+}
+
+.session-ports-desktop-status {
+	min-width: 0;
+	flex: 1;
+	line-height: 1.4em;
+	overflow-wrap: anywhere;
+}
+
+.session-ports-desktop-screen {
+	min-width: 0;
+	min-height: 0;
+	flex: 1;
+	overflow: auto;
+	background-color: var(--vscode-editor-background);
+}

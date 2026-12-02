@@ -28,7 +28,7 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { copyAddressIcon, forwardPortIcon, openBrowserIcon, stopForwardIcon } from '../../../remote/browser/remoteIcons.js';
 import { SessionsCategories } from '../../common/categories.js';
-import { ISessionPortItem, ISessionPortsService, parseSessionPort, SESSION_PORTS_VIEW_ID, SessionHasPortsContext, SessionPortsAvailable, SessionPortsCommandId, SessionPortsState, SessionPortsStateContext, SessionPortsViewState } from '../../common/sessionPorts.js';
+import { ISessionPortItem, ISessionPortsService, parseSessionPort, SESSION_PORTS_VIEW_ID, SessionHasPortsContext, SessionPortsAvailable, SessionPortsCommandId, SessionPortsDesktopViewContext, SessionPortsState, SessionPortsStateContext, SessionPortsViewState } from '../../common/sessionPorts.js';
 import { Menus } from '../menus.js';
 import { SessionPortsView } from './sessionPortsView.js';
 
@@ -217,6 +217,31 @@ registerAction2(class extends Action2 {
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
+			id: SessionPortsCommandId.ViewDesktop,
+			title: localize2('sessionPorts.viewDesktop', "View Desktop"),
+			f1: false,
+			menu: {
+				id: Menus.SessionPortContext,
+				when: ContextKeyExpr.equals('sessionPort', 6080),
+				group: 'navigation',
+				order: 2,
+			},
+		});
+	}
+
+	async run(accessor: ServicesAccessor, arg: unknown): Promise<void> {
+		const item = resolvePortItem(accessor.get(ISessionPortsService), arg);
+		if (!item || item.port !== 6080) {
+			return;
+		}
+		const view = await accessor.get(IViewsService).openView<SessionPortsView>(SESSION_PORTS_VIEW_ID, true);
+		view?.showDesktop(item);
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
 			id: SessionPortsCommandId.CopyAddress,
 			title: localize2('sessionPorts.copyAddress', "Copy Forwarded Address"),
 			icon: copyAddressIcon,
@@ -292,6 +317,7 @@ class SessionPortsAccessibilityHelp implements IAccessibleViewImplementation {
 			() => [
 				localize('sessionPorts.help.overview', "You are in the Ports view. It lists the ports of this session that are forwarded to an address you can open in a browser, such as the port of a web server that the agent started."),
 				localize('sessionPorts.help.navigation', "Use the Up and Down Arrow keys to move between ports, and press Enter to open the focused port in the browser. Press Shift+F10 to copy its address or to stop forwarding it."),
+				localize('sessionPorts.help.desktop', "To preview a desktop, forward port 6080 and choose View Desktop from that port's context menu. The viewer disables input locally but does not enforce server-side read-only access; use only an endpoint configured as read-only. The Accessible View provides connection status, not the live desktop image."),
 				localize('sessionPorts.help.forward', "To forward another port, run the Forward a Port command{0}.", `<keybinding:${SessionPortsCommandId.Forward}>`),
 				localize('sessionPorts.help.refresh', "The ports are read when the session opens. To see ports forwarded since then, such as by the agent, use the Refresh action in the view title."),
 			].join('\n\n'),
@@ -308,3 +334,38 @@ class SessionPortsAccessibilityHelp implements IAccessibleViewImplementation {
 }
 
 AccessibleViewRegistry.register(new SessionPortsAccessibilityHelp());
+
+class SessionPortsDesktopAccessibleView implements IAccessibleViewImplementation {
+	readonly type = AccessibleViewType.View;
+	readonly priority = 126;
+	readonly name = 'sessionPortsDesktop';
+	readonly when = ContextKeyExpr.and(
+		FocusedViewContext.isEqualTo(SESSION_PORTS_VIEW_ID),
+		SessionPortsDesktopViewContext,
+	);
+
+	getProvider(accessor: ServicesAccessor): AccessibleContentProvider | undefined {
+		const viewsService = accessor.get(IViewsService);
+		const view = viewsService.getViewWithId<SessionPortsView>(SESSION_PORTS_VIEW_ID);
+		const content = view?.getDesktopAccessibleContent();
+		if (!view || !content) {
+			return undefined;
+		}
+		const focused = dom.getActiveElement();
+		return new AccessibleContentProvider(
+			AccessibleViewProviderId.SessionPortsDesktop,
+			{ type: AccessibleViewType.View },
+			() => view.getDesktopAccessibleContent() ?? content,
+			() => {
+				if (dom.isHTMLElement(focused) && focused.isConnected) {
+					focused.focus();
+				} else {
+					view.focus();
+				}
+			},
+			AccessibilityVerbositySettingId.SessionPorts,
+		);
+	}
+}
+
+AccessibleViewRegistry.register(new SessionPortsDesktopAccessibleView());

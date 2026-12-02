@@ -21,6 +21,7 @@ export const enum SessionPortsCommandId {
 	OpenInBrowser = 'sessions.ports.openInBrowser',
 	CopyAddress = 'sessions.ports.copyAddress',
 	StopForwarding = 'sessions.ports.stopForwarding',
+	ViewDesktop = 'sessions.ports.viewDesktop',
 }
 
 /** Whether the current session has ports that can be forwarded. */
@@ -31,6 +32,9 @@ export const SessionPortsAvailable = ContextKeyExpr.and(ChatContextKeys.enabled,
 
 /** The {@link SessionPortsViewState} of the current session, or empty without ports. */
 export const SessionPortsStateContext = new RawContextKey<string>('sessionPortsState', '', localize('sessionPortsState', "The state of the forwarded ports of the current session."));
+
+/** Whether the Ports view is showing a read-only desktop stream. */
+export const SessionPortsDesktopViewContext = new RawContextKey<boolean>('sessionPortsDesktopView', false, localize('sessionPortsDesktopView', "Whether the Ports view is showing a read-only desktop stream."));
 
 /** The values of {@link SessionPortsStateContext}. */
 export const enum SessionPortsViewState {
@@ -110,6 +114,9 @@ export const ISessionPortsService = createDecorator<ISessionPortsService>('sessi
  */
 export interface ISessionPortsService {
 	readonly _serviceBrand: undefined;
+
+	/** The resource of the session whose ports are shown, even when multiple sessions share a machine. */
+	readonly currentSessionResource: IObservable<URI | undefined>;
 
 	/** The ports of the current session, read once each time a session opens. */
 	readonly current: IObservable<ISessionPorts | undefined>;
