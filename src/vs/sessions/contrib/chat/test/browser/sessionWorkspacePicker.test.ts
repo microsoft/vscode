@@ -24,7 +24,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -893,6 +893,20 @@ suite('WorkspacePicker - session folders', () => {
 		const state = () => ({ folders: picker.sessionFolderUris?.map(folder => folder.path), added: picker.addedSessionFolderUris.map(folder => folder.path) });
 		return { picker, supported, state, dialogs };
 	}
+
+	test('describes the selected workspace for its hover, and nothing before a pick or for No Workspace', async () => {
+		const { picker } = setupPicker();
+		const describe = () => picker.getSelectedLocationDescription();
+		const nothingPicked = describe();
+		await picker.dispatchItem({ folderUri: app, providerId: 'local-agent-host', sessionWorkspaceUri: product.uri });
+		const workspace = describe();
+		picker.selectNoWorkspace();
+		assert.deepStrictEqual({ nothingPicked, workspace, noWorkspace: describe() }, {
+			nothingPicked: undefined,
+			workspace: 'Workspace Product: /agent-host/app, /agent-host/docs',
+			noWorkspace: undefined,
+		});
+	});
 
 	test('labels the folder dialog\'s button Add, with its mnemonic for the platform', async () => {
 		const { picker, dialogs } = setupPicker({ picked: undefined });

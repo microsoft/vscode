@@ -8,7 +8,7 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { hasKey } from '../../../base/common/types.js';
 import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectFailureValidator, devContainerConnectResultValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, devContainerEnginesResultValidator, devContainerFolderContainersValidator, DevContainerGetEnginesExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerListFolderContainersExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, devContainerSandboxSupportValidator, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerUserStateValidator, type IAgentHostExtensionCommandMap } from './agentHostExtensionProtocol.js';
-import { isDevContainerConnectFailureCause, isDevContainerEngine, type DevContainerAgentHostSource, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
+import { isDevContainerConnectFailureCause, isDevContainerEngine, isDevContainerEngineErrorCode, type DevContainerAgentHostSource, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
 import type { IRelayMessage } from './relayTransport.js';
 
 /** Adapts the VS Code extension RPCs to the shared-process Dev Container service contract. */
@@ -163,8 +163,14 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 			case DevContainerConnectFailureNotification: {
 				const result = devContainerConnectFailureValidator.validate(params);
 				if (!result.error && this._connections.has(result.content.connectionId)) {
-					const { connectionId, stage, cause } = result.content;
-					this._onDidFailConnect.fire({ connectionId, stage, ...cause !== undefined ? { cause: isDevContainerConnectFailureCause(cause) ? cause : 'other' } : {} });
+					const { connectionId, stage, cause, engineErrorCode } = result.content;
+					this._onDidFailConnect.fire({
+						connectionId,
+						stage,
+						...cause !== undefined ? { cause: isDevContainerConnectFailureCause(cause) ? cause : 'other' } : {},
+						// Telemetry reports only fixed identifiers, so other values from the host are unknown.
+						...engineErrorCode !== undefined ? { engineErrorCode: isDevContainerEngineErrorCode(engineErrorCode) ? engineErrorCode : 'unknown' } : {},
+					});
 				}
 				return true;
 			}

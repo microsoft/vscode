@@ -2153,6 +2153,8 @@
       {
         "viewType": "vscode.markdown.editor",
         "displayName": "Markdown Editor",
+        "when": "isEditContextSupported",
+        "maxFileSize": 65536,
         "priority": {
           "diffEditor": "explicit",
           "textEditor": "option"

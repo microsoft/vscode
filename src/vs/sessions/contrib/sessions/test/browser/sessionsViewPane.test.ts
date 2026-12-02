@@ -969,6 +969,26 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
+	test('a regular editor list keeps Time as its default and restores its chosen Workspace grouping after its scope narrows and widens', () => {
+		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const storageService = disposables.add(new InMemoryStorageService());
+		const allSessions = { ...CHAT_GROUPINGS, offered: [...CHAT_GROUPINGS.offered, SessionsGrouping.Workspace] };
+		const host = createGroupingHost(configurationService, storageService, allSessions, false, true, true);
+		const state = () => ({ shown: host.grouping, saved: storageService.get(CHAT_KEYS.grouping, StorageScope.PROFILE) });
+		const opened = state();
+		host.setGrouping(SessionsGrouping.Workspace);
+		host.setGroupings(CHAT_GROUPINGS);
+		const narrowed = state();
+		host.setGroupings(allSessions);
+
+		assert.deepStrictEqual({ opened, narrowed, widened: state() }, {
+			opened: { shown: SessionsGrouping.Date, saved: undefined },
+			narrowed: { shown: SessionsGrouping.Date, saved: SessionsGrouping.Workspace },
+			widened: { shown: SessionsGrouping.Workspace, saved: SessionsGrouping.Workspace },
+		});
+	});
+
 	test('the Chat view, in Inbox after leaving Agents mode from Workspace, leaves Inbox for a grouping it offers, by the toggle or as Inbox turns off', async () => {
 		const configurationService = new TestConfigurationService({ [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);

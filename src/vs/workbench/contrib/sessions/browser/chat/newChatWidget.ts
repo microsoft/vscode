@@ -2385,7 +2385,7 @@ export class NewChatWidget extends Disposable {
 		if (this._environment.get() && this._pickedEnvironment.get() && !this._workspacePicker.isNoWorkspaceSelected()) {
 			return;
 		}
-		if (this._environment.get()?.kind === 'container') {
+		if (this._environment.get()?.kind === 'container' && !this._workspacePicker.isNoWorkspaceAutomaticFallback?.()) {
 			return;
 		}
 		const cancellation = new CancellationTokenSource();
@@ -2406,11 +2406,21 @@ export class NewChatWidget extends Disposable {
 			if (!environment && isSessionEnvironmentPickerEnabled(this.configurationService)) {
 				return;
 			}
+			const automaticFallback = this._workspacePicker.isNoWorkspaceAutomaticFallback?.() ?? false;
 			const target = environment ? this._workspaceOptOutTarget.get() : undefined;
-			if (environment ? !!target : this.sessionsManagementService.isQuickChatTargetAvailable()) {
+			if ((environment && !automaticFallback) ? !!target : (!!target || this.sessionsManagementService.isQuickChatTargetAvailable())) {
 				if (this._workspacePicker.isNoWorkspaceSelected()) {
+					const unpersisted = this._workspacePicker.isNoWorkspaceUnpersisted?.() ?? false;
 					// Restoring the previous choice is not a new user choice, so it must not supersede a window-open workspace either.
-					this.selectNoWorkspace(target, { userSelection: false, preserveNavigation: true });
+					const session = this.selectNoWorkspace(target, {
+						userSelection: false,
+						preserveNavigation: true,
+						...(unpersisted ? { persist: false } : undefined),
+						...(automaticFallback ? { automaticFallback: true } : undefined),
+					});
+					if (automaticFallback && session) {
+						this._createdSessionId = session.sessionId;
+					}
 				} else {
 					// An automatic fallback must not persist a user choice or supersede a window-open workspace.
 					this._createdSessionId = (this._detached ? this._openQuickChat(target, true) : this.sessionsService.openQuickChat(target, true))?.sessionId;
@@ -2520,7 +2530,10 @@ export class NewChatWidget extends Disposable {
 		let changedWhilePending = false;
 		pendingChange.add(this.sessionsManagementService.onDidChangeSessionTypes(() => changedWhilePending = true));
 		let result: IOpenNewSessionResult;
-		const creation = this._createSessionNow(folderUri, userPick, creationCts.token, handoff?.providerId, background, draftOptions);
+		const isAutomaticPreselection = !handoff && !this._inEditorWindow && !this._draftHost
+			&& isAutomaticWorkspacePreselectionOrigin(this._workspacePicker?.selectionSnapshot?.origin)
+			&& (!isWeb || this.sessionsManagementService?.isQuickChatTargetAvailable?.() === true);
+		const creation = this._createSessionNow(folderUri, userPick, creationCts.token, handoff?.providerId, background, draftOptions, !isAutomaticPreselection);
 		this._pendingWorkspaceCreation = creation;
 		try {
 			result = await creation;
@@ -2547,6 +2560,22 @@ export class NewChatWidget extends Disposable {
 			this._preferredDevContainerFolderUri = handoff.preferDevContainer ? folderUri : undefined;
 		}
 		this._applyPreferredDevContainer(result.session, folderUri);
+		if (result.trustRequired) {
+			this._preferredDevContainerFolderUri = undefined;
+			this._pendingPreferredUpgrade.clear();
+			const session = this.selectNoWorkspace(undefined, {
+				userSelection: false,
+				preserveNavigation: true,
+				persist: false,
+				automaticFallback: true,
+			});
+			if (session) {
+				this._createdSessionId = session.sessionId;
+			} else {
+				void this._restoreNoWorkspaceDraft();
+			}
+			return result;
+		}
 		if (result.trustDeclined) {
 			this._preferredDevContainerFolderUri = undefined;
 			// The user explicitly declined trust: don't schedule a retry, which
@@ -2704,7 +2733,7 @@ export class NewChatWidget extends Disposable {
 		return !!folderUri && !!target?.requireDevContainer && !!target.folderUri && this.uriIdentityService.extUri.isEqual(target.folderUri, folderUri);
 	}
 
-	private async _createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken, providerId?: string, background?: boolean, draftOptions?: ICreateNewSessionOptions): Promise<IOpenNewSessionResult> {
+	private async _createSessionNow(folderUri: URI, userPick: IPreferredSessionType | undefined, token: CancellationToken, providerId?: string, background?: boolean, draftOptions?: ICreateNewSessionOptions, promptForTrust = true): Promise<IOpenNewSessionResult> {
 		// Prefer the user's explicit pick when its provider can serve the
 		// folder; otherwise fall back to the preferred (first) session type.
 		const preferredPick = userPick && this._isPreferredServable(folderUri, userPick)
@@ -2728,6 +2757,7 @@ export class NewChatWidget extends Disposable {
 				...(folders ? { folders } : undefined),
 				...(this._draftHost ? { draftSlot: this._draftHost.slot } : this._preserveCustomView ? { preserveCustomView: true } : {}),
 				...(environment?.kind === 'container' || this._requestsDevContainer(folderUri) ? { requireDevContainer: true } : undefined),
+				...(promptForTrust === false ? { promptForTrust: false } : undefined),
 				...(background ? { background: true } : undefined),
 				// The choices of the draft this one replaces, for the same agent only
 				...(draftOptions && preferredPick === userPick && preferredPick?.providerId === draftOptions.providerId && preferredPick?.sessionTypeId === draftOptions.sessionTypeId ? {
@@ -2809,12 +2839,19 @@ export class NewChatWidget extends Disposable {
 		this._pendingPreferredUpgrade.clear();
 		this._newSessionCreation.clear();
 		const userSelection = selectionOptions?.userSelection !== false;
+		const persist = selectionOptions?.persist ?? (userSelection || !this._draftHost);
+		const automaticFallback = selectionOptions?.automaticFallback === true;
 		// What a hosted composer selects on its own is not the main composer's selection.
-		this._workspacePicker.selectNoWorkspace(userSelection, userSelection || !this._draftHost);
+		this._workspacePicker.selectNoWorkspace(userSelection, persist, automaticFallback);
 		const environment = this._environment.get();
+		const optOutTarget = environment ? this._workspaceOptOutTarget?.get() : undefined;
 		const session = environment?.kind === 'cloud' || environment?.kind === 'container'
-			? this._createQuickChat(options ?? this._workspaceOptOutTarget.get(), selectionOptions?.preserveNavigation)
+			|| (automaticFallback && !options && environment && !optOutTarget && this.sessionsManagementService.isQuickChatTargetAvailable())
+			? this._createQuickChat(options ?? optOutTarget, selectionOptions?.preserveNavigation)
 			: this._openQuickChat(options, selectionOptions?.preserveNavigation);
+		if (session && automaticFallback && !userSelection) {
+			this._createdSessionId = session.sessionId;
+		}
 		if (session && environment && (environment.kind === 'container' || !environment.providerIds.includes(session.providerId))) {
 			this._reconcileWorkspaceEnvironment({ providerId: session.providerId });
 		}
@@ -2969,13 +3006,13 @@ export class NewChatWidget extends Disposable {
 		const workspaceTrigger: IWorkspacePickerTrigger = {
 			label: selectsRepository ? localize('newSessionWorkspacePicker.repository', "Select Repository") : localize('newSessionWorkspacePicker.workspace', "Workspace"),
 			ariaLabel: selectsRepository ? localize('newSessionWorkspacePicker.repositoryAriaLabel', "Choose a repository for the new session") : localize('newSessionWorkspacePicker.workspaceAriaLabel', "Choose a workspace for the new session"),
-			tooltip: () => this._workspacePicker.getSelectedLocationDescription() ?? localize('newSessionWorkspacePicker.workspaceTooltip', "Project for the agent to work on"),
+			tooltip: () => this._workspacePicker.getSelectedLocationDescription() ?? localize('newSessionWorkspacePicker.workspaceTooltip', "Workspace for the agent to work on"),
 			focusCommand: {
 				id: FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID,
 				when: FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN,
 				enabled: constObservable(true),
 			},
-			icon: selectsRepository ? Codicon.repo : Codicon.project,
+			icon: selectsRepository ? Codicon.repo : Codicon.folder,
 			reflectsWorkspace: true,
 			clearable: derived(this, reader => canOptOut.read(reader) && this._workspaceOptOutEnabled.read(reader)),
 			attachesContext: false,
@@ -4479,7 +4516,7 @@ export class NewChatWidget extends Disposable {
 		}
 		const selection = this._workspacePicker.selectionSnapshot;
 		if (!this._newChatInput.canApplyWorkspaceDefault
-			|| selection.state === 'noWorkspace'
+			|| (selection.state === 'noWorkspace' && !this._workspacePicker.isNoWorkspaceAutomaticFallback?.())
 			|| selection.origin === WorkspaceSelectionOrigin.User
 			|| selection.origin === WorkspaceSelectionOrigin.WindowOpen
 			|| selection.origin === WorkspaceSelectionOrigin.RestoredDraft
@@ -4488,6 +4525,20 @@ export class NewChatWidget extends Disposable {
 			return 'preserved';
 		}
 		return undefined;
+	}
+}
+
+function isAutomaticWorkspacePreselectionOrigin(origin: WorkspaceSelectionOrigin | undefined): boolean {
+	switch (origin) {
+		case WorkspaceSelectionOrigin.CheckedWorkspace:
+		case WorkspaceSelectionOrigin.AgentsRecent:
+		case WorkspaceSelectionOrigin.VSCodeWorkspace:
+		case WorkspaceSelectionOrigin.VSCodeRecent:
+		case WorkspaceSelectionOrigin.ExistingSessions:
+		case WorkspaceSelectionOrigin.WindowContext:
+			return true;
+		default:
+			return false;
 	}
 }
 

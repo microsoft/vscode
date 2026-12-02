@@ -574,9 +574,9 @@ export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
 /**
  * Root config key forwarded from the renderer's `chat.useHooks` setting. When
- * `false`, Copilot sessions launch without the hooks VS Code controls:
- * repository hooks, custom agent hooks, and the plugin hooks VS Code runs
- * itself. VS Code's own SDK callbacks are unaffected.
+ * `false`, Copilot sessions launch without repository, user, plugin and custom
+ * agent hooks. Managed policy hooks, hooks of plugins that managed policy
+ * requires, and VS Code's own SDK callbacks are unaffected.
  */
 export const AgentHostHooksEnabledConfigKey = 'hooksEnabled';
 
@@ -1004,7 +1004,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostHooksEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.hooksEnabled.title', "Hooks"),
-		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository hooks, custom agent hooks, or plugin hooks that VS Code runs itself."),
+		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository, user, plugin or custom agent hooks. Managed policy hooks, and hooks of plugins that managed policy requires, still run."),
 		default: true,
 	}),
 	[AgentHostAutoReplyEnabledConfigKey]: schemaProperty<boolean>({
@@ -1275,7 +1275,9 @@ export const platformRootSchema = createSchema({
  * persisted value is a snapshot of one client's settings, so reviving it would
  * re-grant approvals that a user, workspace, or policy tightened while the host
  * was stopped. Falling back to the schema default until the client republishes
- * is the fail-safe direction.
+ * is the fail-safe direction. The one exception is a persisted `true`
+ * {@link AgentHostAutoApprovePolicyRestrictedConfigKey}, which is restored
+ * because keeping a restriction is the fail-safe direction for that key.
  */
 export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostGlobalAutoApproveEnabledConfigKey,

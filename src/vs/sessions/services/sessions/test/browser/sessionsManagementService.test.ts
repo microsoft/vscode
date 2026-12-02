@@ -63,7 +63,7 @@ import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, ty
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IOpenNewSessionOptions, IOpenSessionOptions, ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionGridState } from '../../../../../workbench/browser/parts/sessions/sessionGridState.js';
@@ -6403,6 +6403,47 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const savedFile = URI.file('/ab.code-workspace');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const run = async (trustedUris: readonly URI[], options: Partial<IOpenNewSessionOptions>) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const trustedSet = new Set(trustedUris.map(uri => uri.toString()));
+			const trustManagement = new class extends TestWorkspaceTrustManagementService {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedSet.has(uri.toString()) }; }
+			};
+			let prompts = 0;
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust() { prompts++; return true; }
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, trustManagement, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, promptForTrust: false, ...options });
+			return { prompts, trustDeclined: result.trustDeclined, trustRequired: result.trustRequired, created: !!result.session };
+		};
+
+		assert.deepStrictEqual({
+			untrustedFolder: await run([], {}),
+			partiallyTrustedFolders: await run([alpha], { folders: [alpha, beta] }),
+			untrustedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			fullyTrusted: await run([alpha, beta, savedFile], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+		}, {
+			untrustedFolder: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			partiallyTrustedFolders: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			fullyTrusted: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
+		});
+	});
+
 	test('cancelled openNewSession does not replace a newer draft after workspace trust resolves', async () => {
 		const staleFolder = URI.file('/stale');
 		const latestFolder = URI.file('/latest');
@@ -10268,26 +10309,35 @@ suite('SessionsManagementService', () => {
 			};
 		}
 
-		function multiChatSession(id: string, chats: IChat[]): ISession {
+		function multiChatSession(id: string, chats: IChat[], status?: SessionStatus): ISession {
 			return stubSession({
 				sessionId: id,
 				providerId: 'test',
+				...(status === undefined ? {} : { status: constObservable(status) }),
 				chats: constObservable(chats),
 				mainChat: constObservable(chats[0]),
 				capabilities: constObservable({ supportsMultipleChats: true }),
 			});
 		}
 
-		function setup(sessions: ISession[]) {
+		function setup(sessions: ISession[], storage?: InMemoryStorageService) {
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(sessions[0]); }
 				override getSessions(): ISession[] { return sessions; }
 			};
-			return createSessionsManagementService(sessions[0], disposables, provider);
+			return createSessionsManagementService(sessions[0], disposables, provider, undefined, undefined, undefined, undefined, storage);
 		}
 
 		const closedTitles = (view: SessionsService) =>
 			(view.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get());
+
+		/** The titles of the chats of `session` saved as closed, as a reload restores them. */
+		const savedClosedTitles = async (storage: InMemoryStorageService, session: ISession) => {
+			await storage.flush();
+			const states = JSON.parse(storage.get('agentSessions.activeSessionStates', StorageScope.WORKSPACE) ?? '[]') as { sessionResource: string; closedChatResources?: string[] }[];
+			const closed = states.find(state => state.sessionResource === session.resource.toString())?.closedChatResources ?? [];
+			return session.chats.get().filter(c => closed.includes(c.resource.toString())).map(c => c.title.get());
+		};
 
 		test('the active side chat is restored after switching sessions', async () => {
 			const sessionA = multiChatSession('A', [chat('mainA'), chat('sideA', SessionStatus.Completed, ChatOriginKind.SideChat)]);
@@ -10443,6 +10493,32 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual({ moved, opened: grid() }, {
 				moved: { visible: [undefined], active: undefined, tabs: undefined },
 				opened: { visible: ['A'], active: 'A', tabs: ['subagentA'] },
+			});
+		});
+
+		test('a session whose main chat is closed leaves the grid when its only other chat moves into a chat window', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
+			const [mainA, chatB] = sessionA.chats.get();
+			const { view } = setup([sessionA]);
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === chatB.resource.toString(),
+				reveal: async () => { },
+				openBeside: async () => { },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			const grid = () => {
+				const active = view.activePane.get();
+				return { visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId, tabs: active?.session.get() ? active.tabs.visibleChatTabs.get().map(chat => chat.title.get()) : undefined };
+			};
+			const before = grid();
+
+			disposables.add(view.hideChatFromGrid(sessionA, chatB.resource));
+
+			assert.deepStrictEqual({ before, moved: grid() }, {
+				before: { visible: ['A'], active: 'A', tabs: ['b'] },
+				moved: { visible: [undefined], active: undefined, tabs: undefined },
 			});
 		});
 
@@ -10921,6 +10997,58 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual(closedTitles(view), ['side']);
 		});
 
+		test('a closed main chat stays closed after switching away and back, until its session opens from its row', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')], SessionStatus.Completed);
+			const sessionB = multiChatSession('B', [chat('mainB')], SessionStatus.Completed);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = setup([sessionA, sessionB], storage);
+			const [mainA] = sessionA.chats.get();
+			const grid = () => ({ closed: closedTitles(view), active: activeChatOf(view)?.title.get() });
+			const switchAwayAndBack = async (options?: IOpenSessionOptions) => {
+				await view.openSession(sessionB.resource);
+				await view.openSession(sessionA.resource, options);
+			};
+
+			// Saving state in between would write the closed chats from the grid and hide a missing sync.
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			const closed = grid();
+			await switchAwayAndBack();
+			const switchedBack = { ...grid(), saved: await savedClosedTitles(storage, sessionA) };
+			await switchAwayAndBack({ forceMainChat: true });
+			const fromItsRow = { ...grid(), saved: await savedClosedTitles(storage, sessionA) };
+			await switchAwayAndBack();
+
+			assert.deepStrictEqual({ closed, switchedBack, fromItsRow, switchedBackAgain: grid() }, {
+				closed: { closed: ['mainA'], active: 'b' },
+				switchedBack: { closed: ['mainA'], active: 'b', saved: ['mainA'] },
+				fromItsRow: { closed: [], active: 'mainA', saved: [] },
+				switchedBackAgain: { closed: [], active: 'mainA' },
+			});
+		});
+
+		test('a closed main chat that opens again stays open after switching away and back', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')], SessionStatus.Completed);
+			const sessionB = multiChatSession('B', [chat('mainB')], SessionStatus.Completed);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = setup([sessionA, sessionB], storage);
+			const [mainA] = sessionA.chats.get();
+
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			const closed = { closed: closedTitles(view), saved: await savedClosedTitles(storage, sessionA) };
+			await view.openChat(sessionA, mainA.resource);
+			const reopened = { closed: closedTitles(view), saved: await savedClosedTitles(storage, sessionA) };
+			await view.openSession(sessionB.resource);
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ closed, reopened, switchedBack: closedTitles(view) }, {
+				closed: { closed: ['mainA'], saved: ['mainA'] },
+				reopened: { closed: [], saved: [] },
+				switchedBack: [],
+			});
+		});
+
 		test('a closed chat stays closed across a restart', async () => {
 			const mainA = chat('mainA');
 			const chatB = chat('b');
@@ -10962,6 +11090,47 @@ suite('SessionsManagementService', () => {
 			const second = makeView();
 			await second.restoreVisibleSessions();
 			assert.deepStrictEqual((second.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get()), ['b']);
+		});
+
+		test('a closed main chat stays closed across a restart', async () => {
+			const mainA = chat('mainA');
+			const chatB = chat('b');
+			const sessionA = stubSession({
+				sessionId: 'A', providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats: constObservable([mainA, chatB]),
+				mainChat: constObservable(mainA),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(sessionA); }
+				override getSessions(): ISession[] { return [sessionA]; }
+			};
+			const makeView = () => {
+				const instantiationService = disposables.add(new TestInstantiationService());
+				instantiationService.stub(IStorageService, storage);
+				instantiationService.stub(ILogService, new NullLogService());
+				instantiationService.stub(IContextKeyService, disposables.add(new MockContextKeyService()));
+				instantiationService.stub(ISessionsProvidersService, new TestSessionsProvidersService([provider]));
+				instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
+				instantiationService.stub(IChatWidgetService, new TestChatWidgetService());
+				instantiationService.stub(IProgressService, new TestProgressService());
+				instantiationService.stub(IChatService, new class extends mock<IChatService>() {
+					override readonly onDidSubmitRequest = Event.None;
+				});
+				const service = disposables.add(instantiationService.createInstance(SessionsManagementService));
+				return createView(instantiationService, service, disposables);
+			};
+
+			const first = makeView();
+			await first.openSession(sessionA.resource);
+			await first.closeChat(activeSessionOf(first)!, mainA, { allowMainChat: true });
+			await storage.flush();
+
+			const second = makeView();
+			await second.restoreVisibleSessions();
+			assert.deepStrictEqual({ closed: closedTitles(second), active: activeChatOf(second)?.title.get() }, { closed: ['mainA'], active: 'b' });
 		});
 
 		test('a chat closed in a non-active session stays closed across a restart', async () => {
@@ -11198,6 +11367,91 @@ suite('SessionsManagementService', () => {
 				beforeSave: main.resource.toString(),
 				afterSaveBeforeCatalog: main.resource.toString(),
 				afterCatalog: side.resource.toString(),
+			});
+		});
+
+		test('a closed main chat hides again when the chat the session was left on appears after the session', async () => {
+			const main = chat('main');
+			const side = chat('side', SessionStatus.Completed, ChatOriginKind.SideChat);
+			const storage = disposables.add(new InMemoryStorageService());
+			const sessionWith = (chats: IObservable<readonly IChat[]>) => stubSession({
+				sessionId: 'delayed-closed-main',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+
+			const firstSession = sessionWith(constObservable([main, side]));
+			const first = setup([firstSession], storage).view;
+			await first.openSession(firstSession.resource);
+			await first.openChat(firstSession, side.resource);
+			await first.closeChat(activeSessionOf(first)!, main, { allowMainChat: true });
+			await storage.flush();
+			first.dispose();
+
+			const chats = observableValue<readonly IChat[]>('delayedChats', [main]);
+			const restoredSession = sessionWith(chats);
+			const second = setup([restoredSession], storage).view;
+			await second.restoreVisibleSessions();
+			const shown = () => ({
+				tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()),
+				closed: closedTitles(second),
+				activeChat: activeChatOf(second)?.title.get(),
+			});
+			const beforeCatalog = shown();
+
+			chats.set([main, side], undefined);
+
+			assert.deepStrictEqual({ beforeCatalog, afterCatalog: shown(), saved: await savedClosedTitles(storage, restoredSession) }, {
+				beforeCatalog: { tabs: ['main'], closed: [], activeChat: 'main' },
+				afterCatalog: { tabs: ['side'], closed: ['main'], activeChat: 'side' },
+				saved: ['main'],
+			});
+		});
+
+		test('a closed main chat that shows again when the last other chat is deleted stays shown across a restart', async () => {
+			const main = chat('main');
+			const nested = chat('nested');
+			const created = chat('created');
+			const chats = observableValue<readonly IChat[]>('chats', [main, nested]);
+			const session = stubSession({
+				sessionId: 'deleted-last-chat',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override getSessions(): ISession[] { return [session]; }
+				override async createNewChat(): Promise<IChat> {
+					chats.set([main, created], undefined);
+					return created;
+				}
+			};
+
+			const first = createSessionsManagementService(session, disposables, provider, undefined, undefined, undefined, undefined, storage).view;
+			await first.openSession(session.resource);
+			await first.openChat(session, nested.resource);
+			await first.closeChat(session, main, { allowMainChat: true });
+			const closed = closedTitles(first);
+			chats.set([main], undefined);
+			const afterDelete = { closed: closedTitles(first), active: activeChatOf(first)?.title.get(), saved: await savedClosedTitles(storage, session) };
+			await first.openNewChatInSession(session);
+			await storage.flush();
+			first.dispose();
+
+			const second = setup([session], storage).view;
+			await second.restoreVisibleSessions();
+
+			assert.deepStrictEqual({ closed, afterDelete, restored: { tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()), closed: closedTitles(second) } }, {
+				closed: ['main'],
+				afterDelete: { closed: [], active: 'main', saved: [] },
+				restored: { tabs: ['main', 'created'], closed: [] },
 			});
 		});
 	});

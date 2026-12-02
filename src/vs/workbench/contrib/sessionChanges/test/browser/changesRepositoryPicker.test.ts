@@ -77,12 +77,12 @@ suite('ChangesRepositoryPicker', () => {
 		});
 	});
 
-	test('checks only the picked repository of those whose roots differ only in case on a file system that compares paths by case', () => {
-		const repository = (path: string): IChangesRepository => {
-			const root = URI.file(path).with({ scheme: 'vscode-agent-host', authority: 'remote' });
-			return { root, folder: root, folders: [root], name: path.split('/').pop()!, description: undefined, kind: SessionRepositoryKind.Folder, gitRepository: undefined };
-		};
-		const repositories = [repository('/work/Mono'), repository('/work/mono')];
+	const repository = (path: string, isRepository = true): IChangesRepository => {
+		const root = URI.file(path).with({ scheme: 'vscode-agent-host', authority: 'remote' });
+		return { root, folder: root, folders: [root], name: path.split('/').pop()!, description: undefined, kind: isRepository ? SessionRepositoryKind.Folder : undefined, gitRepository: undefined };
+	};
+
+	function createPicker(repositories: readonly IChangesRepository[]) {
 		const selected = observableValue<IChangesRepository | undefined>('test.selected', undefined);
 		let shown: readonly IActionListItem<IActionWidgetDropdownAction>[] = [];
 
@@ -108,12 +108,26 @@ suite('ChangesRepositoryPicker', () => {
 		const action = new MenuItemAction({ id: 'test.repositoryPicker', title: 'Repository', icon: Codicon.repo }, undefined, undefined, undefined, undefined, contextKeyService, new class extends mock<ICommandService>() { }());
 		const item = disposables.add(instantiationService.createInstance(ChangesRepositoryPickerActionItem, action, scope));
 		item.render(document.createElement('div'));
-
-		const checkedRows = (repository: IChangesRepository) => {
-			selected.set(repository, undefined);
+		const show = () => {
 			item.show();
-			return shown.filter(row => row.item?.checked).map(row => row.label);
+			return shown;
+		};
+		return { selected, show };
+	}
+
+	test('checks only the picked repository of those whose roots differ only in case on a file system that compares paths by case', () => {
+		const repositories = [repository('/work/Mono'), repository('/work/mono')];
+		const { selected, show } = createPicker(repositories);
+
+		const checkedRows = (picked: IChangesRepository) => {
+			selected.set(picked, undefined);
+			return show().filter(row => row.item?.checked).map(row => row.label);
 		};
 		assert.deepStrictEqual({ upper: checkedRows(repositories[0]), lower: checkedRows(repositories[1]) }, { upper: ['Mono'], lower: ['mono'] });
+	});
+
+	test('does not offer a folder in no Git repository', () => {
+		const { show } = createPicker([repository('/work/api'), repository('/work/notes', false), repository('/work/web')]);
+		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
 	});
 });

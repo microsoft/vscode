@@ -60,6 +60,8 @@ The word **session** means two different things depending on which side of the s
 
 ### Restricted Copilot telemetry correlation
 
+For a chat launched with scoped GitHub credentials, host-produced restricted events and forwarded SDK notifications use the producing credential's Copilot user discovery context for eligibility, attribution, and routing. A missing or no-longer-usable scoped credential never falls back to the host account's grant.
+
 The restricted engine router retains the runtime notification's `sessionId` as `sdkSessionId` on `engine.messages` and `engine.messages.length`. It also retains the native `agent_id` as `sdkAgentId` for child calls. These values come from the producing notification, not a lookup of the currently displayed chat. Missing IDs stay missing.
 
 Copilot user/model text and offered-tools events carry the same `sdkSessionId` from the SDK wrapper that emitted the source event. Their existing resource-derived `conversationId` and scoped `chatSessionId` keep their meanings. Root and child trajectories must not be flattened: children use the root SDK conversation plus `sdkAgentId`. Engine `modelCallId` remains a per-call pairing identity, and `client_sessionid` remains a telemetry-process identity.
@@ -221,6 +223,10 @@ The shared sign-in dialog offers Microsoft immediately when the M365 setting is 
 Copilot Connectors use the SDK session's GitHub credentials, including refreshable token providers. At create and resume, `CopilotSessionLauncher` checks `sessionAccountSelection`, obtains the opaque account ID from `session.rpc.connectors.getAccount()`, and reconciles that account without enumerating global accounts or matching tokens. Unsupported runtimes and unavailable accounts are logged and skip Connector reconciliation without preventing ordinary chat.
 
 Connector token rotation follows the normal per-session credential update path rather than requiring a shared-client restart. GitHub Enterprise continues to use client-level authentication; startup configuration changes, credential-mode changes, and failed credential updates retain their safe deferred-restart behavior. This does not change Agent Host action dispatch ordering or make history reads independent of SDK session restoration.
+se, and fix 
+### Copilot Connector enablement
+
+The Connector setting is a per-session runtime option that the runtime decides when an SDK session opens, not client startup configuration, so changing it neither restarts the shared client nor makes a session launch wait for other chats. New and resumed SDK sessions read the setting when they launch. A live session launched with the other value is replaced on its own, like other launch-time settings: the per-chat refresh before a turn reports `connectorsEnabledChanged`, so a turn never starts on a session that disagrees with the setting, and a setting change or the end of a turn closes such a session once it has no active turn or background subagent, leaving its next use to resume it. This reuses launch-time Connector setup, applies equally to sessions on a scoped runtime, and does not update Connector flags in a running SDK session.
 
 ### Live Copilot Connector reconciliation
 
@@ -788,10 +794,12 @@ A HydraFusion phase that renders in its own child chat (judge, critic, repair, r
 
 Four events from `node/copilot/copilotComputerUseTelemetry.ts` track Computer Use. They carry only categories, counts and durations, never app names, window titles or typed text. Tool calls are in `agentHost.toolInvoked`, with a `toolId` that starts with `computer-use-` and `mcpSourceKind` `builtin`.
 
-- `agentHost.computerUseState` is reported each time a Copilot chat launches while VS Code offers Computer Use, that is while the setting is on and the chat uses the shared runtime. Its `state` is `on`, `off`, `notInstalled` or `unknown`. It is the only signal for `/computer on` and `/computer off`, which the runtime handles. Linux has no plugin build, so its chats report `notInstalled`.
+- `agentHost.computerUseState` is reported each time a Copilot chat launches while VS Code offers Computer Use, that is while the setting is on and the chat uses the shared runtime. Its `state` is `on`, `off`, `notInstalled` or `unknown`. It is the only signal for `/computer on` and `/computer off`, which the runtime handles. VS Code pins no Linux plugin build, so Linux chats report `notInstalled`.
 - `agentHost.computerUseActivation` is reported once for each request of `enable_computer_use`, with its outcome, or `error` when checking or turning on Computer Use threw. Calls that wait for the same card share one report. It carries the turn that made the request, also when that turn's end cancels it.
 - `agentHost.computerUsePluginInstall` is reported for each download of the plugin, with the result, the HTTP status of a refused download, the duration, the pinned version and the build.
 - `agentHost.computerUseSetup` is reported when a macOS permission setup becomes ready or ends, also when Computer Use is turned off while it waits. It has the reason, the permissions missing at its start and at its end, how many times the plugin asked and the duration.
+
+The workbench reports `computerUseTurnOnCommand` with its `outcome` each time its Turn On Computer Use command runs, such as from the link of the Computer Use chat tip. The command asks the local Agent Host only while it publishes `off` in the root transient value `vscode.computerUse.availability`, which is also how the host answers. After a turn-on, the next `agentHost.computerUseState` reports `on`.
 
 #### Artifact telemetry
 
