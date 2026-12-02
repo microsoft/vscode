@@ -205,7 +205,7 @@ class ChatLifecycleHandler extends Disposable {
 		super();
 
 		this._register(lifecycleService.onBeforeShutdown(e => {
-			e.veto(this.shouldVetoShutdown(e.reason), 'veto.chat');
+			e.veto(this.shouldVetoShutdown(e.reason, e.willRestart === true), 'veto.chat');
 		}));
 
 		this._register(unattendedRestartService.registerParticipant({
@@ -224,7 +224,7 @@ class ChatLifecycleHandler extends Disposable {
 		};
 	}
 
-	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {
+	private async shouldVetoShutdown(reason: ShutdownReason, willRestart: boolean): Promise<boolean> {
 		if (this.environmentService.enableSmokeTestDriver || this.chatEntitlementService.sentiment.hidden) {
 			return false;
 		}
@@ -232,7 +232,7 @@ class ChatLifecycleHandler extends Disposable {
 		const windowCount = reason === ShutdownReason.CLOSE ? await this.nativeHostService.getWindowCount() : 0;
 		const effectiveReason = getEffectiveSessionShutdownReason(reason, windowCount, isMacintosh);
 		const work = this.getShutdownWork();
-		if (!await shouldWarnForChatShutdown(work, effectiveReason, () => willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, work.inFlightRequests))) {
+		if (!await shouldWarnForChatShutdown(work, effectiveReason, () => willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, work.inFlightRequests, willRestart))) {
 			return false;
 		}
 

@@ -745,11 +745,39 @@ export const AgentHostPrewarmSessionsConfigKey = 'prewarmSessions';
 
 /**
  * Root config key forwarded from the renderer's
- * `chat.agentHost.resumeSessionsAfterRestart` setting. When `true`, the host
- * remembers the chats that were working when it shut down gracefully and
- * resumes their interrupted turns once it has restarted.
+ * `chat.agentHost.resumeSessionsAfterRestart` setting. Controls after which
+ * graceful shutdowns the host remembers the chats that were working and resumes
+ * their interrupted turns once it has started again.
  */
 export const AgentHostResumeSessionsAfterRestartConfigKey = 'resumeSessionsAfterRestart';
+
+export const enum AgentHostResumeSessionsMode {
+	/** After VS Code restarts itself, to install an update or relaunch, but not after it quits. */
+	AfterRestart = 'afterRestart',
+	/** After any graceful shutdown, including quitting VS Code. */
+	AfterShutdown = 'afterShutdown',
+	Off = 'off',
+}
+
+export const agentHostResumeSessionsConfiguration = {
+	type: 'string' as const,
+	enum: [AgentHostResumeSessionsMode.AfterRestart, AgentHostResumeSessionsMode.AfterShutdown, AgentHostResumeSessionsMode.Off],
+	enumDescriptions: [
+		localize('agentHost.config.resumeSessions.afterRestart', "Continue working sessions after VS Code restarts itself, for example to install an update, but not after it quits."),
+		localize('agentHost.config.resumeSessions.afterShutdown', "Continue working sessions whenever VS Code starts again after it shut down, including after it quits."),
+		localize('agentHost.config.resumeSessions.off', "Never continue working sessions automatically."),
+	],
+	default: AgentHostResumeSessionsMode.AfterRestart,
+};
+
+/**
+ * Whether working sessions continue after a graceful shutdown in `mode`, which is the setting's raw value.
+ *
+ * @param restart Whether the shutdown is followed by a start right away, e.g. to install an update.
+ */
+export function resumesSessionsAfterShutdown(mode: unknown, restart: boolean): boolean {
+	return mode === AgentHostResumeSessionsMode.AfterShutdown || (mode === AgentHostResumeSessionsMode.AfterRestart && restart);
+}
 export const AgentHostKeepAwakeConfigKey = 'keepAwakeWhileWorking';
 
 export const enum AgentHostKeepAwakeMode {
@@ -1216,11 +1244,10 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.prewarmSessions.description', "Whether new Copilot chats start their runtime and MCP servers before the first message."),
 		default: true,
 	}),
-	[AgentHostResumeSessionsAfterRestartConfigKey]: schemaProperty<boolean>({
-		type: 'boolean',
+	[AgentHostResumeSessionsAfterRestartConfigKey]: schemaProperty<AgentHostResumeSessionsMode>({
+		...agentHostResumeSessionsConfiguration,
 		title: localize('agentHost.config.resumeSessionsAfterRestart.title', "Resume Sessions After Restart"),
-		description: localize('agentHost.config.resumeSessionsAfterRestart.description', "Whether chats that were working when the Agent Host shut down continue automatically once it has restarted."),
-		default: false,
+		description: localize('agentHost.config.resumeSessionsAfterRestart.description', "Controls after which shutdowns chats that were working continue automatically once the Agent Host has started again."),
 	}),
 	[AgentHostKeepAwakeConfigKey]: schemaProperty<AgentHostKeepAwakeMode>({
 		...agentHostKeepAwakeConfiguration,

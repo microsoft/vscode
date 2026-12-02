@@ -7,6 +7,7 @@ import { ShutdownReason } from '../../../services/lifecycle/common/lifecycle.js'
 import { raceTimeout } from '../../../../base/common/async.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
+import { resumesSessionsAfterShutdown } from '../../../../platform/agentHost/common/agentHostSchema.js';
 import { AgentHostResumeSessionsAfterRestartSettingId, type IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -103,11 +104,13 @@ export function hasChatWorkThatStops(work: IChatShutdownWork, reason: ShutdownRe
 
 /**
  * Whether the local Agent Host continues all of its working chats, including the turns of `inFlightRequests`, once VS
- * Code has started again, so quitting does not stop them. Only the Agent Host knows which agent each chat runs on,
- * whether that agent can run it unattended, and whether a request has reached it.
+ * Code has started again, so shutting down does not stop them. Only the Agent Host knows which agent each chat runs on,
+ * whether that agent can run it unattended, whether it waits for the user, and whether a request has reached it.
+ *
+ * @param willRestart Whether VS Code starts again right after quitting, e.g. to install an update or to relaunch.
  */
-export async function willLocalAgentHostResumeWorkingChats(configurationService: IConfigurationService, agentHostService: Pick<IAgentHostService, 'willResumeWorkingChatsAfterRestart'>, inFlightRequests: readonly IChatInFlightRequest[]): Promise<boolean> {
-	if (configurationService.getValue<boolean>(AgentHostResumeSessionsAfterRestartSettingId) !== true || !agentHostService.willResumeWorkingChatsAfterRestart) {
+export async function willLocalAgentHostResumeWorkingChats(configurationService: IConfigurationService, agentHostService: Pick<IAgentHostService, 'willResumeWorkingChatsAfterShutdown'>, inFlightRequests: readonly IChatInFlightRequest[], willRestart: boolean): Promise<boolean> {
+	if (!resumesSessionsAfterShutdown(configurationService.getValue(AgentHostResumeSessionsAfterRestartSettingId), willRestart) || !agentHostService.willResumeWorkingChatsAfterShutdown) {
 		return false;
 	}
 	const turnIds: string[] = [];
@@ -123,7 +126,7 @@ export async function willLocalAgentHostResumeWorkingChats(configurationService:
 		turnIds.push(request.requestId);
 	}
 	try {
-		return await raceTimeout(agentHostService.willResumeWorkingChatsAfterRestart(turnIds), LOCAL_AGENT_HOST_RESUME_QUERY_TIMEOUT_MS) === true;
+		return await raceTimeout(agentHostService.willResumeWorkingChatsAfterShutdown(turnIds, willRestart), LOCAL_AGENT_HOST_RESUME_QUERY_TIMEOUT_MS) === true;
 	} catch {
 		return false;
 	}

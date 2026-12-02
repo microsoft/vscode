@@ -84,12 +84,18 @@ export function toFatalAgentHostStartError(error: Error): AgentHostStartError {
 	return startError;
 }
 
+/** How the Agent Host process is being shut down. */
+export interface IAgentHostShutdownOptions {
+	/** Whether the process starts again right away, e.g. because VS Code restarts to install an update or relaunches. */
+	readonly restart?: boolean;
+}
+
 export interface IAgentHostConnection {
 	readonly client: IChannelClient;
 	readonly store: DisposableStore;
 	readonly onDidProcessExit: Event<IAgentHostProcessExitEvent>;
 	/** Gracefully shuts down Agent Host providers before the process is disposed. */
-	shutdown(): Promise<void>;
+	shutdown(options?: IAgentHostShutdownOptions): Promise<void>;
 }
 
 /** Allows a connection request to join the shared process startup. */
@@ -99,6 +105,8 @@ export interface IAgentHostStartRequest {
 
 /** Allows the Agent Host process to join application shutdown. */
 export interface IAgentHostShutdownRequest {
+	/** Whether the application starts again right after this shutdown, e.g. to install an update. */
+	readonly restart: boolean;
 	join(promise: Promise<void>): void;
 }
 

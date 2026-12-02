@@ -8,6 +8,7 @@ import { constObservable } from '../../../../../../base/common/observable.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { AgentHostResumeSessionsMode } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { AgentHostResumeSessionsAfterRestartSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -42,8 +43,7 @@ suite('Local Agent Host Lifecycle', () => {
 		reason = ShutdownReason.QUIT,
 		windowCount = 1,
 		inFlightSessions: readonly ISession[] = [],
-		/** Whether the Agent Host continues its working chats after a restart; `undefined` while the setting is off. */
-		hostResumes?: boolean,
+		resume: { readonly mode: AgentHostResumeSessionsMode; readonly willRestart: boolean; readonly hostResumes: boolean } = { mode: AgentHostResumeSessionsMode.Off, willRestart: false, hostResumes: false },
 	): Promise<{ readonly confirmations: number; readonly vetoes: readonly boolean[] }> {
 		const lifecycleService = store.add(new TestLifecycleService());
 		const instantiationService = store.add(new TestInstantiationService());
@@ -75,9 +75,9 @@ suite('Local Agent Host Lifecycle', () => {
 		instantiationService.stub(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
 			sentiment: {},
 		}));
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: hostResumes !== undefined }));
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: resume.mode }));
 		instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({
-			willResumeWorkingChatsAfterRestart: async () => hostResumes === true,
+			willResumeWorkingChatsAfterShutdown: async () => resume.hostResumes,
 		}));
 		instantiationService.stub(IChatService, upcastPartial<IChatService>({
 			getInFlightRequests: () => [],
@@ -87,6 +87,7 @@ suite('Local Agent Host Lifecycle', () => {
 		const vetoes: Promise<boolean>[] = [];
 		lifecycleService.fireBeforeShutdown(upcastPartial<InternalBeforeShutdownEvent>({
 			reason,
+			willRestart: resume.willRestart,
 			veto: value => vetoes.push(Promise.resolve(value)),
 		}));
 
@@ -128,17 +129,22 @@ suite('Local Agent Host Lifecycle', () => {
 		});
 	});
 
-	test('does not prompt when the Agent Host continues all working chats after a restart', async () => {
+	test('does not prompt when the Agent Host continues all working chats after this kind of shutdown', async () => {
 		const activeSession = createSession(SessionStatus.InProgress);
 		const draft = upcastPartial<ISession>({ ...activeSession, providerId: LOCAL_AGENT_HOST_PROVIDER_ID });
+		const afterRestart = AgentHostResumeSessionsMode.AfterRestart;
 
 		assert.deepStrictEqual({
-			hostResumes: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], true),
-			hostDoesNotResume: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], false),
-			settingOff: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], undefined),
-			newSessionNotOnHostYet: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [draft], true),
+			restartToUpdate: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: afterRestart, willRestart: true, hostResumes: true }),
+			quit: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: afterRestart, willRestart: false, hostResumes: true }),
+			quitResumingAfterShutdown: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: AgentHostResumeSessionsMode.AfterShutdown, willRestart: false, hostResumes: true }),
+			hostDoesNotResume: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: afterRestart, willRestart: true, hostResumes: false }),
+			settingOff: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [], { mode: AgentHostResumeSessionsMode.Off, willRestart: true, hostResumes: true }),
+			newSessionNotOnHostYet: await runShutdown([activeSession], true, ShutdownReason.QUIT, 1, [draft], { mode: afterRestart, willRestart: true, hostResumes: true }),
 		}, {
-			hostResumes: { confirmations: 0, vetoes: [false] },
+			restartToUpdate: { confirmations: 0, vetoes: [false] },
+			quit: { confirmations: 1, vetoes: [false] },
+			quitResumingAfterShutdown: { confirmations: 0, vetoes: [false] },
 			hostDoesNotResume: { confirmations: 1, vetoes: [false] },
 			settingOff: { confirmations: 1, vetoes: [false] },
 			newSessionNotOnHostYet: { confirmations: 1, vetoes: [false] },

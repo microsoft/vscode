@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import type { IAgentHostChatContribution, IAgentHostChatContributionContext } from '../../../common/agentHostChatContributionsService.js';
+import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IAgentHostWillShutdownEvent } from '../../../common/agentHostChatContributionsService.js';
 import { IAgentHostResumeAfterRestart } from './resumeAfterRestartService.js';
 
 /**
@@ -23,7 +23,7 @@ export class ResumeAfterRestartContribution extends Disposable implements IAgent
 		super();
 	}
 
-	onWillShutdown(): void {
-		this._resumeAfterRestart.recordWorkingChats();
+	onWillShutdown(event: IAgentHostWillShutdownEvent): void {
+		this._resumeAfterRestart.recordWorkingChats(event.restart);
 	}
 }

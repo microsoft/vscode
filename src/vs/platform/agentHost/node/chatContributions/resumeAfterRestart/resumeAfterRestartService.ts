@@ -10,10 +10,10 @@ import { autorun, observableSignalFromEvent, observableValue, type IReader } fro
 import { URI } from '../../../../../base/common/uri.js';
 import { createDecorator } from '../../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../../log/common/log.js';
-import { AgentHostResumeSessionsAfterRestartConfigKey, platformRootSchema } from '../../../common/agentHostSchema.js';
+import { AgentHostResumeSessionsAfterRestartConfigKey, AgentHostResumeSessionsMode, platformRootSchema, resumesSessionsAfterShutdown } from '../../../common/agentHostSchema.js';
 import { isModelRouterModelId, withRoutedModel } from '../../../common/modelRouter.js';
 import { ActionType, type ActionEnvelope, type ChatAction } from '../../../common/state/sessionActions.js';
-import { getErrorResponsePart, TurnState, type ModelSelection, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { chatSummaryFromState, getErrorResponsePart, SessionStatus, TurnState, type ModelSelection, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
 import { IAgentConfigurationService } from '../../agentConfigurationService.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
@@ -48,24 +48,30 @@ export interface IStoredResumeAfterRestartChats {
 export const IAgentHostResumeAfterRestart = createDecorator<IAgentHostResumeAfterRestart>('agentHostResumeAfterRestart');
 
 /**
- * Continues chats that were working when the host shut down gracefully, such as when VS Code quits or restarts to
- * install an update, once the host has started again and their provider can run them.
+ * Continues chats that were working when the host shut down gracefully, such as when VS Code restarts to install an
+ * update, once the host has started again and their provider can run them.
+ *
+ * A chat waiting for the user, for a confirmation or an answer, is not continued: the runtime ends the pending tool
+ * call as interrupted, so the agent would carry on without what it asked for.
  */
 export interface IAgentHostResumeAfterRestart {
 	readonly _serviceBrand: undefined;
 	/**
 	 * Remembers the chats working as the host begins a graceful shutdown, and the ones still waiting to be resumed, so
-	 * the next host resumes them. Does nothing while the feature is off.
+	 * the next host resumes them. Does nothing unless the setting continues sessions after this kind of shutdown.
+	 *
+	 * @param restart Whether the host starts again right away, e.g. because VS Code restarts to install an update.
 	 */
-	recordWorkingChats(): void;
+	recordWorkingChats(restart: boolean): void;
 	/**
 	 * Whether a graceful shutdown now would leave no working chat interrupted, as the next host continues all of them,
-	 * so quitting needs no confirmation. Always false while the feature is off.
+	 * so it needs no confirmation. Always false unless the setting continues sessions after this kind of shutdown.
 	 *
 	 * @param turnIds The turns clients started and still consider running. A turn that has not reached the host yet
 	 * would be lost, so each must be the turn of a working chat.
+	 * @param restart Whether the host starts again right away, e.g. because VS Code restarts to install an update.
 	 */
-	willResumeWorkingChats(turnIds: readonly string[]): boolean;
+	willResumeWorkingChats(turnIds: readonly string[], restart: boolean): boolean;
 }
 
 /** The host operations a client resumes a chat with. */
@@ -117,16 +123,20 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 		}
 	}
 
-	recordWorkingChats(): void {
-		if (!this._isEnabled()) {
+	recordWorkingChats(restart: boolean): void {
+		if (!resumesSessionsAfterShutdown(this._getMode(), restart)) {
 			return;
 		}
 		const chats = new Map(this._pending);
+		const waitingForInput = this._getChatsWaitingForInput();
 		for (const { session, chat } of this._getWorkingChats()) {
-			const resumable = this._getResumableChat(session, chat);
+			const resumable = this._getResumableChat(session, chat, waitingForInput);
 			if (resumable) {
 				chats.set(chat, resumable);
 			}
+		}
+		if (waitingForInput.size > 0) {
+			this._logService.info(`[AgentHostResumeAfterRestart] Not recording ${waitingForInput.size} chat(s) waiting for input`);
 		}
 		if (chats.size === 0) {
 			return;
@@ -139,10 +149,11 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 		}
 	}
 
-	willResumeWorkingChats(turnIds: readonly string[]): boolean {
-		if (!this._isEnabled()) {
+	willResumeWorkingChats(turnIds: readonly string[], restart: boolean): boolean {
+		if (!resumesSessionsAfterShutdown(this._getMode(), restart)) {
 			return false;
 		}
+		const waitingForInput = this._getChatsWaitingForInput();
 		const workingTurns = new Set<string>();
 		for (const { session, chat } of this._stateManager.getChatsWithActiveTurn()) {
 			if (this._stateManager.isEphemeralSession(session)) {
@@ -150,7 +161,7 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 			}
 			// A subagent's turn continues with the turn of the chat that spawned it, so that chat must be working.
 			const parent = this._stateManager.getChatParent(chat);
-			if (parent !== undefined ? !this._stateManager.getChatState(parent)?.activeTurn : !this._getResumableChat(session, chat)) {
+			if (parent !== undefined ? !this._stateManager.getChatState(parent)?.activeTurn : !this._getResumableChat(session, chat, waitingForInput)) {
 				return false;
 			}
 			const turnId = this._stateManager.getChatState(chat)?.activeTurn?.id;
@@ -161,8 +172,35 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 		return turnIds.every(turnId => workingTurns.has(turnId));
 	}
 
+	/** Undefined on hosts the setting is not synced to, such as remote ones, which then never continue sessions. */
+	private _getMode(): AgentHostResumeSessionsMode | undefined {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostResumeSessionsAfterRestartConfigKey);
+	}
+
 	private _isEnabled(): boolean {
-		return this._configurationService.getRootValue(platformRootSchema, AgentHostResumeSessionsAfterRestartConfigKey) === true;
+		const mode = this._getMode();
+		return mode === AgentHostResumeSessionsMode.AfterRestart || mode === AgentHostResumeSessionsMode.AfterShutdown;
+	}
+
+	/** The top-level chats waiting for the user, for a confirmation or an answer, themselves or in a subagent. */
+	private _getChatsWaitingForInput(): Set<ProtocolURI> {
+		const waiting = new Set<ProtocolURI>();
+		for (const { chat } of this._stateManager.getChatsWithActiveTurn()) {
+			const state = this._stateManager.getChatState(chat);
+			if (state && (chatSummaryFromState(state).status & SessionStatus.InputNeeded) === SessionStatus.InputNeeded) {
+				waiting.add(this._getTopLevelChat(chat));
+			}
+		}
+		return waiting;
+	}
+
+	private _getTopLevelChat(chat: ProtocolURI): ProtocolURI {
+		const seen = new Set<ProtocolURI>();
+		for (let parent = this._stateManager.getChatParent(chat); parent !== undefined && !seen.has(parent); parent = this._stateManager.getChatParent(chat)) {
+			seen.add(chat);
+			chat = parent;
+		}
+		return chat;
 	}
 
 	/** The chats working on a turn of their own: a subagent's turn continues with the turn of the chat that spawned it. */
@@ -171,7 +209,11 @@ export class AgentHostResumeAfterRestart extends Disposable implements IAgentHos
 	}
 
 	/** How to resume the chat after a restart, if its provider can resume it and run it unattended now. */
-	private _getResumableChat(session: ProtocolURI, chat: ProtocolURI): IResumeAfterRestartChat | undefined {
+	private _getResumableChat(session: ProtocolURI, chat: ProtocolURI, waitingForInput: ReadonlySet<ProtocolURI>): IResumeAfterRestartChat | undefined {
+		// The runtime ends a tool call waiting for the user as interrupted when it resumes, instead of asking again.
+		if (waitingForInput.has(chat)) {
+			return undefined;
+		}
 		const provider = this._stateManager.getChatProvider(chat);
 		const agent = provider !== undefined ? this._providerService.getProvider(provider) : undefined;
 		if (provider === undefined || !agent?.chats.resumeTurn) {

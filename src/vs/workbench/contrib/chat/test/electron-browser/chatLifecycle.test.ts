@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AgentHostResumeSessionsMode } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 import { AgentHostResumeSessionsAfterRestartSettingId } from '../../../../../platform/agentHost/common/agentService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfirmation, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -92,30 +93,35 @@ suite('ChatLifecycle', () => {
 		]);
 	});
 
-	test('asks the local Agent Host about its in-flight requests only while it resumes sessions after a restart', async () => {
+	test('asks the local Agent Host about its in-flight requests only for shutdowns after which it resumes sessions', async () => {
 		const copilot = AgentSessionProviders.AgentHostCopilot;
-		const ask = async (enabled: boolean, inFlightRequests: readonly IChatInFlightRequest[], answer: () => Promise<boolean> = async () => true) => {
-			const asked: (readonly string[])[] = [];
+		const ask = async (mode: AgentHostResumeSessionsMode, willRestart: boolean, inFlightRequests: readonly IChatInFlightRequest[] = [], answer: () => Promise<boolean> = async () => true) => {
+			const asked: { readonly turnIds: readonly string[]; readonly restart: boolean }[] = [];
 			const resumes = await willLocalAgentHostResumeWorkingChats(
-				new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: enabled }),
-				{ willResumeWorkingChatsAfterRestart: turnIds => { asked.push(turnIds); return answer(); } },
+				new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: mode }),
+				{ willResumeWorkingChatsAfterShutdown: (turnIds, restart) => { asked.push({ turnIds, restart }); return answer(); } },
 				inFlightRequests,
+				willRestart,
 			);
 			return { resumes, asked };
 		};
 
 		assert.deepStrictEqual({
-			disabled: await ask(false, []),
-			requests: await ask(true, [{ sessionType: copilot, requestId: 'request' }, { sessionType: AgentSessionProviders.Local, requestId: 'local-request' }]),
-			creatingSession: await ask(true, [{ sessionType: copilot, requestId: undefined }]),
-			doesNotResume: await ask(true, [], async () => false),
-			fails: await ask(true, [], async () => { throw new Error('The Agent Host is gone.'); }),
+			off: await ask(AgentHostResumeSessionsMode.Off, true),
+			quitAfterRestartOnly: await ask(AgentHostResumeSessionsMode.AfterRestart, false),
+			restart: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [{ sessionType: copilot, requestId: 'request' }, { sessionType: AgentSessionProviders.Local, requestId: 'local-request' }]),
+			quitAfterShutdown: await ask(AgentHostResumeSessionsMode.AfterShutdown, false),
+			creatingSession: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [{ sessionType: copilot, requestId: undefined }]),
+			doesNotResume: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [], async () => false),
+			fails: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [], async () => { throw new Error('The Agent Host is gone.'); }),
 		}, {
-			disabled: { resumes: false, asked: [] },
-			requests: { resumes: true, asked: [['request']] },
+			off: { resumes: false, asked: [] },
+			quitAfterRestartOnly: { resumes: false, asked: [] },
+			restart: { resumes: true, asked: [{ turnIds: ['request'], restart: true }] },
+			quitAfterShutdown: { resumes: true, asked: [{ turnIds: [], restart: false }] },
 			creatingSession: { resumes: false, asked: [] },
-			doesNotResume: { resumes: false, asked: [[]] },
-			fails: { resumes: false, asked: [[]] },
+			doesNotResume: { resumes: false, asked: [{ turnIds: [], restart: true }] },
+			fails: { resumes: false, asked: [{ turnIds: [], restart: true }] },
 		});
 	});
 

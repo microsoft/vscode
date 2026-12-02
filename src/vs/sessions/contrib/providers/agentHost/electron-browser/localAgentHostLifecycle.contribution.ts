@@ -39,7 +39,7 @@ export class LocalAgentHostLifecycleContribution extends Disposable implements I
 		super();
 
 		this._register(lifecycleService.onBeforeShutdown(event => {
-			event.veto(this.shouldVetoShutdown(event.reason), 'veto.sessions.localAgentHost');
+			event.veto(this.shouldVetoShutdown(event.reason, event.willRestart === true), 'veto.sessions.localAgentHost');
 		}));
 	}
 
@@ -52,7 +52,7 @@ export class LocalAgentHostLifecycleContribution extends Disposable implements I
 		return provider?.getSessions().some(session => !session.isArchived.get() && isActiveSessionStatus(session.status.get())) === true;
 	}
 
-	private async shouldVetoShutdown(reason: ShutdownReason): Promise<boolean> {
+	private async shouldVetoShutdown(reason: ShutdownReason, willRestart: boolean): Promise<boolean> {
 		if (this.environmentService.enableSmokeTestDriver || this.chatEntitlementService.sentiment.hidden) {
 			return false;
 		}
@@ -64,7 +64,7 @@ export class LocalAgentHostLifecycleContribution extends Disposable implements I
 			return false;
 		}
 		// A new session is not on the Agent Host yet, so the Agent Host cannot continue it.
-		if (!hasNewSession && await willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, this.chatService.getInFlightRequests())) {
+		if (!hasNewSession && await willLocalAgentHostResumeWorkingChats(this.configurationService, this.agentHostService, this.chatService.getInFlightRequests(), willRestart)) {
 			return false;
 		}
 

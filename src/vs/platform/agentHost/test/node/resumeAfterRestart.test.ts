@@ -11,7 +11,7 @@ import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgent } from '../../common/agent.js';
-import { AgentHostResumeSessionsAfterRestartConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostResumeSessionsAfterRestartConfigKey, AgentHostResumeSessionsMode } from '../../common/agentHostSchema.js';
 import { ActionType, type ChatAction } from '../../common/state/sessionActions.js';
 import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatOriginKind, createErrorResponsePart, SessionStatus, type ModelSelection } from '../../common/state/sessionState.js';
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
@@ -20,17 +20,17 @@ import { AgentHostStateManager, creationTimeChatStorageResource } from '../../no
 import { AgentHostStorageService } from '../../node/agentHostStorageService.js';
 import { AgentHostSystemWakeService } from '../../node/agentHostSystemWakeService.js';
 import { AgentHostResumeAfterRestart, RESUME_AFTER_RESTART_CLIENT_ID, RESUME_AFTER_RESTART_STORAGE_KEY, type IStoredResumeAfterRestartChats } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
-import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
+import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 
 suite('AgentHostResumeAfterRestart', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const logService = new NullLogService();
 
-	function createHost(options: { readonly enabled: boolean; readonly ready?: boolean; readonly chatModel?: ModelSelection; readonly stored?: IStoredResumeAfterRestartChats; readonly acquireGate?: Promise<void> }) {
+	function createHost(options: { readonly mode: AgentHostResumeSessionsMode; readonly ready?: boolean; readonly chatModel?: ModelSelection; readonly stored?: IStoredResumeAfterRestartChats; readonly acquireGate?: Promise<void> }) {
 		const stateManager = disposables.add(new AgentHostStateManager(logService));
 		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
-		configurationService.updateRootConfig({ [AgentHostResumeSessionsAfterRestartConfigKey]: options.enabled });
+		configurationService.updateRootConfig({ [AgentHostResumeSessionsAfterRestartConfigKey]: options.mode });
 		const storageService = disposables.add(new AgentHostStorageService(undefined, logService));
 		if (options.stored) {
 			storageService.set(RESUME_AFTER_RESTART_STORAGE_KEY, options.stored);
@@ -75,9 +75,15 @@ suite('AgentHostResumeAfterRestart', () => {
 		return defaultChat;
 	}
 
-	test('records the chats working at shutdown with the model they run on, only while enabled', () => {
-		const results = [false, true].map(enabled => {
-			const { service, stateManager, storageService } = createHost({ enabled, ready: true, chatModel: { id: 'provider-model' } });
+	test('records the chats working at shutdown with the model they run on, after the shutdowns the setting allows', () => {
+		const scenarios = [
+			{ mode: AgentHostResumeSessionsMode.Off, restart: true },
+			{ mode: AgentHostResumeSessionsMode.AfterRestart, restart: false },
+			{ mode: AgentHostResumeSessionsMode.AfterRestart, restart: true },
+			{ mode: AgentHostResumeSessionsMode.AfterShutdown, restart: false },
+		];
+		const results = scenarios.map(({ mode, restart }) => {
+			const { service, stateManager, storageService } = createHost({ mode, ready: true, chatModel: { id: 'provider-model' } });
 			const working = addSession(stateManager, 'agent-host-session://working', 'copilotcli');
 			stateManager.dispatchServerAction(working, chatTurnStarted('working-turn', 'Keep working'));
 			const subagent = buildSubagentChatUri('agent-host-session://working', 'tool-call');
@@ -90,46 +96,63 @@ suite('AgentHostResumeAfterRestart', () => {
 			stateManager.dispatchServerAction(idle, chatTurnComplete('idle-turn', 1));
 
 			// The subagent's turn continues with the turn of the chat that spawned it.
-			const willResume = service.willResumeWorkingChats(['working-turn', 'subagent-turn']);
+			const willResume = service.willResumeWorkingChats(['working-turn', 'subagent-turn'], restart);
 			// A request a client sent that has not reached the host yet.
-			const willResumeUnsentRequest = service.willResumeWorkingChats(['working-turn', 'unsent-turn']);
-			service.recordWorkingChats();
-			return { enabled, willResume, willResumeUnsentRequest, stored: storageService.get(RESUME_AFTER_RESTART_STORAGE_KEY) };
+			const willResumeUnsentRequest = service.willResumeWorkingChats(['working-turn', 'unsent-turn'], restart);
+			service.recordWorkingChats(restart);
+			return { mode, restart, willResume, willResumeUnsentRequest, recorded: storageService.get<IStoredResumeAfterRestartChats>(RESUME_AFTER_RESTART_STORAGE_KEY)?.chats };
 		});
 
+		const recorded = [{ session: 'agent-host-session://working', chat: buildDefaultChatUri('agent-host-session://working'), provider: 'copilotcli', model: { id: 'provider-model' } }];
 		assert.deepStrictEqual(results, [
-			{ enabled: false, willResume: false, willResumeUnsentRequest: false, stored: undefined },
-			{
-				enabled: true, willResume: true, willResumeUnsentRequest: false, stored: {
-					version: 1,
-					chats: [{ session: 'agent-host-session://working', chat: buildDefaultChatUri('agent-host-session://working'), provider: 'copilotcli', model: { id: 'provider-model' } }],
-				}
-			},
+			{ mode: AgentHostResumeSessionsMode.Off, restart: true, willResume: false, willResumeUnsentRequest: false, recorded: undefined },
+			{ mode: AgentHostResumeSessionsMode.AfterRestart, restart: false, willResume: false, willResumeUnsentRequest: false, recorded: undefined },
+			{ mode: AgentHostResumeSessionsMode.AfterRestart, restart: true, willResume: true, willResumeUnsentRequest: false, recorded },
+			{ mode: AgentHostResumeSessionsMode.AfterShutdown, restart: false, willResume: true, willResumeUnsentRequest: false, recorded },
 		]);
 	});
 
 	test('does not record, and keeps the quit confirmation for, working chats that would not resume', () => {
+		const mode = AgentHostResumeSessionsMode.AfterRestart;
 		// A Copilot session whose peer chat runs on an agent that cannot resume turns.
-		const peerHost = createHost({ enabled: true, ready: true });
+		const peerHost = createHost({ mode, ready: true });
 		const working = addSession(peerHost.stateManager, 'agent-host-session://working', 'copilotcli');
 		peerHost.stateManager.dispatchServerAction(working, chatTurnStarted('working-turn', 'Keep working'));
 		const peer = buildChatUri('agent-host-session://working', 'peer');
 		peerHost.stateManager.addChat('agent-host-session://working', peer, creationTimeChatStorageResource('agent-host-session://working', peer, working), { provider: 'other' });
 		peerHost.stateManager.dispatchServerAction(peer, chatTurnStarted('peer-turn', 'Keep working'));
 		// A chat its agent cannot run unattended, such as for an account the agent does not automate.
-		const notReadyHost = createHost({ enabled: true, ready: false });
+		const notReadyHost = createHost({ mode, ready: false });
 		addSession(notReadyHost.stateManager, 'agent-host-session://not-ready', 'copilotcli');
 		notReadyHost.stateManager.dispatchServerAction(buildDefaultChatUri('agent-host-session://not-ready'), chatTurnStarted('not-ready-turn', 'Keep working'));
+		// Chats waiting for the user: the runtime ends the pending tool call as interrupted instead of asking again.
+		const waitingHost = createHost({ mode, ready: true });
+		const confirming = addSession(waitingHost.stateManager, 'agent-host-session://confirming', 'copilotcli');
+		waitingHost.stateManager.dispatchServerAction(confirming, chatTurnStarted('confirming-turn', 'Run a command'));
+		waitingHost.stateManager.dispatchServerAction(confirming, chatToolCallStart('confirming-turn', 'shell', 'bash', 'Run in terminal'));
+		waitingHost.stateManager.dispatchServerAction(confirming, chatToolCallReady('confirming-turn', 'shell', 'echo hi'));
+		const delegating = addSession(waitingHost.stateManager, 'agent-host-session://delegating', 'copilotcli');
+		waitingHost.stateManager.dispatchServerAction(delegating, chatTurnStarted('delegating-turn', 'Delegate'));
+		const subagent = buildSubagentChatUri('agent-host-session://delegating', 'tool-call');
+		waitingHost.stateManager.addChat('agent-host-session://delegating', subagent, creationTimeChatStorageResource('agent-host-session://delegating', subagent, delegating), {
+			origin: { kind: ChatOriginKind.Tool, chat: delegating, toolCallId: 'tool-call' },
+		});
+		waitingHost.stateManager.dispatchServerAction(subagent, chatTurnStarted('subagent-turn', 'Subtask'));
+		waitingHost.stateManager.dispatchServerAction(subagent, chatToolCallStart('subagent-turn', 'edit', 'edit', 'Edit file'));
+		waitingHost.stateManager.dispatchServerAction(subagent, chatToolCallReady('subagent-turn', 'edit', 'Edit a file'));
+		const stillWorking = addSession(waitingHost.stateManager, 'agent-host-session://still-working', 'copilotcli');
+		waitingHost.stateManager.dispatchServerAction(stillWorking, chatTurnStarted('working-turn', 'Keep working'));
 
-		const results = [peerHost, notReadyHost].map(({ service, storageService }) => {
-			const willResume = service.willResumeWorkingChats([]);
-			service.recordWorkingChats();
-			return { willResume, stored: storageService.get(RESUME_AFTER_RESTART_STORAGE_KEY) };
+		const results = [peerHost, notReadyHost, waitingHost].map(({ service, storageService }) => {
+			const willResume = service.willResumeWorkingChats([], true);
+			service.recordWorkingChats(true);
+			return { willResume, recorded: storageService.get<IStoredResumeAfterRestartChats>(RESUME_AFTER_RESTART_STORAGE_KEY)?.chats.map(chat => chat.chat) };
 		});
 
 		assert.deepStrictEqual(results, [
-			{ willResume: false, stored: { version: 1, chats: [{ session: 'agent-host-session://working', chat: working, provider: 'copilotcli' }] } },
-			{ willResume: false, stored: undefined },
+			{ willResume: false, recorded: [working] },
+			{ willResume: false, recorded: undefined },
+			{ willResume: false, recorded: [stillWorking] },
 		]);
 	});
 
@@ -137,7 +160,7 @@ suite('AgentHostResumeAfterRestart', () => {
 		const interrupted = buildDefaultChatUri('agent-host-session://interrupted');
 		const continued = buildDefaultChatUri('agent-host-session://continued');
 		const { stateManager, storageService, ready, acquired, dispatched } = createHost({
-			enabled: true,
+			mode: AgentHostResumeSessionsMode.AfterRestart,
 			stored: {
 				version: 1, chats: [
 					{ session: 'agent-host-session://interrupted', chat: interrupted, provider: 'copilotcli' },
@@ -179,14 +202,14 @@ suite('AgentHostResumeAfterRestart', () => {
 		const chat = buildDefaultChatUri('agent-host-session://waiting');
 		const stored: IStoredResumeAfterRestartChats = { version: 1, chats: [{ session: 'agent-host-session://waiting', chat, provider: 'copilotcli' }] };
 		const acquireGate = new DeferredPromise<void>();
-		const { service, storageService, ready, acquired } = createHost({ enabled: true, stored, acquireGate: acquireGate.p });
+		const { service, storageService, ready, acquired } = createHost({ mode: AgentHostResumeSessionsMode.AfterRestart, stored, acquireGate: acquireGate.p });
 		await timeout(0);
 
-		service.recordWorkingChats();
+		service.recordWorkingChats(true);
 		const waiting = { stored: storageService.get(RESUME_AFTER_RESTART_STORAGE_KEY), acquired: acquired.length };
 		storageService.delete(RESUME_AFTER_RESTART_STORAGE_KEY);
 		ready.set(true, undefined);
-		service.recordWorkingChats();
+		service.recordWorkingChats(true);
 		const resuming = { stored: storageService.get(RESUME_AFTER_RESTART_STORAGE_KEY), acquired: acquired.length };
 		acquireGate.complete();
 		await timeout(0);
