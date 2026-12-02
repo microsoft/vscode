@@ -18,7 +18,7 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import { NotSelectableGroupId } from '../../../../../base/browser/ui/list/list.js';
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
 import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent, TreeFilterResult, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
-import { IFindFilter, RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
+import { IFindFilter } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { groupByMap } from '../../../../../base/common/collections.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -47,6 +47,7 @@ import { getGitHubRepositoryId, parseGitHubPullRequestUrl } from '../../../../..
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { WorkbenchList, WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { IStyleOverride, defaultFindWidgetStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -79,6 +80,7 @@ import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry } from '../sessionsListModelService.js';
 import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupAppearance, ISessionGroupsService } from '../sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceCssColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { WORKSPACE_SUFFIX } from '../../../../../platform/workspace/common/workspace.js';
 import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { ISessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
@@ -765,6 +767,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionAgentMergeService private readonly _sessionAgentMergeService: ISessionAgentMergeService,
 		@IProductService productService: IProductService,
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
+		@IThemeService private readonly themeService: IThemeService,
 	) {
 		super();
 		this._hideSideChats = sideChatPlacementService.inSidePane;
@@ -1116,7 +1119,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			this._register(runOnChange(this.options.inboxScopeBar, () => this.update()));
 		}
 
-		const indentGuides = new SessionsListIndentGuides<SessionListItem>(element => this.getRowIndent(element), () => this.tree);
+		const indentGuides = new SessionsListIndentGuides<SessionListItem>(element => this.getRowIndent(element), () => this.tree, element => this.getHeaderGuideColor(element));
 		this.tree = treeDisposables.add(treeInstantiationService.createInstance(
 			WorkbenchObjectTree<SessionListItem, FuzzyScore>,
 			'SessionsListTree',
@@ -1234,8 +1237,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 					}
 				},
 				overrideStyles: this.options.overrideStyles,
-				// Indent guides are not in Stable yet; elsewhere they follow `workbench.tree.renderIndentGuides`.
-				renderIndentGuides: productService.quality === 'stable' ? RenderIndentGuides.None : undefined,
 				twistieAdditionalCssClass: element => {
 					if (!isSessionItem(element) || this.getRenderedSessionListChats(element).length === 0 && !this._renderSnapshot.comparisonParentSessionIds.has(element.sessionId)) {
 						return 'force-no-twistie';
@@ -1250,6 +1251,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
+		// Changing the tree's indent guide options draws the guides again without rendering their rows.
+		treeDisposables.add(this.tree.onDidUpdateOptions(() => indentGuides.refresh()));
+		// Whether a group's custom color is readable depends on the theme.
+		treeDisposables.add(this.themeService.onDidColorThemeChange(() => indentGuides.refresh()));
 		treeDisposables.add(DOM.addDisposableListener(this.tree.getHTMLElement(), DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 			if (!this.isInboxLayout() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
 				|| (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || !DOM.isHTMLElement(event.target)) {
@@ -5270,6 +5275,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	isRenderedInCustomGroup(session: ISession): boolean {
 		return this.getRenderedSessionGroup(session) !== undefined;
+	}
+
+	/**
+	 * The color of the guide that a custom group draws beside its rows: its own
+	 * color, like its header's icon, unless that is a custom color that the
+	 * theme can't show readably, where the guide keeps the theme's color.
+	 */
+	private getHeaderGuideColor(element: SessionListItem): string | undefined {
+		return isSessionGroupItem(element) && element.comparison === undefined
+			? getSessionWorkspaceCssColor(element.group.color, this.themeService.getColorTheme(), undefined, 'none')
+			: undefined;
 	}
 
 	/** How the row of `element` steps in below its header, which decides the indent guides it draws. */

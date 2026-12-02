@@ -53,6 +53,8 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AgentHostSandboxNotification } from '../../../browser/agentSessions/agentHost/agentHostSandboxNotification.js';
+import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
+import { TerminalAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
 import { InstallTrustedCAAction, ManageTrustedCAAction, RemoveTrustedCAAction, RotateTrustedCAAction } from '../../../browser/actions/chatDeveloperActions.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -217,11 +219,13 @@ suite('AgentHostSandboxNotification', () => {
 		notificationsDuringInstall = [];
 	});
 
-	function createNotification(resource: URI, subscription: TestSubscription, service: IChatInputNotificationService): AgentHostSandboxNotification {
+	function createNotification(resource: URI, subscription: TestSubscription, service: IChatInputNotificationService, repairService?: IAgentHostSandboxRepairService): AgentHostSandboxNotification {
 		if (service instanceof NotificationService) {
 			lastNotificationService = service;
 		}
 		instantiationService.stub(IChatInputNotificationService, service);
+		// Created here so it uses the terminal services each test stubs before creating the notification.
+		instantiationService.stub(IAgentHostSandboxRepairService, repairService ?? instantiationService.createInstance(TerminalAgentHostSandboxRepairService));
 		return store.add(instantiationService.createInstance(AgentHostSandboxNotification, resource, subscription));
 	}
 
@@ -2621,6 +2625,14 @@ suite('AgentHostSandboxNotification', () => {
 			subscription.setValue([unavailableReason]);
 			const service = new NotificationService();
 			createNotification(resource, subscription, service);
+			assert.deepStrictEqual({ warning: snapshotWarning(service), checks }, { warning: [mayNotWork], checks: 0 });
+		});
+
+		test('is not offered in a window that cannot show the terminal it runs in', () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service, { _serviceBrand: undefined, createCommandRunner: () => undefined });
 			assert.deepStrictEqual({ warning: snapshotWarning(service), checks }, { warning: [mayNotWork], checks: 0 });
 		});
 

@@ -356,6 +356,7 @@ export function createAgentServiceComposition(
 				postNotice: (chat, part, merge) => callbackAdapter.value.postChatNotice(chat, part, merge),
 				// Unloading a session is not deletion; only deleting its data removes its artifact bindings.
 				onDidDeleteSession: Event.map(sessionDataService.onWillDeleteSessionData, event => event.session.toString()),
+				isSessionArchived: session => agentService!.isSessionArchived(session),
 				acquire: async (resource, owner) => {
 					await agentService!.subscribe(resource, owner);
 					return toDisposable(() => agentService!.unsubscribe(resource, owner));
