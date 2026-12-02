@@ -613,7 +613,7 @@ async function startAgentHost(): Promise<void> {
 		githubEnvironment,
 		() => {
 			logService.info('[AgentHost] Restarting at a client\'s request');
-			void management.shutdown().catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
+			void management.shutdown({ restart: true }).catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
 				.finally(() => process.exit(AgentHostRestartRequestedExitCode));
 		},
 	);
