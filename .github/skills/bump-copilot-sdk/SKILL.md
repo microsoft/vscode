@@ -82,7 +82,7 @@ rm -rf "$NPMRC_DIR"
 
 If `artifacts-npm-credprovider` isn't installed, install it with the first command of the root `setup-feed` script. If sign-in needs the user, ask them to complete it. This does what `npm run reauth-feed` does, but for the VS Code feed even when it isn't the user's default registry; don't run `setup-feed`, which changes that default.
 
-Before continuing, check the lockfile diff. It should change only `@microsoft/copilot-sdk` and its eight `@microsoft/copilot-sdk-<platform>` packages, and contain no `tarball:` entries. If other packages changed, find out why.
+Before continuing, compare the full records in both lockfiles, including integrity hashes and resolution URLs. Only `@microsoft/copilot-sdk` and its eight `@microsoft/copilot-sdk-<platform>` packages should change, with no new `tarball:` entries. Preserve the existing records for unchanged dependencies; the feed can return only SHA-1 for an existing package and cause pnpm to replace its stronger hash.
 
 ## 3. Compile and adapt
 
@@ -100,7 +100,9 @@ gh api repos/github/copilot-agent-runtime/compare/cli-<old-runtime>...cli-<new-r
   --jq '.commits[].commit.message | split("\n")[0]'
 ```
 
-Use this to explain test failures and to note upstream changes that matter to VS Code, such as permissions, prompts, session lifecycle, MCP, or telemetry.
+Use this to explain test failures and to note upstream changes that matter to VS Code, such as permissions, prompts, session lifecycle, MCP, or telemetry. Account for every change in the PR and every observed behavior difference. Treat upstream changes as intentional by default: routine prompt wording changes can be accepted after review without tracing each line to an upstream commit. Investigate when a change appears to violate a VS Code assumption or make VS Code behave incorrectly; compare against the previous SDK when that helps separate a regression from existing behavior.
+
+When a change appears to need human review, check the Copilot Agent Runtime commit and PR history, relevant GitHub issues, and Slack if available. Look for whether the change was intentional, whether the VS Code impact was already discussed, and what remains uncertain. For example, if a new SDK permission callback might produce an extra VS Code prompt, check whether callers are expected to show it or handle it without prompting.
 
 ## 4. Run the Agent Host tests
 
@@ -144,8 +146,8 @@ If a Linux **Package Dependencies** job fails with "The dependencies list has ch
 The PR is public: don't include internal links, such as Azure DevOps builds or private repositories, or internal data. The description covers:
 
 - Old and new SDK and runtime versions.
-- Every changed file, grouping generated files with a count: what changed and why. For regenerated snapshots, say what changed in them (prompt wording, tool list, schemas), not just "updated baselines".
+- Every changed file, grouping generated files with a count: what changed and why it belongs in the bump. For regenerated snapshots, say what changed in them (prompt wording, tool list, schemas), not just "updated baselines".
 - Upstream changes that matter to VS Code.
-- Anything unresolved that needs a reviewer's decision.
+- Clearly flag anything that still needs a human decision under **Needs human review**. Explain the VS Code behavior or assumption at stake, what the investigation established, and the specific decision needed. Include enough background for a reviewer who doesn't know the feature; link public sources in the PR and keep private links and details out of it.
 
 The final response to the user gives the PR link and its draft state, the versions, the GitHub CI and pipeline 720 results (or that 720 was skipped at the user's request), each change and why it was needed, and any open risks. If something outside your control blocks completion, such as an unfinished upstream release, missing access, or an upstream regression, report the task as incomplete and name the blocker.

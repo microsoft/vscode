@@ -2703,7 +2703,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				}
 			}));
 		} else if (element.workspace) {
-			// A workspace row under the separate Workspaces header: the icon and color of its workspace file
+			// A workspace's section: the icon and color of its workspace file
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
