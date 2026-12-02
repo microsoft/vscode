@@ -57,9 +57,9 @@ import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.j
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
-import { buttonSecondaryBackground, editorBackground, listHoverBackground, menuBackground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { buttonSecondaryBackground, editorBackground, listHoverBackground, menuBackground, toolbarActiveBackground, toolbarHoverBackground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
-import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../common/agentsColors.js';
+import { activeSessionViewBackground, agentsChatInputBackground, inactiveSessionViewBackground } from '../../../../common/agentsColors.js';
 import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
@@ -105,8 +105,11 @@ const WORKSPACE_PICKER_WORKTREE_ICON = Codicon.worktree;
 /** What paints behind a workspace row's icon, top layer first: the picker, and its focused row. */
 const WORKSPACE_PICKER_ROW_SURFACES = [[menuBackground], [listHoverBackground, menuBackground]];
 
-/** What paints behind the composer's workspace pill, top layer first: the session view, over a chat background, or the chat view. */
-const WORKSPACE_PILL_SURFACES = [[activeSessionViewBackground], [inactiveSessionViewBackground], [buttonSecondaryBackground, activeSessionViewBackground], [SIDE_BAR_BACKGROUND], [editorBackground]];
+/** What paints behind the composer's workspace pill, top layer first: the session view, over a chat background, or the chat view; its options tray; and the pill's hovered, open or pressed state on that tray. */
+const WORKSPACE_PILL_SURFACES = [
+	[activeSessionViewBackground], [inactiveSessionViewBackground], [buttonSecondaryBackground, activeSessionViewBackground], [SIDE_BAR_BACKGROUND], [editorBackground],
+	[agentsChatInputBackground], [toolbarHoverBackground, agentsChatInputBackground], [toolbarActiveBackground, agentsChatInputBackground],
+];
 
 /** How workspace picker rows are laid out: the folder name, then its location as a description that truncates first. */
 export const WORKSPACE_PICKER_LIST_OPTIONS = {

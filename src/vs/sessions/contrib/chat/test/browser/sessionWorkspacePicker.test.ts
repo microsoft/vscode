@@ -670,7 +670,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 		]);
 	});
 
-	test('draws a workspace icon in the foreground where its color is unreadable on the picker, its focused row or behind the composer pill', async () => {
+	test('draws a workspace icon in the foreground where its color is unreadable on the picker, its focused row or behind the composer pill, including its hovered and pressed states', async () => {
 		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
 		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
 		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
@@ -685,10 +685,16 @@ suite('WorkspacePicker - Workspaces group', () => {
 			picker: colorsOn('menu.background'),
 			focusedRow: colorsOn('list.hoverBackground'),
 			sessionView: colorsOn('activeSessionView.background'),
+			tray: colorsOn('agentsChatInput.background'),
+			hoveredPill: colorsOn('toolbar.hoverBackground'),
+			pressedPill: colorsOn('toolbar.activeBackground'),
 		}, {
 			picker: { row: 'var(--vscode-foreground)', pill: 'rgb(233, 30, 99)' },
 			focusedRow: { row: 'var(--vscode-foreground)', pill: 'rgb(233, 30, 99)' },
 			sessionView: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+			tray: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+			hoveredPill: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+			pressedPill: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
 		});
 	});
 
