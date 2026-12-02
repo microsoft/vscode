@@ -2724,7 +2724,42 @@ suite('ProtocolServerHandler', () => {
 		assert.deepStrictEqual({ codes, calls }, { codes: operations.map(() => JsonRpcErrorCodes.InvalidParams), calls: [] });
 	});
 
-	for (const mode of ['relay', 'passive', 'scoped', 'disabled', 'unavailable'] as const) {
+	test('local ingress enables plugin management without enabling general host administration', async () => {
+		const { calls } = enablePluginManagement();
+		const localServer = disposables.add(new MockProtocolServer());
+		disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, localServer,
+			{ allowExtensionMethods: false, allowPluginManagement: true },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.MessagePort));
+		localServer.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'local-management' }));
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const installed = waitForResponse(transport, 20);
+		transport.simulateMessage(request(20, InstallPluginExtensionMethod, { provider: 'copilotcli', source: 'sample@test' }));
+		const shutdown = waitForResponse(transport, 21);
+		transport.simulateMessage(request(21, 'shutdown'));
+		const extensions = waitForResponse(transport, 22);
+		transport.simulateMessage(request(22, SetAgentExtensionEnabledExtensionMethod, { extensionId: 'sample', enabled: false }));
+		const unsupported = await Promise.all([shutdown, extensions]);
+		assert.deepStrictEqual({
+			supported: supportsAgentHostPluginManagement(initialized.result as InitializeResult),
+			installed: await installed,
+			calls,
+			errors: unsupported.map(message => hasKey(message, { error: true }) ? message.error?.code : message),
+			extensionCalls: agentService.setAgentExtensionEnabledCalls,
+		}, {
+			supported: true, installed: { jsonrpc: '2.0', id: 20, result: null },
+			calls: [['install', 'copilotcli', { source: 'sample@test' }, undefined, undefined]],
+			errors: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound],
+			extensionCalls: [],
+		});
+	});
+
+	for (const mode of ['relay', 'passive', 'scoped', 'disabled', 'unavailable', 'local-relay', 'local-passive'] as const) {
 		test(`does not advertise or execute plugin management for ${mode} connections`, async () => {
 			const { calls } = enablePluginManagement();
 			if (mode === 'unavailable') {
@@ -2733,11 +2768,11 @@ suite('ProtocolServerHandler', () => {
 			const localServer = disposables.add(new MockProtocolServer());
 			disposables.add(new ProtocolServerHandler(
 				agentService, stateManager, localServer,
-				{ allowExtensionMethods: mode !== 'disabled', ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
+				{ allowExtensionMethods: mode !== 'disabled' && !mode.startsWith('local-'), ...(mode.startsWith('local-') ? { allowPluginManagement: true } : {}), ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
 				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 			));
-			const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, mode === 'relay' ? 'restricted' : undefined, mode === 'passive'));
+			const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, mode === 'relay' || mode === 'local-relay' ? 'restricted' : undefined, mode === 'passive' || mode === 'local-passive'));
 			localServer.simulateConnection(transport);
 			transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'restricted' }));
 			const initialized = findResponse(transport.sent, 1);

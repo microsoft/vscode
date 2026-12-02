@@ -680,6 +680,8 @@ export interface IProtocolServerConfig {
 	 * methods such as `vscode/removeSessionArtifact` are always available.
 	 */
 	readonly allowExtensionMethods?: boolean;
+	/** Allows only the plugin-management extension requests when general host-control methods are disabled. */
+	readonly allowPluginManagement?: boolean;
 	/**
 	 * Shuts the host process down so its launcher starts it again. Offered to
 	 * direct clients through `vscode/restartAgentHost` only when set, because
@@ -4184,7 +4186,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _supportsPluginManagement(transport: IProtocolTransport): boolean {
-		return this._config.allowExtensionMethods !== false
+		return (this._config.allowPluginManagement ?? this._config.allowExtensionMethods !== false)
 			&& transport.relayClientId === undefined && !transport.relayPassive
 			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
 			&& !!this._agentService.installPlugin && !!this._agentService.listPluginInstallations
@@ -4537,6 +4539,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		if (method === CompleteSavedChatContinuationExtensionMethod) {
 			return this._handleCompleteSavedChatContinuationRequest(client, params);
+		}
+		if (isPluginManagementMethod(method) && this._config.allowPluginManagement === true) {
+			return this._handlePluginManagementRequest(client, method, params);
 		}
 		// A direct client may recheck certificate status without permission to change host trust.
 		const isCertificateStatusCheck = method === RefreshSandboxCertificateExtensionMethod && !this._config.relayRoots && !this._config.relayRootMeta;
