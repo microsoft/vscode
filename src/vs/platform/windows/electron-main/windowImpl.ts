@@ -815,6 +815,9 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 	private pendingLoadConfig: INativeWindowConfiguration | undefined;
 	private wasLoaded = false;
 
+	/** Set once the window was visible or minimized; a window hidden afterwards was hidden on purpose, e.g. by Spaces. */
+	private wasShown = false;
+
 	private readonly jsCallStackMap: Map<string, number>;
 	private readonly jsCallStackEffectiveSampleCount: number;
 	private readonly jsCallStackCollector: Delayer<void>;
@@ -891,11 +894,14 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 			this._id = this._win.id;
 			this.setWin(this._win, options);
+			this._register(Event.once(Event.fromNodeEventEmitter(this._win, 'show'))(() => this.wasShown = true));
 
 			// Apply some state after window creation
 			this.applyState(this.windowState, hasMultipleDisplays, config.minimized);
 
 			this._lastFocusTime = Date.now(); // since we show directly, we need to set the last focus time too
+
+			this.wasShown ||= this._win.isVisible() || this._win.isMinimized();
 		}
 		//#endregion
 
@@ -1413,8 +1419,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		// Only do this when running out of sources and not when running tests
 		if (!this.environmentMainService.isBuilt && !this.environmentMainService.extensionTestsLocationURI) {
 			this._register(new RunOnceScheduler(() => {
-				// A window that signaled ready but is not visible was hidden on purpose by its owner
-				if (this._win && !this._win.isVisible() && !this._win.isMinimized() && !this.isReady) {
+				if (this._win && !this._win.isVisible() && !this._win.isMinimized() && !this.wasShown) {
 					this._win.show();
 					this.focus({ mode: FocusMode.Force });
 					this._win.webContents.openDevTools();
