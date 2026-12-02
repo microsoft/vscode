@@ -180,20 +180,18 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 	}
 
 	/**
-	 * Leaves Agents mode, if the window is in it, and returns how to go back into it
-	 * when the window does not enter the new workspace after all. Going back uses the
-	 * id of the workspace the window left: entering initializes the configuration with
-	 * the new workspace before the main process can decline it.
+	 * Leaves Agents mode, if the window is in it, and returns how to go back into it when the window does not enter the
+	 * new workspace after all: entering initializes the configuration with the new workspace before the main process can
+	 * decline it, so going back shows the window's own workspace again.
 	 */
 	private async leaveAgentsMode(): Promise<() => Promise<void>> {
 		if (!this.agentsModeService.isActive) {
 			return async () => { };
 		}
-		const workspaceId = this.contextService.getWorkspace().id;
 		await this.agentsModeService.setActive(false);
 		return async () => {
 			try {
-				await this.agentsModeService.setActive(true, workspaceId);
+				await this.agentsModeService.reenter();
 			} catch (error) {
 				this.logService.error(error);
 			}
@@ -209,7 +207,7 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 		let restoreAgentsMode: (() => Promise<void>) | undefined;
 		let entered = false;
 		try {
-			// The window serves the empty workspace again before it enters the new one
+			// The window shows its own workspace again before it enters the new one
 			restoreAgentsMode = await this.leaveAgentsMode();
 
 			const oldWorkspace = toWorkspaceIdentifier(this.contextService.getWorkspace());

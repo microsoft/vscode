@@ -12,6 +12,7 @@ import { IViewEditorRegistry, ViewEditorExtensions } from '../../../../../workbe
 import { ChatWindowLayoutMode } from '../../../../../workbench/contrib/chatWindow/common/chatWindowLayout.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { setARIAContainer } from '../../../../../base/browser/ui/aria/aria.js';
+import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { INewSessionDraftHost } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
@@ -513,8 +514,8 @@ suite('Session chat view editor', () => {
 		const withPullRequest = read();
 
 		assert.deepStrictEqual({ inProgress, unchanged, unread, withPullRequest }, {
-			inProgress: { icon: 'loading~spin', title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
-			unchanged: { icon: 'loading~spin', title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
+			inProgress: { icon: pixelSpinnerIcon.id, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
+			unchanged: { icon: pixelSpinnerIcon.id, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
 			unread: { icon: `${SessionStatus.Completed}-unread`, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: Completed, unread', labelChanges: 2 },
 			withPullRequest: { icon: `${SessionStatus.Completed}-${Codicon.gitPullRequest.id}`, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: Completed', labelChanges: 3 },
 		});

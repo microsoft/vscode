@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as arrays from '../../../../base/common/arrays.js';
+import { CachedFunction } from '../../../../base/common/cache.js';
 import * as collections from '../../../../base/common/collections.js';
 import * as glob from '../../../../base/common/glob.js';
 import { untildify } from '../../../../base/common/labels.js';
@@ -22,7 +23,7 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { IWorkspaceContextService, IWorkspaceFolderData, toWorkspaceFolder, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { IEditorGroupsService } from '../../editor/common/editorGroupsService.js';
 import { IPathService } from '../../path/common/pathService.js';
-import { ExcludeGlobPattern, getExcludes, IAITextQuery, ICommonQueryProps, IFileQuery, IFolderQuery, IPatternInfo, ISearchConfiguration, ITextQuery, ITextSearchPreviewOptions, pathIncludedInQuery, QueryType } from './search.js';
+import { createQueryResourceFilter, ExcludeGlobPattern, getExcludes, IAITextQuery, ICommonQueryProps, IFileQuery, IFolderQuery, IPatternInfo, ISearchConfiguration, ITextQuery, ITextSearchPreviewOptions, QueryType } from './search.js';
 
 /**
  * One folder to search and a glob expression that should be applied.
@@ -267,10 +268,8 @@ export class QueryBuilder {
 		if (options.onlyOpenEditors) {
 			const openEditors = arrays.coalesce(this.editorGroupsService.groups.flatMap(group => group.editors.map(editor => editor.resource)));
 			this.logService.trace('QueryBuilder#commonQuery - openEditor URIs', JSON.stringify(openEditors));
-			const openEditorsInQuery = openEditors.filter(editor => pathIncludedInQuery({
-				...queryProps,
-				ignoreGlobCase: this.ignoreGlobCaseForResources([editor])
-			}, editor.fsPath));
+			const filters = new CachedFunction((ignoreCase: boolean) => createQueryResourceFilter(queryProps, ignoreCase));
+			const openEditorsInQuery = openEditors.filter(editor => filters.get(this.ignoreGlobCaseForResources([editor]))(editor));
 			queryProps.ignoreGlobCase = openEditorsInQuery.length > 0 && this.ignoreGlobCaseForResources(openEditorsInQuery);
 			const openEditorsQueryProps = this.commonQueryFromFileList(openEditorsInQuery);
 			this.logService.trace('QueryBuilder#commonQuery - openEditor Query', JSON.stringify(openEditorsQueryProps));
@@ -278,14 +277,14 @@ export class QueryBuilder {
 		}
 
 		if (options.changedFileUris !== undefined) {
-			const changedFilesInQuery = options.changedFileUris.filter(uri => pathIncludedInQuery(queryProps, uri.fsPath));
+			const changedFilesInQuery = options.changedFileUris.filter(createQueryResourceFilter(queryProps));
 			const changedFilesQueryProps = this.commonQueryFromFileList(changedFilesInQuery);
 			this.logService.trace('QueryBuilder#commonQuery - changedFile Query', JSON.stringify(changedFilesQueryProps));
 			return { ...queryProps, ...changedFilesQueryProps };
 		}
 
 		// Filter extraFileResources against global include/exclude patterns - they are already expected to not belong to a workspace
-		const extraFileResources = options.extraFileResources && options.extraFileResources.filter(extraFile => pathIncludedInQuery(queryProps, extraFile.fsPath));
+		const extraFileResources = options.extraFileResources?.filter(createQueryResourceFilter(queryProps));
 		queryProps.extraFileResources = extraFileResources && extraFileResources.length ? extraFileResources : undefined;
 
 		return queryProps;

@@ -17,7 +17,7 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { devContainerSamples, devContainerSampleUri } from '../../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { findDevContainerEnvironment } from '../../../../../../../platform/agentHost/common/devContainerEnvironments.js';
 import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
-import { IDevContainerAgentHostMainService } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { IDevContainerAgentHostMainService, IDevContainerEngines } from '../../../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { resolveDevContainerSourceWorkspace } from '../../../../browser/openInVSCodeUtils.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
@@ -36,7 +36,7 @@ import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, Resour
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISession } from '../../../../../../services/sessions/common/session.js';
 import { ISessionChangeEvent, ISessionsProvider } from '../../../../common/sessionsProvider.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
 import { DevContainerAgentHostService } from '../../browser/devContainerAgentHostService.js';
 import { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from '../../browser/remoteAgentHostSessionsProvider.js';
 
@@ -410,6 +410,30 @@ suite('Dev Container Agent Host Service', () => {
 		assert.deepStrictEqual({ unavailable, available: [...service.environmentHosts.get()] }, {
 			unavailable: [],
 			available: [LocalDevContainerEnvironmentHost],
+		});
+	});
+
+	test('offers a host with only WSLc for new environments only while WSLc is on', async () => {
+		const { service, remoteService, configurationService } = setupEnvironments();
+		await configurationService.setUserConfiguration(DevContainerWslcEnabledSettingId, false);
+		remoteService.setHostConnection('ssh:build', new class extends mock<IAgentConnection>() {
+			override readonly initializeResult = constObservable({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: getAgentHostExtensionInitializeResultMeta(true, true) });
+			override readonly devContainerService = new class extends mock<IDevContainerAgentHostMainService>() {
+				override async getEngines(): Promise<IDevContainerEngines> { return { available: ['wslc'] }; }
+			}();
+		}());
+		await timeout(0);
+		const off = [...service.environmentHosts.get()];
+		const created = await service.createEnvironment('ssh:build').then(() => 'created', error => (error as Error).message);
+
+		await configurationService.setUserConfiguration(DevContainerWslcEnabledSettingId, true);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === DevContainerWslcEnabledSettingId }));
+		await waitForState(service.environmentHosts, hosts => hosts.has('ssh:build'));
+
+		assert.deepStrictEqual({ off, created, on: [...service.environmentHosts.get()] }, {
+			off: [],
+			created: 'Dev Container environments are not available on this host. Connect to it and make sure Docker is installed.',
+			on: ['ssh:build'],
 		});
 	});
 
