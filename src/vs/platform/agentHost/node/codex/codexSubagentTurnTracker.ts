@@ -32,12 +32,16 @@ export class CodexSubagentTurnTracker {
 		this._initialPromptToSkip = initialPromptToSkip;
 	}
 
-	/** Native user-message delivery, rather than the parent's send tool, starts a visible child turn. */
-	onUserMessage(text: string): readonly CodexSubagentTurnEvent[] {
+	/**
+	 * Native user-message delivery, rather than the parent's send tool, starts a visible child turn.
+	 * Returns `undefined` for the skipped opening echo, or the published events (possibly none while
+	 * an open tool still blocks the new turn) when the follow-up is accepted.
+	 */
+	onUserMessage(text: string): readonly CodexSubagentTurnEvent[] | undefined {
 		const initialPromptToSkip = this._initialPromptToSkip;
 		this._initialPromptToSkip = undefined;
 		if (initialPromptToSkip !== undefined && initialPromptToSkip === text) {
-			return [];
+			return undefined;
 		}
 		this._pendingEvents.push({ kind: 'message', text });
 		return this._flush();

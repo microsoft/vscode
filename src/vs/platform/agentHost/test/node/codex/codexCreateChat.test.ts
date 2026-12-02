@@ -5880,6 +5880,54 @@ suite('CodexAgent early subagent events', () => {
 		});
 	});
 
+	test('separates subagent token totals across a queued follow-up in the same native turn', async () => {
+		const harness = await startParentTurn('same-native-child-usage');
+		const childThreadId = 'same-native-child-usage-thread';
+		const childTurnId = 'same-native-child-turn';
+		const signals: AgentSignal[] = [];
+		disposables.add(harness.agent.onDidChatProgress(signal => signals.push(signal)));
+		const connection = harness.agent['_connection'];
+		assert.ok(connection.kind === 'ready');
+		harness.peer.disposables.add(connection.client.onNotification('thread/tokenUsage/updated', params => harness.agent['_dispatchTokenUsageUpdated'](params)));
+
+		harness.spawn('spawn', 'inProgress');
+		harness.spawn('spawn', 'completed', childThreadId);
+		harness.peer.push({ method: 'turn/started', params: { threadId: childThreadId, turn: { id: childTurnId, rootTurnId: null, items: [], itemsView: 'notLoaded', status: 'inProgress', error: null, startedAt: 1, completedAt: null, durationMs: null } } });
+		harness.peer.push({ method: 'item/started', params: { threadId: childThreadId, turnId: childTurnId, startedAtMs: 0, item: { type: 'userMessage', id: 'initial-child-message', clientId: null, content: [{ type: 'text', text: 'Edit the file', text_elements: [] }] } } });
+		const breakdown = (tokens: number) => ({ inputTokens: tokens, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: tokens });
+		const notifyUsage = (total: number, last: number) => harness.peer.push({
+			method: 'thread/tokenUsage/updated',
+			params: { threadId: childThreadId, turnId: childTurnId, tokenUsage: { last: breakdown(last), total: breakdown(total), modelContextWindow: 200000 } },
+		});
+		const commandItem = {
+			type: 'commandExecution', id: 'old-tool', command: 'echo old', cwd: harness.folder.fsPath, processId: null,
+			source: 'agent', status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null,
+		};
+		notifyUsage(100, 100);
+		harness.peer.push({ method: 'item/started', params: { threadId: childThreadId, turnId: childTurnId, startedAtMs: 0, item: commandItem } });
+		harness.peer.push({ method: 'item/started', params: { threadId: childThreadId, turnId: childTurnId, startedAtMs: 0, item: { type: 'userMessage', id: 'follow-up-child-message', clientId: null, content: [{ type: 'text', text: 'Follow up', text_elements: [] }] } } });
+		// Codex also emits token usage for rate-limit refreshes without a new model call.
+		notifyUsage(100, 100);
+		notifyUsage(140, 40);
+		harness.peer.push({ method: 'item/completed', params: { threadId: childThreadId, turnId: childTurnId, completedAtMs: 1, item: { ...commandItem, status: 'completed', aggregatedOutput: 'old\n', exitCode: 0, durationMs: 1 } } });
+		await timeout(0);
+
+		const events = signals.flatMap((signal): (string | { totals: number[] | undefined; directTotals: number[] | undefined })[] => {
+			if (signal.kind === 'subagent_resumed') {
+				return ['resumed'];
+			}
+			if (signal.kind !== 'action' || !signal.parentToolCallId) {
+				return [];
+			}
+			if (signal.action.type === ActionType.ChatUsage) {
+				const { turnTokenTotals, directTurnTokenTotals } = readUsageInfoMeta(signal.action.usage);
+				return [{ totals: turnTokenTotals?.map(total => total.inputTokens), directTotals: directTurnTokenTotals?.map(total => total.inputTokens) }];
+			}
+			return signal.action.type === ActionType.ChatToolCallComplete ? ['tool-complete'] : [];
+		});
+		assert.deepStrictEqual(events, [{ totals: [100], directTotals: [100] }, 'tool-complete', 'resumed', { totals: [40], directTotals: [40] }]);
+	});
+
 	test('unwraps delegated child prompts before skipping the opening echo and showing follow-ups', async () => {
 		const wrap = (input: string) => `<codex_delegation><source_thread_id>parent-thread</source_thread_id><input>${input}</input></codex_delegation>`;
 		const harness = await startCompletedChild('delegated-child', wrap('Edit the file'));
@@ -5887,7 +5935,7 @@ suite('CodexAgent early subagent events', () => {
 		harness.startUserMessage('child-turn-2', 'child-turn-2-user', wrap('Check &lt;main&gt; &amp; report'));
 		await timeout(0);
 
-		assert.deepStrictEqual(harness.signals.flatMap(signal => signal.kind === 'subagent_resumed' ? [signal.message.text] : []), ['Check <main> & report']);
+		assert.deepStrictEqual(harness.signals.flatMap(signal => signal.kind === 'subagent_resumed' ? [signal.message?.text] : []), ['Check <main> & report']);
 	});
 
 	test('attributes a reused child turn to the parent turn that sent it more work', async () => {

@@ -3480,7 +3480,12 @@ export class CodexAgent extends Disposable implements IAgent {
 		const subagent = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
 		if (subagent) {
 			const prompt = parseCodexDelegation(text)?.input ?? text;
-			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onUserMessage(prompt));
+			const events = subagent.turnTracker.onUserMessage(prompt);
+			if (events !== undefined) {
+				// Later usage may be mapped while the follow-up still waits for an open tool.
+				subagent.session.mapState.turnTokenUsageBaseline = undefined;
+				this._publishSubagentTurnEvents(subagent, events);
+			}
 		}
 		return [];
 	}
@@ -3947,9 +3952,14 @@ export class CodexAgent extends Disposable implements IAgent {
 		const subagent = this._subagentsByThreadId.get(params.threadId);
 		if (subagent) {
 			const mapped = this._withHostTurnId(subagent.session, params);
-			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(mapTokenUsageUpdated(subagent.session.mapState, mapped, subagent.session.model?.id)));
 			const modelCall = mapTokenUsageModelCallCompleted(mapped, subagent.session.chatChannel!);
-			if (subagent.session.lastModelCallUsageId !== modelCall.modelCallId) {
+			const isNewModelCall = subagent.session.lastModelCallUsageId !== modelCall.modelCallId;
+			// Rate-limit refreshes can repeat the last snapshot across a follow-up boundary.
+			if (!isNewModelCall && subagent.session.mapState.turnTokenUsageBaseline === undefined) {
+				return;
+			}
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(mapTokenUsageUpdated(subagent.session.mapState, mapped, subagent.session.model?.id)));
+			if (isNewModelCall) {
 				subagent.session.lastModelCallUsageId = modelCall.modelCallId;
 				this._emitChatProgress(this._sessions.get(subagent.parentSessionId), { ...modelCall, parentToolCallId: subagent.toolCallId });
 			}

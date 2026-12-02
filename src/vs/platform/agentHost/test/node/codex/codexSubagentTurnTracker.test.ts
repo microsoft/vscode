@@ -39,13 +39,19 @@ suite('Codex subagent turn tracker', () => {
 		});
 	}
 
+	function acceptedUserMessage(tracker: CodexSubagentTurnTracker, text: string): readonly CodexSubagentTurnEvent[] {
+		const events = tracker.onUserMessage(text);
+		assert.ok(events);
+		return events;
+	}
+
 	test('skips the initial prompt once and resumes the same text later', () => {
 		const tracker = new CodexSubagentTurnTracker('Edit the file');
+		assert.strictEqual(tracker.onUserMessage('Edit the file'), undefined);
 
 		const events = [
-			...tracker.onUserMessage('Edit the file'),
 			...tracker.onTurnCompleted(),
-			...tracker.onUserMessage('Edit the file'),
+			...acceptedUserMessage(tracker, 'Edit the file'),
 		];
 
 		assert.deepStrictEqual(summarize(events), ['completed', 'resumed:Edit the file']);
@@ -57,9 +63,9 @@ suite('Codex subagent turn tracker', () => {
 		tracker.onTurnCompleted();
 
 		const events = [
-			...tracker.onUserMessage('First follow-up'),
+			...acceptedUserMessage(tracker, 'First follow-up'),
 			...tracker.onActions([toolStart('old-tool')]),
-			...tracker.onUserMessage('Second follow-up'),
+			...acceptedUserMessage(tracker, 'Second follow-up'),
 			...tracker.onActions([reply('Later reply')]),
 			...tracker.onActions([toolComplete('old-tool')]),
 		];
@@ -80,11 +86,11 @@ suite('Codex subagent turn tracker', () => {
 		tracker.onTurnCompleted();
 
 		const events = [
-			...tracker.onUserMessage('First follow-up'),
+			...acceptedUserMessage(tracker, 'First follow-up'),
 			...tracker.onActions([toolStart('first-tool')]),
-			...tracker.onUserMessage('Second follow-up'),
+			...acceptedUserMessage(tracker, 'Second follow-up'),
 			...tracker.onActions([toolStart('second-tool')]),
-			...tracker.onUserMessage('Third follow-up'),
+			...acceptedUserMessage(tracker, 'Third follow-up'),
 			...tracker.onActions([reply('Later reply')]),
 			...tracker.onActions([toolComplete('second-tool')]),
 			...tracker.onActions([toolComplete('first-tool')]),
