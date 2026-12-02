@@ -614,7 +614,12 @@ export function createModelRouterModelMeta(description: string, uri: { toString(
 	return { [MODEL_ROUTER_DESCRIPTION_META_KEY]: description, ...(uri ? { [MODEL_ROUTER_URI_META_KEY]: uri.toString() } : {}) };
 }
 
-/** A router row's file on the agent host, or `undefined` for other models. */
+/** Whether a model row is a model router's. */
+export function isModelRouterRow(model: { readonly _meta?: Record<string, unknown> }): boolean {
+	return readModelRouterDescription(model) !== undefined || readModelRouterUri(model) !== undefined;
+}
+
+/** A router row's file on the agent host, or `undefined` for other models and for a router a client registered. */
 export function readModelRouterUri(model: { readonly _meta?: Record<string, unknown> }): string | undefined {
 	const meta = model._meta;
 	const value = meta ? meta[MODEL_ROUTER_URI_META_KEY] : undefined;
