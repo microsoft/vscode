@@ -198,11 +198,11 @@ suite('NamedLayoutsService', () => {
 			setPinned(ViewContainerLocation.Sidebar, getPinned(ViewContainerLocation.Sidebar).filter(viewContainer => viewContainer.id !== id));
 			onDidChangeViewContainers.fire({ added: [], removed: [{ container: upcastPartial<ViewContainer>({ id }), location: ViewContainerLocation.Sidebar }] });
 		};
-		/** Adds a view container to the primary side bar, as an extension is installed: its bar pins it last, before the window learns of it. */
-		const addSideBarViewContainer = (id: string) => {
+		/** Adds a view container to the bar of a part, as an extension is installed: the bar pins it last, before the window learns of it. */
+		const addViewContainer = (id: string, location: ViewContainerLocation) => {
 			window.missingViewContainers.delete(id);
-			setPinned(ViewContainerLocation.Sidebar, [...getPinned(ViewContainerLocation.Sidebar), { id, pinned: true }]);
-			onDidChangeViewContainers.fire({ added: [{ container: upcastPartial<ViewContainer>({ id }), location: ViewContainerLocation.Sidebar }], removed: [] });
+			setPinned(location, [...getPinned(location), { id, pinned: true }]);
+			onDidChangeViewContainers.fire({ added: [{ container: upcastPartial<ViewContainer>({ id }), location }], removed: [] });
 		};
 
 		if (restore) {
@@ -223,7 +223,7 @@ suite('NamedLayoutsService', () => {
 
 		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
 
-		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeSideBarViewContainer, addSideBarViewContainer, getPinned, setPinned };
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeSideBarViewContainer, addViewContainer, getPinned, setPinned };
 	}
 
 	/** Collects the keys of the layouts that this window writes. */
@@ -350,7 +350,7 @@ suite('NamedLayoutsService', () => {
 	});
 
 	test('a layout keeps the pinned view containers that the window does not have in their place, while the window saves other changes of their bar, and the bar adding a view container that is registered is not a change of the layout', async () => {
-		const { service, window, storedLayouts, setPinned, removeSideBarViewContainer, addSideBarViewContainer } = createWindow();
+		const { service, window, storedLayouts, setPinned, removeSideBarViewContainer, addViewContainer } = createWindow();
 		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, gitlens, search]);
 		await service.createLayout('Review');
 		const unpinnedSearch = { ...search, pinned: false };
@@ -360,12 +360,29 @@ suite('NamedLayoutsService', () => {
 		await service.saveLayout();
 		const unpinned = storedLayouts()[0].sideBarPinnedViewContainers;
 
-		addSideBarViewContainer('gitlens');
+		addViewContainer('gitlens', ViewContainerLocation.Sidebar);
 		await service.saveLayout();
 
 		assert.deepStrictEqual({ unpinned, readded: storedLayouts()[0].sideBarPinnedViewContainers }, {
 			unpinned: [explorer, gitlens, unpinnedSearch],
 			readded: [explorer, gitlens, unpinnedSearch],
+		});
+	});
+
+	test('a bar adding a view container as it is registered keeps what the user changed in the bars since the layout was saved', async () => {
+		const { service, storedLayouts, setPinned, addViewContainer } = createWindow();
+		await service.createLayout('Coding');
+		const unpinnedSearch = [explorer, { ...search, pinned: false }];
+		setPinned(ViewContainerLocation.Sidebar, unpinnedSearch);
+
+		addViewContainer('extension.panel', ViewContainerLocation.Panel);
+		addViewContainer('gitlens', ViewContainerLocation.Sidebar);
+		await service.saveLayout();
+
+		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, {
+			sideBarPinnedViewContainers: [...unpinnedSearch, gitlens],
+			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
 		});
 	});
 

@@ -158,7 +158,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 		}));
 
-		this._register(this.viewDescriptorService.onDidChangeViewContainers(({ removed }) => this.onDidChangeViewContainers(removed.map(({ container }) => container))));
+		this._register(this.viewDescriptorService.onDidChangeViewContainers(({ added, removed }) => this.onDidChangeViewContainers(added, removed)));
 
 		this._register(this.storageService.onWillSaveState(e => {
 			if (e.reason === WillSaveStateReason.SHUTDOWN && this.isEnabled()) {
@@ -298,18 +298,28 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	/**
 	 * A part whose view container goes away, as an extension is uninstalled or the profile switches, shows another one. That is not
 	 * a change of the layout: the layout keeps the view container, until the window opens another one in that part. Neither is it a
-	 * change that the bars of the parts add and remove view containers as they are registered and deregistered: the layout keeps
-	 * those that the window does not have, in their place. The views service and the bars learn of the change first, as they are
-	 * created before this service, and the part opens the other view container right away.
+	 * change that a bar adds or removes a view container as it is registered or deregistered: the layout keeps those that the window
+	 * does not have, in their place. Only those view containers are taken into the baseline, so that what the user changed in the bars
+	 * since the layout was saved stays a change. The views service and the bars learn of the change first, as they are created before
+	 * this service, and the part opens the other view container right away.
 	 */
-	private onDidChangeViewContainers(removed: readonly ViewContainer[]): void {
+	private onDidChangeViewContainers(added: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[], removed: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[]): void {
 		const baseline = this.baseline;
 		if (!baseline) {
 			return;
 		}
 
-		const { sideBarPinnedViewContainers, panelPinnedViewContainers, auxiliaryBarPinnedViewContainers } = this.capturePinnedViewContainers();
-		this.baseline = { ...baseline, sideBarPinnedViewContainers, panelPinnedViewContainers, auxiliaryBarPinnedViewContainers };
+		const changed = [...added, ...removed];
+		const rebasePinned = (pinned: readonly IPinnedViewContainerState[] | undefined, location: ViewContainerLocation) => {
+			const ids = new Set(changed.filter(viewContainer => viewContainer.location === location).map(({ container }) => container.id));
+			return pinned && ids.size ? withRegisteredViewContainers(pinned, this.paneCompositePartService.getPinnedViewContainers(location), ids) : pinned;
+		};
+		this.baseline = {
+			...baseline,
+			sideBarPinnedViewContainers: rebasePinned(baseline.sideBarPinnedViewContainers, ViewContainerLocation.Sidebar),
+			panelPinnedViewContainers: rebasePinned(baseline.panelPinnedViewContainers, ViewContainerLocation.Panel),
+			auxiliaryBarPinnedViewContainers: rebasePinned(baseline.auxiliaryBarPinnedViewContainers, ViewContainerLocation.AuxiliaryBar),
+		};
 
 		// Zen mode hides the parts, which still report the view container that they showed last
 		const parts = this.layoutService.getPartsLayoutState();
@@ -317,7 +327,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			return;
 		}
 
-		const removedIds = new Set(removed.map(container => container.id));
+		const removedIds = new Set(removed.map(({ container }) => container.id));
 		const rebase = <T extends { readonly viewContainerId?: string }>(part: T, current: T): T => part.viewContainerId && removedIds.has(part.viewContainerId) ? { ...part, viewContainerId: current.viewContainerId } : part;
 		this.baseline = {
 			...this.baseline,
@@ -690,6 +700,20 @@ function withChanges(state: INamedLayoutState, changes: INamedLayoutChanges, cur
 		...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: withPinnedViewContainers(state.panelPinnedViewContainers, changes.panelPinnedViewContainers) } : {}),
 		...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: withPinnedViewContainers(state.auxiliaryBarPinnedViewContainers, changes.auxiliaryBarPinnedViewContainers) } : {}),
 	};
+}
+
+/**
+ * Returns pinned view containers in which the given view containers are as a bar has them now, which adds or removes them as they
+ * are registered or deregistered: added at the index where the bar has them, or removed. The other view containers stay as they are.
+ */
+function withRegisteredViewContainers(pinned: readonly IPinnedViewContainerState[], current: readonly IPinnedViewContainerState[], ids: ReadonlySet<string>): IPinnedViewContainerState[] {
+	const result = pinned.filter(({ id }) => !ids.has(id) || current.some(viewContainer => viewContainer.id === id));
+	current.forEach((viewContainer, index) => {
+		if (ids.has(viewContainer.id) && !result.some(({ id }) => id === viewContainer.id)) {
+			result.splice(Math.min(index, result.length), 0, viewContainer);
+		}
+	});
+	return result;
 }
 
 /**
