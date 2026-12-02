@@ -77,6 +77,8 @@ suite('NamedLayoutsService', () => {
 			parts: restore?.parts ?? partsState(true, Position.BOTTOM),
 			partsApplied: 0,
 			missingViewContainers: new Set(restore?.missingViewContainers),
+			/** The parts of the view containers that are not in the primary side bar. */
+			viewContainerLocations: new Map<string, ViewContainerLocation>([['terminal', ViewContainerLocation.Panel]]),
 			profilePinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>([
 				[ViewContainerLocation.Sidebar, profilePinned.sideBarPinnedViewContainers],
 				[ViewContainerLocation.Panel, profilePinned.panelPinnedViewContainers],
@@ -98,6 +100,7 @@ suite('NamedLayoutsService', () => {
 		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => Promise.resolve(true) });
 		instantiationService.stub(IViewDescriptorService, {
 			getViewContainerById: (id: string) => window.missingViewContainers.has(id) ? null : upcastPartial<ViewContainer>({ id }),
+			getViewContainerLocation: (viewContainer: ViewContainer) => window.viewContainerLocations.get(viewContainer.id) ?? ViewContainerLocation.Sidebar,
 			onDidChangeViewContainers: onDidChangeViewContainers.event,
 		});
 		const getPinned = (location: ViewContainerLocation) => window.windowPinned.get(location) ?? window.profilePinned.get(location)!;
@@ -208,8 +211,8 @@ suite('NamedLayoutsService', () => {
 		};
 		/**
 		 * Removes a view container of a part, as an extension is uninstalled or the profile switches. A part that shows it closes it, and
-		 * opens the fallback in its place, or hides without one. Its bar removes it. All before the window learns of the removal, as the
-		 * views service, the part and the bar do.
+		 * opens the fallback in its place, or hides without one. Its bar unpins it, then drops it. All before the window learns of the removal,
+		 * as the views service, the part and the bar do.
 		 */
 		const removeViewContainer = (id: string, location: ViewContainerLocation, fallback?: string) => {
 			window.missingViewContainers.add(id);
@@ -222,8 +225,15 @@ suite('NamedLayoutsService', () => {
 			};
 			const { sideBar, panel, auxiliaryBar } = window.parts;
 			window.parts = location === ViewContainerLocation.Sidebar ? { ...window.parts, sideBar: remove(sideBar) } : location === ViewContainerLocation.Panel ? { ...window.parts, panel: remove(panel) } : { ...window.parts, auxiliaryBar: remove(auxiliaryBar) };
-			setPinned(location, getPinned(location).filter(viewContainer => viewContainer.id !== id));
+			dropFromBar(id, location);
 			onDidChangeViewContainers.fire({ added: [], removed: [{ container: upcastPartial<ViewContainer>({ id }), location }] });
+		};
+		/** Drops a view container from the bar of a part, which unpins it first, storing each, as the bar does. */
+		const dropFromBar = (id: string, location: ViewContainerLocation) => {
+			if (getPinned(location).some(viewContainer => viewContainer.id === id && viewContainer.pinned)) {
+				setPinned(location, getPinned(location).map(viewContainer => viewContainer.id === id ? { ...viewContainer, pinned: false } : viewContainer));
+			}
+			setPinned(location, getPinned(location).filter(viewContainer => viewContainer.id !== id));
 		};
 		/**
 		 * Adds a view container to the bar of a part, as an extension is installed: the bar pins it last, before the window learns of it,
@@ -231,6 +241,9 @@ suite('NamedLayoutsService', () => {
 		 */
 		const addViewContainer = (id: string, location: ViewContainerLocation, storedLater = false) => {
 			window.missingViewContainers.delete(id);
+			if (location !== ViewContainerLocation.Sidebar) {
+				window.viewContainerLocations.set(id, location);
+			}
 			const pin = () => setPinned(location, [...getPinned(location), { id, pinned: true }]);
 			if (!storedLater) {
 				pin();
@@ -259,7 +272,7 @@ suite('NamedLayoutsService', () => {
 
 		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
 
-		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, getPinned, setPinned, setEnabled };
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, dropFromBar, getPinned, setPinned, setEnabled };
 	}
 
 	/** Collects the keys of the layouts that this window writes. */
@@ -460,6 +473,25 @@ suite('NamedLayoutsService', () => {
 			sideBarPinnedViewContainers: movedUnpinned,
 			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
 			afterClose: otherWindow,
+		});
+	});
+
+	test('a bar unpinning a view container as it drops it, as the view container is deregistered or moves to another part, does not change the layout', async () => {
+		const { service, window, storedLayouts, setPinned, removeViewContainer, dropFromBar } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		await service.createLayout('Review');
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
+		// The user moves Search to the panel
+		window.viewContainerLocations.set(search.id, ViewContainerLocation.Panel);
+		dropFromBar(search.id, ViewContainerLocation.Sidebar);
+		setPinned(ViewContainerLocation.Panel, [...profilePinned.panelPinnedViewContainers, search]);
+		await service.saveLayout();
+
+		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, {
+			sideBarPinnedViewContainers: [explorer, search, gitlens],
+			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
 		});
 	});
 

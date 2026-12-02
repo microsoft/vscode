@@ -384,7 +384,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 */
 	private onDidChangePinnedViewContainers(location: ViewContainerLocation): void {
 		const previous = this.lastPinnedViewContainers.get(location);
-		const current = this.paneCompositePartService.getPinnedViewContainers(location);
+		const current = this.getPinnedViewContainers(location);
 		this.lastPinnedViewContainers.set(location, current);
 		const key = PINNED_VIEW_CONTAINERS.find(([, pinnedLocation]) => pinnedLocation === location)?.[0];
 		const pinned = key && this.baseline?.[key];
@@ -499,7 +499,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		} finally {
 			this.settingWindowPinnedViewContainers = false;
 		}
-		this.lastPinnedViewContainers.set(location, this.paneCompositePartService.getPinnedViewContainers(location));
+		this.lastPinnedViewContainers.set(location, this.getPinnedViewContainers(location));
 	}
 
 	private captureState(): INamedLayoutState {
@@ -516,10 +516,22 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 	private capturePinnedViewContainers(): Pick<INamedLayoutState, typeof PINNED_VIEW_CONTAINERS[number][0]> {
 		return {
-			sideBarPinnedViewContainers: this.paneCompositePartService.getPinnedViewContainers(ViewContainerLocation.Sidebar),
-			panelPinnedViewContainers: this.paneCompositePartService.getPinnedViewContainers(ViewContainerLocation.Panel),
-			auxiliaryBarPinnedViewContainers: this.paneCompositePartService.getPinnedViewContainers(ViewContainerLocation.AuxiliaryBar),
+			sideBarPinnedViewContainers: this.getPinnedViewContainers(ViewContainerLocation.Sidebar),
+			panelPinnedViewContainers: this.getPinnedViewContainers(ViewContainerLocation.Panel),
+			auxiliaryBarPinnedViewContainers: this.getPinnedViewContainers(ViewContainerLocation.AuxiliaryBar),
 		};
+	}
+
+	/**
+	 * Returns the pinned view containers of the bar of a part for the view containers that are registered in that part. A bar keeps
+	 * others, such as those of extensions that are not installed, and unpins a view container before it drops it, as the view container
+	 * is deregistered or moves to another part. They are not the user's to change: the stored layout keeps them as they are.
+	 */
+	private getPinnedViewContainers(location: ViewContainerLocation): IPinnedViewContainerState[] {
+		return this.paneCompositePartService.getPinnedViewContainers(location).filter(({ id }) => {
+			const viewContainer = this.viewDescriptorService.getViewContainerById(id);
+			return !!viewContainer && this.viewDescriptorService.getViewContainerLocation(viewContainer) === location;
+		});
 	}
 
 	/**
