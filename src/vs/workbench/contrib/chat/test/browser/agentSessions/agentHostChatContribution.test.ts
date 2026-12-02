@@ -26299,7 +26299,7 @@ suite('AgentHostChatContribution', () => {
 					invocationMessage: 'Use computer',
 					confirmationTitle: 'Allow computer use?',
 					contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-server' },
-				} as ToolCallState;
+				} satisfies ToolCallState;
 				const childTurn = createActiveTurn('child-turn', { text: 'Continue the task', origin: { kind: MessageKind.User } }, modifiedAt);
 				childTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
 				const childSummary = {
@@ -26320,7 +26320,7 @@ suite('AgentHostChatContribution', () => {
 					chat: childChat,
 					turnId: childTurn.id,
 					toolCall: pendingToolCall,
-				};
+				} as const;
 				const addConfirmationRequest = () => agentHostService.fireAction({
 					channel: backend.toString(),
 					action: { type: ActionType.SessionInputNeededSet, request: confirmationRequest },
