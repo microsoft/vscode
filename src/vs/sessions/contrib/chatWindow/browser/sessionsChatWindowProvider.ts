@@ -56,7 +56,7 @@ import { ISessionsListModelService } from '../../../../workbench/contrib/session
 import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionGroupsService } from '../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { INewSessionTarget } from '../../../../workbench/contrib/sessions/browser/parts/chatView.js';
-import { ChatWindowComposerModel, ChatWindowComposers, createChatWindowComposerResource, getChatWindowComposerTarget, IChatWindowComposerInit, isChatWindowComposerResource } from '../../../../workbench/contrib/sessions/browser/chatEditor/chatWindowComposer.js';
+import { CHAT_WINDOW_COMPOSERS_STORAGE_KEY, ChatWindowComposerModel, ChatWindowComposers, createChatWindowComposerResource, getChatWindowComposerTarget, IChatWindowComposerInit, isChatWindowComposerResource } from '../../../../workbench/contrib/sessions/browser/chatEditor/chatWindowComposer.js';
 import { ChatWindowSessionDropTarget } from './chatWindowSessionDropTarget.js';
 
 /** The class of the element of an Agents chat window. */
@@ -480,7 +480,7 @@ export class SessionsChatWindowProvider extends Disposable implements IChatWindo
 		@IThemeService themeService: IThemeService,
 	) {
 		super();
-		this._composers = this._register(_instantiationService.createInstance(ChatWindowComposers, resource => this._waitForChat(resource).then(resolved => resolved?.session)));
+		this._composers = this._register(_instantiationService.createInstance(ChatWindowComposers, resource => this._waitForChat(resource).then(resolved => resolved?.session), CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		// A stored composer restored once the chat it restored as shows in an open window, not before: opening it can fail.
 		this._register(autorun(reader => {
 			for (const window of this._chatWindowService.windows.read(reader)) {

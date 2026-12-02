@@ -8,7 +8,8 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../..
 import { CancellationError } from '../../../../../../../base/common/errors.js';
 import { DeferredPromise, RunOnceScheduler, timeout } from '../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
-import { autorun, constObservable, IObservable, observableValue, transaction } from '../../../../../../../base/common/observable.js';
+import { autorun, constObservable, IObservable, observableSignal, observableValue, transaction } from '../../../../../../../base/common/observable.js';
+import { SyncDescriptor } from '../../../../../../../platform/instantiation/common/descriptors.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IProgressService } from '../../../../../../../platform/progress/common/progress.js';
 import { IViewsService } from '../../../../../../services/views/common/viewsService.js';
@@ -28,7 +29,7 @@ import { TestContextService, TestStorageService } from '../../../../../../test/c
 import { ChatViewPane } from '../../../../browser/widgetHosts/viewPane/chatViewPane.js';
 import { IChatViewSessionsList, IChatViewSessionsListProvider } from '../../../../browser/widgetHosts/viewPane/chatViewSessionsList.js';
 import { IChatWidgetViewModelChangeEvent } from '../../../../browser/chat.js';
-import { IChatViewDropTargetProvider, IChatViewHostNewChatOptions, IChatViewHostService, IChatViewHostShownSession, IChatViewNewChatTarget } from '../../../../browser/chatViewHost.js';
+import { IChatViewDropTargetProvider, IChatViewHostNewChatOptions, IChatViewHostService, IChatViewHostShownSession, IChatViewNewChatComposer, IChatViewNewChatTarget } from '../../../../browser/chatViewHost.js';
 import { ChatWidget } from '../../../../browser/widget/chatWidget.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { ChatOpenDiagnosticsService } from '../../../../common/chatOpenDiagnosticsService.js';
@@ -145,6 +146,7 @@ suite('ChatViewPane sessions refresh', () => {
 		const host = (sessionsOnly: boolean) => ({
 			chatViewHostService: { sessionsOnly: constObservable(sessionsOnly) },
 			sessionsControl: { focus: () => focused.push('sessions') },
+			_showsNewChatComposer: constObservable(false),
 			_widget: { focusInput: () => focused.push('chat') },
 		});
 		focusInput.call(host(true));
@@ -181,6 +183,7 @@ suite('ChatViewPane sessions refresh', () => {
 			layoutBody: () => events.push(`layout, chat ${widget.visible ? 'shown' : 'hidden'}`),
 			relayout: Reflect.get(ChatViewPane.prototype, 'relayout'),
 			updateWidgetVisibility: Reflect.get(ChatViewPane.prototype, 'updateWidgetVisibility'),
+			_showsNewChatComposer: constObservable(false),
 			_widget: undefined as typeof widget | undefined,
 		};
 		// As the Chat view creates them: its sessions control, then its chat widget
@@ -196,6 +199,201 @@ suite('ChatViewPane sessions refresh', () => {
 		assert.deepStrictEqual({ claimed, released: events }, {
 			claimed: ['visible false', 'layout, chat hidden'],
 			released: ['visible true', 'layout, chat shown'],
+		});
+	});
+
+	/**
+	 * A Chat view host whose chat widget shows `untitled-1`, a new chat, with the parts of the view that host a feature's
+	 * new-chat composer; `loadSession` shows a chat as the Chat view loads it.
+	 */
+	function createComposerHost(loadSession: (resource: URI, show: (resource: string, empty: boolean) => void) => Promise<IChatModel | undefined>) {
+		const events: string[] = [];
+		const descriptor = observableValue<SyncDescriptor<IChatViewNewChatComposer> | undefined>('newChatComposer', undefined);
+		const onDidChangeEmptyState = store.add(new Emitter<void>());
+		const onDidChangeViewModel = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
+		const view = mainWindow.document.body.appendChild(document.createElement('div'));
+		store.add(toDisposable(() => view.remove()));
+		const widget = {
+			domNode: document.createElement('div'),
+			viewModel: { sessionResource: URI.parse('vscode-chat-session://local/untitled-1') } as { sessionResource: URI } | undefined,
+			empty: true,
+			isEmpty() { return this.empty; },
+			onDidChangeEmptyState: onDidChangeEmptyState.event,
+			onDidChangeViewModel: onDidChangeViewModel.event,
+			focusInput: () => events.push('focus chat'),
+		};
+		const show = (resource: string, empty: boolean) => {
+			widget.viewModel = { sessionResource: URI.parse(resource) };
+			widget.empty = empty;
+			onDidChangeViewModel.fire({ previousSessionResource: undefined, currentSessionResource: widget.viewModel.sessionResource });
+		};
+		const composers: TestComposer[] = [];
+		class TestComposer implements IChatViewNewChatComposer {
+			readonly id = composers.push(this);
+			readonly started = new Emitter<URI>();
+			readonly onDidStart = this.started.event;
+			readonly input: HTMLInputElement;
+			constructor(log: string[], container: HTMLElement, target: IChatViewNewChatTarget | undefined) {
+				log.push(`create ${this.id}${target?.folder ? ` at ${target.folder.path}` : ''}`);
+				this.input = container.appendChild(document.createElement('input'));
+			}
+			layout(): void { }
+			focus(): void { this.input.focus(); }
+			setVisible(): void { }
+			aim(): void { }
+			didShowStartedChat(chat: URI): void { events.push(`showed ${this.id} ${chat.path}`); }
+			dispose(): void { this.started.dispose(); events.push(`dispose ${this.id}`); }
+		}
+		const container = view.appendChild(document.createElement('div'));
+		container.appendChild(widget.domNode);
+		const host = {
+			_register: <T extends IDisposable>(value: T) => store.add(value),
+			element: view,
+			instantiationService: { createInstance: (ctor: new (...args: unknown[]) => IChatViewNewChatComposer, ...args: unknown[]) => new ctor(...args) },
+			chatViewHostService: { newChatComposer: descriptor, sessionsOnly: constObservable(false) },
+			welcomeController: undefined,
+			isBodyVisible: () => true,
+			onDidChangeBodyVisibility: Event.None,
+			relayout: () => { },
+			_newChatComposer: store.add(new MutableDisposable<DisposableStore>()),
+			_newChatComposerView: undefined,
+			_newChatComposerTarget: undefined,
+			_startedNewChatComposer: undefined,
+			_newChatComposerRetired: observableSignal('newChatComposerRetired'),
+			_showsNewChatComposer: observableValue('showsNewChatComposer', false),
+			_widget: widget,
+			loadSession: (resource: URI) => {
+				events.push(`load ${resource.path}`);
+				return loadSession(resource, show);
+			},
+			createNewChatComposerView: Reflect.get(ChatViewPane.prototype, 'createNewChatComposerView'),
+			disposeNewChatComposer: Reflect.get(ChatViewPane.prototype, 'disposeNewChatComposer'),
+			showComposerSession: Reflect.get(ChatViewPane.prototype, 'showComposerSession'),
+			isFocusInViewOrNowhere: Reflect.get(ChatViewPane.prototype, 'isFocusInViewOrNowhere'),
+		};
+		(Reflect.get(ChatViewPane.prototype, 'createNewChatComposer') as (this: typeof host, container: HTMLElement, widget: object) => void).call(host, container, widget);
+		const state = () => ({ composer: host._showsNewChatComposer.get(), chat: widget.domNode.style.display !== 'none', composers: container.childElementCount - 1 });
+		const provide = () => descriptor.set(new SyncDescriptor<IChatViewNewChatComposer>(TestComposer, [events]), undefined);
+		return { events, descriptor, show, state, provide, composers, container: view, host };
+	}
+
+	/** A chat model that shows `resource`. */
+	const shownModel = (resource: URI) => upcastPartial<IChatModel>({ sessionResource: resource });
+
+	test('while a feature provides a new-chat composer, it shows in place of the chat widget for a new chat, stays with its input while another chat shows, and gives way to the chat of the session it starts', async () => {
+		const { events, descriptor, show, state, provide, composers } = createComposerHost(async (resource, show) => {
+			show(resource.toString(), false);
+			return shownModel(resource);
+		});
+		const steps: Record<string, ReturnType<typeof state>> = {};
+
+		steps.withoutProvider = state();
+		provide();
+		steps.newChat = state();
+		show('vscode-agent-host://local/session-1', false);
+		steps.otherChat = state();
+		show('vscode-chat-session://local/untitled-2', true);
+		steps.newChatAgain = state();
+		composers[0].started.fire(URI.parse('vscode-agent-host://local/started'));
+		await timeout(0);
+		steps.started = state();
+		descriptor.set(undefined, undefined);
+		steps.providerGone = state();
+
+		assert.deepStrictEqual({ steps, events }, {
+			steps: {
+				withoutProvider: { composer: false, chat: true, composers: 0 },
+				newChat: { composer: true, chat: false, composers: 1 },
+				// The composer stays, hidden, with what was typed in it
+				otherChat: { composer: false, chat: true, composers: 1 },
+				newChatAgain: { composer: true, chat: false, composers: 1 },
+				started: { composer: false, chat: true, composers: 0 },
+				providerGone: { composer: false, chat: true, composers: 0 },
+			},
+			events: ['create 1', 'load /started', 'dispose 1', 'showed 1 /started'],
+		});
+	});
+
+	test('a composer whose session does not show, as its chat fails to load or New Chat supersedes the load, gives way to a fresh composer for the new chat that shows then', async () => {
+		const outcomes: ((resource: URI, show: (resource: string, empty: boolean) => void) => IChatModel | undefined)[] = [
+			// The load fails: the Chat view shows a fresh new chat instead
+			(_resource, show) => { show('vscode-chat-session://local/untitled-fallback', true); return shownModel(URI.parse('vscode-chat-session://local/untitled-fallback')); },
+			// New Chat supersedes the load
+			(_resource, show) => { show('vscode-chat-session://local/untitled-new', true); return undefined; },
+		];
+		const { events, state, provide, composers } = createComposerHost(async (resource, show) => outcomes.shift()!(resource, show));
+		provide();
+		composers[0].started.fire(URI.parse('vscode-agent-host://local/failed'));
+		await timeout(0);
+		const afterFailure = state();
+		composers[1].started.fire(URI.parse('vscode-agent-host://local/superseded'));
+		await timeout(0);
+		const afterSuperseded = state();
+
+		assert.deepStrictEqual({ afterFailure, afterSuperseded, events }, {
+			afterFailure: { composer: true, chat: false, composers: 1 },
+			afterSuperseded: { composer: true, chat: false, composers: 1 },
+			events: ['create 1', 'load /failed', 'dispose 1', 'create 2', 'load /superseded', 'dispose 2', 'create 3'],
+		});
+	});
+
+	test('New Chat aimed somewhere while the chat of a composer\'s session loads aims the composer that replaces it', async () => {
+		const load = new DeferredPromise<IChatModel | undefined>();
+		const { events, provide, composers, show, host } = createComposerHost(() => load.p);
+		provide();
+		composers[0].started.fire(URI.parse('vscode-agent-host://local/started'));
+		await timeout(0);
+		// New Chat supersedes the load: it shows a new chat, and the load shows nothing
+		const newChatHost = Object.assign(host, {
+			loadSessionCts: store.add(new MutableDisposable<CancellationTokenSource>()),
+			_applyModelCts: store.add(new MutableDisposable<CancellationTokenSource>()),
+			updateViewState: () => { },
+			updateActions: () => { },
+			focusInput: () => { },
+			showModel: async () => {
+				show('vscode-chat-session://local/untitled-new', true);
+				load.complete(undefined);
+				await timeout(0);
+			},
+		});
+		await (Reflect.get(ChatViewPane.prototype, 'newChat') as (this: typeof newChatHost, target: IChatViewNewChatTarget, options: IChatViewHostNewChatOptions) => Promise<boolean>).call(newChatHost, { folder: URI.file('/aimed') }, { ownChat: true, preserveFocus: true });
+		newChatHost.loadSessionCts.value?.dispose();
+		newChatHost._applyModelCts.value?.dispose();
+
+		assert.deepStrictEqual(events, ['create 1', 'load /started', 'dispose 1', 'create 2 at /aimed']);
+	});
+
+	test('focus follows from a composer into the chat of the session it started, unless the user moved it elsewhere while the chat loaded', async () => {
+		const loads: DeferredPromise<void>[] = [];
+		const { events, provide, composers, show, container } = createComposerHost(async resource => {
+			const load = new DeferredPromise<void>();
+			loads.push(load);
+			await load.p;
+			show(resource.toString(), false);
+			return shownModel(resource);
+		});
+		const elsewhere = container.ownerDocument.body.appendChild(document.createElement('input'));
+		store.add(toDisposable(() => elsewhere.remove()));
+		provide();
+
+		composers[0].focus();
+		composers[0].started.fire(URI.parse('vscode-agent-host://local/stays'));
+		loads[0].complete();
+		await timeout(0);
+		const focusFollowed = events.includes('focus chat');
+
+		show('vscode-chat-session://local/untitled-2', true);
+		composers[1].focus();
+		composers[1].started.fire(URI.parse('vscode-agent-host://local/moved'));
+		elsewhere.focus();
+		events.length = 0;
+		loads[1].complete();
+		await timeout(0);
+
+		assert.deepStrictEqual({ focusFollowed, events, focusedElsewhere: container.ownerDocument.activeElement === elsewhere }, {
+			focusFollowed: true,
+			events: ['dispose 2', 'showed 2 /moved'],
+			focusedElsewhere: true,
 		});
 	});
 
@@ -396,6 +594,7 @@ suite('ChatViewPane sessions refresh', () => {
 			},
 			sessionsControlContainer: undefined as HTMLElement | undefined,
 			_widget: { focusInput: () => chatInput.focus() },
+			_showsNewChatComposer: constObservable(false),
 			updateWidgetVisibility: () => { },
 		};
 		Object.assign(host, { focusInput: Reflect.get(ChatViewPane.prototype, 'focusInput') });
@@ -1452,7 +1651,10 @@ suite('ChatViewPane widget readiness', () => {
 			onDidChangeBodyVisibility: Event.None,
 			isBodyVisible: () => true,
 			welcomeController: undefined,
-			chatViewHostService: { sessionsOnly: constObservable(false), dropTarget: constObservable(undefined), ...chatViewHostService },
+			chatViewHostService: { sessionsOnly: constObservable(false), dropTarget: constObservable(undefined), newChatComposer: constObservable(undefined), ...chatViewHostService },
+			_showsNewChatComposer: observableValue('showsNewChatComposer', false),
+			_newChatComposerRetired: observableSignal('newChatComposerRetired'),
+			_newChatComposer: store.add(new MutableDisposable<DisposableStore>()),
 			relayout: () => { },
 		}) as ChatViewPane;
 		const createChatControl = () => (Reflect.get(ChatViewPane.prototype, 'createChatControl') as (this: ChatViewPane, parent: HTMLElement) => ChatWidget).call(pane, mainWindow.document.createElement('div'));

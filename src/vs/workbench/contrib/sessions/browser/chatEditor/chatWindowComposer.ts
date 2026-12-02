@@ -548,9 +548,12 @@ export class ChatWindowComposers extends Disposable {
 	/**
 	 * @param _waitForSession Waits a while for the session of a resource to be known, such as once its provider loaded
 	 * it; undefined when it does not become known.
+	 * @param _storageKey Where it stores its composers, of the window's workspace: each surface that shows composers stores
+	 * its own, such as the chat windows ({@link CHAT_WINDOW_COMPOSERS_STORAGE_KEY}).
 	 */
 	constructor(
 		private readonly _waitForSession: (resource: URI) => Promise<ISession | undefined>,
+		private readonly _storageKey: string,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
@@ -646,7 +649,7 @@ export class ChatWindowComposers extends Disposable {
 	}
 
 	private _read(): void {
-		const raw = this._storageService.get(CHAT_WINDOW_COMPOSERS_STORAGE_KEY, StorageScope.WORKSPACE);
+		const raw = this._storageService.get(this._storageKey, StorageScope.WORKSPACE);
 		if (!raw) {
 			return;
 		}
@@ -671,9 +674,9 @@ export class ChatWindowComposers extends Disposable {
 		// A composer that restored and is open stores what it has now rather than what it restored from.
 		const composers = [...[...this._live.values()].map(composer => composer.toStored()), ...[...this._stored.entries()].filter(([key]) => !this._live.has(key)).map(([, stored]) => stored)];
 		if (composers.length) {
-			this._storageService.store(CHAT_WINDOW_COMPOSERS_STORAGE_KEY, stringify(composers.map(toStoredComposer)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			this._storageService.store(this._storageKey, stringify(composers.map(toStoredComposer)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		} else {
-			this._storageService.remove(CHAT_WINDOW_COMPOSERS_STORAGE_KEY, StorageScope.WORKSPACE);
+			this._storageService.remove(this._storageKey, StorageScope.WORKSPACE);
 		}
 	}
 }

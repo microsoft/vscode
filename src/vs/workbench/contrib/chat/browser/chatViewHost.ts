@@ -4,9 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Event } from '../../../../base/common/event.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
+import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { SessionTypeSelectionReason } from '../common/constants.js';
 import { IChatWidget } from './chat.js';
@@ -155,6 +157,29 @@ export interface IChatViewHost {
 	readonly shownSession?: IObservable<IChatViewHostShownSession | undefined>;
 }
 
+/**
+ * The widget that the Chat view shows in place of its own chat while it shows a new chat, such as a feature's new-session
+ * composer. The Chat view creates it ({@link IChatViewContribution.newChatComposer}) in a container of its own, where its
+ * chat goes, beside or below its sessions, and shows the chat of the session it starts.
+ */
+export interface IChatViewNewChatComposer extends IDisposable {
+	layout(width: number, height: number): void;
+	focus(): void;
+	setVisible(visible: boolean): void;
+	/** Aims the composer at `target`, such as the folder of a new session that a sessions list starts. */
+	aim(target: IChatViewNewChatTarget): void;
+	/** Fires with the chat of the session that the composer started, which the Chat view then shows in its place. */
+	readonly onDidStart: Event<URI>;
+	/** Tells the composer that the Chat view shows `chat`, one that the composer started ({@link onDidStart}). */
+	didShowStartedChat(chat: URI): void;
+}
+
+/**
+ * The widget class of the Chat view's new-chat composers, with the state its widgets share as static arguments: the Chat
+ * view creates each in a container of its own, aimed at a target, if any.
+ */
+export type ChatViewNewChatComposerDescriptor = SyncDescriptor<IChatViewNewChatComposer>;
+
 /** What a feature contributes to the Chat view while it is registered ({@link IChatViewHostService.register}). */
 export interface IChatViewContribution {
 	/** A host that replaces the Chat view as where its chats show. */
@@ -169,6 +194,8 @@ export interface IChatViewContribution {
 	readonly chatsOpenElsewhere?: boolean;
 	/** Whether new chats open as editors and the Chat view stays sessions-only even while it holds a draft. */
 	readonly newChatsOpenInEditor?: boolean;
+	/** What the Chat view shows in place of its own chat while it shows a new chat, such as a new-session composer. */
+	readonly newChatComposer?: ChatViewNewChatComposerDescriptor;
 }
 
 /**
@@ -237,6 +264,8 @@ export interface IChatViewHostService extends IChatViewHost {
 	readonly chatsOpenElsewhere: IObservable<boolean>;
 	/** Whether a contribution routes new chats to editors ({@link IChatViewContribution.newChatsOpenInEditor}). */
 	readonly newChatsOpenInEditor: IObservable<boolean>;
+	/** What the Chat view shows in place of its own chat while it shows a new chat ({@link IChatViewContribution.newChatComposer}). */
+	readonly newChatComposer: IObservable<ChatViewNewChatComposerDescriptor | undefined>;
 
 	/**
 	 * Registers what a feature contributes to the Chat view until the returned disposable is disposed. Of each part, the

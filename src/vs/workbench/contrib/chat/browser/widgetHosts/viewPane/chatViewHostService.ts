@@ -17,7 +17,7 @@ import { IViewDescriptorService, ViewContainerLocation } from '../../../../../co
 import { IWorkbenchLayoutService, Parts } from '../../../../../services/layout/browser/layoutService.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { ChatViewId, IChatWidget } from '../../chat.js';
-import { getChatViewHostOpenReason, IChatViewHost, IChatViewHostOpenOptions, IChatViewHostRevealOptions, IChatViewHostService, IChatViewHostSessionStart, IChatViewHostSessionStartOptions, IChatViewHostNewChatOptions, IChatViewHostShownSession, IChatViewNewChatTarget, IChatViewContribution, IChatViewDropTargetProvider } from '../../chatViewHost.js';
+import { getChatViewHostOpenReason, IChatViewHost, IChatViewHostOpenOptions, IChatViewHostRevealOptions, IChatViewHostService, IChatViewHostSessionStart, IChatViewHostSessionStartOptions, IChatViewHostNewChatOptions, IChatViewHostShownSession, IChatViewNewChatTarget, IChatViewContribution, IChatViewDropTargetProvider, ChatViewNewChatComposerDescriptor } from '../../chatViewHost.js';
 import { IChatViewSessionsListProvider } from './chatViewSessionsList.js';
 import { ChatViewPane } from './chatViewPane.js';
 
@@ -229,6 +229,7 @@ export class ChatViewHostService extends Disposable implements IChatViewHostServ
 	readonly sessionsOnly: IObservable<boolean>;
 	readonly chatsOpenElsewhere: IObservable<boolean>;
 	readonly newChatsOpenInEditor: IObservable<boolean>;
+	readonly newChatComposer: IObservable<ChatViewNewChatComposerDescriptor | undefined>;
 	readonly sessionsListExpected: IObservable<boolean>;
 
 	constructor(
@@ -248,6 +249,7 @@ export class ChatViewHostService extends Disposable implements IChatViewHostServ
 		});
 		this.sessionsList = derived(this, reader => this.contributions.read(reader).findLast(contribution => contribution.sessionsList)?.sessionsList);
 		this.dropTarget = derived(this, reader => this.contributions.read(reader).findLast(contribution => contribution.dropTarget)?.dropTarget);
+		this.newChatComposer = derived(this, reader => this.contributions.read(reader).findLast(contribution => contribution.newChatComposer)?.newChatComposer);
 		// Remote windows and the Agents window keep the Chat view's own list: nothing there provides another
 		const providable = !environmentService.isSessionsWindow && !environmentService.remoteAuthority;
 		this.sessionsListExpected = derived(this, reader => providable && chatViewSessionsListService.enabled.read(reader) && !this.sessionsList.read(reader));

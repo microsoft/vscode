@@ -245,6 +245,7 @@ import './contrib/sessions/browser/editorWindow/editorWindowSessions.contributio
 import './contrib/sessionChanges/browser/sessionChanges.contribution.js';
 import './contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution.js';
 import './contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
+import './contrib/sessions/browser/chatView/chatViewSessionComposer.contribution.js';
 import './contrib/sessions/providers/agentsView/browser/agentsViewProviders.contribution.js';
 // Worktree support of the editor window, not of the Agents window or its mobile package
 import './contrib/chat/browser/agentSessions/agentHost/agentHostWorktree.contribution.js';

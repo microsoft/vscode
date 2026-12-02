@@ -399,7 +399,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		}, { cloud: [OpenAgentHostModePickerAction.ID, OpenAgentHostAutoApprovePickerAction.ID], sessions: [], disabled: [], local: [] });
 	});
 
-	test('the folder chip of worktree support shows for a local agent host chat in a local single-folder window, also in Agents mode with the setting off, not for a remote agent host chat', () => {
+	test('the folder chip of worktree support shows for a local agent host chat in a local single-folder window, not in Agents mode, where the agent\'s isolation picker offers worktrees, nor for a remote agent host chat', () => {
 		const worktreeItem = MenuRegistry.getMenuItems(MenuId.ChatInputSecondary).filter(isIMenuItem)
 			.find(item => item.command.id === OpenAgentHostFolderPickerAction.ID && item.when?.keys().includes(`config.${ChatConfiguration.EditorWindowEnableWorktree}`));
 		const visible = (type: string, setting = true, agentsMode = false) => {
@@ -421,7 +421,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			off: visible('agent-host-copilot', false),
 			agentsMode: visible('agent-host-copilot', false, true),
 			remote: visible('remote-localhost__8081-copilot'),
-		}, { local: true, off: false, agentsMode: true, remote: false });
+		}, { local: true, off: false, agentsMode: false, remote: false });
 	});
 
 	test('cloud drafts reuse the combined picker without an agent host connection', async () => {
