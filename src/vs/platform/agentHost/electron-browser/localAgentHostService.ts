@@ -71,6 +71,7 @@ import {
 	IAgentHostManagedSettingsDiagnostics,
 	IAgentHostNetworkDiagnosticsInfo,
 	IAgentHostNetworkFetchResult,
+	type IAgentHostProviderSessionActivity,
 	IAgentHostService,
 	IAgentHostSocketInfo,
 	type IAgentHostOTelSettings,
@@ -875,6 +876,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	getSessionStateFile(session: URI, chat?: URI): Promise<URI | undefined> {
 		return this._getManagementService().getSessionStateFile(session, chat);
+	}
+
+	getSessionActivity(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]> {
+		return this._getManagementService().getSessionActivity(since);
 	}
 
 	collectDebugLogs(session: URI | undefined, kind: AgentHostDebugLogsArtifactKind, chat?: URI, progressToken?: string): Promise<IAgentHostDebugLogsArtifact> {

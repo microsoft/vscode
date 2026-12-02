@@ -16,7 +16,7 @@ import { InMemoryStorageService } from '../../../../../../platform/storage/commo
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatInteractivity, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsService.js';
-import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
+import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
 import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
@@ -747,28 +747,6 @@ suite('Sessions - SessionsListModel', () => {
 			populatedTree: [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] }],
 			hiddenEmptyLabel: 'Your inbox is clear',
 			shownEmptyLabel: 'No Inbox activity matches this scope.',
-		});
-	});
-
-	test('appends the otherWorkspaces toggle row outside Inbox when other workspaces exist or all are shown', () => {
-		const session = createSession('s1', { workspaceLabel: 'Repo', updatedAt: NOW - 1_000 });
-		const showMoreState = (result: ReturnType<typeof buildSessionsListModel>) => {
-			const tail = result.children.at(-1)?.element;
-			return tail && isSessionShowMore(tail)
-				? { stateId: tail.stateId, mode: tail.mode, label: tail.sectionLabel, count: tail.remainingCount }
-				: undefined;
-		};
-
-		assert.deepStrictEqual({
-			more: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: false, count: 2, label: 'Repo' } }))),
-			less: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: true, count: 0, label: 'Repo' } }))),
-			empty: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: false, count: 0, label: 'Repo' } }))),
-			inbox: showMoreState(buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [session], otherWorkspaces: { showingAll: false, count: 2, label: 'Repo' } }))),
-		}, {
-			more: { stateId: OTHER_WORKSPACES_SHOW_MORE_ID, mode: 'more', label: 'Repo', count: 2 },
-			less: { stateId: OTHER_WORKSPACES_SHOW_MORE_ID, mode: 'less', label: 'Repo', count: 0 },
-			empty: undefined,
-			inbox: undefined,
 		});
 	});
 

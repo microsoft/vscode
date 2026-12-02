@@ -188,6 +188,8 @@ import '../workbench/contrib/modernUI/electron-browser/frostedGlass.contribution
 // Tags
 import '../workbench/contrib/tags/electron-browser/workspaceTagsService.js';
 import '../workbench/contrib/tags/electron-browser/tags.contribution.js';
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/electron-browser/aiToolUsage.contribution.js';
 // Performance
 import '../workbench/contrib/performance/electron-browser/performance.contribution.js';
 

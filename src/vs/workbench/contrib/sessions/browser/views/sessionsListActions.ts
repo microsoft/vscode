@@ -66,6 +66,8 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
 import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { NewQuickChatAction } from '../chat/newQuickChatAction.js';
+import { NewSessionPickFolderQuickPickAction } from '../chat/newSessionFolderQuickPickAction.js';
 
 /**
  * Throws the failures of a batch archive: a single failure as itself, so a cancellation stays
@@ -967,6 +969,10 @@ export function registerSessionsListActions(): IDisposable {
 
 function createSessionsListActions(): DisposableStore {
 	const store = new DisposableStore();
+
+	// The ways of the sessions header's New menu to start a session, beside New Session, which each window has its own of
+	store.add(registerAction2(NewQuickChatAction));
+	store.add(registerAction2(NewSessionPickFolderQuickPickAction));
 
 	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike` and `openNewSessionInWorkspace`.
 	store.add(registerAction2(class NewSessionForWorkspaceAction extends Action2 {

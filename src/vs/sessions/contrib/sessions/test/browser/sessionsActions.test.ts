@@ -603,6 +603,7 @@ suite('Sessions - Actions', () => {
 			[MARK_SESSION_UNREAD_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID],
 			[TOGGLE_PIN_SESSION_COMMAND_ID],
 			[MenuId.ChatViewMode.id, 'sessions.sessionHeader.rename'],
+			['sessions.openInChatWindow'],
 		];
 
 		assert.deepStrictEqual({
@@ -1048,6 +1049,9 @@ suite('Sessions - Actions', () => {
 				}
 			});
 
+			// The Agents window's navigation, which the action starts the quick chat through
+			instantiationService.stub(ICommandService, upcastPartial<ICommandService>({}));
+			instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
 			await handler(instantiationService);
 			return { unsetNewSessionCalls, openQuickChatCalls, selectNoWorkspaceCalls, focusedSessionId };
 		};

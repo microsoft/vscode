@@ -1875,6 +1875,45 @@ suite('ChatInputModelSelectionController', () => {
 		});
 	});
 
+	test('a model outside the session pool resets to its equivalent, else to the regular chat default', () => {
+		const sessionType = 'agent-host-copilotcli';
+		const withId = (selected: ILanguageModelChatMetadataAndIdentifier, id: string) => ({ ...selected, metadata: { ...selected.metadata, id, family: id } });
+		const generalSol = withId(model('copilot/gpt-6.1-sol'), 'gpt-6.1-sol');
+		const generalDefaultBase = withId(model('copilot/auto'), 'auto');
+		const generalDefault = { ...generalDefaultBase, metadata: { ...generalDefaultBase.metadata, isDefaultForLocation: { [ChatAgentLocation.Chat]: true } } };
+		const hostAuto = withId(hostModel(`${sessionType}:auto`), 'auto');
+		const hostFable = withId(hostModel(`${sessionType}:claude-fable-5`), 'claude-fable-5');
+		const hostSol = withId(hostModel(`${sessionType}:gpt-6.1-sol`), 'gpt-6.1-sol');
+		const run = (hostModels: ILanguageModelChatMetadataAndIdentifier[]) => {
+			const state: { sessionType: string | undefined } = { sessionType: undefined };
+			const runtime: IChatInputModelSelectionRuntime = {
+				getCurrentSessionType: () => state.sessionType,
+				isEmpty: () => true,
+				getModels: type => type ? hostModels : [generalDefault, generalSol],
+				getAllModels: () => [generalDefault, generalSol, ...hostModels],
+				getConfiguredModelValue: () => undefined,
+				isModelSupportedHere: () => true,
+				getDeclaredDefaultModel: models => models.find(candidate => candidate.metadata.isDefaultForLocation[ChatAgentLocation.Chat]),
+				getBoundConversationKey: () => 'chat:one',
+				...createIntentStore(() => 'chat:one'),
+				applyModel: () => { },
+			};
+			const controller = disposables.add(new ChatInputModelSelectionController(runtime));
+			controller.initialize(generalSol.identifier);
+			state.sessionType = sessionType;
+			controller.ensureCurrentModelSupported();
+			return controller.currentModel.get()?.identifier;
+		};
+
+		assert.deepStrictEqual({
+			equivalent: run([hostAuto, hostFable, hostSol]),
+			regularDefault: run([hostFable, hostAuto]),
+		}, {
+			equivalent: hostSol.identifier,
+			regularDefault: hostAuto.identifier,
+		});
+	});
+
 	test('clears the previous model while the destination harness pool loads', () => {
 		const sessionType = 'agent-host-test';
 		const general = model('test/general');
