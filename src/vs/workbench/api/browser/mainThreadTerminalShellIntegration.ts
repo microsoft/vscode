@@ -86,11 +86,7 @@ export class MainThreadTerminalShellIntegration extends Disposable implements Ma
 			// TerminalShellExecution.read
 			const forwarder = new ShellExecutionDataForwarder(commandId, e.instance.onData, data => this._proxy.$shellExecutionData(instanceId, data));
 			this._executionDataForwarders.set(instanceId, forwarder);
-			hasReader.then(value => {
-				if (!value) {
-					forwarder.pause();
-				}
-			});
+			hasReader.then(value => forwarder.setHasReader(value), () => forwarder.setHasReader(false));
 		}));
 
 		// onDidEndTerminalShellExecution
@@ -158,6 +154,10 @@ function instanceSupportsExecuteCommandApi(instance: ITerminalInstance): boolean
  * count, but a batch is sent at most {@link ShellExecutionDataForwarder._flushDelay}ms after its
  * first chunk or once it reaches {@link ShellExecutionDataForwarder._maxBatchLength} characters,
  * so continuous output is neither held back nor buffered without limit.
+ *
+ * Until the extension host reports whether the execution has a reader, data is held instead of
+ * sent. Otherwise a reader added after the report could get the data sent before it, then miss
+ * the data dropped because of it.
  */
 class ShellExecutionDataForwarder extends Disposable {
 	private static readonly _flushDelay = 50;
@@ -165,9 +165,18 @@ class ShellExecutionDataForwarder extends Disposable {
 
 	private _batch: string[] = [];
 	private _batchLength = 0;
-	private _isResumed = false;
+	/** Whether data is sent, `undefined` while waiting for the extension host. */
+	private _isSending: boolean | undefined;
+	/** Whether the batch was due while waiting for the extension host. */
+	private _isFlushDue = false;
 	private readonly _listener = this._register(new MutableDisposable());
-	private readonly _flushScheduler = this._register(new RunOnceScheduler(() => this._flush(), ShellExecutionDataForwarder._flushDelay));
+	private readonly _flushScheduler = this._register(new RunOnceScheduler(() => {
+		if (this._isSending === undefined) {
+			this._isFlushDue = true;
+		} else {
+			this._flush();
+		}
+	}, ShellExecutionDataForwarder._flushDelay));
 
 	constructor(
 		readonly commandId: number,
@@ -179,24 +188,38 @@ class ShellExecutionDataForwarder extends Disposable {
 	}
 
 	/**
-	 * Stops sending data and drops the data that wasn't sent yet, as the execution has no reader.
-	 * This is ignored after {@link resume}, which can arrive first when the extension host adds
-	 * a reader right after it reported that there was none.
+	 * Sends the held data when the execution has a reader, otherwise stops sending data and drops
+	 * it. This is ignored after {@link resume}, which can arrive first when the extension host
+	 * adds a reader right after it reported that there was none.
 	 */
-	pause(): void {
-		if (this._isResumed) {
+	setHasReader(value: boolean): void {
+		if (this._isSending !== undefined || this._store.isDisposed) {
 			return;
 		}
-		this._listener.clear();
-		this._flushScheduler.cancel();
-		this._batch = [];
-		this._batchLength = 0;
+		this._isSending = value;
+		if (value) {
+			if (this._isFlushDue) {
+				this._flush();
+			}
+		} else {
+			this._listener.clear();
+			this._flushScheduler.cancel();
+			this._isFlushDue = false;
+			this._batch = [];
+			this._batchLength = 0;
+		}
 	}
 
 	resume(): void {
-		this._isResumed = true;
-		if (!this._listener.value && !this._store.isDisposed) {
+		if (this._store.isDisposed) {
+			return;
+		}
+		this._isSending = true;
+		if (!this._listener.value) {
 			this._listen();
+		}
+		if (this._isFlushDue) {
+			this._flush();
 		}
 	}
 
@@ -210,6 +233,9 @@ class ShellExecutionDataForwarder extends Disposable {
 			this._batch.push(data);
 			this._batchLength += data.length;
 			if (this._batchLength >= ShellExecutionDataForwarder._maxBatchLength) {
+				// Don't hold more while waiting for the extension host. As this data may reach a
+				// reader, keep sending even if there is none, so a reader added later has no gap.
+				this._isSending ??= true;
 				this._flush();
 			} else if (!this._flushScheduler.isScheduled()) {
 				this._flushScheduler.schedule();
@@ -219,6 +245,7 @@ class ShellExecutionDataForwarder extends Disposable {
 
 	private _flush(): void {
 		this._flushScheduler.cancel();
+		this._isFlushDue = false;
 		if (this._batch.length) {
 			const data = this._batch.join('');
 			this._batch = [];

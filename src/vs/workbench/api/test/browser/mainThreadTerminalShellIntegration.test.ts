@@ -43,7 +43,7 @@ suite('MainThreadTerminalShellIntegration', () => {
 		return { instance, data, executed, finished };
 	}
 
-	function createIntegration(instances: ITerminalInstance[], hasReader = true) {
+	function createIntegration(instances: ITerminalInstance[], hasReader: boolean | Promise<boolean> = true) {
 		const disposed = store.add(new Emitter<ITerminalInstance>());
 		const events: string[] = [];
 		const terminalService = new class extends mock<ITerminalService>() {
@@ -245,4 +245,61 @@ suite('MainThreadTerminalShellIntegration', () => {
 			sentLargeData: 5,
 		});
 	}));
+
+	test('data is held until a late reply, so a reader added after it gets no gap', () => runWithFakedTimers({}, async () => {
+		const terminal = createTerminal(1);
+		const { integration, events } = createIntegration([terminal.instance], timeout(70).then(() => false));
+		const current = command();
+		terminal.executed.fire(current);
+		terminal.data.fire('a');
+		await timeout(60);
+		terminal.data.fire('b');
+		await timeout(20);
+		integration.$startSendingExecutionData(1, 1);
+		terminal.data.fire('c');
+		terminal.finished.fire(current);
+		assert.deepStrictEqual(events, ['1:start', '1:data:c', '1:end']);
+	}));
+
+	test('data held until a late reply that reports a reader is sent with the reply', () => runWithFakedTimers({}, async () => {
+		const terminal = createTerminal(1);
+		const { events } = createIntegration([terminal.instance], timeout(70).then(() => true));
+		const current = command();
+		terminal.executed.fire(current);
+		terminal.data.fire('a');
+		await timeout(60);
+		terminal.data.fire('b');
+		await timeout(20);
+		const sentOnReply = [...events];
+		terminal.data.fire('c');
+		terminal.finished.fire(current);
+		assert.deepStrictEqual({ sentOnReply, events }, {
+			sentOnReply: ['1:start', '1:data:ab'],
+			events: ['1:start', '1:data:ab', '1:data:c', '1:end'],
+		});
+	}));
+
+	test('large data before the reply is sent and keeps being sent when there is no reader', () => runWithFakedTimers({}, async () => {
+		const terminal = createTerminal(1);
+		const { events } = createIntegration([terminal.instance], timeout(70).then(() => false));
+		const current = command();
+		terminal.executed.fire(current);
+		terminal.data.fire('x'.repeat(1024 * 1024));
+		await timeout(80);
+		terminal.data.fire('more');
+		terminal.finished.fire(current);
+		assert.deepStrictEqual(events.map(e => e.slice(0, 12)), ['1:start', '1:data:xxxxx', '1:data:more', '1:end']);
+	}));
+
+	test('a failed reply stops sending data', async () => {
+		const terminal = createTerminal(1);
+		const { events } = createIntegration([terminal.instance], Promise.reject(new Error('Canceled')));
+		const current = command();
+		terminal.executed.fire(current);
+		terminal.data.fire('unsent');
+		await timeout(0);
+		const isListening = terminal.data.hasListeners();
+		terminal.finished.fire(current);
+		assert.deepStrictEqual({ events, isListening }, { events: ['1:start', '1:end'], isListening: false });
+	});
 });
