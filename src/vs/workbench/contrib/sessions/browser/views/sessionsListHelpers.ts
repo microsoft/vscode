@@ -5,6 +5,7 @@
 
 import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
 import { IReader } from '../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -85,10 +86,29 @@ export function getSessionSectionType(sectionId: string): string {
  * a cloud folder, which an editor window can't open.
  */
 export function getSessionsRootFolder(sessions: readonly ISession[]): URI | undefined {
+	return getSessionsRoot(sessions)?.rootFolder;
+}
+
+/**
+ * The {@link ISessionSection.rootFolder} and {@link ISessionSection.workspaceFile} of a workspace section with these
+ * sessions, both of the same session: the first that has a root folder.
+ */
+export function getSessionsWorkspaceRoot(sessions: readonly ISession[]): Pick<ISessionSection, 'rootFolder' | 'workspaceFile'> {
+	const root = getSessionsRoot(sessions);
+	return { ...(root?.rootFolder ? { rootFolder: root.rootFolder } : {}), ...(root?.workspaceFile ? { workspaceFile: root.workspaceFile } : {}) };
+}
+
+/** The root folder of the first of `sessions` that has one, unless a cloud folder, and the local workspace file that session records. */
+function getSessionsRoot(sessions: readonly ISession[]): { readonly rootFolder: URI | undefined; readonly workspaceFile: URI | undefined } | undefined {
 	for (const session of sessions) {
-		const root = getSessionPresentationWorkspace(session, undefined)?.folders[0]?.root;
+		const workspace = getSessionPresentationWorkspace(session, undefined);
+		const root = workspace?.folders[0]?.root;
 		if (root) {
-			return root.scheme === GITHUB_REMOTE_FILE_SCHEME ? undefined : root;
+			const workspaceFile = (workspace.workspaceConfig ?? session.workspace.get()?.workspaceConfig)?.uri;
+			return {
+				rootFolder: root.scheme === GITHUB_REMOTE_FILE_SCHEME ? undefined : root,
+				workspaceFile: workspaceFile?.scheme === Schemas.file ? workspaceFile : undefined,
+			};
 		}
 	}
 	return undefined;
@@ -628,13 +648,12 @@ export function groupByWorkspace(sessions: ISession[], listedLabels: readonly st
 
 	const result: ISessionSection[] = order.map(label => {
 		const sessions = groups.get(label)!;
-		const rootFolder = getSessionsRootFolder(sessions);
 		return {
 			id: `workspace:${label}`,
 			collapseStateId: workspaceCollapseStateId(sessions),
 			label,
 			sessions,
-			...(rootFolder ? { rootFolder } : {}),
+			...getSessionsWorkspaceRoot(sessions),
 		};
 	});
 
