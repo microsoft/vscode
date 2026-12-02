@@ -781,17 +781,22 @@ export function createStaticIPCHandle(directoryPath: string, type: string, versi
 
 	// Mac & Unix: Use socket file
 	// Unix: Prefer XDG_RUNTIME_DIR over user data path, unless portable
+	// and the user data path fits within the platform limit
 	// Trim the version and type values for the socket to prevent too large
 	// file names causing issues: https://unix.stackexchange.com/q/367008
 
 	const versionForSocket = version.substr(0, 4);
 	const typeForSocket = type.substr(0, 6);
 
+	const userDataHandle = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
+	const limit = safeIpcPathLengths[platform];
+	const userDataHandleTooLong = typeof limit === 'number' && VSBuffer.byteLength(userDataHandle) >= limit;
+
 	let result: string;
-	if (process.platform !== 'darwin' && XDG_RUNTIME_DIR && !process.env['VSCODE_PORTABLE']) {
+	if (process.platform !== 'darwin' && XDG_RUNTIME_DIR && (!process.env['VSCODE_PORTABLE'] || userDataHandleTooLong)) {
 		result = join(XDG_RUNTIME_DIR, `vscode-${scopeForSocket}-${versionForSocket}-${typeForSocket}.sock`);
 	} else {
-		result = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
+		result = userDataHandle;
 	}
 
 	// Validate length. Unlike `createRandomIPCHandle`, the path here must be derived

@@ -12,8 +12,9 @@ import { Barrier, timeout } from '../../../../common/async.js';
 import { VSBuffer } from '../../../../common/buffer.js';
 import { Emitter, Event } from '../../../../common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../common/lifecycle.js';
+import { join } from '../../../../common/path.js';
 import { ILoadEstimator, PersistentProtocol, Protocol, ProtocolConstants, SocketCloseEvent, SocketDiagnosticsEventType, SocketTimeoutReason } from '../../common/ipc.net.js';
-import { createRandomIPCHandle, createStaticIPCHandle, NodeSocket, WebSocketNodeSocket } from '../../node/ipc.net.js';
+import { createRandomIPCHandle, createStaticIPCHandle, NodeSocket, WebSocketNodeSocket, XDG_RUNTIME_DIR } from '../../node/ipc.net.js';
 import { flakySuite } from '../../../../test/common/testUtils.js';
 import { runWithFakedTimers } from '../../../../test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../test/common/utils.js';
@@ -641,6 +642,26 @@ flakySuite('IPC, create handle', () => {
 
 	test('createStaticIPCHandle', async () => {
 		return testIPCHandle(createStaticIPCHandle(tmpdir(), 'test', '1.64.0'));
+	});
+
+	test('createStaticIPCHandle uses XDG_RUNTIME_DIR when the portable path is too long', () => {
+		if (process.platform !== 'linux' || !XDG_RUNTIME_DIR) {
+			return;
+		}
+
+		const portable = process.env['VSCODE_PORTABLE'];
+		process.env['VSCODE_PORTABLE'] = tmpdir();
+		try {
+			assert.ok(createStaticIPCHandle(tmpdir(), 'test', '1.64.0').startsWith(tmpdir()));
+			assert.ok(createStaticIPCHandle(join(tmpdir(), 'a'.repeat(120)), 'test', '1.64.0').startsWith(XDG_RUNTIME_DIR));
+			assert.ok(createStaticIPCHandle(join(tmpdir(), '\u00e9'.repeat(50)), 'test', '1.64.0').startsWith(XDG_RUNTIME_DIR));
+		} finally {
+			if (portable === undefined) {
+				delete process.env['VSCODE_PORTABLE'];
+			} else {
+				process.env['VSCODE_PORTABLE'] = portable;
+			}
+		}
 	});
 
 	function testIPCHandle(handle: string): Promise<void> {
