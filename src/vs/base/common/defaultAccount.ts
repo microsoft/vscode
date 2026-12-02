@@ -3,11 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IExtraKnownMarketplaceEntry } from './managedSettings.js';
+import type { ManagedSettingsData } from './policy.js';
 
 export interface IQuotaSnapshotData {
 	readonly overage_count: number;
+	readonly overage_entitlement: number;
 	readonly overage_permitted: boolean;
+	readonly credits_used?: number;
 	readonly percent_remaining: number;
 	readonly unlimited: boolean;
 	readonly quota_reset_at?: number;
@@ -35,18 +37,26 @@ export interface IEntitlementsData extends ILegacyQuotaSnapshotData {
 	readonly can_signup_for_limited: boolean;
 	readonly copilot_plan: string;
 	readonly organization_login_list: string[];
+	readonly is_staff?: boolean;
 	readonly analytics_tracking_id: string;
 	readonly limited_user_reset_date?: string; 	// for Copilot Free
 	readonly quota_reset_date?: string; 		// for all other Copilot SKUs
 	readonly quota_reset_date_utc?: string; 	// for all other Copilot SKUs (includes time)
 	readonly token_based_billing?: boolean;
 	readonly can_upgrade_plan?: boolean;
+	readonly cloud_sessions_enabled?: boolean;
 	readonly cloud_session_storage_enabled?: boolean;
+	/** Who pays for the user's Copilot (enterprise, organization or the user), when the server sends it. */
+	readonly billable_owner?: {
+		readonly universal_key: string;
+		readonly account_type: string;
+	} | null;
 	readonly quota_snapshots?: {
 		chat?: IQuotaSnapshotData;
 		completions?: IQuotaSnapshotData;
 		premium_interactions?: IQuotaSnapshotData;
 	};
+	readonly endpoints?: Record<string, string>;
 }
 
 export interface IPolicyData {
@@ -58,33 +68,30 @@ export interface IPolicyData {
 	readonly mcpAccess?: 'allow_all' | 'registry_only';
 
 	/**
-	 * Enterprise-managed plugin enablement, delivered via the Copilot
-	 * `managed_settings` API. Keys are plugin IDs in `<plugin>@<marketplace>`
-	 * form; values are explicit enable/disable. Consumers that read
-	 * `chat.pluginLocations` should merge these with user-supplied path-keyed
-	 * entries via `IConfigurationService.inspect()`.
+	 * Normalized enterprise-managed settings, keyed by dot-separated managed-settings
+	 * paths such as `permissions.disableBypassPermissionsMode`. This is the single
+	 * channel for enterprise-managed configuration: server-delivered settings and
+	 * native MDM settings both project into this bag, so policy `value()` callbacks
+	 * behave identically regardless of source. Structured settings (e.g.
+	 * `enabledPlugins`, `extraKnownMarketplaces`) are carried as canonical JSON strings.
 	 */
-	readonly enabledPlugins?: Readonly<Record<string, boolean>>;
+	readonly managedSettings?: ManagedSettingsData;
 
 	/**
-	 * Enterprise-managed marketplace references, delivered via the Copilot
-	 * `managed_settings` API. Each entry preserves the marketplace `name`
-	 * (used as `displayLabel` so that `enabledPlugins["plugin@<name>"]` keys
-	 * resolve) plus the original `source` discriminator. Legacy string entries
-	 * are still accepted for forward/backward compatibility.
+	 * Whether at least one managed-settings delivery channel currently contributes governance.
+	 * The harness permissions `vscode.temporaryAllowLocalHarness` and `vscode.allowedHarnesses` do
+	 * not contribute to this flag; other settings retain presence-based governance.
+	 *
+	 * Unlike {@link managedSettings}, this also reflects structured runtime-owned keys that the
+	 * policy projection does not retain.
 	 */
-	readonly extraKnownMarketplaces?: readonly (string | IExtraKnownMarketplaceEntry)[];
-
-	/**
-	 * Enterprise-managed strict-marketplace flag. When true, only marketplaces
-	 * listed in `extraKnownMarketplaces` (plus the user's own) are trusted.
-	 */
-	readonly strictKnownMarketplaces?: boolean;
+	readonly managedSettingsActive?: boolean;
 }
 
 export interface ICopilotTokenInfo {
 	readonly sn?: string;
 	readonly fcv1?: string;
+	readonly st?: string;
 }
 
 export interface IDefaultAccountAuthenticationProvider {
@@ -93,10 +100,34 @@ export interface IDefaultAccountAuthenticationProvider {
 	readonly enterprise: boolean;
 }
 
+/** A Copilot service that a Microsoft sign-in can use. */
+export type CopilotServiceKind = 'github' | 'm365';
+
 export interface IDefaultAccount {
 	readonly authenticationProvider: IDefaultAccountAuthenticationProvider;
 	readonly accountName: string;
 	readonly sessionId: string;
 	readonly enterprise: boolean;
 	readonly entitlementsData?: IEntitlementsData | null;
+
+	/** The Copilot service chosen for a remembered Microsoft account. */
+	readonly copilotService?: CopilotServiceKind;
+}
+
+/** The fields of a default account that identify its GitHub account and the authentication session to use for it. */
+export type IGitHubDefaultAccount = Pick<IDefaultAccount, 'authenticationProvider' | 'accountName' | 'sessionId' | 'enterprise'>;
+
+/** The id of the Microsoft authentication provider, whose account can be the default account when the user chose it. */
+export const MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID = 'microsoft';
+
+/**
+ * Returns the default account as a GitHub account, or `undefined` when there is no default account or the default
+ * account is a Microsoft account. Code that makes GitHub requests for the default account reads it through here.
+ * Callers that handle a missing default account differently from a Microsoft one must check the account itself.
+ */
+export function asGitHubAccount(account: IDefaultAccount | null | undefined): IGitHubDefaultAccount | undefined {
+	if (!account || account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID) {
+		return undefined;
+	}
+	return account;
 }

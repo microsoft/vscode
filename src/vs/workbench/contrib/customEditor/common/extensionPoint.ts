@@ -20,12 +20,12 @@ const Fields = Object.freeze({
 	displayName: 'displayName',
 	selector: 'selector',
 	priority: 'priority',
+	accessibilityHelpContent: 'accessibilityHelpContent',
 });
 
 const PriorityFields = Object.freeze({
-	editor: 'editor',
-	diff: 'diff',
-	merge: 'merge',
+	textEditor: 'textEditor',
+	diffEditor: 'diffEditor',
 });
 
 const customEditorPrioritySchema = {
@@ -33,10 +33,12 @@ const customEditorPrioritySchema = {
 	enum: [
 		CustomEditorPriority.default,
 		CustomEditorPriority.option,
+		CustomEditorPriority.explicit,
 	],
 	markdownEnumDescriptions: [
 		nls.localize('contributes.priority.default', 'The editor is automatically used when the user opens a resource, provided that no other default custom editors are registered for that resource.'),
 		nls.localize('contributes.priority.option', 'The editor is not automatically used when the user opens a resource, but a user can switch to the editor using the `Reopen With` command.'),
+		nls.localize('contributes.priority.explicit', 'The editor is not automatically used or opted into by an association from another editor mode. It can still be opened using the `Reopen With` command or an association configured specifically for this editor mode.'),
 	],
 } as const satisfies IJSONSchema;
 
@@ -77,30 +79,30 @@ const customEditorsContributionSchema = {
 			}
 		},
 		[Fields.priority]: {
-			markdownDescription: nls.localize('contributes.priority', 'Controls if the custom editor is enabled automatically when the user opens a file, diff, or merge editor. This may be overridden by users using the `workbench.editorAssociations` or `workbench.diffEditorAssociations` setting.'),
+			markdownDescription: nls.localize('contributes.priority', 'Controls if the custom editor is enabled automatically when the user opens a file or diff editor. This may be overridden by users using the `workbench.editorAssociations` or `workbench.diffEditorAssociations` setting. When omitted, the custom editor defaults to `default` for the normal editor and `explicit` for diff editors, so it is not used for diffs unless it opts in.'),
 			anyOf: [
 				customEditorPrioritySchema,
 				{
 					type: 'object',
-					required: [PriorityFields.editor],
+					required: [PriorityFields.textEditor],
 					additionalProperties: false,
 					properties: {
-						[PriorityFields.editor]: {
+						[PriorityFields.textEditor]: {
 							...customEditorPrioritySchema,
-							markdownDescription: nls.localize('contributes.priority.editor', 'Controls if the custom editor is enabled automatically when the user opens a file.'),
+							markdownDescription: nls.localize('contributes.priority.textEditor', 'Controls if the custom editor is enabled automatically when the user opens a file. `diffEditor` does not inherit this value; when it is not specified it defaults to `explicit`.'),
 						},
-						[PriorityFields.diff]: {
+						[PriorityFields.diffEditor]: {
 							...customEditorPrioritySchema,
-							markdownDescription: nls.localize('contributes.priority.diff', 'Controls if the custom editor is enabled automatically when the user opens a diff. When not specified, the value of `editor` is used.'),
-						},
-						[PriorityFields.merge]: {
-							...customEditorPrioritySchema,
-							markdownDescription: nls.localize('contributes.priority.merge', 'Controls if the custom editor is enabled automatically when the user opens a merge editor. When not specified, the value of `editor` is used.'),
+							markdownDescription: nls.localize('contributes.priority.diffEditor', 'Controls if the custom editor is enabled automatically when the user opens a diff. When not specified this defaults to `explicit`, so the custom editor is not used for diffs unless it opts in.'),
 						},
 					}
 				}
 			],
 			default: CustomEditorPriority.default
+		},
+		[Fields.accessibilityHelpContent]: {
+			type: 'string',
+			markdownDescription: nls.localize('contributes.accessibilityHelpContent', "When the accessibility help dialog is invoked in the custom editor, this content will be presented to the user as a markdown string. Keybindings will be resolved when provided in the format of <keybinding:commandId>. Requires the `contribAccessibilityHelpContent` API proposal."),
 		}
 	}
 } as const satisfies IJSONSchema;
@@ -181,9 +183,8 @@ function renderPriority(priority: ICustomEditorsExtensionPoint['priority'] | str
 		return priority;
 	}
 	return coalesce([
-		priority.editor ? `editor: ${priority.editor}` : undefined,
-		priority.diff ? `diff: ${priority.diff}` : undefined,
-		priority.merge ? `merge: ${priority.merge}` : undefined,
+		priority.textEditor ? `textEditor: ${priority.textEditor}` : undefined,
+		priority.diffEditor ? `diffEditor: ${priority.diffEditor}` : undefined,
 	]).join(', ');
 }
 

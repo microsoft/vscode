@@ -60,14 +60,6 @@ export class ParserServiceImpl implements IParserService {
 			getParseErrorCount: () => parserProxy._getParseErrorCount(wasmLanguage, source),
 		};
 	}
-
-	getSemanticChunkTree(wasmLanguage: WASMLanguage, source: string) {
-		return this._parser.proxy._getSemanticChunkTree(wasmLanguage, source);
-	}
-
-	getSemanticChunkNames(language: WASMLanguage, source: string) {
-		return this._parser.proxy._getSemanticChunkNames(language, source);
-	}
 }
 
 type Proxied<ProxyType> = {
@@ -123,6 +115,10 @@ class WorkerOrLocal<T extends object> {
 		const self = this;
 		return new Proxy({} as Proxied<T>, {
 			get(_target, prop) {
+				// Answering `then` makes this proxy a thenable, so `await` would call the worker and never settle.
+				if (prop === 'then') {
+					return undefined;
+				}
 				return async (...args: unknown[]) => {
 					const timedOut = Symbol();
 					const workerProxy = self._worker.value.proxy;

@@ -23,7 +23,6 @@ import { IWorkspaceContextService, IWorkspaceFolderData, toWorkspaceFolder, Work
 import { IEditorGroupsService } from '../../editor/common/editorGroupsService.js';
 import { IPathService } from '../../path/common/pathService.js';
 import { ExcludeGlobPattern, getExcludes, IAITextQuery, ICommonQueryProps, IFileQuery, IFolderQuery, IPatternInfo, ISearchConfiguration, ITextQuery, ITextSearchPreviewOptions, pathIncludedInQuery, QueryType } from './search.js';
-import { GlobPattern } from './searchExtTypes.js';
 
 /**
  * One folder to search and a glob expression that should be applied.
@@ -50,20 +49,6 @@ export interface ISearchPatternBuilder<U extends UriComponents> {
 
 export function isISearchPatternBuilder<U extends UriComponents>(object: ISearchPatternBuilder<U> | ISearchPathPatternBuilder): object is ISearchPatternBuilder<U> {
 	return (typeof object === 'object' && 'uri' in object && 'pattern' in object);
-}
-
-export function globPatternToISearchPatternBuilder(globPattern: GlobPattern): ISearchPatternBuilder<URI> {
-
-	if (typeof globPattern === 'string') {
-		return {
-			pattern: globPattern
-		};
-	}
-
-	return {
-		pattern: globPattern.pattern,
-		uri: globPattern.baseUri
-	};
 }
 
 /**
@@ -130,6 +115,15 @@ export class QueryBuilder {
 	) {
 	}
 
+	/**
+	 * Whether glob patterns should match paths case-insensitively for the given resources.
+	 * This follows the file systems hosting them rather than the OS of the client.
+	 */
+	ignoreGlobCaseForResources(resources: readonly URI[]): boolean {
+		const resourcesToCheck = resources.length ? resources : [URI.from({ scheme: this.pathService.defaultUriScheme, path: '/' })];
+		return resourcesToCheck.every(resource => this.uriIdentityService.extUri.ignorePathCasing(resource));
+	}
+
 	aiText(contentPattern: string, folderResources?: uri[], options: ITextQueryBuilderOptions = {}): IAITextQuery {
 		const commonQuery = this.commonQuery(folderResources?.map(toWorkspaceFolder), options);
 		return {
@@ -141,12 +135,6 @@ export class QueryBuilder {
 
 	text(contentPattern: IPatternInfo, folderResources?: uri[], options: ITextQueryBuilderOptions = {}): ITextQuery {
 		contentPattern = this.getContentPattern(contentPattern, options);
-		const searchConfig = this.configurationService.getValue<ISearchConfiguration>();
-
-		const fallbackToPCRE = folderResources && folderResources.some(folder => {
-			const folderConfig = this.configurationService.getValue<ISearchConfiguration>({ resource: folder });
-			return !folderConfig.search?.useRipgrep;
-		});
 
 		const commonQuery = this.commonQuery(folderResources?.map(toWorkspaceFolder), options);
 		return {
@@ -155,7 +143,6 @@ export class QueryBuilder {
 			contentPattern,
 			previewOptions: options.previewOptions,
 			maxFileSize: options.maxFileSize,
-			usePCRE2: searchConfig.search?.usePCRE2 || fallbackToPCRE || false,
 			surroundingContext: options.surroundingContext,
 			userDisabledExcludesAndIgnoreFiles: options.disregardExcludeSettings && options.disregardIgnoreFiles,
 
@@ -254,7 +241,7 @@ export class QueryBuilder {
 		let excludePatterns: string | string[] | undefined = Array.isArray(options.excludePattern) ? options.excludePattern.map(p => p.pattern).flat() : options.excludePattern;
 		excludePatterns = excludePatterns?.length === 1 ? excludePatterns[0] : excludePatterns;
 		const includeSearchPathsInfo: ISearchPathsInfo = this.handleIncludeExclude(options.includePattern, options.expandPatterns);
-		const excludeSearchPathsInfo: ISearchPathsInfo = this.handleIncludeExclude(excludePatterns, options.expandPatterns);
+		const excludeSearchPathsInfo: ISearchPathsInfo = escapeExcludeExceptions(this.handleIncludeExclude(excludePatterns, options.expandPatterns));
 
 		// Build folderQueries from searchPaths, if given, otherwise folderResources
 		const includeFolderName = folderResources.length > 1;
@@ -280,7 +267,11 @@ export class QueryBuilder {
 		if (options.onlyOpenEditors) {
 			const openEditors = arrays.coalesce(this.editorGroupsService.groups.flatMap(group => group.editors.map(editor => editor.resource)));
 			this.logService.trace('QueryBuilder#commonQuery - openEditor URIs', JSON.stringify(openEditors));
-			const openEditorsInQuery = openEditors.filter(editor => pathIncludedInQuery(queryProps, editor.fsPath));
+			const openEditorsInQuery = openEditors.filter(editor => pathIncludedInQuery({
+				...queryProps,
+				ignoreGlobCase: this.ignoreGlobCaseForResources([editor])
+			}, editor.fsPath));
+			queryProps.ignoreGlobCase = openEditorsInQuery.length > 0 && this.ignoreGlobCaseForResources(openEditorsInQuery);
 			const openEditorsQueryProps = this.commonQueryFromFileList(openEditorsInQuery);
 			this.logService.trace('QueryBuilder#commonQuery - openEditor Query', JSON.stringify(openEditorsQueryProps));
 			return { ...queryProps, ...openEditorsQueryProps };
@@ -661,6 +652,31 @@ function patternListToIExpression(...patterns: string[]): glob.IExpression | und
 	return patterns.length ?
 		patterns.reduce((glob, cur) => { glob[cur] = true; return glob; }, Object.create(null)) :
 		undefined;
+}
+
+/**
+ * Exclude patterns from the search input or the extension API are not settings, so a
+ * leading `!` matches literally instead of being an exclude exception.
+ */
+function escapeExcludeExceptions(info: ISearchPathsInfo): ISearchPathsInfo {
+	return {
+		...info,
+		pattern: escapeExcludeExceptionKeys(info.pattern),
+		searchPaths: info.searchPaths?.map(searchPath => ({ ...searchPath, pattern: escapeExcludeExceptionKeys(searchPath.pattern) })),
+	};
+}
+
+function escapeExcludeExceptionKeys(expression: glob.IExpression | undefined): glob.IExpression | undefined {
+	if (!expression || !Object.keys(expression).some(glob.isExcludeException)) {
+		return expression;
+	}
+
+	const escaped: glob.IExpression = Object.create(null);
+	for (const key of Object.keys(expression)) {
+		escaped[glob.escapeExcludeException(key)] = expression[key];
+	}
+
+	return escaped;
 }
 
 function splitGlobPattern(pattern: string): string[] {

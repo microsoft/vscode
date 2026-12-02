@@ -4,48 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as pathLib from 'path';
-import { AgentTaskGetResponse, AgentTaskSession, AgentTaskSessionEvent } from '@vscode/copilot-api';
-import type { SessionEvent } from '@github/copilot/sdk';
+import { AgentTaskGetResponse, AgentTaskSession, AgentTaskSessionEvent, AgentTaskState } from '@vscode/copilot-api';
 import * as vscode from 'vscode';
-import { ChatRequestTurn, ChatRequestTurn2, ChatResponseMarkdownPart, ChatResponseMultiDiffPart, ChatResponseProgressPart, ChatResponseThinkingProgressPart, ChatResponseTurn2, ChatResult, ChatToolInvocationPart, MarkdownString, Uri } from 'vscode';
+import { ChatRequestTurn, ChatRequestTurn2, ChatResponseMarkdownPart, ChatResponseProgressPart, ChatResponseThinkingProgressPart, ChatResponseTurn2, ChatToolInvocationPart, MarkdownString, Uri } from 'vscode';
 import { IGitService } from '../../../platform/git/common/gitService';
-import { PullRequestSearchItem, SessionInfo } from '../../../platform/github/common/githubAPI';
+import { PullRequestSearchItem } from '../../../platform/github/common/githubAPI';
 import { ILogService } from '../../../platform/log/common/logService';
 import { findLast } from '../../../util/vs/base/common/arraysFind';
 import { appendResponsePartsForEvent, createResponseEventRenderContext, flushPendingAssistantMessage, ResponseEventRenderContext } from '../common/sessionEventRenderer';
-import { CLI_TOOL_EVENT_HANDLERS } from '../copilotcli/common/copilotCLITools';
-import { getAuthorDisplayName } from '../vscode/copilotCodingAgentUtils';
-
-export interface SessionResponseLogChunk {
-	choices: Array<{
-		finish_reason?: 'tool_calls' | 'null' | (string & {});
-		delta: {
-			content?: string;
-			role: 'assistant' | (string & {});
-			tool_calls?: Array<{
-				function: {
-					arguments: string;
-					name: string;
-				};
-				id: string;
-				type: string;
-				index: number;
-			}>;
-		};
-	}>;
-	created: number;
-	id: string;
-	usage: {
-		completion_tokens: number;
-		prompt_tokens: number;
-		prompt_tokens_details: {
-			cached_tokens: number;
-		};
-		total_tokens: number;
-	};
-	model: string;
-	object: string;
-}
+import { CLI_TOOL_EVENT_HANDLERS } from '../common/copilotCLIToolInvocations';
+import { getAuthorDisplayName, isFailedTaskState } from '../vscode/copilotCodingAgentUtils';
 
 export interface ToolCall {
 	function: {
@@ -55,21 +23,6 @@ export interface ToolCall {
 	id: string;
 	type: string;
 	index: number;
-}
-
-export interface AssistantDelta {
-	content?: string;
-	role: 'assistant' | (string & {});
-	tool_calls?: ToolCall[];
-}
-
-export interface Choice {
-	finish_reason?: 'tool_calls' | (string & {});
-	delta: {
-		content?: string;
-		role: 'assistant' | (string & {});
-		tool_calls?: ToolCall[];
-	};
 }
 
 export interface StrReplaceEditorToolData {
@@ -101,6 +54,57 @@ export interface ParsedToolCallDetails {
 	toolSpecificData?: StrReplaceEditorToolData | BashToolData;
 }
 
+/**
+ * Best-effort human-readable error detail for a terminally-failed task. Prefers the last
+ * non-dismissed `session.error` event (`(errorType) message`), falling back to a `session.shutdown`
+ * event's `errorReason`. Returns undefined when no detail is available — e.g. an agent that failed
+ * to launch before emitting any error event, where the failure is only reflected in the task state.
+ * Scans the full event list because a `session.error` emitted during bootstrap (before the first
+ * user message) is suppressed from the rendered turn history.
+ */
+export function extractTaskErrorDetail(events: readonly AgentTaskSessionEvent[]): string | undefined {
+	const errorEvent = findLast(events, e => e.type === 'session.error' && !e.dismissed);
+	if (errorEvent) {
+		const data = errorEvent.data as { errorType?: string; message?: string };
+		const message = data.message?.trim();
+		if (message) {
+			return data.errorType ? `(${data.errorType}) ${message}` : message;
+		}
+	}
+	const shutdownEvent = findLast(events, e => e.type === 'session.shutdown' && !e.dismissed);
+	if (shutdownEvent) {
+		const data = shutdownEvent.data as { shutdownType?: string; errorReason?: string };
+		const reason = data.errorReason?.trim();
+		if (data.shutdownType === 'error' && reason) {
+			return reason;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * The notice shown for a terminally-stopped task: `Copilot stopped: <reason>`. The reason is
+ * the concrete error detail when one is available (`session.error`/`session.shutdown`), otherwise a
+ * word derived from the terminal task state — "cancelled" for a user/agent cancellation and "timed
+ * out" for a timeout, neither of which emits an error event. Failed tasks with no detail fall back
+ * to a generic "an error occurred".
+ */
+export function formatTaskStoppedMessage(state: AgentTaskState, detail: string | undefined): string {
+	const reason = detail ?? defaultStopReasonForState(state);
+	return vscode.l10n.t('Copilot stopped: {0}', reason);
+}
+
+function defaultStopReasonForState(state: AgentTaskState): string {
+	switch (state) {
+		case 'cancelled':
+			return vscode.l10n.t('cancelled');
+		case 'timed_out':
+			return vscode.l10n.t('timed out');
+		default:
+			return vscode.l10n.t('an error occurred');
+	}
+}
+
 export class ChatSessionContentBuilder {
 	constructor(
 		private type: string,
@@ -109,99 +113,70 @@ export class ChatSessionContentBuilder {
 	) {
 	}
 
-	public async buildSessionHistory(
-		problemStatementPromise: Promise<string | undefined>,
-		sessions: SessionInfo[],
-		pullRequest: PullRequestSearchItem,
-		getLogsForSession: (id: string) => Promise<string>,
-		initialReferences: Promise<vscode.ChatPromptReference[]>,
-	): Promise<Array<ChatRequestTurn | ChatResponseTurn2>> {
-		const history: Array<ChatRequestTurn | ChatResponseTurn2> = [];
-
-		// Process all sessions concurrently and assemble results in order
-		const sessionResults = await Promise.all(
-			sessions.map(async (session, sessionIndex) => {
-				const [logs, problemStatement] = await Promise.all([getLogsForSession(session.id), sessionIndex === 0 ? problemStatementPromise : Promise.resolve(undefined)]);
-
-				const turns: Array<ChatRequestTurn | ChatResponseTurn2> = [];
-
-				// Create request turn with references for the first session
-				const references = sessionIndex === 0 ? Array.from(await initialReferences) : [];
-				turns.push(new ChatRequestTurn2(
-					problemStatement || session.name,
-					undefined, // command
-					references, // references
-					this.type,
-					[], // toolReferences
-					[],
-					undefined,
-					undefined,
-					undefined
-				));
-
-				// Create the PR card right after problem statement for first session
-				if (sessionIndex === 0 && pullRequest.author && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
-					const plaintextBody = pullRequest.body;
-
-					const card = new vscode.ChatResponsePullRequestPart({ command: 'github.copilot.chat.openPullRequestReroute', title: vscode.l10n.t('View Pull Request {0}', `#${pullRequest.number}`), arguments: [pullRequest.number] }, pullRequest.title, plaintextBody, getAuthorDisplayName(pullRequest.author), `#${pullRequest.number}`);
-					const cardTurn = new vscode.ChatResponseTurn2([card], {}, this.type);
-					turns.push(cardTurn);
-				}
-
-				const response = await this.createResponseTurn(pullRequest, logs, session);
-				if (response) {
-					turns.push(response);
-				}
-
-				return { sessionIndex, turns };
-			})
-		);
-
-		// Assemble results in correct order
-		sessionResults
-			.sort((a, b) => a.sessionIndex - b.sessionIndex)
-			.forEach(result => history.push(...result.turns));
-
-		return history;
-	}
-
 	/**
-	 * Render a Task API task as chat history. Each entry in `task.sessions[]` is one turn
-	 * (request = the turn prompt; response = a markdown summary derived from events scoped
-	 * to that turn). This does NOT call the SSE log parser — events are typed.
+	 * Render a Task API task as chat history. An automation's opening request comes from
+	 * its recorded session; subsequent user messages start their own turns.
 	 *
-	 * `pullArtifact` is shown as a header card only when the task happens to have a PR.
+	 * `pullRequest` is shown as a header card only when the task happens to have a PR.
 	 */
 	public buildTaskHistory(
 		task: AgentTaskGetResponse,
 		events: readonly AgentTaskSessionEvent[],
 		pullRequest: PullRequestSearchItem | undefined,
 		initialReferences: Promise<vscode.ChatPromptReference[]>,
+		initialAutomationPrompt?: string,
 	): Promise<Array<ChatRequestTurn | ChatResponseTurn2>> {
 		return (async () => {
 			const history: Array<ChatRequestTurn | ChatResponseTurn2> = [];
 			const references = Array.from(await initialReferences);
-			const isTurnBoundary = (e: AgentTaskSessionEvent): e is AgentTaskSessionEvent & { data: { content?: string } } =>
-				e.type === 'user.message' && !e.dismissed && isUserAuthoredMessage(e.data);
-
-			// Single pass: skip bootstrap events between `session.requested`/`session.start`
-			// and the next user-authored `user.message` (which opens a new turn), and append
-			// everything else to the current turn. Events that arrive before any turn opens
-			// (rare, only happens if the stream starts mid-bootstrap) land in `preTurnEvents`
-			// and are used as the synthesized turn's events below.
-			const turns: { prompt: string; events: AgentTaskSessionEvent[] }[] = [];
+			type Turn = { prompt: string; events: AgentTaskSessionEvent[] };
+			const opening: Turn | undefined = initialAutomationPrompt === undefined ? undefined : { prompt: initialAutomationPrompt, events: [] };
+			const turns: Turn[] = opening ? [opening] : [];
 			const preTurnEvents: AgentTaskSessionEvent[] = [];
-			let suppressing = false;
+			const firstSession = task.sessions?.[0];
+			// Without a matching start, a partial log can begin at a follow-up, even one
+			// identical to the execution prompt. Never use request text to identify it.
+			let openingInput: 'unmarked' | 'started' | undefined = opening ? 'unmarked' : undefined;
+			let suppressBootstrap = false;
 			for (const event of events) {
-				if (event.type === 'session.requested' || event.type === 'session.start') {
-					suppressing = true;
+				if (opening && (event.dismissed || event.pending)) {
 					continue;
 				}
-				if (isTurnBoundary(event)) {
-					suppressing = false;
-					turns.push({ prompt: event.data.content ?? '', events: [] });
-				} else if (!suppressing) {
-					(turns.length > 0 ? turns[turns.length - 1].events : preTurnEvents).push(event);
+				if (event.type === 'session.requested' || event.type === 'session.start') {
+					if (openingInput !== undefined) {
+						if (event.type === 'session.start' && event.data.sessionId && firstSession) {
+							openingInput = event.data.sessionId === firstSession.id ? 'started' : undefined;
+						} else {
+							openingInput = 'unmarked';
+						}
+					}
+					suppressBootstrap = openingInput === undefined;
+					continue;
+				}
+				if (event.type === 'user.message' && !event.dismissed && event.data.content) {
+					if (opening && openingInput && (openingInput === 'started' || event.data.source === 'automation')) {
+						// Only now do we know that the events before this input were bootstrap,
+						// not the recorded session's response in a log missing the input.
+						opening.events.length = 0;
+						openingInput = undefined;
+						continue;
+					}
+					if (isUserAuthoredMessage(event.data)) {
+						openingInput = undefined;
+						suppressBootstrap = false;
+						turns.push({ prompt: event.data.content, events: [] });
+						continue;
+					}
+				}
+				if (event.type === 'session.idle' || event.type === 'session.shutdown') {
+					openingInput = undefined;
+				} else if (openingInput === 'started' && isTopLevelReply(event)) {
+					// This could already be the answer. Require an explicit source from here
+					// rather than consuming the next user message on the strength of the start.
+					openingInput = 'unmarked';
+				}
+				if (!suppressBootstrap) {
+					(turns.at(-1)?.events ?? preTurnEvents).push(event);
 				}
 			}
 
@@ -209,14 +184,14 @@ export class ChatSessionContentBuilder {
 			// turn from the first session's prompt so the request bubble isn't empty and
 			// never shows the AI-generated title.
 			if (turns.length === 0) {
-				turns.push({ prompt: task.sessions?.[0]?.prompt ?? task.name ?? '', events: preTurnEvents });
+				turns.push({ prompt: firstSession?.prompt ?? task.name ?? '', events: preTurnEvents });
 			}
 
 			const latestSession = task.sessions?.[task.sessions.length - 1];
 
 			turns.forEach((turn, index) => {
 				const turnReferences = index === 0 ? references : [];
-				history.push(new ChatRequestTurn2(
+				const request = new ChatRequestTurn2(
 					turn.prompt,
 					undefined,
 					turnReferences,
@@ -226,7 +201,11 @@ export class ChatSessionContentBuilder {
 					undefined,
 					undefined,
 					undefined,
-				));
+				);
+				if (turn === opening && !turn.prompt) {
+					request.isRequestHidden = true;
+				}
+				history.push(request);
 
 				// PR card after the first request, if a PR is attached.
 				if (index === 0 && pullRequest && pullRequest.author && vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
@@ -240,9 +219,21 @@ export class ChatSessionContentBuilder {
 					history.push(new vscode.ChatResponseTurn2([card], {}, this.type));
 				}
 
-				// Only the latest turn can still be in-progress.
-				const state = index === turns.length - 1 ? latestSession?.state : undefined;
-				history.push(...this.buildTaskResponseTurn(turn.events, state));
+				// Only the latest turn can still be in-progress. When the task terminally stopped,
+				// surface a "Copilot stopped: <reason>" notice instead of a stuck progress spinner —
+				// the latest session state can still read as active (e.g. "Failed to launch agent"
+				// or a cancelled turn). Detail is extracted from the full event list because a
+				// bootstrap `session.error` is suppressed from the rendered turns above; a cancelled
+				// or timed-out task emits no error event, so the reason falls back to the task state.
+				const isLatestTurn = index === turns.length - 1;
+				const state = isLatestTurn ? latestSession?.state : undefined;
+				let failureMessage: string | undefined;
+				if (isLatestTurn && isFailedTaskState(task.state)) {
+					const detail = extractTaskErrorDetail(events);
+					this._logService.trace(`[ChatSessionContentBuilder] task ${task.id} stopped (state=${task.state}); errorDetail=${detail ?? 'none'}`);
+					failureMessage = formatTaskStoppedMessage(task.state, detail);
+				}
+				history.push(...this.buildTaskResponseTurn(turn.events, state, failureMessage));
 			});
 
 			return history;
@@ -262,14 +253,8 @@ export class ChatSessionContentBuilder {
 	 *    with content, no `parentToolCallId`, no `toolRequests`); intermediate
 	 *    messages carry narration that would clutter the view.
 	 */
-	private buildTaskResponseTurn(events: readonly AgentTaskSessionEvent[], state: AgentTaskSession['state'] | undefined): ChatResponseTurn2[] {
-		const lastFinalMessage = findLast(events, e =>
-			!e.dismissed
-			&& e.type === 'assistant.message'
-			&& !!e.data.content
-			&& !e.data.parentToolCallId
-			&& !((e.data as { toolRequests?: readonly unknown[] }).toolRequests?.length)
-		);
+	private buildTaskResponseTurn(events: readonly AgentTaskSessionEvent[], state: AgentTaskSession['state'] | undefined, failureMessage?: string): ChatResponseTurn2[] {
+		const lastFinalMessage = findLast(events, isTopLevelReply);
 
 		const ctx = createResponseEventRenderContext(this._logService, CLI_TOOL_EVENT_HANDLERS);
 		const renderedToolCallIds = new Set<string>();
@@ -303,14 +288,20 @@ export class ChatSessionContentBuilder {
 				}
 			}
 
-			appendResponsePartsForEvent(remapCustomAgentEventType(event) as unknown as SessionEvent, ctx);
+			appendResponsePartsForEvent(remapCustomAgentEventType(event), ctx);
 		}
 		flushPendingAssistantMessage(ctx);
 
 		const parts = [...ctx.currentResponseParts];
-		if (parts.length === 0 && (state === 'in_progress' || state === 'queued')) {
-			// TODO: Handle in-progress sessions correctly
-			parts.push(new ChatResponseProgressPart(vscode.l10n.t('Session is in progress...')));
+		if (parts.length === 0) {
+			if (failureMessage !== undefined) {
+				// The task ended in an unsuccessful terminal state (e.g. "Failed to launch agent")
+				// without emitting any renderable events. Surface the failure instead of a spinner.
+				parts.push(new ChatResponseMarkdownPart(failureMessage));
+			} else if (state === 'in_progress' || state === 'queued') {
+				// TODO: Handle in-progress sessions correctly
+				parts.push(new ChatResponseProgressPart(vscode.l10n.t('Session is in progress...')));
+			}
 		}
 		return [new ChatResponseTurn2(parts, {}, this.type)];
 	}
@@ -334,7 +325,7 @@ export class ChatSessionContentBuilder {
 			index: 0,
 		};
 		try {
-			return this.createToolInvocationPart(undefined, toolCall);
+			return this.createToolInvocationPart(toolCall);
 		} catch (e) {
 			this._logService.warn(`[ChatSessionContentBuilder] Failed to render tool request ${req.name}: ${e}`);
 			return undefined;
@@ -351,149 +342,10 @@ export class ChatSessionContentBuilder {
 		if (event.dismissed) {
 			return;
 		}
-		appendResponsePartsForEvent(remapCustomAgentEventType(event) as unknown as SessionEvent, ctx);
+		appendResponsePartsForEvent(remapCustomAgentEventType(event), ctx);
 	}
 
-	private async createResponseTurn(pullRequest: PullRequestSearchItem, logs: string, session: SessionInfo): Promise<ChatResponseTurn2 | undefined> {
-		if (logs.trim().length > 0) {
-			return await this.parseSessionLogsIntoResponseTurn(pullRequest, logs, session);
-		} else if (session.state === 'in_progress' || session.state === 'queued') {
-			// For in-progress sessions without logs, create a placeholder response
-			const placeholderParts = [new ChatResponseProgressPart('Session is initializing...')];
-			const responseResult: ChatResult = {};
-			return new ChatResponseTurn2(placeholderParts, responseResult, this.type);
-		} else {
-			// For completed sessions without logs, add an empty response to maintain pairing
-			const emptyParts = [new ChatResponseMarkdownPart('_No logs available for this session_')];
-			const responseResult: ChatResult = {};
-			return new ChatResponseTurn2(emptyParts, responseResult, this.type);
-		}
-	}
-
-	private async parseSessionLogsIntoResponseTurn(pullRequest: PullRequestSearchItem, logs: string, session: SessionInfo): Promise<ChatResponseTurn2 | undefined> {
-		try {
-			const logChunks = this.parseSessionLogs(logs);
-			const responseParts: Array<ChatResponseMarkdownPart | ChatToolInvocationPart | ChatResponseMultiDiffPart> = [];
-
-			for (const chunk of logChunks) {
-				if (!chunk.choices || !Array.isArray(chunk.choices)) {
-					continue;
-				}
-
-				for (const choice of chunk.choices) {
-					const delta = choice.delta;
-					if (delta.role === 'assistant') {
-						this.processAssistantDelta(delta, choice, pullRequest, responseParts);
-					}
-
-				}
-			}
-
-			if (responseParts.length > 0) {
-				const responseResult: ChatResult = {};
-				return new ChatResponseTurn2(responseParts, responseResult, this.type);
-			}
-
-			return undefined;
-		} catch (error) {
-			return undefined;
-		}
-	}
-
-	public parseSessionLogs(rawText: string): SessionResponseLogChunk[] {
-		const parts = rawText
-			.split(/\r?\n/)
-			.filter(part => part.startsWith('data: '))
-			.map(part => part.slice('data: '.length).trim())
-			.map(part => JSON.parse(part));
-
-		return parts as SessionResponseLogChunk[];
-	}
-
-	private processAssistantDelta(
-		delta: AssistantDelta,
-		choice: Choice,
-		pullRequest: PullRequestSearchItem,
-		responseParts: Array<ChatResponseMarkdownPart | ChatToolInvocationPart | ChatResponseMultiDiffPart | ChatResponseThinkingProgressPart>,
-	): string {
-		let currentResponseContent = '';
-		if (delta.role === 'assistant') {
-			const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls : undefined;
-			// Handle special case for run_custom_setup_step
-			if (
-				choice.finish_reason === 'tool_calls' &&
-				toolCalls?.length &&
-				(toolCalls[0].function.name === 'run_custom_setup_step' || toolCalls[0].function.name === 'run_setup')
-			) {
-				const toolCall = toolCalls[0];
-				let args: { name?: string } = {};
-				try {
-					args = JSON.parse(toolCall.function.arguments);
-				} catch {
-					// fallback to empty args
-				}
-
-				if (delta.content && delta.content.trim()) {
-					const toolPart = this.createToolInvocationPart(pullRequest, toolCall, args.name || delta.content);
-					if (toolPart) {
-						responseParts.push(toolPart);
-						if (toolPart instanceof ChatResponseThinkingProgressPart) {
-							responseParts.push(new ChatResponseThinkingProgressPart('', '', { vscodeReasoningDone: true }));
-						}
-					}
-				}
-				// Skip if content is empty (running state)
-			} else {
-				if (delta.content) {
-					if (!delta.content.startsWith('<pr_title>') && !delta.content.startsWith('<error>')) {
-						currentResponseContent += delta.content;
-					}
-				}
-
-				const isError = delta.content?.startsWith('<error>');
-				if (toolCalls) {
-					// Add any accumulated content as markdown first
-					if (currentResponseContent.trim()) {
-						responseParts.push(new ChatResponseMarkdownPart(currentResponseContent.trim()));
-						currentResponseContent = '';
-					}
-
-					for (const toolCall of toolCalls) {
-						const toolPart = this.createToolInvocationPart(pullRequest, toolCall, delta.content || '');
-						if (toolPart) {
-							responseParts.push(toolPart);
-							if (toolPart instanceof ChatResponseThinkingProgressPart) {
-								responseParts.push(new ChatResponseThinkingProgressPart('', '', { vscodeReasoningDone: true }));
-							}
-						}
-					}
-
-					if (isError) {
-						const toolPart = new ChatToolInvocationPart('Command', 'command');
-						// Remove <error> at the start and </error> at the end
-						const cleaned = (delta.content ?? '').replace(/^\s*<error>\s*/i, '').replace(/\s*<\/error>\s*$/i, '');
-						toolPart.invocationMessage = cleaned;
-						toolPart.isError = true;
-						responseParts.push(toolPart);
-					}
-				} else {
-					const trimmedContent = currentResponseContent.trim();
-					if (trimmedContent) {
-						// TODO@rebornix @osortega validate if this is the only finish_reason for session end.
-						if (choice.finish_reason === 'stop') {
-							responseParts.push(new ChatResponseMarkdownPart(trimmedContent));
-						} else {
-							responseParts.push(new ChatResponseThinkingProgressPart(trimmedContent, '', { vscodeReasoningDone: true }));
-						}
-						currentResponseContent = '';
-					}
-				}
-			}
-		}
-		return currentResponseContent;
-	}
-
-	public createToolInvocationPart(pullRequest: PullRequestSearchItem | undefined, toolCall: ToolCall, deltaContent: string = ''): ChatToolInvocationPart | ChatResponseThinkingProgressPart | undefined {
+	private createToolInvocationPart(toolCall: ToolCall, deltaContent: string = ''): ChatToolInvocationPart | ChatResponseThinkingProgressPart | undefined {
 		if (!toolCall.function?.name || !toolCall.id) {
 			return undefined;
 		}
@@ -553,16 +405,14 @@ export class ChatSessionContentBuilder {
 	/**
 	 * Convert an absolute agent-host file path to a workspace-relative label.
 	 *
-	 * Agent-host paths all follow `<workspace-root>/<owner>/<repo>/<path>`, only the
-	 * root differs:
-	 * - Jobs API (v1): `/home/runner/work/<owner>/<repo>/<path>`
-	 * - Task API (v2): `/tmp/workspace/<owner>/<repo>/<path>` (or `/workspace/...`)
+	 * Task paths follow `<workspace-root>/<owner>/<repo>/<path>`, where the root is
+	 * `/tmp/workspace` or `/workspace`.
 	 *
 	 * If none of the known roots match, fall back to the basename — better to show
 	 * just the filename than to render a bare "Edit"/"Read" card.
 	 */
 	private toFileLabel(file: string): string {
-		const stripped = file.replace(/^\/(?:home\/runner\/work|tmp\/workspace|workspace)\/[^/]+\/[^/]+\//, '');
+		const stripped = file.replace(/^\/(?:tmp\/workspace|workspace)\/[^/]+\/[^/]+\//, '');
 		return stripped !== file ? stripped : pathLib.basename(file);
 	}
 
@@ -862,6 +712,10 @@ export function isUserAuthoredMessage(data: { content?: string; transformedConte
 		return false;
 	}
 	return transformed === '' || transformed !== content;
+}
+
+function isTopLevelReply(event: AgentTaskSessionEvent): boolean {
+	return !event.dismissed && event.type === 'assistant.message' && !!event.data.content && !event.data.parentToolCallId && !event.data.toolRequests?.length;
 }
 
 /** JSON-stringify tool arguments, returning '{}' on cycles or other failures. */

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../common/cancellation.js';
 import { setUnexpectedErrorHandler } from '../../../common/errors.js';
 import { Emitter, Event } from '../../../common/event.js';
 import { DisposableStore, toDisposable } from '../../../common/lifecycle.js';
@@ -571,6 +572,50 @@ suite('observables', () => {
 				'compute value 0',
 				'get value: 0',
 			]);
+		});
+
+		test('last observer removed while handling event', () => {
+			const { log, setValue, observable } = init();
+			let firstValue: number | undefined;
+			const firstObserver = autorun(reader => {
+				firstValue = observable.read(reader);
+				if (firstValue === 1) {
+					firstObserver.dispose();
+				}
+			});
+
+			assert.deepStrictEqual({ firstValue, log: log.getAndClearEntries() }, {
+				firstValue: 0,
+				log: [
+					'subscribed handler 0',
+					'compute value 0',
+				],
+			});
+
+			setValue(1);
+			assert.deepStrictEqual({ firstValue, log: log.getAndClearEntries() }, {
+				firstValue: 1,
+				log: [
+					'compute value 1',
+					'unsubscribed handler 0',
+				],
+			});
+
+			let secondValue: number | undefined;
+			const secondObserver = autorun(reader => {
+				secondValue = observable.read(reader);
+			});
+
+			assert.deepStrictEqual({ secondValue, log: log.getAndClearEntries() }, {
+				secondValue: 1,
+				log: [
+					'subscribed handler 1',
+					'compute value 1',
+				],
+			});
+
+			secondObserver.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['unsubscribed handler 1']);
 		});
 	});
 
@@ -1267,6 +1312,18 @@ suite('observables', () => {
 			assert.deepStrictEqual(log.getAndClearEntries(), [
 				'rejected {\"state\":\"error\"}'
 			]);
+		});
+
+		test('removes its cancellation listener once settled', async () => {
+			const onCancellationRequested = ds.add(new Emitter<void>());
+			const token: CancellationToken = { isCancellationRequested: false, onCancellationRequested: onCancellationRequested.event };
+			const myObservable = observableValue('myObservable', 'initializing');
+
+			const settledLater = waitForState(myObservable, state => state === 'ready', undefined, token);
+			myObservable.set('ready', undefined);
+			const settledImmediately = waitForState(myObservable, state => state === 'ready', undefined, token);
+
+			assert.deepStrictEqual([await settledLater, await settledImmediately, onCancellationRequested.hasListeners()], ['ready', 'ready', false]);
 		});
 
 		test('derived as lazy', () => {

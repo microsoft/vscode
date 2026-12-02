@@ -3,20 +3,23 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { fail, strictEqual } from 'assert';
+import { deepStrictEqual, fail, strictEqual } from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
-import { TerminalLocation, TitleEventSource, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+import { TerminalLocation, TitleEventSource, type IShellLaunchConfig, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { TerminalService } from '../../browser/terminalService.js';
 import { TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import type { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+import { IContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 
 suite('Workbench - TerminalService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -24,6 +27,7 @@ suite('Workbench - TerminalService', () => {
 	let terminalService: TerminalService;
 	let configurationService: TestConfigurationService;
 	let dialogService: TestDialogService;
+	let instantiationService: ReturnType<typeof workbenchInstantiationService>;
 
 	setup(async () => {
 		dialogService = new TestDialogService();
@@ -37,7 +41,7 @@ suite('Workbench - TerminalService', () => {
 			}
 		});
 
-		const instantiationService = workbenchInstantiationService({
+		instantiationService = workbenchInstantiationService({
 			configurationService: () => configurationService,
 		}, store);
 		instantiationService.stub(IDialogService, dialogService);
@@ -47,6 +51,90 @@ suite('Workbench - TerminalService', () => {
 
 		terminalService = store.add(instantiationService.createInstance(TerminalService));
 		instantiationService.stub(ITerminalService, terminalService);
+	});
+
+	suite('background terminals', () => {
+		test('should remove disposed hidden terminals and their listeners', async () => {
+			const disposalEmitters = Array.from({ length: 3 }, () => store.add(new Emitter<ITerminalInstance>()));
+			const instances = disposalEmitters.map((emitter, index) => ({
+				instanceId: index + 1,
+				onDisposed: emitter.event,
+			} satisfies Partial<ITerminalInstance> as unknown as ITerminalInstance));
+			let instanceIndex = 0;
+			instantiationService.stub(ITerminalInstanceService, 'convertProfileToShellLaunchConfig', () => ({ hideFromUser: true }));
+			instantiationService.stub(ITerminalInstanceService, 'createInstance', () => instances[instanceIndex++]);
+			terminalService.registerProcessSupport(true);
+
+			const backgroundedTerminalDisposables = Reflect.get(terminalService, '_backgroundedTerminalDisposables') as { size: number };
+			for (let i = 0; i < instances.length; i++) {
+				const instance = await terminalService.createTerminal({
+					config: { hideFromUser: true },
+					skipContributedProfileCheck: true,
+				});
+
+				strictEqual(terminalService.instances.includes(instance), true);
+				strictEqual(backgroundedTerminalDisposables.size, 1);
+				strictEqual(disposalEmitters[i].hasListeners(), true);
+
+				disposalEmitters[i].fire(instance);
+
+				strictEqual(terminalService.instances.includes(instance), false);
+				strictEqual(backgroundedTerminalDisposables.size, 0);
+				strictEqual(disposalEmitters[i].hasListeners(), false);
+			}
+		});
+	});
+
+	test('applies the default cwd only to visible local terminals', async () => {
+		const home = URI.file('/home/user');
+		terminalService.setPanelDefaultCwd(Promise.resolve(home));
+		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location?: TerminalLocation; cwd?: URI } | undefined, useDefaultCwd: boolean) => Promise<void>;
+		const panel = { location: TerminalLocation.Panel };
+		const local: IShellLaunchConfig = {};
+		const implicitPanel: IShellLaunchConfig = {};
+		const editor: IShellLaunchConfig = {};
+		const explicit: IShellLaunchConfig = {};
+		const explicitCwd = URI.file('/explicit');
+		const hidden: IShellLaunchConfig = { hideFromUser: true };
+		const contributed: IShellLaunchConfig = {};
+		const extension: IShellLaunchConfig = { extHostTerminalId: 'extension-terminal' };
+
+		await resolveCwd.call(terminalService, local, false, panel, true);
+		await resolveCwd.call(terminalService, implicitPanel, false, undefined, true);
+		await resolveCwd.call(terminalService, editor, false, { location: TerminalLocation.Editor }, true);
+		await resolveCwd.call(terminalService, explicit, false, { cwd: explicitCwd }, true);
+		await resolveCwd.call(terminalService, hidden, false, panel, true);
+		await resolveCwd.call(terminalService, contributed, false, panel, false);
+		await resolveCwd.call(terminalService, extension, false, panel, true);
+
+		deepStrictEqual({
+			local: local.cwd,
+			implicitPanel: implicitPanel.cwd,
+			editor: editor.cwd,
+			explicit: explicit.cwd,
+			hidden: hidden.cwd,
+			contributed: contributed.cwd,
+			extension: extension.cwd,
+		}, {
+			local: home,
+			implicitPanel: home,
+			editor: undefined,
+			explicit: explicitCwd,
+			hidden: undefined,
+			contributed: undefined,
+			extension: undefined,
+		});
+	});
+
+	test('does not apply the panel default cwd without local process support', async () => {
+		terminalService.setPanelDefaultCwd(Promise.resolve(URI.file('/home/user')));
+		(Reflect.get(terminalService, '_processSupportContextKey') as IContextKey<boolean>).set(false);
+		const resolveCwd = Reflect.get(terminalService, '_resolveCwd') as (shellLaunchConfig: IShellLaunchConfig, split: boolean, options: { location: TerminalLocation }, useDefaultCwd: boolean) => Promise<void>;
+		const local: IShellLaunchConfig = {};
+
+		await resolveCwd.call(terminalService, local, false, { location: TerminalLocation.Panel }, true);
+
+		strictEqual(local.cwd, undefined);
 	});
 
 	suite('safeDisposeTerminal', () => {
@@ -170,31 +258,29 @@ suite('Workbench - TerminalService', () => {
 			(terminalService as unknown as { _primaryBackend: Partial<ITerminalBackend> })._primaryBackend = backend;
 		});
 
-		test('should not update pty host metadata for custom pty terminals', async () => {
+		test('should not update pty host metadata for custom pty terminals', () => runWithFakedTimers({}, async () => {
 			const instance = createTerminalInstance({ customPtyImplementation: true });
 
-			await runWithFakedTimers({}, async () => {
-				updateTitle(terminalService, instance);
-				updateIcon(terminalService, instance, false);
-			});
+			updateTitle(terminalService, instance);
+			updateIcon(terminalService, instance, false);
+			await timeout(500);
 
 			strictEqual(backend.titleUpdateCount, 0);
 			strictEqual(backend.iconUpdateCount, 0);
-		});
+		}));
 
-		test('should update pty host metadata for regular pty terminals', async () => {
+		test('should update pty host metadata for regular pty terminals', () => runWithFakedTimers({}, async () => {
 			const instance = createTerminalInstance();
 
-			await runWithFakedTimers({}, async () => {
-				updateTitle(terminalService, instance);
-				updateIcon(terminalService, instance, true);
-			});
+			updateTitle(terminalService, instance);
+			updateIcon(terminalService, instance, true);
+			await timeout(500);
 
 			strictEqual(backend.titleUpdateCount, 1);
 			strictEqual(backend.iconUpdateCount, 1);
 			strictEqual(backend.lastTitle, 'terminal title');
 			strictEqual(backend.lastIconUserInitiated, true);
-		});
+		}));
 	});
 });
 

@@ -1,0 +1,88 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+html, body {
+	margin: 0;
+	padding: 0;
+	height: 100%;
+	width: 100%;
+	background: var(--vscode-editor-background);
+}
+
+body {
+	overflow: hidden;
+}
+
+/*
+ * Embedded editor frames get the theme's color scheme (see codeBlockEditorTheme.ts). The editor must use the same
+ * one: browsers paint an opaque backdrop behind a frame whose color scheme differs from its embedding element's.
+ */
+body[data-vscode-theme-kind="vscode-dark"],
+body[data-vscode-theme-kind="vscode-high-contrast"] {
+	color-scheme: dark;
+}
+
+body[data-vscode-theme-kind="vscode-light"],
+body[data-vscode-theme-kind="vscode-high-contrast-light"] {
+	color-scheme: light;
+}
+
+#editor {
+	height: 100%;
+	width: 100%;
+	overflow: auto;
+	scrollbar-gutter: stable both-edges;
+	scrollbar-width: thin;
+	scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
+}
+
+.md-comment-widget {
+	background:
+		linear-gradient(var(--vscode-menu-background), var(--vscode-menu-background)),
+		var(--vscode-editor-background);
+}
+
+.md-comment-widget:hover,
+.md-comment-widget--hover {
+	background:
+		linear-gradient(var(--vscode-list-hoverBackground), var(--vscode-list-hoverBackground)),
+		var(--vscode-editor-background);
+}
+
+.md-document-readonly-toast {
+	position: fixed;
+	top: 12px;
+	left: 50%;
+	transform: translateX(-50%) translateY(-8px);
+	padding: 6px 12px;
+	border-radius: 4px;
+	font-family: var(--vscode-font-family);
+	font-size: var(--vscode-font-size, 13px);
+	color: var(--vscode-inputValidation-infoForeground, var(--vscode-editorHoverWidget-foreground));
+	background: var(--vscode-inputValidation-infoBackground, var(--vscode-editorHoverWidget-background));
+	border: 1px solid var(--vscode-inputValidation-infoBorder, var(--vscode-editorHoverWidget-border));
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.25));
+	pointer-events: none;
+	opacity: 0;
+	transition: opacity 150ms ease, transform 150ms ease;
+	z-index: 1000;
+}
+
+.md-document-readonly-toast.visible {
+	opacity: 1;
+	transform: translateX(-50%) translateY(0);
+}
+
+.md-sr-only {
+	position: fixed;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}

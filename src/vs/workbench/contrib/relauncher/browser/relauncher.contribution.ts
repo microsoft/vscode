@@ -15,7 +15,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IUserDataSyncEnablementService, IUserDataSyncService, SyncStatus } from '../../../../platform/userDataSync/common/userDataSync.js';
 import { IWindowsConfiguration, IWindowSettings, MenuSettings, MenuStyleConfiguration, TitleBarSetting, TitlebarStyle } from '../../../../platform/window/common/window.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
@@ -24,7 +24,6 @@ import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js'
 import { IUserDataSyncWorkbenchService } from '../../../services/userDataSync/common/userDataSync.js';
 
 interface IConfiguration extends IWindowsConfiguration {
-	update?: { mode?: string };
 	debug?: { console?: { wordWrap?: boolean } };
 	editor?: { accessibilitySupport?: 'on' | 'off' | 'auto' };
 	security?: { workspace?: { trust?: { enabled?: boolean } }; restrictUNCAccess?: boolean };
@@ -35,6 +34,9 @@ interface IConfiguration extends IWindowsConfiguration {
 		extensionUnification?: { enabled?: boolean };
 		agentHost?: {
 			enabled?: boolean;
+			claudeAgent?: { enabled?: boolean };
+			codexAgent?: { enabled?: boolean };
+			computerUse?: { enabled?: boolean };
 			otel?: {
 				enabled?: boolean;
 				exporterType?: string;
@@ -44,6 +46,7 @@ interface IConfiguration extends IWindowsConfiguration {
 				dbSpanExporter?: { enabled?: boolean };
 			};
 		};
+		editor?: { codex?: { preferAgentHost?: boolean } };
 	};
 	_extensionsGallery?: { enablePPE?: boolean };
 	accessibility?: { verbosity?: { debug?: boolean } };
@@ -58,7 +61,6 @@ export class SettingsChangeRelauncher extends Disposable implements IWorkbenchCo
 		'window.nativeFullScreen',
 		'window.clickThroughInactive',
 		'window.controlsStyle',
-		'update.mode',
 		'editor.accessibilitySupport',
 		'security.workspace.trust.enabled',
 		'workbench.enableExperiments',
@@ -67,7 +69,9 @@ export class SettingsChangeRelauncher extends Disposable implements IWorkbenchCo
 		'accessibility.verbosity.debug',
 		'telemetry.feedback.enabled',
 		'chat.extensionUnification.enabled',
-		'chat.agentHost.enabled',
+		'chat.agentHost.claudeAgent.enabled',
+		'chat.agentHost.computerUse.enabled',
+		'chat.editor.codex.preferAgentHost',
 		'chat.agentHost.otel.enabled',
 		'chat.agentHost.otel.exporterType',
 		'chat.agentHost.otel.otlpEndpoint',
@@ -82,7 +86,6 @@ export class SettingsChangeRelauncher extends Disposable implements IWorkbenchCo
 	private readonly nativeFullScreen = new ChangeObserver('boolean');
 	private readonly clickThroughInactive = new ChangeObserver('boolean');
 	private readonly controlsStyle = new ChangeObserver('string');
-	private readonly updateMode = new ChangeObserver('string');
 	private accessibilitySupport: 'on' | 'off' | 'auto' | undefined;
 	private readonly workspaceTrustEnabled = new ChangeObserver('boolean');
 	private readonly experimentsEnabled = new ChangeObserver('boolean');
@@ -91,7 +94,9 @@ export class SettingsChangeRelauncher extends Disposable implements IWorkbenchCo
 	private readonly accessibilityVerbosityDebug = new ChangeObserver('boolean');
 	private readonly telemetryFeedbackEnabled = new ChangeObserver('boolean');
 	private readonly extensionUnificationEnabled = new ChangeObserver('boolean');
-	private readonly agentHostEnabled = new ChangeObserver('boolean');
+	private readonly agentHostClaudeAgentEnabled = new ChangeObserver('boolean');
+	private readonly agentHostComputerUseEnabled = new ChangeObserver('boolean');
+	private readonly editorCodexPreferAgentHost = new ChangeObserver('boolean');
 	private readonly agentHostOTelEnabled = new ChangeObserver('boolean');
 	private readonly agentHostOTelExporterType = new ChangeObserver('string');
 	private readonly agentHostOTelOtlpEndpoint = new ChangeObserver('string');
@@ -160,9 +165,6 @@ export class SettingsChangeRelauncher extends Disposable implements IWorkbenchCo
 			// Windows/Linux: Window controls style
 			processChanged(!isMacintosh && this.controlsStyle.handleChange(config.window?.controlsStyle));
 
-			// Update mode
-			processChanged(this.updateMode.handleChange(config.update?.mode));
-
 			// On linux turning on accessibility support will also pass this flag to the chrome renderer, thus a restart is required
 			if (isLinux && typeof config.editor?.accessibilitySupport === 'string' && config.editor.accessibilitySupport !== this.accessibilitySupport) {
 				this.accessibilitySupport = config.editor.accessibilitySupport;
@@ -193,8 +195,12 @@ export class SettingsChangeRelauncher extends Disposable implements IWorkbenchCo
 		// Extension Unification (only when turning on)
 		processChanged(this.extensionUnificationEnabled.handleChange(config.chat?.extensionUnification?.enabled) && config.chat?.extensionUnification?.enabled === true);
 
-		// Agent Host
-		processChanged(this.agentHostEnabled.handleChange(config.chat?.agentHost?.enabled));
+		// Agent provider registration and implementation preferences are read at spawn.
+		processChanged(this.agentHostClaudeAgentEnabled.handleChange(config.chat?.agentHost?.claudeAgent?.enabled));
+		processChanged(this.editorCodexPreferAgentHost.handleChange(config.chat?.editor?.codex?.preferAgentHost));
+
+		// The Copilot runtime registers its Computer Use plugin when it starts, and chats keep the tools they started with.
+		processChanged(this.agentHostComputerUseEnabled.handleChange(config.chat?.agentHost?.computerUse?.enabled));
 
 		// Agent Host OTel: settings are forwarded as env vars when the agent host
 		// child process is spawned (see `electronAgentHostStarter.ts`). The child
@@ -283,6 +289,10 @@ export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWor
 				return; // no restart for sessions window
 			}
 
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+				return; // no restart while the folders follow the focused session in Agents mode
+			}
+
 			if (environmentService.remoteAuthority) {
 				hostService.reload(); // TODO@aeschli, workaround
 			} else if (isNative) {
@@ -311,8 +321,11 @@ export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWor
 		if (this.contextService.getWorkbenchState() === WorkbenchState.WORKSPACE) {
 
 			// Update our known first folder path if we entered workspace
-			const workspace = this.contextService.getWorkspace();
-			this.firstFolderResource = workspace.folders.length > 0 ? workspace.folders[0].uri : undefined;
+			// Keep the window's own first folder while in Agents mode, whose folders follow the focused session
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Editor) {
+				const workspace = this.contextService.getWorkspace();
+				this.firstFolderResource = workspace.folders.length > 0 ? workspace.folders[0].uri : undefined;
+			}
 
 			// Install workspace folder listener
 			if (!this.onDidChangeWorkspaceFoldersUnbind) {
@@ -332,8 +345,19 @@ export class WorkspaceChangeExtHostRelauncher extends Disposable implements IWor
 
 		// Restart extension host if first root folder changed (impact on deprecated workspace.rootPath API)
 		const newFirstFolderResource = workspace.folders.length > 0 ? workspace.folders[0].uri : undefined;
+		// Agents mode mounts the focused session's folders, and leaving it gives the window its own folders back:
+		// neither restarts the extension host
+		if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+			return;
+		}
+
 		if (!isEqual(this.firstFolderResource, newFirstFolderResource)) {
 			this.firstFolderResource = newFirstFolderResource;
+
+			// Leaving Agents mode in an empty window drops the session's folders (the window is EMPTY again by then)
+			if (this.contextService.getWorkbenchState() !== WorkbenchState.WORKSPACE) {
+				return;
+			}
 
 			this.extensionHostRestarter.schedule(); // buffer calls to extension host restart
 		}

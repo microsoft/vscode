@@ -4,14 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/modalEditorPart.css';
-import { $, addDisposableListener, append, Dimension, EventHelper, EventType, hide, IDimension, isHTMLElement, setVisibility, show } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventType, getWindow, hide, IDimension, isAncestorOfActiveElement, isHTMLElement, setVisibility, show } from '../../../../base/browser/dom.js';
 import { GlobalPointerMoveMonitor } from '../../../../base/browser/globalPointerMoveMonitor.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { ActionBar, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
+import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { Action, Separator } from '../../../../base/common/actions.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Orientation, Sash, SashState } from '../../../../base/browser/ui/sash/sash.js';
+import { equals } from '../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResizableHTMLElement } from '../../../../base/browser/ui/resizable/resizable.js';
@@ -28,10 +31,12 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorPartsView } from './editor.js';
 import { EditorPart } from './editorPart.js';
-import { GroupDirection, GroupsOrder, IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
-import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, EditorPartModalSidebarVisibleContext } from '../../../common/contextkeys.js';
-import { EditorResourceAccessor, IEditorCommandsContext, SideBySideEditor, Verbosity } from '../../../common/editor.js';
+import { CloseEditorTabAction } from './editorActions.js';
+import { EditorCommandsContextActionRunner } from './editorTabsControl.js';
+import { IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorService, USE_MODAL_EDITOR_SETTING, UseModalEditorMode } from '../../../services/editor/common/editorService.js';
+import { EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaContext, EditorPartModalContext, EditorPartModalMaximizedContext, EditorPartModalNavigationContext, EditorPartModalSidebarContext, EditorPartModalSidebarVisibleContext } from '../../../common/contextkeys.js';
+import { EditorCloseMethod, EditorInputCapabilities, EditorResourceAccessor, IEditorCommandsContext, preventEditorClose, SideBySideEditor, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { ResourceLabel } from '../../labels.js';
 import { IHostService } from '../../../services/host/browser/host.js';
@@ -40,7 +45,7 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { localize } from '../../../../nls.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { CLOSE_MODAL_EDITOR_COMMAND_ID, MOVE_MODAL_EDITOR_TO_MAIN_COMMAND_ID, MOVE_MODAL_EDITOR_TO_WINDOW_COMMAND_ID, NAVIGATE_MODAL_EDITOR_NEXT_COMMAND_ID, NAVIGATE_MODAL_EDITOR_PREVIOUS_COMMAND_ID, TOGGLE_MODAL_EDITOR_MAXIMIZED_COMMAND_ID, TOGGLE_MODAL_EDITOR_SIDEBAR_COMMAND_ID } from './editorCommands.js';
-import { IModalEditorNavigation, IModalEditorPartOptions, IModalEditorSidebar, isModalEditorOptionsProvider } from '../../../../platform/editor/common/editor.js';
+import { canMoveModalEditorToEditorArea, IModalEditorNavigation, IModalEditorPartOptions, IModalEditorSidebar, isModalEditorOptionsProvider, resolveModalEditorOptions } from '../../../../platform/editor/common/editor.js';
 
 const MODAL_MIN_WIDTH = 400;
 const MODAL_MIN_HEIGHT = 300;
@@ -55,6 +60,44 @@ const MODAL_SIDEBAR_MIN_WIDTH = 160;
 const MODAL_SIDEBAR_DEFAULT_WIDTH = 260;
 const MODAL_SIDEBAR_PADDING = 8; // matches CSS padding on sidebar container
 const MODAL_SIDEBAR_BORDER_RIGHT = 1; // matches CSS border-right on sidebar container
+const MODAL_FOCUSABLE_SELECTOR = 'a[href], area[href], button, input, select, textarea, iframe, object, embed, [contenteditable="true"], [tabindex]';
+
+function getModalTabbableElements(modalElement: HTMLElement): HTMLElement[] {
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
+	const elements = Array.from(modalElement.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR))
+		.filter(element => {
+			if (element.tabIndex < 0 || element.matches(':disabled') || element.closest('[inert]')) {
+				return false;
+			}
+
+			for (let current: HTMLElement | null = element; current && current !== modalElement; current = current.parentElement) {
+				const style = getWindow(current).getComputedStyle(current);
+				if (current.hidden || current.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') {
+					return false;
+				}
+			}
+
+			return true;
+		})
+		.map((element, index) => ({ element, index }));
+
+	elements.sort((first, second) => {
+		const firstTabIndex = first.element.tabIndex;
+		const secondTabIndex = second.element.tabIndex;
+		if (firstTabIndex > 0 && secondTabIndex > 0) {
+			return firstTabIndex - secondTabIndex || first.index - second.index;
+		}
+		if (firstTabIndex > 0) {
+			return -1;
+		}
+		if (secondTabIndex > 0) {
+			return 1;
+		}
+		return first.index - second.index;
+	});
+
+	return elements.map(({ element }) => element);
+}
 
 const defaultModalEditorAllowableCommands = new Set([
 
@@ -115,8 +158,6 @@ const defaultModalEditorAllowableCommands = new Set([
 	TOGGLE_MODAL_EDITOR_SIDEBAR_COMMAND_ID,
 ]);
 
-const USE_MODAL_EDITOR_SETTING = 'workbench.editor.useModal';
-
 export interface ICreateModalEditorPartResult {
 	readonly part: ModalEditorPartImpl;
 	readonly instantiationService: IInstantiationService;
@@ -149,6 +190,7 @@ export class ModalEditorPart {
 		@IHostService private readonly hostService: IHostService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 	) {
 	}
 
@@ -160,6 +202,16 @@ export class ModalEditorPart {
 		this.layoutService.mainContainer.appendChild(modalElement);
 		disposables.add(toDisposable(() => modalElement.remove()));
 
+		// Context key service scoped to the entire modal element so that the
+		// modal-level context keys (e.g. `editorPartModal`) are active when focus
+		// is anywhere inside the modal. Both the editor part and the sidebar
+		// content are wired up to descend from this service so that commands like
+		// closing the modal on `Escape` work regardless of which area has focus
+		// (e.g. the sidebar changes tree).
+		const modalContextKeyService = disposables.add(this.contextKeyService.createScoped(modalElement));
+		const canMoveToEditorAreaContext = EditorPartModalCanMoveToEditorAreaContext.bindTo(modalContextKeyService);
+		const canMaximizeContext = EditorPartModalCanMaximizeContext.bindTo(modalContextKeyService);
+
 		disposables.add(addDisposableListener(modalElement, EventType.MOUSE_DOWN, e => {
 			if (e.target === modalElement) {
 				EventHelper.stop(e, true);
@@ -169,10 +221,10 @@ export class ModalEditorPart {
 			}
 		}));
 
-		let useModalMode = this.configurationService.getValue<string>(USE_MODAL_EDITOR_SETTING);
+		let useModalMode = this.configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING);
 		disposables.add(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(USE_MODAL_EDITOR_SETTING)) {
-				useModalMode = this.configurationService.getValue<string>(USE_MODAL_EDITOR_SETTING);
+				useModalMode = this.configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING);
 			}
 		}));
 
@@ -212,8 +264,9 @@ export class ModalEditorPart {
 		});
 		shadowElement.appendChild(editorPartContainer);
 
-		// Header
-		const headerElement = editorPartContainer.appendChild($('.modal-editor-header'));
+		// Header. It is the tab group of the editor tabs it can show, so that the
+		// line below it can take the color of the line below editor group tabs.
+		const headerElement = editorPartContainer.appendChild($('.modal-editor-header.modern-ui-editor-tab-group.modern-ui-editor-tab-group-active'));
 
 		// Sidebar toggle button (only when sidebar is configured)
 		const sidebarToggleContainer = append(headerElement, $('div.modal-editor-sidebar-toggle'));
@@ -229,6 +282,20 @@ export class ModalEditorPart {
 		const titleElement = append(headerElement, $('div.modal-editor-title.show-file-icons'));
 		titleElement.id = titleId;
 		titleElement.textContent = '';
+
+		// Editor tabs, shown in place of the title when an editor asks for them.
+		// They take the look of the tabs of an editor group from the classes
+		// the two share.
+		const editorTabsContainer = append(headerElement, $('div.modal-editor-tabs'));
+		hide(editorTabsContainer);
+		const editorTabsList = append(editorTabsContainer, $('div.modal-editor-tab-list.modern-ui-editor-tab-strip.modern-ui-editor-tab-list.show-file-icons', {
+			role: 'tablist',
+			'aria-label': localize('modalEditorTabs', "Editors"),
+		}));
+		// The gestures of the header, such as moving the modal, are not for its tabs
+		for (const eventType of [EventType.POINTER_DOWN, EventType.CLICK, EventType.DBLCLICK, EventType.CONTEXT_MENU]) {
+			disposables.add(addDisposableListener(editorTabsContainer, eventType, e => e.stopPropagation()));
+		}
 
 		// Navigation widget
 		const navigationContainer = append(headerElement, $('div.modal-editor-navigation'));
@@ -262,26 +329,88 @@ export class ModalEditorPart {
 		const actionBarContainer = append(headerElement, $('div.modal-editor-action-container'));
 
 		// Sidebar
-		const sidebarResult = this.createSidebar(editorPartContainer, headerElement, options?.sidebar, disposables);
+		// In a modal that fits its content the sidebar can take the width of the window that the content leaves
+		const getFittedSidebarMaxWidth = () => {
+			const contentSize = editorPart.contentSize;
+
+			return contentSize ? Math.max(MODAL_SIDEBAR_MIN_WIDTH, this.layoutService.mainContainerDimension.width - contentSize.width - MODAL_BORDER_SIZE) : undefined;
+		};
+		let isFirstLayout = true;
+		let isLayingOutModal = false;
+		const sidebarResult = this.createSidebar(editorPartContainer, headerElement, options?.sidebar, modalContextKeyService, getFittedSidebarMaxWidth, disposables);
 		if (sidebarResult) {
 			if (sidebarResult.isVisible()) {
 				editorPartContainer.classList.add('has-sidebar');
 			}
-			disposables.add(sidebarResult.onDidResize(() => layoutModal()));
+			disposables.add(sidebarResult.onDidResize(() => {
+				if (!isLayingOutModal) {
+					layoutModal(); // the modal lays itself out with the sidebar width it clamps while laying out
+				}
+			}));
 		}
 
-		// Create the editor part
-		const editorPart = disposables.add(this.instantiationService.createInstance(
+		// Create the editor part (scoped to the modal context key service so that
+		// the editor area also descends from it)
+		const modalInstantiationService = disposables.add(this.instantiationService.createChild(new ServiceCollection(
+			[IContextKeyService, modalContextKeyService]
+		)));
+		const editorPart = disposables.add(modalInstantiationService.createInstance(
 			ModalEditorPartImpl,
 			mainWindow.vscodeWindowId,
 			this.editorPartsView,
 			modalElement,
 			options,
+			() => toolbar.focus(),
 		));
 		disposables.add(this.editorPartsView.registerPart(editorPart));
 		editorPart.create(editorPartContainer);
 
 		disposables.add(Event.once(editorPart.onWillClose)(() => disposables.dispose()));
+		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);
+			const isForwardTab = event.equals(KeyCode.Tab);
+			const isBackwardTab = event.equals(KeyMod.Shift | KeyCode.Tab);
+			if (!isForwardTab && !isBackwardTab) {
+				return;
+			}
+			if (this.keybindingService.softDispatch(event, event.target).kind !== ResultKind.NoMatchingKb) {
+				return;
+			}
+
+			const tabbableElements = getModalTabbableElements(modalElement);
+			const target = isBackwardTab ? tabbableElements.at(-1) : tabbableElements[0];
+			const boundary = isBackwardTab ? tabbableElements[0] : tabbableElements.at(-1);
+			if (!target || mainWindow.document.activeElement !== boundary) {
+				return;
+			}
+
+			EventHelper.stop(event, true);
+			target.focus();
+		}, true));
+		const pendingBubbleCloseEvents = new WeakSet<KeyboardEvent>();
+		disposables.add(addDisposableListener(mainWindow, EventType.KEY_DOWN, e => pendingBubbleCloseEvents.delete(e)));
+		// Capture close keybindings before focused controls can stop propagation.
+		disposables.add(addDisposableListener(modalElement, EventType.KEY_DOWN, e => {
+			const event = new StandardKeyboardEvent(e);
+			const resolved = this.keybindingService.softDispatch(event, event.target);
+			if (resolved.kind === ResultKind.KbFound && resolved.commandId === CLOSE_MODAL_EDITOR_COMMAND_ID) {
+				if (resolved.isBubble) {
+					pendingBubbleCloseEvents.add(e);
+					// Dispatch after target delivery only when propagation did not reach the window.
+					queueMicrotask(() => {
+						if (pendingBubbleCloseEvents.delete(e)) {
+							this.keybindingService.dispatchEvent(event, event.target);
+						}
+					});
+					return;
+				}
+				const shouldPreventDefault = this.keybindingService.dispatchEvent(event, event.target);
+				event.stopPropagation();
+				if (shouldPreventDefault) {
+					event.preventDefault();
+				}
+			}
+		}, true));
 		disposables.add(Event.runAndSubscribe(editorPart.onDidChangeNavigation, ((navigation: IModalEditorNavigation | undefined) => {
 			if (navigation && navigation.total > 1) {
 				show(navigationContainer);
@@ -339,7 +468,7 @@ export class ModalEditorPart {
 		disposables.add(modalEditorService.onDidEditorsChange(() => editorPart.enforceModalPartOptions()));
 
 		// Create global toolbar
-		disposables.add(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, actionBarContainer, MenuId.ModalEditorTitle, {
+		const toolbar = disposables.add(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, actionBarContainer, MenuId.ModalEditorTitle, {
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			highlightToggledItems: true,
 			menuOptions: { shouldForwardArgs: true }
@@ -361,6 +490,7 @@ export class ModalEditorPart {
 						description: activeEditor.getDescription(labelFormat === 'short' ? Verbosity.SHORT : labelFormat === 'long' ? Verbosity.LONG : Verbosity.MEDIUM) || ''
 					},
 					{
+						title: activeEditor.getTitle(Verbosity.LONG),
 						icon: activeEditor.getIcon(),
 						extraClasses: activeEditor.getLabelExtraClasses(),
 					}
@@ -378,6 +508,135 @@ export class ModalEditorPart {
 			}
 		};
 		disposables.add(Event.runAndSubscribe(modalEditorService.onDidActiveEditorChange, updateLabel));
+
+		// Create editor tabs. One editor asking for them lists every editor of the
+		// group, so that none is left without a way to reach it. The editors that
+		// ask for the tabs stay; any other editor, such as a file opened from one
+		// of them, can be closed from its tab.
+		const editorTabs = new Map<EditorInput, { readonly element: HTMLElement; readonly label: ResourceLabel; readonly actions: ActionBar | undefined }>();
+		const editorTabDisposables = disposables.add(new DisposableStore());
+		const closeEditorAction = disposables.add(scopedInstantiationService.createInstance(CloseEditorTabAction, CloseEditorTabAction.ID, CloseEditorTabAction.LABEL));
+		// One hover for the close actions of all tabs, so moving between them does not wait again
+		const tabActionsHoverDelegate = disposables.add(createInstantHoverDelegate());
+		const createEditorTab = (editor: EditorInput) => {
+			const element = append(editorTabsList, $('div.modal-editor-tab.modern-ui-editor-tab', { role: 'tab' }));
+			append(element, $('div.modern-ui-editor-tab-fill', { 'aria-hidden': 'true' }));
+			append(element, $('div.tab-connected-edge', { 'aria-hidden': 'true' }));
+			const label = editorTabDisposables.add(scopedInstantiationService.createInstance(ResourceLabel, append(element, $('div.modal-editor-tab-label.modern-ui-editor-tab-label')), {}));
+
+			let actions: ActionBar | undefined;
+			if (!resolveModalEditorOptions(editor)?.showEditorsInHeader && !editor.hasCapability(EditorInputCapabilities.CannotClose)) {
+				// The close action of the tabs of an editor group, run for this editor
+				const group = editorPart.activeGroup;
+				const actionRunner = editorTabDisposables.add(new EditorCommandsContextActionRunner({ groupId: group.id, get editorIndex() { return group.getIndexOfEditor(editor); } }));
+				actions = editorTabDisposables.add(new ActionBar(append(element, $('div.modal-editor-tab-actions')), { ariaLabel: localize('modalEditorTabActions', "Tab actions"), actionRunner, hoverDelegate: tabActionsHoverDelegate }));
+				actions.push(closeEditorAction, { icon: true, label: false, keybinding: this.keybindingService.lookupKeybinding(closeEditorAction.id)?.getLabel() });
+
+				// Close on middle click, as the tabs of an editor group do, unless a pinned editor is kept from closing that way
+				editorTabDisposables.add(addDisposableListener(element, EventType.AUXCLICK, e => {
+					if (e.button === 1) {
+						EventHelper.stop(e, true);
+						if (!preventEditorClose(group, editor, EditorCloseMethod.MOUSE, editorPart.partOptions)) {
+							actionRunner.run(closeEditorAction);
+						}
+					}
+				}));
+			}
+
+			editorTabDisposables.add(addDisposableListener(element, EventType.CLICK, () => editorPart.activeGroup.openEditor(editor)));
+
+			// Keyboard, as for the tabs of an editor group: Enter and Space show
+			// the editor, the arrow keys move to its neighbours and keep the focus
+			editorTabDisposables.add(addDisposableListener(element, EventType.KEY_UP, async e => {
+				if (e.target !== element) {
+					return; // the keys of its close action are for that action
+				}
+				const event = new StandardKeyboardEvent(e);
+				const group = editorPart.activeGroup;
+				if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+					EventHelper.stop(e, true);
+					await group.openEditor(editor);
+					return;
+				}
+
+				const index = group.getIndexOfEditor(editor);
+				let target: EditorInput | undefined;
+				if (event.equals(KeyCode.LeftArrow) || event.equals(KeyCode.UpArrow)) {
+					target = group.getEditorByIndex(index - 1);
+				} else if (event.equals(KeyCode.RightArrow) || event.equals(KeyCode.DownArrow)) {
+					target = group.getEditorByIndex(index + 1);
+				} else if (event.equals(KeyCode.Home)) {
+					target = group.getEditorByIndex(0);
+				} else if (event.equals(KeyCode.End)) {
+					target = group.getEditorByIndex(group.count - 1);
+				}
+				if (target) {
+					EventHelper.stop(e, true);
+					await group.openEditor(target, { preserveFocus: true });
+					editorTabs.get(target)?.element.focus();
+				}
+			}));
+
+			return { element, label, actions };
+		};
+		const updateEditorTabs = () => {
+			const group = editorPart.activeGroup;
+			const showEditorTabs = editorPart.partOptions.showTabs === 'none' && group.count > 1
+				&& group.editors.some(editor => resolveModalEditorOptions(editor)?.showEditorsInHeader);
+			const editors = showEditorTabs ? group.editors : [];
+
+			// The header shows one selected tab, so a selection of several editors
+			// made in the tabs of the group is not left for a tab to close
+			if (showEditorTabs && group.activeEditor && group.selectedEditors.length > 1) {
+				void group.setSelection(group.activeEditor, []);
+			}
+
+			// Keep the tabs of unchanged editors, and with them the keyboard focus
+			let restoreFocus = false;
+			if (!equals(editors, [...editorTabs.keys()])) {
+				restoreFocus = isAncestorOfActiveElement(editorTabsList);
+				editorTabDisposables.clear();
+				editorTabs.clear();
+				clearNode(editorTabsList);
+				for (const editor of editors) {
+					editorTabs.set(editor, createEditorTab(editor));
+				}
+			}
+
+			for (const [editor, tab] of editorTabs) {
+				const active = group.isActive(editor);
+				tab.label.element.setResource(
+					{
+						resource: EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH }),
+						name: editor.getName()
+					},
+					{
+						title: editor.getTitle(Verbosity.LONG),
+						icon: editor.getIcon(),
+						extraClasses: editor.getLabelExtraClasses(),
+					}
+				);
+				tab.element.classList.toggle('active', active);
+				tab.element.setAttribute('aria-selected', String(active));
+				tab.element.tabIndex = active ? 0 : -1; // Only the active tab can be focused into
+				tab.actions?.setFocusable(active);
+			}
+
+			// A focused tab that is gone hands the focus to the active tab, or to
+			// the editor once there are no tabs, so it stays in the modal
+			if (restoreFocus && group.activeEditor) {
+				const activeTab = editorTabs.get(group.activeEditor);
+				if (activeTab) {
+					activeTab.element.focus();
+				} else {
+					group.focus();
+				}
+			}
+
+			headerElement.classList.toggle('has-editor-tabs', showEditorTabs);
+			setVisibility(showEditorTabs, editorTabsContainer);
+		};
+		disposables.add(Event.runAndSubscribe(Event.any<unknown>(modalEditorService.onDidActiveEditorChange, modalEditorService.onDidEditorsChange, editorPart.onDidChangeEditorPartOptions), () => updateEditorTabs()));
 
 		// Handle double-click on header to toggle maximize
 		disposables.add(addDisposableListener(headerElement, EventType.DBLCLICK, e => {
@@ -510,7 +769,8 @@ export class ModalEditorPart {
 			const onStop = () => {
 				dragDisposables.clear();
 
-				if (didDrag) {
+				// A modal that fits its content opens centered, so where it is dragged to is not kept
+				if (didDrag && !editorPart.fitsContent) {
 					const currentLeft = parseFloat(resizableElement.domNode.style.left) || 0;
 					const currentTop = parseFloat(resizableElement.domNode.style.top) || 0;
 
@@ -640,17 +900,34 @@ export class ModalEditorPart {
 		};
 
 		// Layout the modal editor part
-		let isFirstLayout = true;
+		let wasFitted = false;
+		let fittedTitleHeight: number | undefined; // the title height the fitted modal was last fitted to
 		const layoutModal = () => {
 			if (isResizing) {
 				return; // skip layout during interactive resize
 			}
+
+			isLayingOutModal = true;
+			try {
+				doLayoutModal();
+			} finally {
+				isLayingOutModal = false;
+			}
+		};
+		const doLayoutModal = () => {
 
 			const containerDimension = this.layoutService.mainContainerDimension;
 			const titleBarOffset = this.layoutService.mainContainerOffset.top;
 			const availableHeight = Math.max(containerDimension.height - titleBarOffset, 0);
 
 			const defaultSize = getDefaultSize();
+			const contentSize = editorPart.contentSize;
+
+			// A modal that fits its content fits the sidebar to the room its content leaves in the window, before the modal
+			// takes the width of the sidebar
+			if (contentSize) {
+				sidebarResult?.clampWidth(containerDimension.width);
+			}
 
 			let width: number;
 			let height: number;
@@ -659,7 +936,17 @@ export class ModalEditorPart {
 				const verticalPadding = Math.max(titleBarOffset /* keep away from title bar to prevent clipping issues with WCO */, MODAL_MAXIMIZED_PADDING);
 				width = Math.max(containerDimension.width - MODAL_MAXIMIZED_PADDING, 0);
 				height = Math.max(availableHeight - verticalPadding, 0);
-			} else if (editorPart.size) {
+			} else if (editorPart.fitsContent) {
+				// Fit the content, or the default size until the editor reports one. The content is the editor pane, so add what the
+				// modal shows around it: the sidebar and the editor group's title. Keep to the modal's minimum size here, so that the
+				// modal is centered at the size it gets. In a window smaller than the minimum size the modal keeps that size, so it
+				// shows at the window's top left
+				const requestedWidth = contentSize ? contentSize.width + (sidebarResult?.getWidth() ?? 0) + MODAL_BORDER_SIZE : defaultSize.width;
+				fittedTitleHeight = editorPart.activeGroup.titleHeight.total;
+				const requestedHeight = contentSize ? contentSize.height + fittedTitleHeight + (headerElement.offsetHeight || MODAL_HEADER_HEIGHT) + MODAL_BORDER_SIZE : defaultSize.height;
+				width = Math.min(Math.max(requestedWidth, resizableElement.minSize.width), containerDimension.width);
+				height = Math.max(requestedHeight, resizableElement.minSize.height);
+			} else if (editorPart.size && editorPart.canResize) {
 				width = Math.min(editorPart.size.width, containerDimension.width);
 				height = Math.min(editorPart.size.height, availableHeight);
 			} else {
@@ -669,23 +956,25 @@ export class ModalEditorPart {
 
 			height = Math.min(height, availableHeight); // Ensure the modal never exceeds available height (below the title bar)
 
-			// On first layout, clamp sidebar width if it would leave the editor too narrow
-			if (isFirstLayout) {
+			// On first layout, clamp sidebar width if it would leave the editor too narrow, and so after a modal that fitted its
+			// content, which can give the sidebar more room than this modal has
+			if (isFirstLayout || (wasFitted && !contentSize)) {
 				isFirstLayout = false;
 				sidebarResult?.clampWidth(width);
 			}
+			wasFitted = !!contentSize;
 
 			// Update resizable element size and constraints
 			resizableElement.maxSize = new Dimension(containerDimension.width, availableHeight);
 			resizableElement.preferredSize = defaultSize;
 			resizableElement.layout(height, width);
 
-			// Enable/disable sashes based on maximized state
-			const canResize = !editorPart.maximized;
+			// Enable/disable sashes based on maximized state and the active editor
+			const canResize = !editorPart.maximized && editorPart.canResize;
 			resizableElement.enableSashes(canResize, canResize, canResize, canResize);
 
 			// Position: use custom position if available (clamped to bounds), otherwise center
-			if (!editorPart.maximized && editorPart.position) {
+			if (!editorPart.maximized && !editorPart.fitsContent && editorPart.position) {
 				const clampedLeft = Math.max(0, Math.min(editorPart.position.left, containerDimension.width - width));
 				const clampedTop = Math.max(titleBarOffset, Math.min(editorPart.position.top, titleBarOffset + availableHeight - height));
 				resizableElement.domNode.style.left = `${clampedLeft}px`;
@@ -706,11 +995,40 @@ export class ModalEditorPart {
 		// Reflect modal-options from the active editor (e.g. compact header)
 		// as classes on the modal block, and re-layout so dimensions account
 		// for any header size change.
+		const updateModalOptions = () => {
+			const activeEditor = editorPart.activeGroup.activeEditor;
+			const editorModalOptions = resolveModalEditorOptions(activeEditor);
+			modalElement.classList.toggle('compact-header', !!editorModalOptions?.compactHeader);
+			canMoveToEditorAreaContext.set(canMoveModalEditorToEditorArea(activeEditor));
+			canMaximizeContext.set(editorPart.canMaximize);
+			if (editorPart.maximized && !editorPart.canMaximize) {
+				editorPart.toggleMaximized(); // restores and lays out the modal
+			} else {
+				layoutModal();
+			}
+		};
+		const modalOptionsListener = disposables.add(new MutableDisposable());
+		const contentSizeListener = disposables.add(new MutableDisposable());
+
+		// A modal that fits its content also fits its editor group's title, such as the tabs it shows with more editors or
+		// a row it adds for pinned tabs. The group lays itself out again when the height of its title changes
+		const groupRelayoutListener = disposables.add(new MutableDisposable());
+		disposables.add(Event.runAndSubscribe(editorPart.onDidChangeActiveGroup, () => {
+			groupRelayoutListener.value = editorPart.activeGroup.onDidRelayout(() => {
+				if (editorPart.contentSize && editorPart.activeGroup.titleHeight.total !== fittedTitleHeight) {
+					layoutModal();
+				}
+			});
+		}));
 		disposables.add(Event.runAndSubscribe(modalEditorService.onDidActiveEditorChange, () => {
 			const activeEditor = editorPart.activeGroup.activeEditor;
-			const editorModalOptions = isModalEditorOptionsProvider(activeEditor) ? activeEditor.getModalEditorOptions() : undefined;
-			modalElement.classList.toggle('compact-header', !!editorModalOptions?.compactHeader);
-			layoutModal();
+			modalOptionsListener.value = isModalEditorOptionsProvider(activeEditor) ? activeEditor.onDidChangeModalEditorOptions?.(updateModalOptions) : undefined;
+			contentSizeListener.value = editorPart.activeGroup.activeEditorPane?.onDidChangePreferredContentSize?.(() => {
+				if (editorPart.fitsContent) {
+					layoutModal();
+				}
+			});
+			updateModalOptions();
 		}));
 
 		// Dim window controls to match the modal overlay
@@ -727,7 +1045,7 @@ export class ModalEditorPart {
 		};
 	}
 
-	private createSidebar(container: HTMLElement, headerElement: HTMLElement, content: IModalEditorSidebar | undefined, disposables: DisposableStore): IModalEditorSidebarController | undefined {
+	private createSidebar(container: HTMLElement, headerElement: HTMLElement, content: IModalEditorSidebar | undefined, modalContextKeyService: IContextKeyService, getFittedMaxWidth: () => number | undefined, disposables: DisposableStore): IModalEditorSidebarController | undefined {
 		if (!content) {
 			return undefined;
 		}
@@ -740,10 +1058,15 @@ export class ModalEditorPart {
 		sidebarContainer.style.width = `${sidebarWidth}px`;
 		setVisibility(visible, sidebarContainer);
 
+		// Context key service scoped to the sidebar container, descending from the
+		// modal context key service so that content rendered here (e.g. the changes
+		// tree) inherits the modal-level context keys.
+		const sidebarContextKeyService = disposables.add(modalContextKeyService.createScoped(sidebarContainer));
+
 		// Let the caller render content
 		const onDidLayoutEmitter = disposables.add(new Emitter<{ readonly height: number; readonly width: number }>());
 		const contentDisposable = disposables.add(new MutableDisposable());
-		contentDisposable.value = content.render(sidebarContainer, onDidLayoutEmitter.event);
+		contentDisposable.value = content.render(sidebarContainer, onDidLayoutEmitter.event, sidebarContextKeyService);
 
 		// Sash for resizing sidebar.
 		// Prefer the measured header height so the sash aligns with the real chrome
@@ -770,7 +1093,7 @@ export class ModalEditorPart {
 			}
 
 			const delta = e.currentX - e.startX;
-			const maxWidth = Math.max(MODAL_SIDEBAR_MIN_WIDTH, container.clientWidth - MODAL_MIN_WIDTH);
+			const maxWidth = getFittedMaxWidth() ?? Math.max(MODAL_SIDEBAR_MIN_WIDTH, container.clientWidth - MODAL_MIN_WIDTH);
 			sidebarWidth = Math.min(maxWidth, Math.max(MODAL_SIDEBAR_MIN_WIDTH, sashStartWidth + delta));
 			customWidth = true;
 			sidebarContainer.style.width = `${sidebarWidth}px`;
@@ -778,7 +1101,7 @@ export class ModalEditorPart {
 			onDidResizeEmitter.fire();
 		}));
 		disposables.add(sash.onDidReset(() => {
-			const maxWidth = Math.max(MODAL_SIDEBAR_MIN_WIDTH, container.clientWidth - MODAL_MIN_WIDTH);
+			const maxWidth = getFittedMaxWidth() ?? Math.max(MODAL_SIDEBAR_MIN_WIDTH, container.clientWidth - MODAL_MIN_WIDTH);
 			sidebarWidth = Math.min(maxWidth, MODAL_SIDEBAR_DEFAULT_WIDTH);
 			customWidth = false;
 			sidebarContainer.style.width = `${sidebarWidth}px`;
@@ -791,7 +1114,17 @@ export class ModalEditorPart {
 			getWidth: () => visible ? sidebarWidth : 0,
 			hasCustomWidth: () => customWidth,
 			clampWidth: (modalWidth: number) => {
-				if (sidebarWidth + MODAL_MIN_WIDTH > modalWidth) {
+				const fittedMaxWidth = getFittedMaxWidth();
+				if (fittedMaxWidth !== undefined) {
+					// Keep a width the user gave the sidebar, otherwise take the default, within the room the content leaves
+					const fittedWidth = Math.min(customWidth ? sidebarWidth : MODAL_SIDEBAR_DEFAULT_WIDTH, fittedMaxWidth);
+					if (fittedWidth !== sidebarWidth) {
+						sidebarWidth = fittedWidth;
+						sidebarContainer.style.width = `${sidebarWidth}px`;
+						sash.layout();
+						onDidResizeEmitter.fire();
+					}
+				} else if (sidebarWidth + MODAL_MIN_WIDTH > modalWidth) {
 					sidebarWidth = Math.min(MODAL_SIDEBAR_DEFAULT_WIDTH, Math.max(MODAL_SIDEBAR_MIN_WIDTH, modalWidth - MODAL_MIN_WIDTH));
 					customWidth = false;
 					sidebarContainer.style.width = `${sidebarWidth}px`;
@@ -819,7 +1152,7 @@ export class ModalEditorPart {
 			updateContent: (newContent: IModalEditorSidebar) => {
 				contentDisposable.clear();
 				sidebarContainer.textContent = '';
-				contentDisposable.value = newContent.render(sidebarContainer, onDidLayoutEmitter.event);
+				contentDisposable.value = newContent.render(sidebarContainer, onDidLayoutEmitter.event, sidebarContextKeyService);
 			},
 		};
 	}
@@ -831,8 +1164,6 @@ interface IPosition {
 }
 
 class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
-
-	private static COUNTER = 1;
 
 	private readonly _onWillClose = this._register(new Emitter<void>());
 	readonly onWillClose = this._onWillClose.event;
@@ -848,6 +1179,22 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 
 	private _maximized: boolean;
 	get maximized(): boolean { return this._maximized; }
+
+	/** Whether the modal fits the content of the active editor (see `IModalEditorOptions.fitToContent`). */
+	get fitsContent(): boolean { return resolveModalEditorOptions(this.activeGroup.activeEditor)?.fitToContent === true; }
+
+	/** The size the modal fits, as the active editor pane prefers it, when the modal fits its content. */
+	get contentSize(): IDimension | undefined { return this.fitsContent ? this.activeGroup.activeEditorPane?.preferredContentSize : undefined; }
+
+	/** Whether the active editor allows maximizing the modal. */
+	get canMaximize(): boolean { return resolveModalEditorOptions(this.activeGroup.activeEditor)?.canMaximize !== false; }
+
+	/** Whether the active editor allows resizing the modal. */
+	get canResize(): boolean {
+		const options = resolveModalEditorOptions(this.activeGroup.activeEditor);
+
+		return options?.canResize !== false && !options?.fitToContent;
+	}
 
 	private _size: IDimension | undefined;
 	get size(): IDimension | undefined { return this._size; }
@@ -887,16 +1234,17 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 		editorPartsView: IEditorPartsView,
 		public readonly modalElement: HTMLElement,
 		options: IModalEditorPartOptions | undefined,
+		public readonly focusToolbar: () => void,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IThemeService themeService: IThemeService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IStorageService storageService: IStorageService,
 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
 		@IHostService hostService: IHostService,
-		@IContextKeyService contextKeyService: IContextKeyService,
+		@IContextKeyService private readonly modalContextKeyService: IContextKeyService,
 	) {
-		const id = ModalEditorPartImpl.COUNTER++;
-		super(editorPartsView, `workbench.parts.modalEditor.${id}`, localize('modalEditorPart', "Modal Editor Area"), windowId, instantiationService, themeService, configurationService, storageService, layoutService, hostService, contextKeyService);
+		// Keep a stable component ID so recreating the modal does not grow the global memento cache.
+		super(editorPartsView, 'workbench.parts.modalEditor', localize('modalEditorPart', "Modal Editor Area"), windowId, instantiationService, themeService, configurationService, storageService, layoutService, hostService, modalContextKeyService);
 
 		this._maximized = options?.maximized ?? false;
 		this._size = options?.size;
@@ -929,7 +1277,7 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 	}
 
 	enforceModalPartOptions(): void {
-		const useModalForAll = this.configurationService.getValue<string>(USE_MODAL_EDITOR_SETTING) === 'all';
+		const useModalForAll = this.configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING) === 'all';
 		const editorCount = this.groups.reduce((count, group) => count + group.count, 0);
 		const showTabs = useModalForAll && editorCount > 1 ? 'multiple' : 'none';
 
@@ -956,6 +1304,10 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 	}
 
 	toggleMaximized(): void {
+		if (!this._maximized && !this.canMaximize) {
+			return;
+		}
+
 		this._maximized = !this._maximized;
 
 		if (this._maximized) {
@@ -983,7 +1335,7 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 			this.savedSize = undefined;
 			this.savedPosition = undefined;
 			this.toggleMaximized();
-		} else if (this._size) {
+		} else if (this._size && this.canResize) {
 			this._size = undefined;
 			this._position = undefined;
 			this._onDidRequestLayout.fire();
@@ -993,21 +1345,28 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 	}
 
 	protected override handleContextKeys(): void {
-		const isModalEditorPartContext = EditorPartModalContext.bindTo(this.scopedContextKeyService);
+
+		// Bind the modal-level context keys to the modal context key service which
+		// is scoped to the entire modal element (not just the editor part
+		// container). This keeps them active when focus is anywhere inside the
+		// modal, including the sidebar (e.g. the changes tree). Otherwise commands
+		// like closing the modal on `Escape` would not fire while the sidebar has
+		// focus.
+		const isModalEditorPartContext = EditorPartModalContext.bindTo(this.modalContextKeyService);
 		isModalEditorPartContext.set(true);
 
-		const isMaximizedContext = EditorPartModalMaximizedContext.bindTo(this.scopedContextKeyService);
+		const isMaximizedContext = EditorPartModalMaximizedContext.bindTo(this.modalContextKeyService);
 		isMaximizedContext.set(this._maximized);
 		this._register(this.onDidChangeMaximized(maximized => isMaximizedContext.set(maximized)));
 
-		const hasNavigationContext = EditorPartModalNavigationContext.bindTo(this.scopedContextKeyService);
+		const hasNavigationContext = EditorPartModalNavigationContext.bindTo(this.modalContextKeyService);
 		hasNavigationContext.set(!!this._navigation && this._navigation.total > 1);
 		this._register(this.onDidChangeNavigation(navigation => hasNavigationContext.set(!!navigation && navigation.total > 1)));
 
-		const sidebarContext = EditorPartModalSidebarContext.bindTo(this.scopedContextKeyService);
+		const sidebarContext = EditorPartModalSidebarContext.bindTo(this.modalContextKeyService);
 		sidebarContext.set(this._hasSidebar);
 
-		const sidebarVisibleContext = EditorPartModalSidebarVisibleContext.bindTo(this.scopedContextKeyService);
+		const sidebarVisibleContext = EditorPartModalSidebarVisibleContext.bindTo(this.modalContextKeyService);
 		sidebarVisibleContext.set(this._hasSidebar && !this._sidebarHidden);
 		this._register(this.onDidToggleSidebar(() => sidebarVisibleContext.set(this._hasSidebar && !this._sidebarHidden)));
 
@@ -1081,35 +1440,6 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 		this._onWillClose.fire();
 
 		return true;
-	}
-
-	private mergeGroupsToMainPart(): boolean {
-		if (!this.groups.some(group => group.count > 0)) {
-			return true; // skip if we have no editors opened
-		}
-
-		// Find the most recent group that is not locked
-		let targetGroup: IEditorGroupView | undefined = undefined;
-		for (const group of this.editorPartsView.mainPart.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE)) {
-			if (!group.isLocked) {
-				targetGroup = group;
-				break;
-			}
-		}
-
-		if (!targetGroup) {
-			targetGroup = this.editorPartsView.mainPart.addGroup(this.editorPartsView.mainPart.activeGroup, this.partOptions.openSideBySideDirection === 'right' ? GroupDirection.RIGHT : GroupDirection.DOWN);
-		}
-
-		const result = this.mergeAllGroups(targetGroup, {
-			// Try to reduce the impact of closing the modal
-			// as much as possible by not changing existing editors
-			// in the main window.
-			preserveExistingIndex: true
-		});
-		targetGroup.focus();
-
-		return result;
 	}
 
 	override dispose(): void {

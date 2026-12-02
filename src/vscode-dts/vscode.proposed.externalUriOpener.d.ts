@@ -104,6 +104,12 @@ declare module 'vscode' {
 		 * Due to port forwarding, this may not match the `resolvedUri` passed to `openExternalUri`.
 		 */
 		readonly sourceUri: Uri;
+
+		/**
+		 * The preferred column for openers that display the resource in an editor, defaulting to {@link ViewColumn.Active}.
+		 * Use {@link ViewColumn.Beside} to open beside the active editor.
+		 */
+		readonly viewColumn?: ViewColumn;
 	}
 
 	/**
@@ -155,6 +161,11 @@ declare module 'vscode' {
 		 * standard external opener to be used.
 		 */
 		readonly allowContributedOpeners?: boolean | string;
+
+		/**
+		 * Opens the uri to the side of the active editor group when handled inside the editor.
+		 */
+		readonly openToSide?: boolean;
 	}
 
 	namespace env {

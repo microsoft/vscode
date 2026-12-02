@@ -10,6 +10,7 @@ export const additionalDeps = [
 	'libgtk-3-0 (>= 3.9.10) | libgtk-4-1',
 	'libnss3 (>= 3.26)',
 	'libcurl3-gnutls | libcurl3-nss | libcurl4 | libcurl3', // For Breakpad crash reports.
+	'libx11-xcb1', // Loaded dynamically by Chromium on X11.
 	'xdg-utils (>= 1.0.2)', // OS integration
 ];
 
@@ -37,10 +38,12 @@ export const referenceGeneratedDepsByArch = {
 		'libc6 (>= 2.28)',
 		'libc6 (>= 2.4)',
 		'libcairo2 (>= 1.6.0)',
+		'libcups2 (>= 1.6.0)',
 		'libcurl3-gnutls | libcurl3-nss | libcurl4 | libcurl3',
 		'libdbus-1-3 (>= 1.9.14)',
 		'libexpat1 (>= 2.1~beta3)',
 		'libgbm1 (>= 17.1.0~rc2)',
+		'libglib2.0-0 (>= 2.12.0)',
 		'libglib2.0-0 (>= 2.39.4)',
 		'libgtk-3-0 (>= 3.9.10)',
 		'libgtk-3-0 (>= 3.9.10) | libgtk-4-1',
@@ -51,6 +54,7 @@ export const referenceGeneratedDepsByArch = {
 		'libudev1 (>= 183)',
 		'libx11-6',
 		'libx11-6 (>= 2:1.4.99.1)',
+		'libx11-xcb1',
 		'libxcb1 (>= 1.9.2)',
 		'libxcomposite1 (>= 1:0.4.4-1)',
 		'libxdamage1 (>= 1:1.1)',
@@ -74,6 +78,7 @@ export const referenceGeneratedDepsByArch = {
 		'libc6 (>= 2.4)',
 		'libc6 (>= 2.9)',
 		'libcairo2 (>= 1.6.0)',
+		'libcups2 (>= 1.6.0)',
 		'libcurl3-gnutls | libcurl3-nss | libcurl4 | libcurl3',
 		'libdbus-1-3 (>= 1.9.14)',
 		'libexpat1 (>= 2.1~beta3)',
@@ -93,6 +98,7 @@ export const referenceGeneratedDepsByArch = {
 		'libudev1 (>= 183)',
 		'libx11-6',
 		'libx11-6 (>= 2:1.4.99.1)',
+		'libx11-xcb1',
 		'libxcb1 (>= 1.9.2)',
 		'libxcomposite1 (>= 1:0.4.4-1)',
 		'libxdamage1 (>= 1:1.1)',
@@ -113,6 +119,7 @@ export const referenceGeneratedDepsByArch = {
 		'libc6 (>= 2.25)',
 		'libc6 (>= 2.28)',
 		'libcairo2 (>= 1.6.0)',
+		'libcups2 (>= 1.6.0)',
 		'libcurl3-gnutls | libcurl3-nss | libcurl4 | libcurl3',
 		'libdbus-1-3 (>= 1.9.14)',
 		'libexpat1 (>= 2.1~beta3)',
@@ -132,6 +139,7 @@ export const referenceGeneratedDepsByArch = {
 		'libudev1 (>= 183)',
 		'libx11-6',
 		'libx11-6 (>= 2:1.4.99.1)',
+		'libx11-xcb1',
 		'libxcb1 (>= 1.9.2)',
 		'libxcomposite1 (>= 1:0.4.4-1)',
 		'libxdamage1 (>= 1:1.1)',
