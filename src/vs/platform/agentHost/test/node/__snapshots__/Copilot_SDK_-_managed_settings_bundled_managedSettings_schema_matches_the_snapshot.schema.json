@@ -26,6 +26,25 @@
 				"strategy": "deny-wins"
 			}
 		},
+		"allowedExtensionSources": {
+			"description": "Managed allowlist of executable Copilot extension source categories. Values are host (exact extensionPaths selections and validated runtime built-ins), plugins (otherwise-eligible active plugin extensions), user, project and session. The allowlist restricts execution without enabling a source, activating a plugin, overriding source selection or trust, changing individual disables, or bypassing launch approval. Unset adds no restriction; an empty array disables executable extensions and extension management.",
+			"type": "array",
+			"items": {
+				"type": "string",
+				"enum": [
+					"host",
+					"plugins",
+					"user",
+					"project",
+					"session"
+				]
+			},
+			"uniqueItems": true,
+			"x-composition": {
+				"strategy": "most-restrictive-wins",
+				"description": "Intersection across managed sources: a source category must be present in every allowlist that sets this key."
+			}
+		},
 		"strictPluginOnlyCustomization": {
 			"description": "Customization lockdown baseline. When set, prevents standalone user and workspace/project customizations from the named surfaces; those customizations may then originate only from plugins or managed settings. For executable Copilot extensions, also blocks session-state extension directories. It does NOT mean managed-plugin-only — eligible plugin-provided customizations are still permitted (use `allowManagedMcpServersOnly` / `allowManagedHooksOnly` for the stricter managed-only overlays). `true` locks all five surfaces (skills, agents, hooks, MCP servers, extensions); an array locks only the named surfaces. Unset or false preserves existing behavior.",
 			"oneOf": [

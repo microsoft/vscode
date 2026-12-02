@@ -574,9 +574,9 @@ export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
 /**
  * Root config key forwarded from the renderer's `chat.useHooks` setting. When
- * `false`, Copilot sessions launch without the hooks VS Code controls:
- * repository hooks, custom agent hooks, and the plugin hooks VS Code runs
- * itself. VS Code's own SDK callbacks are unaffected.
+ * `false`, Copilot sessions launch without repository, user, plugin and custom
+ * agent hooks. Managed policy hooks, hooks of plugins that managed policy
+ * requires, and VS Code's own SDK callbacks are unaffected.
  */
 export const AgentHostHooksEnabledConfigKey = 'hooksEnabled';
 
@@ -1004,7 +1004,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostHooksEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.hooksEnabled.title', "Hooks"),
-		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository hooks, custom agent hooks, or plugin hooks that VS Code runs itself."),
+		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository, user, plugin or custom agent hooks. Managed policy hooks, and hooks of plugins that managed policy requires, still run."),
 		default: true,
 	}),
 	[AgentHostAutoReplyEnabledConfigKey]: schemaProperty<boolean>({

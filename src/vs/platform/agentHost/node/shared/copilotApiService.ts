@@ -17,7 +17,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import type { IAgentTelemetryContext } from '../../common/agent.js';
 import { IAgentHostGitHubEndpointService } from '../agentHostGitHubEndpointService.js';
-import type { IAgentHostGitHubTelemetryContext } from '../agentHostRestrictedTelemetry.js';
+import { toRestrictedTelemetryEndpoint, type IAgentHostGitHubTelemetryContext, type IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
 import { getUtilityModelCallFailureOutcome, reportUtilityModelCall, toUtilityModelCallGitHubTelemetry, type AgentHostUtilityModelCallOutcome, type IAgentHostUtilityModelCallTelemetryContext } from './utilityModelCallTelemetry.js';
 
 // #region Types
@@ -498,6 +498,23 @@ export interface IRestrictedTelemetryContext {
 	readonly copilotIgnoreEnabled?: boolean;
 }
 
+/** Resolves the cached discovery decision for the producing credential, never a replacement credential. */
+export async function resolveCopilotChatTelemetryContext(api: ICopilotApiService, credentials: { readonly token: string | undefined }): Promise<IAgentHostRestrictedTelemetryContext | undefined> {
+	const token = credentials.token;
+	if (!token) {
+		return undefined;
+	}
+	const context = await api.resolveRestrictedTelemetryContext(token);
+	return credentials.token === token ? {
+		restrictedTelemetryEnabled: context.restrictedTelemetryEnabled,
+		telemetryEndpoint: toRestrictedTelemetryEndpoint(context.telemetryEndpoint),
+		trackingId: context.trackingId,
+		isInternal: context.isInternal === true,
+		isVscodeTeamMember: context.isVscodeTeamMember === true,
+		userName: context.userName,
+	} : undefined;
+}
+
 export interface ICopilotApiService {
 
 	readonly _serviceBrand: undefined;
@@ -615,8 +632,8 @@ export interface ICopilotApiService {
 	/** Revalidates discovery when a client observes a different SKU for the same analytics account. */
 	refreshCopilotUser?(githubToken: string, trackingId: string, sku: string): Promise<void>;
 
-	/** Fires when `/copilot_internal/user` discovery publishes an updated context for a token. */
-	readonly onDidRefreshCopilotUser?: Event<{ readonly githubToken: string; readonly context: IRestrictedTelemetryContext }>;
+	/** Publishes the current discovery context, or `undefined` when the token's cache entry is invalidated. */
+	readonly onDidRefreshCopilotUser?: Event<{ readonly githubToken: string; readonly context: IRestrictedTelemetryContext | undefined }>;
 
 	/** Read the SKU only while its account discovery cache entry remains usable. */
 	getCachedCopilotSku?(githubToken: string): string | undefined;
@@ -629,7 +646,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidRefreshCopilotUser = this._register(new Emitter<{ readonly githubToken: string; readonly context: IRestrictedTelemetryContext }>());
+	private readonly _onDidRefreshCopilotUser = this._register(new Emitter<{ readonly githubToken: string; readonly context: IRestrictedTelemetryContext | undefined }>());
 	readonly onDidRefreshCopilotUser = this._onDidRefreshCopilotUser.event;
 
 	private _capiBasePromise: Promise<ICapiBase> | null = null;
@@ -995,8 +1012,10 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 	}
 
 	async resolveRestrictedTelemetryContext(githubToken: string): Promise<IRestrictedTelemetryContext> {
-		const client = await this._getEntryForToken(githubToken);
-		return this._toRestrictedTelemetryContext(client);
+		await this._getEntryForToken(githubToken);
+		const published = this._readCachedClient(this._clientsByToken.get(githubToken)?.skuCell);
+		// An older in-flight response must not restore a grant after an authoritative invalidation.
+		return published ? this._toRestrictedTelemetryContext(published) : { restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined };
 	}
 
 	private _toRestrictedTelemetryContext(client: ICachedClient): IRestrictedTelemetryContext {
@@ -1186,6 +1205,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 		request.lastPublishedClient = undefined;
 		request.promise = undefined;
 		this._clientsByToken.delete(githubToken);
+		this._onDidRefreshCopilotUser.fire({ githubToken, context: undefined });
 	}
 
 	private _clearClients(): void {
@@ -1305,7 +1325,7 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			telemetryEndpoint: envelope.endpoints?.telemetry,
 			apiEndpoint: envelope.endpoints?.api,
 			copilotIgnoreEnabled: envelope.copilotignore_enabled,
-			restrictedTelemetryEnabled: envelope.restricted_telemetry === true && !isInternal && !isVscodeTeamMember,
+			restrictedTelemetryEnabled: envelope.restricted_telemetry === true,
 			trackingId: attempt.copilotTrackingId,
 			isInternal,
 			isVscodeTeamMember,

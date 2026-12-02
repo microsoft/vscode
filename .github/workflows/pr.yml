@@ -340,8 +340,8 @@ jobs:
       # An ext4 volume on Linux and a Dev Drive in a VHDX on Windows, mounted at the parent of the
       # workspace. Only the larger runners of pr-workspace-images.yml have the path of its workspace.
       # image.ts gives up before the timeout of the step, and then unmounts the image, so that the job
-      # sets up as without an image. Pull requests to release branches look for images of their own
-      # branch, which pr-workspace-images.yml doesn't build.
+      # sets up as without an image. Pull requests to release branches use the images of their own
+      # branch, which pr-workspace-images-release.yml builds.
       - &image-restore
         name: Restore the workspace image
         id: image
@@ -721,8 +721,9 @@ jobs:
       # The provider integration tests and the Agent Host E2E tests read the profile.
       agent_host_test_profile: ${{ needs.changes.outputs.agent-host-test-profile || 'full' }}
       agent_host_test_profile_reason: ${{ needs.changes.outputs.agent-host-test-profile-reason || 'Change detection unavailable' }}
-      # Pull requests to release branches find no images of their branch, and install everything. The
-      # merge queue, which has no base_ref, uses the images of main.
+      # Pull requests to release branches use the images of their branch, which
+      # pr-workspace-images-release.yml builds. The merge queue, which has no base_ref, uses the images
+      # of main.
       workspace_image_branch: ${{ github.base_ref || 'main' }}
       runner: *linux-runner
 
@@ -782,8 +783,9 @@ jobs:
       # The provider integration tests and the Agent Host E2E tests read the profile.
       agent_host_test_profile: ${{ needs.changes.outputs.agent-host-test-profile || 'full' }}
       agent_host_test_profile_reason: ${{ needs.changes.outputs.agent-host-test-profile-reason || 'Change detection unavailable' }}
-      # Pull requests to release branches find no images of their branch, and install everything. The
-      # merge queue, which has no base_ref, uses the images of main.
+      # Pull requests to release branches use the images of their branch, which
+      # pr-workspace-images-release.yml builds. The merge queue, which has no base_ref, uses the images
+      # of main.
       workspace_image_branch: ${{ github.base_ref || 'main' }}
       runner: &windows-runner ${{ (github.event_name == 'merge_group' || startsWith(github.base_ref, 'release/')) && 'vscode-large-runners-windows-8-core-merge-queue' || 'vscode-large-runners-windows-8-core' }}
 

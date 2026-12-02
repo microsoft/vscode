@@ -11,6 +11,7 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
+import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Switch } from '../../../../../base/browser/ui/toggle/switch.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { ITreeNode, ITreeRenderer, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
@@ -19,6 +20,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, disposeIfDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -232,7 +234,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 				: localize('modelRouters.switchingOn', "Turn On Route Switching for {0}", item.name),
 			item.switching === undefined
 				? localize('modelRouters.switchingUnavailable', "This router has no routes to switch between.")
-				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when the work clearly changes. When off, it keeps the route picked for its first message."),
+				: localize('modelRouters.switchingHover', "When on, a chat moves to another route when a message starts other work, which resets the prompt cache when the model changes. When off, it keeps the route picked for its first message."),
 		);
 	}
 
@@ -492,7 +494,24 @@ export class ModelRoutersWidget extends Disposable {
 		this.formRequest++;
 		const store = this.form.value = new DisposableStore();
 		DOM.clearNode(this.formPage);
-		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, this.formPage, this.viewModel, existing));
+		// The form scrolls with the workbench's scrollbar, which sits in the page's right padding rather than over the fields.
+		const viewport = $('.model-routers-form-viewport');
+		const scrollable = store.add(new DomScrollableElement(viewport, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto, useShadows: false, className: 'model-routers-form-scrollable' }));
+		this.formPage.appendChild(scrollable.getDomNode());
+		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
+		viewport.style.overflowY = 'auto';
+		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
+		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
+		const sync = () => {
+			const scrollTop = viewport.scrollTop;
+			scrollable.scanDomNode();
+			scrollable.setScrollPosition({ scrollTop });
+		};
+		// The form grows as routes are added and as its fields wrap, and shrinks with the page.
+		const resizeObserver = store.add(new DOM.DisposableResizeObserver('ModelRoutersWidget.form', sync, DOM.getWindow(this.formPage)));
+		store.add(resizeObserver.observe(viewport));
+		store.add(resizeObserver.observe(form.element));
+		store.add(DOM.addDisposableListener(viewport, DOM.EventType.SCROLL, sync));
 		store.add(form.onDidCancel(() => this.hideForm()));
 		store.add(form.onDidSave(file => {
 			this.hideForm();

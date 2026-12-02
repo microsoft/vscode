@@ -22,7 +22,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../contrib/sessions/common/sessionWorkspaces.js';
 import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
-import { SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
+import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { registerColors } from '../../../../contrib/terminal/common/terminalColorRegistry.js';
@@ -104,6 +104,11 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 	EditCustomColorOtherChosen: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'rest', '#ff8800'),
+	}),
+	// A new custom group, as New Group... and New Subgroup... in the sessions list create it, also from sessions
+	NewGroup: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderWorkspaceEditor(context, { kind: 'newGroup', sessionIds: ['session'] }),
 	}),
 	// A custom group, which has a name, an icon and a color, and no folders
 	EditGroup: defineComponentFixture({
@@ -232,8 +237,13 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		},
 	});
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
-	titleLabel.textContent = target.kind === 'edit' ? target.workspace.name : target.kind === 'group' ? target.group.name : 'New Workspace';
-	disposableStore.add(widget.onDidChangeName(name => titleLabel.textContent = name || 'New Workspace'));
+	// Titled by its input, as the modal is
+	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
+	titleLabel.textContent = input.getName();
+	disposableStore.add(widget.onDidChangeName(name => {
+		input.setName(name);
+		titleLabel.textContent = input.getName();
+	}));
 	if (interaction === 'newReady') {
 		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));

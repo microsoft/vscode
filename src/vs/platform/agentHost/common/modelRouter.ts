@@ -97,7 +97,10 @@ const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export type ModelRouterEffortLevel = typeof reasoningEffortLevels[number];
 /** `auto` lets the router pick reasoning effort, `off` leaves it alone, and a level always uses that level. */
 export type ModelRouterEffort = 'auto' | 'off' | ModelRouterEffortLevel;
-/** `first-turn` (the default) routes once and keeps that model; `auto` re-routes every turn but keeps the current model in long chats. */
+/**
+ * `first-turn` (the default) routes once and keeps that model; `auto` routes every turn, and moves the chat when a message starts work that fits another route.
+ * A router file writes these as `switching: false` and `switching: true`.
+ */
 export type ModelRouterSwitching = 'auto' | 'first-turn';
 /** `long` is a model's larger context window, where it offers one; `default` is its standard one. */
 export type ModelRouterContextSize = 'default' | 'long';
@@ -171,7 +174,16 @@ export interface IModelRouterKey {
 
 const routerEfforts: readonly ModelRouterEffort[] = ['auto', 'off', ...reasoningEffortLevels];
 const contextSizes: readonly ModelRouterContextSize[] = ['default', 'long'];
-const switchingModes: readonly ModelRouterSwitching[] = ['first-turn', 'auto'];
+const switchingValues: readonly string[] = ['false', 'true'];
+/** How a router file writes `switching`. */
+function switchingText(switching: ModelRouterSwitching): string {
+	return String(switching === 'auto');
+}
+/** What a router file's `switching` value says. `auto` and `first-turn` are how earlier versions wrote `true` and `false`. */
+function readSwitching(value: string | undefined): ModelRouterSwitching | undefined {
+	const enabled = value?.toLowerCase();
+	return enabled === 'true' || value === 'auto' ? 'auto' : enabled === 'false' || value === 'first-turn' ? 'first-turn' : undefined;
+}
 
 /** The keys at the top of a router file. */
 export const modelRouterKeys: readonly IModelRouterKey[] = [
@@ -181,7 +193,7 @@ export const modelRouterKeys: readonly IModelRouterKey[] = [
 	{ name: 'description' },
 	{ name: 'effort', values: routerEfforts },
 	{ name: 'context-size', values: contextSizes },
-	{ name: 'switching', values: switchingModes },
+	{ name: 'switching', values: switchingValues },
 	{ name: 'guidance' },
 	{ name: 'routes', isList: true },
 ];
@@ -270,7 +282,7 @@ function routerProperties(draft: Omit<IModelRouterDraft, 'routes'>, indent: stri
 		properties.push(['context-size', draft.contextSize]);
 	}
 	if (draft.switching && draft.switching !== 'first-turn') {
-		properties.push(['switching', draft.switching]);
+		properties.push(['switching', switchingText(draft.switching)]);
 	}
 	if (draft.guidance) {
 		properties.push(['guidance', yamlText(draft.guidance, `${indent}  `)]);
@@ -512,7 +524,7 @@ function editModelRouterText(text: string, current: IModelRouter, target: IModel
 	return result + text.slice(position);
 }
 
-/** The text of a router file with `switching` set, added before its routes when the file has none. The rest of the file, comments included, is kept. */
+/** The text of a router file with `switching` set to `true` or `false`, added before its routes when the file has none. The rest of the file, comments included, is kept. */
 export function withModelRouterSwitching(content: string, switching: ModelRouterSwitching): string {
 	// Offsets are into the text the parser reads, which is without a byte order mark.
 	const start = content.charCodeAt(0) === 0xFEFF ? 1 : 0;
@@ -521,10 +533,11 @@ export function withModelRouterSwitching(content: string, switching: ModelRouter
 	const replace = (from: number, to: number, text: string) => `${content.slice(0, start + from)}${text}${content.slice(start + to)}`;
 	const existing = properties.find(property => property.key.value === 'switching');
 	if (existing) {
-		return replace(existing.value.startOffset, existing.value.endOffset, switching);
+		// A value that already says so is kept as it is written, earlier wording included.
+		return readSwitching(scalar(existing.value)) === switching ? content : replace(existing.value.startOffset, existing.value.endOffset, switchingText(switching));
 	}
 	const routes = properties.find(property => property.key.value === 'routes');
-	return routes ? replace(routes.key.startOffset, routes.key.startOffset, `switching: ${switching}${content.includes('\r\n') ? '\r\n' : '\n'}`) : content;
+	return routes ? replace(routes.key.startOffset, routes.key.startOffset, `switching: ${switchingText(switching)}${content.includes('\r\n') ? '\r\n' : '\n'}`) : content;
 }
 
 /**
@@ -710,13 +723,13 @@ export function parseModelRouter(content: string, fileName: string): IModelRoute
 	let switching: ModelRouterSwitching = 'first-turn';
 	if (switchingProperty) {
 		const value = scalar(switchingProperty.value);
-		const mode = switchingModes.find(candidate => candidate === value);
-		if (mode) {
-			switching = mode;
+		const read = readSwitching(value);
+		if (read) {
+			switching = read;
 		} else if (value === 'mid-turn') {
 			report.warning('`switching: mid-turn` is reserved for a later version; this router routes on the first turn only.', switchingProperty.value);
 		} else {
-			report.error('`switching` is `auto` or `first-turn`.', switchingProperty.value);
+			report.error('`switching` is `true` or `false`.', switchingProperty.value);
 		}
 	}
 

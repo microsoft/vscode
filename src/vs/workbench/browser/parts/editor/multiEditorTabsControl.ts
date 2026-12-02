@@ -124,6 +124,14 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 	private get addTabContainer(): HTMLElement | undefined {
 		return this.addTabControl?.visible ? this.addTabControl.element : undefined;
 	}
+	/**
+	 * The Add Tab control while it sticks to the end of the scrolling tabs (Modern UI without wrapping). Tabs scroll
+	 * beneath it, so revealing a tab must keep clear of it and tabs reaching under it are clipped.
+	 */
+	private get stickyAddTabContainer(): HTMLElement | undefined {
+		const addTabContainer = this.addTabContainer;
+		return addTabContainer && getWindow(addTabContainer).getComputedStyle(addTabContainer).position === 'sticky' ? addTabContainer : undefined;
+	}
 	private tabSizingFixedDisposables: DisposableStore | undefined;
 	private connectedTabBounds: IConnectedTabBounds | undefined;
 
@@ -2500,7 +2508,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 
 		const visibleTabsWidth = tabsContainer.offsetWidth;
 		const allTabsWidth = tabsContainer.scrollWidth;
-		const visibleEditorTabsWidth = visibleTabsWidth - (this.parent.closest(CONNECTED_EDITOR_TABS_SELECTOR) ? this.addTabContainer?.offsetWidth ?? 0 : 0);
+		const visibleEditorTabsWidth = visibleTabsWidth - (this.stickyAddTabContainer?.offsetWidth ?? 0);
 
 		// Compute slot width of sticky tabs depending on pinned tab sizing
 		// - compact: sticky-tabs * compact slot width
@@ -2698,9 +2706,10 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 
 	private updateConnectedTabClipping(scrollLeft: number): void {
 		const terminalTab = this.getLastTab();
-		if (this.addTabContainer && this.addTabContainer.offsetWidth > 0 && this.tabsContainer && terminalTab && this.parent.closest(CONNECTED_EDITOR_TABS_SELECTOR) && !this.tabsAndActionsContainer?.classList.contains('wrapping')) {
+		const stickyAddTabContainer = this.stickyAddTabContainer;
+		if (stickyAddTabContainer && stickyAddTabContainer.offsetWidth > 0 && this.tabsContainer && terminalTab) {
 			const tabsBounds = this.tabsContainer.getBoundingClientRect();
-			const addBounds = this.addTabContainer.getBoundingClientRect();
+			const addBounds = stickyAddTabContainer.getBoundingClientRect();
 			const scale = this.tabsContainer.offsetWidth > 0 ? tabsBounds.width / this.tabsContainer.offsetWidth : 1;
 			const rtl = getWindow(this.tabsContainer).getComputedStyle(this.tabsContainer).direction === 'rtl';
 			const shoulderSpace = Number.parseFloat(getWindow(terminalTab).getComputedStyle(terminalTab).marginInlineEnd);
@@ -2721,7 +2730,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 				this.connectedTabBounds.overflowEdge.style.right = `${this.tabsContainer.offsetWidth - viewportRight}px`;
 				updateConnectedTabClipping({ ...this.connectedTabBounds, viewportLeft, viewportRight }, scrollLeft);
 			}
-			const shoulderInset = 'calc(-1 * (var(--modern-ui-connected-tab-shoulder-radius) + var(--vscode-strokeThickness)))';
+			const shoulderInset = 'calc(-1 * (var(--modern-ui-connected-tab-shoulder-radius, 0px) + var(--vscode-strokeThickness)))';
 			for (const { tab, clipped } of clipping) {
 				// Retain the natural shoulder only when it fits entirely before Add Tab.
 				const shoulderFits = tab.classList.contains('active') && this.connectedTabBounds && clipped + this.connectedTabBounds.shoulderExtent <= shoulderSpace;

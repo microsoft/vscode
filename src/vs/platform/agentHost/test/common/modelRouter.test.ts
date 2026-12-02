@@ -183,11 +183,12 @@ suite('modelRouter', () => {
 				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
 				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
 			}, {
-				added: '# My routes\ndescription: d\nswitching: auto\nroutes:\n  - model: a\n',
-				changed: 'switching: auto # stay put\r\nroutes: []\r\n',
+				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
+				changed: 'switching: true # stay put\r\nroutes: []\r\n',
+				// The earlier word for `false` already says so.
 				unchanged: withKey,
-				quotedKey: '"switching": auto\n"routes": []\n',
-				byteOrderMark: '\uFEFFswitching: auto\nroutes: []\n',
+				quotedKey: '"switching": true\n"routes": []\n',
+				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
 				read: 'auto',
 			});
 		});
@@ -311,7 +312,10 @@ suite('modelRouter', () => {
 			assert.deepStrictEqual(errors(withRoutes('  - model: a\n  - model: b\n    when: B.')), ['Route 1 needs `when`: when to use this model.']);
 			assert.deepStrictEqual(errors(withRoutes('  - model: a b\n    when: A.\n  - model: b\n    when: B.')), ['Route 1 needs `model`: a model id like `claude-haiku-5.5` or `anthropic/claude-haiku-4-5`, or a list of them in preference order.']);
 			assert.deepStrictEqual(errors(`effort: auto\n${withRoutes('  - model: a\n    when: A.\n    effort: auto\n  - model: b\n    when: B.')}`), ['Route 1\'s `effort` is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.']);
-			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `auto` or `first-turn`.']);
+			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `true` or `false`.']);
+			// `auto` and `first-turn` are the earlier words for `true` and `false`, and a missing key is `false`.
+			const read = (line: string) => parseModelRouter(`${line}${withRoutes(twoRoutes)}`, 'r.model-router.yaml').router?.switching;
+			assert.deepStrictEqual(['switching: true\n', 'switching: "True"\n', 'switching: auto\n', 'switching: false\n', 'switching: first-turn\n', ''].map(read), ['auto', 'auto', 'auto', 'first-turn', 'first-turn', 'first-turn']);
 		});
 
 		test('warns about unknown and reserved keys but still loads', () => {
