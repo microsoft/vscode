@@ -34,6 +34,7 @@ import { MessageKind, PendingMessageKind } from '../common/state/protocol/channe
 import { IAgentHostStateManager, type AgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { IAgentHostStorageService } from './agentHostStorageService.js';
+import { getAgentHostNextWake, type IAgentHostNextWakePublisher } from './agentHostNextWake.js';
 import { nextAutomationCronOccurrence, validateAutomationCron } from '../common/automationCron.js';
 import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
 import { validateAutomationRunAt, validateDurableAutomationMessage } from '../common/automationRequest.js';
@@ -154,7 +155,16 @@ export interface IAgentHostAutomationService {
 export class AgentHostAutomationService extends Disposable implements IAgentHostAutomationService {
 	declare readonly _serviceBrand: undefined;
 
-	private _catalog: AutomationState | undefined;
+	private _catalogValue: AutomationState | undefined;
+	/** Whether startup finished, so the in-memory catalog, not the previous process's file, decides the next wake. */
+	private _nextWakeReady = false;
+	private get _catalog(): AutomationState | undefined {
+		return this._catalogValue;
+	}
+	private set _catalog(catalog: AutomationState | undefined) {
+		this._catalogValue = catalog;
+		this._publishNextWake();
+	}
 	private _runs = new Map<string, AutomationRunState>();
 	private _runProviders = new Map<string, string>();
 	private _manualRunRequests = new Map<string, IStoredManualRunRequest>();
@@ -191,6 +201,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 
 	constructor(
 		private readonly _execution: IAgentHostAutomationExecution,
+		private readonly _nextWake: IAgentHostNextWakePublisher | undefined,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentHostStorageService private readonly _storageService: IAgentHostStorageService,
@@ -270,6 +281,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 					this._scheduleNext();
 				}
 			});
+		} else {
+			// Without a catalog nothing can run, so a wake published by an earlier process is stale.
+			this._nextWake?.publish(undefined);
 		}
 	}
 
@@ -902,6 +916,16 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		return this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY] === true;
 	}
 
+	/**
+	 * Publishes the earliest due scheduled work so a supervisor can restart this host after it retires without clients.
+	 * Runs on every catalog change and schedule recomputation, including consumption of one-time Automations.
+	 */
+	private _publishNextWake(): void {
+		if (this._nextWakeReady) {
+			this._nextWake?.publish(getAgentHostNextWake(this._catalog, this._isAutomationsEnabled(), Date.now(), this._logService));
+		}
+	}
+
 	private _withInitialScheduleState(automation: AutomationEntry, now: Date): AutomationEntry {
 		const cursors: Record<string, string> = {};
 		if (automation.definition.enabled) {
@@ -923,6 +947,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private _scheduleNext(): void {
 		this._executionAvailabilityWatcher.clear();
 		this._scheduleTimer.clear();
+		this._nextWakeReady = true;
+		this._publishNextWake();
 		if (!this._catalog || !this._isAutomationsEnabled()) {
 			return;
 		}

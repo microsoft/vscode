@@ -211,6 +211,16 @@ Run Now submits a manual request to this authority and observes dispatch and com
 
 Disabling scheduled execution on a definition preserves manual Run Now. Disabling the Automations feature removes new-run authority without deleting definitions or automatically terminating sessions already running. On restart or re-enablement, the host applies its existing recovery and misfire rules without requiring an Agents Window.
 
+### Waking an idle-retired host
+
+CLI-owned backends still retire normally when no clients or turns are active. The scheduler atomically publishes the next scheduled time as one ISO-8601 timestamp in `agent-host-next-wake`, beside `agent-host-storage.json` in `<server-data-dir>/data/User/globalStorage`. The file contains no credentials or automation content. Definition changes, one-time consumption, deletion and feature disablement update or clear it; failed writes are logged and retried.
+
+The surviving CLI supervisor reads the file and starts the backend one minute before that time through its normal version-matched start path. Replaced and cleared deadlines are observed within five seconds. A supervisor with `--idle-timeout` stays alive for pending scheduled work, without extending the backend's idle lifetime. An observer lock elects one waker per server-data directory; running-backend markers prevent it from waking alongside an already-running sibling backend. GitHub environment mode already maintains its backend and does not use this wake path.
+
+The restarted scheduler retains authority over admission, stored cursors and misfire policy: late startup catches up once where permitted, while `skip` remains `skip`. Missing provider credentials do not become an execution grant. Held recurring work publishes its next occurrence, while overdue one-time work remains wakeable when no future occurrence supersedes it. An unchanged overdue deadline is served once per supervisor lifetime, avoiding a restart loop; an early wake can retry if the backend exits before the deadline.
+
+This wakes an agent-host process, not a sleeping machine or a quit desktop app. It does not install a service, survive supervisor termination, persist credentials, or guarantee authenticated execution.
+
 ### Automatic disable conditions
 
 The local host accepts `disableConditions` as an optional array with at most one `afterDate` condition (`date`, an ISO 8601 timestamp). The existing AHP update action replaces the entire array; omission preserves it, and `[]` clears it without re-enabling scheduling. No separate capability, clear flag, or disable-reason state is used. The local host does not implement run-count scheduling. One-time requests do not support end dates; their send time and catch-up-once semantics remain independent of recurring automation cutoffs.

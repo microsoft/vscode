@@ -130,6 +130,7 @@ import { AgentHostCatalogDatabaseReference, AgentHostCatalogSyncService, type Ag
 import { AGENT_HOST_CATALOG_PAYLOAD_VERSION, AgentHostCatalogData, decodeAgentHostCatalogPayload, decodeUpgradableAgentHostCatalogPayloadData, hashAgentHostCatalogPayload } from './agentHostCatalogProjection.js';
 import { AgentHostCatalogReconciliationService, AgentHostCatalogReconciliationSourceResult, IAgentHostCatalogReconciliationOptions } from './agentHostCatalogReconciliationService.js';
 import { IAgentHostStorageService } from './agentHostStorageService.js';
+import { AGENT_HOST_NEXT_WAKE_FILE_NAME, AgentHostNextWakeFile } from './agentHostNextWake.js';
 import { AgentHostCatalogListReader, type AgentHostCatalogListManyResult } from './agentHostCatalogListReader.js';
 import { AgentHostSessionsV2CandidateResolution, AgentHostSessionsV2MigrationService, IAgentHostSessionsV2Candidate, type IAgentHostSessionsV2MigrationReport } from './agentHostSessionsV2MigrationService.js';
 
@@ -1480,7 +1481,7 @@ export class AgentService extends Disposable implements IAgentService {
 			},
 			cancelSession: (session, turnId) => this._cancelAutomationSession(session, turnId),
 			resumeTurn: (session, turnId) => this._resumeAutomationTurn(session, turnId),
-		}));
+		}, options.storageResource ? this._register(new AgentHostNextWakeFile(joinPath(resourcesDirname(options.storageResource), AGENT_HOST_NEXT_WAKE_FILE_NAME), this._logService)) : undefined));
 		this._register(this._providerService.registerProviderInitializer(provider => this._initializeProvider(provider)));
 		this._register(this._providerService.onDidRegisterProvider(provider => this._onDidRegisterProvider(provider)));
 		this._sessionResidency = this._register(instantiationService.createInstance(

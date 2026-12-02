@@ -47,6 +47,7 @@ use super::agent_host_registry::{
 	self, AgentHostEndpointAddress, AgentHostEndpointIdentity, AgentHostEndpointMetadata,
 	AgentHostServerType, AGENT_HOST_PROTOCOL_VERSION,
 };
+use super::agent_host_wake;
 use super::idle_timeout;
 use super::paths::{get_server_folder_name, SERVER_FOLDER_NAME};
 use super::shutdown_signal::ShutdownSignal;
@@ -137,6 +138,10 @@ pub struct AgentHostConfig {
 	/// Whether the agent host forwards what clients offer to the processes
 	/// it starts, see `code agent host --client-forwarding`.
 	pub client_forwarding: bool,
+	/// Directory in which each running server is marked for supervisors that
+	/// share its server data directory; see
+	/// [`agent_host_wake::any_backend_running`]. `None` doesn't mark it.
+	pub backend_marker_dir: Option<PathBuf>,
 }
 
 /// State of the running VS Code server process. The process itself is
@@ -254,6 +259,15 @@ impl AgentHostManager {
 		self.start_server().await
 	}
 
+	/// Returns whether a server process is running.
+	pub async fn is_server_running(&self) -> bool {
+		self.running
+			.lock()
+			.await
+			.as_ref()
+			.is_some_and(|server| !server.exited.is_open())
+	}
+
 	pub async fn maintain_server(self: &Arc<Self>) -> Result<(), CodeError> {
 		loop {
 			self.ensure_server().await?;
@@ -368,6 +382,20 @@ impl AgentHostManager {
 		cmd.env(MANAGEMENT_SOCKET_ENV, &self.management_socket_path);
 		cmd.env_remove("VSCODE_DEV");
 
+		// Held until this server process ends, like the activity guard below.
+		let _backend_marker = self.config.backend_marker_dir.as_deref().and_then(|dir| {
+			match agent_host_wake::mark_backend_running(dir) {
+				Ok(marker) => Some(marker),
+				Err(error) => {
+					warning!(
+						self.log,
+						"Failed to mark agent host backend as running: {}",
+						error
+					);
+					None
+				}
+			}
+		});
 		let mut child = match cmd.spawn() {
 			Ok(c) => c,
 			Err(e) => {
@@ -2401,6 +2429,7 @@ mod tests {
 				connection_token: None,
 				connection_token_file: None,
 				client_forwarding: false,
+				backend_marker_dir: None,
 			},
 			activity,
 		)

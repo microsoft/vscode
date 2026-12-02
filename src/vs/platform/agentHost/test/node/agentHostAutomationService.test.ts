@@ -33,6 +33,7 @@ import { AUTOMATION_CATALOG_URI, buildDefaultChatUri, CustomizationType, Message
 import { AgentHostAutomationService, enqueueAutomationConversation, type IAgentHostAutomationExecution } from '../../node/agentHostAutomationService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { AgentHostStorageService, type IAgentHostStorageWriter } from '../../node/agentHostStorageService.js';
+import type { IAgentHostNextWakePublisher } from '../../node/agentHostNextWake.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { AgentHostTelemetryReporter } from '../../node/agentHostTelemetryReporter.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -153,7 +154,7 @@ suite('AgentHostAutomationService', () => {
 		} as const;
 	}
 
-	function createService(execution?: Partial<IAgentHostAutomationExecution>): AgentHostAutomationService {
+	function createService(execution?: Partial<IAgentHostAutomationExecution>, nextWake?: IAgentHostNextWakePublisher): AgentHostAutomationService {
 		const models: IAgentModelInfo[] = [
 			{ provider: 'copilotcli', id: 'catalog-model', name: 'Catalog model', supportsVision: false },
 			{ provider: 'copilotcli', id: 'private-byok-model', name: 'Private model', supportsVision: false, _meta: createAgentModelByokMeta('private/vendor/model') },
@@ -177,7 +178,7 @@ suite('AgentHostAutomationService', () => {
 			prepareSessionMessage: execution?.prepareSessionMessage,
 			cancelSession: execution?.cancelSession ?? (async () => false),
 			resumeTurn: execution?.resumeTurn ?? (async () => false),
-		}, stateManager, createTestChatOwnershipService(stateManager), storageService, new NullLogService(), telemetry, providers, pluginManager, fileService, upcastPartial<INativeEnvironmentService>({ userHome: URI.file('/home') }), clientConnections, systemWake);
+		}, nextWake, stateManager, createTestChatOwnershipService(stateManager), storageService, new NullLogService(), telemetry, providers, pluginManager, fileService, upcastPartial<INativeEnvironmentService>({ userHome: URI.file('/home') }), clientConnections, systemWake);
 		return disposables.add(service);
 	}
 
@@ -2971,6 +2972,46 @@ suite('AgentHostAutomationService', () => {
 		const entry = stateManager.getAutomationCatalogState()!.entries[0];
 		assert.deepStrictEqual({ creates, runs: entry.runs.length, next: entry.nextRunAt, receipt: getAgentHostOneTimeRun(entry) },
 			{ creates: 0, runs: 0, next: undefined, receipt: undefined });
+	}));
+
+	test('publishes the earliest pending recurring or one-time wake and clears it when no scheduled work remains', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const published: (string | undefined)[] = [];
+		const service = createService({
+			createSession: async () => URI.parse('mock:/send-now'),
+			startSession: async () => { },
+		}, {
+			publish: nextWake => {
+				const value = nextWake === undefined ? undefined : new Date(nextWake).toISOString();
+				if (published.length === 0 || published[published.length - 1] !== value) {
+					published.push(value);
+				}
+			},
+		});
+		await timeout(0);
+		await service.handleCreate({ ...createAction('ahp-automation:/daily'), definition: { ...definition(), triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 1 * * *', timeZone: 'UTC' } }] } });
+		await service.handleCreate({ ...createAction('ahp-automation:/once'), definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:10:00.000Z' }] } });
+		await service.handleCreate(createAction('ahp-automation:/manual'));
+		// Send Now consumes the pending one-time occurrence, so only the recurring schedule remains.
+		await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/once', requestId: 'send-now' });
+		await service.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/daily', changes: { enabled: false } });
+		await service.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/daily', changes: { enabled: true } });
+		await service.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/daily', changes: { triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 2 * * *', timeZone: 'UTC' } }] } });
+		await service.handleRemove({ type: ActionType.AutomationRemoved, resource: 'ahp-automation:/daily' });
+		await service.handleCreate({ ...createAction('ahp-automation:/another'), definition: { ...definition(), triggers: [{ id: 'later', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 3 * * *', timeZone: 'UTC' } }] } });
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: false } });
+		await service.handleConfigurationChanged();
+		assert.deepStrictEqual(published, [
+			undefined,
+			'2026-01-01T01:00:00.000Z',
+			'2026-01-01T00:10:00.000Z',
+			'2026-01-01T01:00:00.000Z',
+			undefined,
+			'2026-01-01T01:00:00.000Z',
+			'2026-01-01T02:00:00.000Z',
+			undefined,
+			'2026-01-01T03:00:00.000Z',
+			undefined,
+		]);
 	}));
 
 	test('one-time Send Now consumes the due occurrence and rejects a competing edit or cancel', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
