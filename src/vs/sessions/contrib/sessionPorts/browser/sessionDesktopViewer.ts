@@ -8,8 +8,23 @@ import { CancellationTokenSource } from '../../../../base/common/cancellation.js
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import type { ISessionPortItem, ISessionPorts, SessionPortWebSocketResult } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
 
-/** The port a computer-use sandbox serves its desktop on, as a VNC WebSocket endpoint. */
+/** The port a computer-use sandbox serves its desktop on, as a VNC WebSocket endpoint that ignores input. */
 export const SESSION_DESKTOP_PORT = 6080;
+
+/** The port a computer-use sandbox serves its desktop on for control, as a VNC WebSocket endpoint that accepts input. */
+export const SESSION_DESKTOP_CONTROL_PORT = 6081;
+
+/** The X11 keysyms and key codes of the modifier keys, released when control ends so that none stays held on the desktop. */
+const MODIFIER_KEYS: readonly (readonly [keysym: number, code: string])[] = [
+	[0xffe1, 'ShiftLeft'],
+	[0xffe2, 'ShiftRight'],
+	[0xffe3, 'ControlLeft'],
+	[0xffe4, 'ControlRight'],
+	[0xffe9, 'AltLeft'],
+	[0xffea, 'AltRight'],
+	[0xffeb, 'MetaLeft'],
+	[0xffec, 'MetaRight'],
+];
 
 interface IRfb {
 	viewOnly: boolean;
@@ -17,6 +32,8 @@ interface IRfb {
 	scaleViewport: boolean;
 	resizeSession: boolean;
 	addEventListener(type: string, listener: (event: Event) => void): void;
+	focus(): void;
+	sendKey(keysym: number, code: string, down: boolean): void;
 	disconnect(): void;
 }
 
@@ -29,6 +46,8 @@ type SessionDesktopRfbLoader = () => Promise<IRfbConstructor>;
 export interface ISessionDesktopViewerOptions {
 	/** The ports the item belongs to. When they can open WebSockets with credentials, the viewer connects through them. */
 	readonly ports?: Pick<ISessionPorts, 'openWebSocket'>;
+	/** Whether keyboard and mouse input is sent to the desktop once it is shown. Requires {@link SESSION_DESKTOP_CONTROL_PORT}. */
+	readonly interactive?: boolean;
 	readonly loadRfb?: SessionDesktopRfbLoader;
 }
 
@@ -69,9 +88,15 @@ function errorDetail(error: unknown): string {
 	return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
-/** The WebSocket address of a forwarded desktop port. Throws, without the address in the message, when it can't be used. */
-export function getSessionDesktopWebSocketUrl(item: ISessionPortItem): string {
-	if (item.port !== SESSION_DESKTOP_PORT) {
+/**
+ * The WebSocket address of a forwarded desktop port: {@link SESSION_DESKTOP_CONTROL_PORT} when input is sent to the
+ * desktop, otherwise {@link SESSION_DESKTOP_PORT}. Throws, without the address in the message, when it can't be used.
+ */
+export function getSessionDesktopWebSocketUrl(item: ISessionPortItem, interactive = false): string {
+	if (interactive && item.port !== SESSION_DESKTOP_CONTROL_PORT) {
+		throw new Error(`Only forwarded port ${SESSION_DESKTOP_CONTROL_PORT} can be used to control a desktop.`);
+	}
+	if (!interactive && item.port !== SESSION_DESKTOP_PORT) {
 		throw new Error(`Only forwarded port ${SESSION_DESKTOP_PORT} can be used as a desktop stream.`);
 	}
 
@@ -94,11 +119,16 @@ export function getSessionDesktopWebSocketUrl(item: ISessionPortItem): string {
 	return url.toString();
 }
 
-/** Shows the desktop of a forwarded VNC WebSocket port in a container, without sending input to it. */
+/**
+ * Shows the desktop of a forwarded VNC WebSocket port in a container. Sends keyboard and mouse input to it only when
+ * {@link ISessionDesktopViewerOptions.interactive interactive}, and only once it is shown.
+ */
 export class SessionDesktopViewer extends Disposable {
 
 	private disposed = false;
 	private ended = false;
+	/** The viewer, once the desktop is shown. */
+	private shown: IRfb | undefined;
 
 	constructor(
 		private readonly container: HTMLElement,
@@ -111,9 +141,10 @@ export class SessionDesktopViewer extends Disposable {
 
 	/** Connects once. Failures are reported as an `error` state rather than thrown. */
 	async connect(): Promise<void> {
+		const interactive = !!this.options.interactive;
 		let url: string;
 		try {
-			url = getSessionDesktopWebSocketUrl(this.item);
+			url = getSessionDesktopWebSocketUrl(this.item, interactive);
 		} catch (error) {
 			this.end(errorState('invalidAddress', errorDetail(error)));
 			return;
@@ -169,18 +200,27 @@ export class SessionDesktopViewer extends Disposable {
 			return;
 		}
 		let closed = false;
+		let connected = false;
 		this._register(toDisposable(() => {
+			this.shown = undefined;
 			if (!closed) {
 				closed = true;
+				// Keys that are down when control ends, such as Shift of Shift+Escape, are never released otherwise, as the
+				// viewer only sends input while connected.
+				if (interactive && connected) {
+					for (const [keysym, code] of MODIFIER_KEYS) {
+						rfb.sendKey(keysym, code, false);
+					}
+				}
 				rfb.disconnect();
 			}
 		}));
+		// Input is sent only once the desktop is shown.
 		rfb.viewOnly = true;
 		rfb.focusOnClick = false;
 		rfb.scaleViewport = true;
 		rfb.resizeSession = false;
 
-		let connected = false;
 		const fail = (reason: SessionDesktopErrorReason, detail?: string, disconnect = true) => {
 			if (this.end(errorState(reason, detail)) && disconnect && !closed) {
 				closed = true;
@@ -189,10 +229,16 @@ export class SessionDesktopViewer extends Disposable {
 		};
 		rfb.addEventListener('connect', () => {
 			connected = true;
+			this.shown = rfb;
+			if (interactive) {
+				rfb.viewOnly = false;
+				rfb.focusOnClick = true;
+			}
 			this.setState({ kind: 'connected' });
 		});
 		rfb.addEventListener('disconnect', () => {
 			closed = true;
+			this.shown = undefined;
 			if (connected) {
 				this.end({ kind: 'disconnected' });
 			} else {
@@ -203,6 +249,11 @@ export class SessionDesktopViewer extends Disposable {
 		rfb.addEventListener('serververification', () => fail('serverVerification'));
 		// The viewer closes the connection itself after a security failure.
 		rfb.addEventListener('securityfailure', event => fail('securityFailure', securityFailureDetail(event), false));
+	}
+
+	/** Moves keyboard focus to the desktop once it is shown, so that an interactive viewer sends keys to it. */
+	focus(): void {
+		this.shown?.focus();
 	}
 
 	private setState(state: SessionDesktopViewerState): void {

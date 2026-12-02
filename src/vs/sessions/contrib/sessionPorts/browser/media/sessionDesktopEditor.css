@@ -24,10 +24,20 @@
 	width: auto;
 }
 
+/* Buttons set their own display, which would otherwise override the hidden attribute. */
+.session-desktop-editor-toolbar > [hidden] {
+	display: none;
+}
+
 .session-desktop-editor-status {
 	min-width: 0;
 	flex: 1;
 	overflow-wrap: anywhere;
+}
+
+.session-desktop-editor-control-hint {
+	flex: none;
+	color: var(--vscode-descriptionForeground);
 }
 
 .session-desktop-editor-screen {

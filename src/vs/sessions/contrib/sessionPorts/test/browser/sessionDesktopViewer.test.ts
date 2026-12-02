@@ -18,6 +18,9 @@ class TestRfb extends EventTarget {
 	scaleViewport = false;
 	resizeSession = true;
 	disconnectCount = 0;
+	focusCount = 0;
+	/** The keys sent and the disconnect, in order. */
+	readonly sent: string[] = [];
 
 	constructor(
 		readonly container: HTMLElement,
@@ -27,9 +30,18 @@ class TestRfb extends EventTarget {
 		super();
 	}
 
+	focus(): void {
+		this.focusCount++;
+	}
+
+	sendKey(_keysym: number, code: string, down: boolean): void {
+		this.sent.push(`${code} ${down ? 'down' : 'up'}`);
+	}
+
 	/** Like noVNC, a disconnect the viewer asks for is clean. */
 	disconnect(): void {
 		this.disconnectCount++;
+		this.sent.push('disconnect');
 		this.closed(true);
 	}
 
@@ -42,11 +54,12 @@ suite('SessionDesktopViewer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const item: ISessionPortItem = { portsId: 'environment-1', port: 6080, url: 'https://desktop.example/vnc?tunnel=1#screen' };
 
-	function createViewer(target = item, ports?: ISessionDesktopViewerOptions['ports']): { viewer: SessionDesktopViewer; states: SessionDesktopViewerState[]; rfb: () => TestRfb | undefined } {
+	function createViewer(target = item, ports?: ISessionDesktopViewerOptions['ports'], interactive?: boolean): { viewer: SessionDesktopViewer; states: SessionDesktopViewerState[]; rfb: () => TestRfb | undefined } {
 		const states: SessionDesktopViewerState[] = [];
 		let rfb: TestRfb | undefined;
 		const viewer = store.add(new SessionDesktopViewer(document.createElement('div'), target, state => states.push(state), {
 			ports,
+			interactive,
 			loadRfb: async () => class extends TestRfb {
 				constructor(container: HTMLElement, url: string, options: RfbOptions) {
 					super(container, url, options);
@@ -88,8 +101,29 @@ suite('SessionDesktopViewer', () => {
 		store.add(new SessionDesktopViewer(document.createElement('div'), item, () => { }));
 	});
 
+	test('sends input to the desktop of port 6081 only once it is shown, and releases modifier keys when disposed', async () => {
+		const { viewer, states, rfb } = createViewer({ ...item, port: 6081 }, undefined, true);
+
+		await viewer.connect();
+		viewer.focus();
+		const beforeShown = { readOnly: rfb()?.viewOnly, focusOnClick: rfb()?.focusOnClick, focusCount: rfb()?.focusCount };
+		rfb()?.dispatchEvent(new CustomEvent('connect'));
+		viewer.focus();
+		const shown = { readOnly: rfb()?.viewOnly, focusOnClick: rfb()?.focusOnClick, focusCount: rfb()?.focusCount };
+		viewer.dispose();
+
+		assert.deepStrictEqual({ connectedTo: rfb()?.url, beforeShown, shown, sent: rfb()?.sent, states }, {
+			connectedTo: 'wss://desktop.example/vnc?tunnel=1',
+			beforeShown: { readOnly: true, focusOnClick: false, focusCount: 0 },
+			shown: { readOnly: false, focusOnClick: true, focusCount: 1 },
+			sent: ['ShiftLeft up', 'ShiftRight up', 'ControlLeft up', 'ControlRight up', 'AltLeft up', 'AltRight up', 'MetaLeft up', 'MetaRight up', 'disconnect'],
+			states: [{ kind: 'connecting' }, { kind: 'connected' }],
+		});
+	});
+
 	test('rejects other ports, non-HTTPS addresses and addresses with credentials', () => {
 		assert.throws(() => getSessionDesktopWebSocketUrl({ ...item, port: 6081 }), /Only forwarded port 6080/);
+		assert.throws(() => getSessionDesktopWebSocketUrl({ ...item, port: 6080 }, true), /Only forwarded port 6081/);
 		assert.throws(() => getSessionDesktopWebSocketUrl({ ...item, url: 'http://desktop.example/vnc' }), /uses http: instead of https:/);
 		assert.throws(() => getSessionDesktopWebSocketUrl({ ...item, url: 'https://user:password@desktop.example/vnc' }), /contains credentials/);
 	});

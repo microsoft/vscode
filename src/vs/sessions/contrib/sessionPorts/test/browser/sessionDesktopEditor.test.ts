@@ -16,8 +16,11 @@ import { Action2 } from '../../../../../platform/actions/common/actions.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsService, SessionPortOperationResult, SessionPortsState } from '../../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
+import { ISessionHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { OpenSessionDesktopAction, ViewSessionDesktopAction } from '../../browser/sessionDesktop.contribution.js';
 import { SessionDesktopEditor, SessionDesktopEditorInput } from '../../browser/sessionDesktopEditor.js';
@@ -29,9 +32,20 @@ class TestRfb extends EventTarget {
 	scaleViewport = false;
 	resizeSession = true;
 	disconnectCount = 0;
+	focusCount = 0;
+	/** The keys sent, in order. */
+	readonly sent: string[] = [];
 
 	constructor(readonly container: HTMLElement, readonly url: string) {
 		super();
+	}
+
+	focus(): void {
+		this.focusCount++;
+	}
+
+	sendKey(_keysym: number, code: string, down: boolean): void {
+		this.sent.push(`${code} ${down ? 'down' : 'up'}`);
 	}
 
 	disconnect(): void {
@@ -71,15 +85,32 @@ function portsService(ports: ISessionPorts): ISessionPortsService {
 suite('SessionDesktopEditor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('offers to forward port 6080, shows its desktop once forwarded, and disconnects when it is no longer forwarded', async () => {
-		const ports = new TestSessionPorts('environment-1');
+	/** Creates a Desktop editor for the ports, whose session has the given status, in a container added to the window. */
+	function createEditor(ports: ISessionPorts, sessionStatus = SessionStatus.Completed) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(ISessionPortsService, portsService(ports));
 		instantiationService.stub(IAccessibleViewService, new class extends mock<IAccessibleViewService>() { }());
+		const session = new class extends mock<ISession>() {
+			override readonly status = constObservable(sessionStatus);
+		}();
+		instantiationService.stub(ISessionHostService, new class extends mock<ISessionHostService>() {
+			override getHostOfWindow(): ISessionHost {
+				return new class extends mock<ISessionHost>() {
+					override readonly session = constObservable<ISession | undefined>(session);
+				}();
+			}
+		}());
+		const stoppedSessions: ISession[] = [];
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
+			override async cancelCurrentRequest(target: ISession): Promise<void> {
+				stoppedSessions.push(target);
+			}
+		}());
 		const rfbs: TestRfb[] = [];
 		class TestSessionDesktopEditor extends SessionDesktopEditor {
-			protected override createViewer(container: HTMLElement, item: ISessionPortItem, onDidChangeState: (state: SessionDesktopViewerState) => void): SessionDesktopViewer {
+			protected override createViewer(container: HTMLElement, item: ISessionPortItem, onDidChangeState: (state: SessionDesktopViewerState) => void, interactive: boolean): SessionDesktopViewer {
 				return new SessionDesktopViewer(container, item, onDidChangeState, {
+					interactive,
 					loadRfb: async () => class extends TestRfb {
 						constructor(container: HTMLElement, url: string) {
 							super(container, url);
@@ -95,6 +126,12 @@ suite('SessionDesktopEditor', () => {
 		const parent = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		store.add({ dispose: () => parent.remove() });
 		editor.create(parent);
+		return { editor, parent, rfbs, session, stoppedSessions };
+	}
+
+	test('offers to forward port 6080, shows its desktop once forwarded, and disconnects when it is no longer forwarded', async () => {
+		const ports = new TestSessionPorts('environment-1');
+		const { editor, parent, rfbs } = createEditor(ports);
 		const input = store.add(new SessionDesktopEditorInput());
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
 		const button = parent.querySelector<HTMLElement>('.session-desktop-editor-toolbar .monaco-button')!;
@@ -131,6 +168,72 @@ suite('SessionDesktopEditor', () => {
 			connecting: { status: 'Connecting to the desktop...', button: 'Reconnect', screenShown: true, viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
 			connected: { status: 'Showing the desktop. Input is not sent to it.', button: 'Reconnect', screenShown: true, viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
 			removed: { status: 'Forward port 6080 to show the desktop.', button: 'Forward Port 6080', screenShown: false, viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 1 }] },
+		});
+	});
+
+	test('takes control through port 6081 after stopping the agent, and returns to the read-only desktop on Shift+Escape', async () => {
+		const ports = new TestSessionPorts('environment-1');
+		const { editor, parent, rfbs, session, stoppedSessions } = createEditor(ports, SessionStatus.InProgress);
+		const desktop: ISessionPortItem = { portsId: ports.id, port: 6080, url: 'https://desktop.example/' };
+		const control: ISessionPortItem = { portsId: ports.id, port: 6081, url: 'https://control.example/' };
+		ports.state.set({ kind: 'loaded', ports: [desktop] }, undefined);
+		const input = store.add(new SessionDesktopEditorInput());
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		const button = parent.querySelector<HTMLElement>('.session-desktop-editor-control')!;
+		const hint = parent.querySelector<HTMLElement>('.session-desktop-editor-control-hint')!;
+		const screen = parent.querySelector<HTMLElement>('.session-desktop-editor-screen:not(.control)')!;
+		const controlScreen = parent.querySelector<HTMLElement>('.session-desktop-editor-screen.control')!;
+		const snapshot = () => ({
+			status: editor.status,
+			button: button.hidden ? undefined : `${button.textContent}${button.classList.contains('disabled') ? ' (disabled)' : ''}`,
+			hintShown: !hint.hidden,
+			shown: !controlScreen.hidden ? 'control' : !screen.hidden ? 'read-only' : undefined,
+			viewers: rfbs.map(rfb => ({ url: rfb.url, readOnly: rfb.viewOnly, disconnectCount: rfb.disconnectCount })),
+		});
+
+		await timeout(0);
+		const connecting = snapshot();
+		rfbs[0].dispatchEvent(new CustomEvent('connect'));
+		const watching = snapshot();
+		button.focus();
+		button.click();
+		const taking = snapshot();
+		await timeout(0);
+		ports.state.set({ kind: 'loaded', ports: [desktop, control] }, undefined);
+		ports.completeForward({ kind: 'done', value: control });
+		await timeout(0);
+		rfbs[1].dispatchEvent(new CustomEvent('connect'));
+		const controlling = snapshot();
+		controlScreen.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, shiftKey: true, bubbles: true }));
+		const released = snapshot();
+		editor.clearInput();
+
+		assert.deepStrictEqual({
+			stoppedAgent: stoppedSessions.map(stopped => stopped === session),
+			forwardedPorts: ports.forwarded,
+			desktopFocused: rfbs[1].focusCount,
+			releasedKeys: rfbs[1].sent,
+			connecting, watching, taking, controlling, released,
+		}, {
+			stoppedAgent: [true],
+			forwardedPorts: [6081],
+			desktopFocused: 1,
+			releasedKeys: ['ShiftLeft up', 'ShiftRight up', 'ControlLeft up', 'ControlRight up', 'AltLeft up', 'AltRight up', 'MetaLeft up', 'MetaRight up'],
+			connecting: { status: 'Connecting to the desktop...', button: 'Take Control (disabled)', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			watching: { status: 'Showing the desktop. Input is not sent to it.', button: 'Take Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			taking: { status: 'Taking control of the desktop...', button: 'Release Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			controlling: {
+				status: 'You\'re controlling the desktop. Keyboard and mouse input goes to it.', button: 'Release Control', hintShown: true, shown: 'control', viewers: [
+					{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 },
+					{ url: 'wss://control.example/', readOnly: false, disconnectCount: 0 },
+				]
+			},
+			released: {
+				status: 'Showing the desktop. Input is not sent to it.', button: 'Take Control', hintShown: false, shown: 'read-only', viewers: [
+					{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 },
+					{ url: 'wss://control.example/', readOnly: false, disconnectCount: 1 },
+				]
+			},
 		});
 	});
 

@@ -10,7 +10,7 @@ import { IAccessibleViewImplementation } from '../../../../platform/accessibilit
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
-import { SESSION_DESKTOP_PORT } from './sessionDesktopViewer.js';
+import { SESSION_DESKTOP_CONTROL_PORT, SESSION_DESKTOP_PORT } from './sessionDesktopViewer.js';
 import { SessionDesktopEditor, SessionDesktopEditorFocusedContext } from './sessionDesktopEditor.js';
 
 function restoreFocus(): () => void {
@@ -33,8 +33,9 @@ export class SessionDesktopEditorAccessibilityHelp implements IAccessibleViewImp
 			AccessibleViewProviderId.SessionDesktop,
 			{ type: AccessibleViewType.Help },
 			() => [
-				localize('sessionDesktopEditor.help.overview', "The Desktop editor shows the desktop of the current session from its forwarded port {0}. It only shows the desktop and does not send keyboard or mouse input to it.", SESSION_DESKTOP_PORT),
-				localize('sessionDesktopEditor.help.navigation', "Use Tab to reach the action button, such as Forward Port {0} or Reconnect, and press Enter or Space to run it. The status after it describes whether the desktop is shown.", SESSION_DESKTOP_PORT),
+				localize('sessionDesktopEditor.help.overview', "The Desktop editor shows the desktop of the current session from its forwarded port {0}, without sending keyboard or mouse input to it.", SESSION_DESKTOP_PORT),
+				localize('sessionDesktopEditor.help.navigation', "Use Tab to reach the action button, such as Forward Port {0} or Reconnect, and the Take Control button, and press Enter or Space to run them. The status after them describes whether the desktop is shown.", SESSION_DESKTOP_PORT),
+				localize('sessionDesktopEditor.help.control', "Take Control stops the agent's current turn and connects through forwarded port {0}, which sends your keyboard and mouse input to the desktop. Click the desktop to give it keyboard focus. While you're in control, every key goes to the desktop, including Tab and shortcuts. Press Shift+Escape or use Release Control to return to viewing the desktop.", SESSION_DESKTOP_CONTROL_PORT),
 				localize('sessionDesktopEditor.help.accessibleView', "The desktop is an image. Use Accessible View ({0}) to read the status as text.", '<keybinding:editor.action.accessibleView>'),
 			].join('\n'),
 			restoreFocus(),

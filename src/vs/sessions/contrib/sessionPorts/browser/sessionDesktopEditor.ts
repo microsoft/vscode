@@ -4,10 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/sessionDesktopEditor.css';
-import { $, addDisposableListener, append, clearNode, Dimension, EventType } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventType, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -28,8 +31,11 @@ import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/a
 import { EditorInputCapabilities, IEditorOpenContext, IEditorSerializer, IUntypedEditorInput, Verbosity } from '../../../../workbench/common/editor.js';
 import { EditorInput } from '../../../../workbench/common/editor/editorInput.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsService, SessionPortsState } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroup } from '../../../../workbench/services/editor/common/editorGroupsService.js';
-import { SESSION_DESKTOP_PORT, SessionDesktopViewer, SessionDesktopViewerState } from './sessionDesktopViewer.js';
+import { ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+import { SESSION_DESKTOP_CONTROL_PORT, SESSION_DESKTOP_PORT, SessionDesktopViewer, SessionDesktopViewerState } from './sessionDesktopViewer.js';
 
 export const SessionDesktopEditorFocusedContext = new RawContextKey<boolean>('sessionDesktopEditorFocused', false, localize('sessionDesktopEditorFocused', "Whether focus is in the Desktop editor."));
 
@@ -97,6 +103,9 @@ type SessionDesktopAction = 'forward' | 'reconnect' | 'refresh';
 /**
  * Shows the desktop of the current session's forwarded port 6080 without sending input to it, and follows the session:
  * it reconnects when the forwarded address changes and disconnects when the port is no longer forwarded.
+ *
+ * Take Control stops the agent's turn and connects to port 6081, which accepts keyboard and mouse input, in place of
+ * port 6080 until control is released.
  */
 export class SessionDesktopEditor extends EditorPane {
 
@@ -104,16 +113,26 @@ export class SessionDesktopEditor extends EditorPane {
 
 	private readonly inputDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private readonly viewer = this._register(new MutableDisposable<SessionDesktopViewer>());
+	private readonly controlViewer = this._register(new MutableDisposable<SessionDesktopViewer>());
 	private container: HTMLElement | undefined;
 	private actionButton: Button | undefined;
+	private controlButton: Button | undefined;
+	private controlHint: HTMLElement | undefined;
 	private statusElement: HTMLElement | undefined;
 	private screen: HTMLElement | undefined;
+	private controlScreen: HTMLElement | undefined;
 
 	private ports: ISessionPorts | undefined;
 	/** The forwarded port the viewer shows. */
 	private shownItem: ISessionPortItem | undefined;
+	private watchConnected = false;
+	private watchStatus = '';
 	private action: SessionDesktopAction | undefined;
 	private forwarding = false;
+	/** Whether control is being taken, or input goes to the desktop. */
+	private control: 'starting' | 'active' | undefined;
+	/** Identifies the current attempt to take control, so that one that was released stops. */
+	private controlAttempt = 0;
 	private _status = '';
 	private accessibilityHelpHintAnnounced = false;
 
@@ -127,6 +146,8 @@ export class SessionDesktopEditor extends EditorPane {
 		@ILogService private readonly logService: ILogService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IAccessibleViewService private readonly accessibleViewService: IAccessibleViewService,
+		@ISessionHostService private readonly sessionHostService: ISessionHostService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 	) {
 		super(SessionDesktopEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -148,17 +169,36 @@ export class SessionDesktopEditor extends EditorPane {
 		SessionDesktopEditorFocusedContext.bindTo(scopedContextKeyService).set(true);
 		this._register(addDisposableListener(container, EventType.FOCUS_IN, () => this.announceAccessibilityHelpHint()));
 
+		// The desktop receives every other key while in control, including Tab and the workbench's shortcuts.
+		this._register(addDisposableListener(container, EventType.KEY_DOWN, e => {
+			if (this.control && new StandardKeyboardEvent(e).equals(KeyMod.Shift | KeyCode.Escape)) {
+				EventHelper.stop(e, true);
+				this.releaseControl();
+			}
+		}, true));
+
 		const toolbar = append(container, $('.session-desktop-editor-toolbar'));
 		const button = this.actionButton = this._register(new Button(toolbar, { ...defaultButtonStyles, secondary: true, small: true }));
 		this._register(button.onDidClick(() => this.runAction()));
+		const controlButton = this.controlButton = this._register(new Button(toolbar, { ...defaultButtonStyles, secondary: true, small: true }));
+		controlButton.element.classList.add('session-desktop-editor-control');
+		this._register(controlButton.onDidClick(() => this.control ? this.releaseControl() : this.takeControl()));
 		this.statusElement = append(toolbar, $('span.session-desktop-editor-status', { id: statusId, role: 'status', 'aria-live': 'polite' }));
+		this.controlHint = append(toolbar, $('span.session-desktop-editor-control-hint'));
+		this.controlHint.textContent = localize('sessionDesktopEditor.controlHint', "Press Shift+Escape to release control.");
 
 		this.screen = append(container, $('.session-desktop-editor-screen', {
 			role: 'img',
 			'aria-label': localize('sessionDesktopEditor.screen', "Read-only desktop of the current session"),
 		}));
 		this.screen.hidden = true;
+		this.controlScreen = append(container, $('.session-desktop-editor-screen.control', {
+			role: 'application',
+			'aria-label': localize('sessionDesktopEditor.controlScreen', "Desktop of the current session. Keyboard and mouse input goes to it. Press Shift+Escape to release control."),
+		}));
+		this.controlScreen.hidden = true;
 		this.setAction(undefined);
+		this.updateControl();
 	}
 
 	override async setInput(input: SessionDesktopEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
@@ -234,33 +274,179 @@ export class SessionDesktopEditor extends EditorPane {
 		this.shownItem = item;
 		this.screen.hidden = false;
 		this.setAction('reconnect');
+		this.updateControl();
 		const viewer: SessionDesktopViewer = this.viewer.value = this.createViewer(this.screen, item, state => {
 			if (this.viewer.value === viewer) {
 				this.onViewerState(state);
 			}
-		});
+		}, false);
 		void viewer.connect();
 	}
 
 	/** Creates the viewer of the desktop at the forwarded port. Tests override it so that nothing connects. */
-	protected createViewer(container: HTMLElement, item: ISessionPortItem, onDidChangeState: (state: SessionDesktopViewerState) => void): SessionDesktopViewer {
-		return new SessionDesktopViewer(container, item, onDidChangeState, { ports: this.ports });
+	protected createViewer(container: HTMLElement, item: ISessionPortItem, onDidChangeState: (state: SessionDesktopViewerState) => void, interactive: boolean): SessionDesktopViewer {
+		return new SessionDesktopViewer(container, item, onDidChangeState, { ports: this.ports, interactive });
 	}
 
 	private disconnect(): void {
+		this.releaseControl();
 		this.viewer.clear();
 		this.shownItem = undefined;
+		this.watchConnected = false;
+		this.watchStatus = '';
 		if (this.screen) {
 			clearNode(this.screen);
 			this.screen.hidden = true;
 		}
+		this.updateControl();
 	}
 
 	private onViewerState(state: SessionDesktopViewerState): void {
 		if (state.kind === 'error') {
 			this.logService.warn(`[SessionDesktopEditor] Couldn't show the desktop: ${state.reason}${state.detail ? ` (${state.detail})` : ''}`);
 		}
-		this.setStatus(getViewerStatus(state));
+		this.watchConnected = state.kind === 'connected';
+		this.watchStatus = getViewerStatus(state);
+		// While in control, the status describes control, and the desktop shown stays until control is released.
+		if (!this.control) {
+			this.setStatus(this.watchStatus);
+		}
+		this.updateControl();
+	}
+
+	/** Stops the agent's turn, then connects to the desktop through port 6081, forwarding it first if needed. */
+	private async takeControl(): Promise<void> {
+		const ports = this.ports;
+		const controlScreen = this.controlScreen;
+		if (this.control || !ports || !controlScreen || !this.watchConnected) {
+			return;
+		}
+		const attempt = ++this.controlAttempt;
+		this.control = 'starting';
+		this.setStatus(localize('sessionDesktopEditor.takingControl', "Taking control of the desktop..."));
+		this.updateControl();
+
+		await this.stopAgent();
+		if (attempt !== this.controlAttempt) {
+			return;
+		}
+
+		const state = ports.state.get();
+		let item = state.kind === 'loaded' ? state.ports.find(port => port.port === SESSION_DESKTOP_CONTROL_PORT) : undefined;
+		if (!item) {
+			const result = await ports.forwardPort(SESSION_DESKTOP_CONTROL_PORT);
+			if (attempt !== this.controlAttempt) {
+				return;
+			}
+			if (result.kind !== 'done') {
+				this.logService.warn(`[SessionDesktopEditor] Couldn't forward port ${SESSION_DESKTOP_CONTROL_PORT} to take control of the desktop: ${result.kind}`);
+				this.releaseControl(result.kind === 'cancelled' ? undefined
+					: result.kind === 'unavailable' ? unavailableMessage()
+						: localize('sessionDesktopEditor.controlForwardFailed', "Couldn't forward port {0} to take control of the desktop.", SESSION_DESKTOP_CONTROL_PORT));
+				return;
+			}
+			item = result.value;
+		}
+
+		const viewer: SessionDesktopViewer = this.controlViewer.value = this.createViewer(controlScreen, item, viewerState => {
+			if (this.controlViewer.value === viewer) {
+				this.onControlState(viewerState);
+			}
+		}, true);
+		void viewer.connect();
+	}
+
+	/** Stops the turn of the session whose ports these are, so that the agent doesn't act on the desktop at the same time. */
+	private async stopAgent(): Promise<void> {
+		const session = this.sessionHostService.getHostOfWindow(mainWindow.vscodeWindowId)?.session.get();
+		const status = session?.status.get();
+		if (!session || (status !== SessionStatus.InProgress && status !== SessionStatus.NeedsInput)) {
+			return;
+		}
+		try {
+			await this.sessionsManagementService.cancelCurrentRequest(session);
+		} catch (error) {
+			this.logService.warn(`[SessionDesktopEditor] Couldn't stop the agent before taking control of the desktop: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	private onControlState(state: SessionDesktopViewerState): void {
+		switch (state.kind) {
+			case 'connecting':
+				return;
+			case 'connected': {
+				const hadFocus = !!this.container && isAncestorOfActiveElement(this.container);
+				this.control = 'active';
+				if (this.screen) {
+					this.screen.hidden = true;
+				}
+				if (this.controlScreen) {
+					this.controlScreen.hidden = false;
+				}
+				this.setStatus(localize('sessionDesktopEditor.inControl', "You're controlling the desktop. Keyboard and mouse input goes to it."));
+				this.updateControl();
+				// Only move focus that is already in the editor, such as on Take Control.
+				if (hadFocus) {
+					this.controlViewer.value?.focus();
+				}
+				return;
+			}
+			case 'disconnected':
+				this.releaseControl(localize('sessionDesktopEditor.controlEnded', "Control of the desktop ended."));
+				return;
+			case 'error':
+				this.logService.warn(`[SessionDesktopEditor] Couldn't take control of the desktop: ${state.reason}${state.detail ? ` (${state.detail})` : ''}`);
+				this.releaseControl(getControlErrorStatus(state));
+				return;
+		}
+	}
+
+	/** Stops sending input to the desktop and shows the desktop of port 6080 again, with the given status or its own. */
+	private releaseControl(status?: string): void {
+		if (!this.control) {
+			return;
+		}
+		const hadFocus = !!this.controlScreen && isAncestorOfActiveElement(this.controlScreen);
+		this.control = undefined;
+		this.controlAttempt++;
+		this.controlViewer.clear();
+		if (this.controlScreen) {
+			clearNode(this.controlScreen);
+			this.controlScreen.hidden = true;
+		}
+		if (this.screen && this.shownItem) {
+			this.screen.hidden = false;
+		}
+		this.setStatus(status ?? this.watchStatus);
+		this.updateControl();
+		// The desktop had focus, so keep it in the editor.
+		if (hadFocus) {
+			if (this.controlButton?.enabled && !this.controlButton.element.hidden) {
+				this.controlButton.focus();
+			} else {
+				this.container?.focus();
+			}
+		}
+	}
+
+	private updateControl(): void {
+		const button = this.controlButton;
+		if (!button) {
+			return;
+		}
+		const hadFocus = button.hasFocus();
+		button.label = this.control
+			? localize('sessionDesktopEditor.releaseControl', "Release Control")
+			: localize('sessionDesktopEditor.takeControl', "Take Control");
+		button.element.hidden = !this.shownItem;
+		button.enabled = !!this.control || this.watchConnected;
+		if (this.controlHint) {
+			this.controlHint.hidden = this.control !== 'active';
+		}
+		// Keep focus in the editor when the button it was on goes away.
+		if (hadFocus && (button.element.hidden || !button.enabled)) {
+			this.container?.focus();
+		}
 	}
 
 	private async runAction(): Promise<void> {
@@ -406,5 +592,29 @@ function getViewerStatus(state: SessionDesktopViewerState): string {
 				case 'securityFailure':
 					return localize('sessionDesktopEditor.securityFailure', "The desktop rejected the connection.");
 			}
+	}
+}
+
+function getControlErrorStatus(state: SessionDesktopViewerState & { readonly kind: 'error' }): string {
+	switch (state.reason) {
+		case 'invalidAddress':
+			return localize('sessionDesktopEditor.control.invalidAddress', "Couldn't take control of the desktop: port {0} isn't forwarded to an HTTPS address.", SESSION_DESKTOP_CONTROL_PORT);
+		case 'connectionFailed':
+			return localize('sessionDesktopEditor.control.connectionFailed', "Couldn't take control of the desktop. Confirm that port {0} serves a VNC WebSocket.", SESSION_DESKTOP_CONTROL_PORT);
+		case 'signInRequired':
+			return localize('sessionDesktopEditor.control.signInRequired', "Sign in again to take control of the desktop.");
+		case 'unauthorized':
+			return localize('sessionDesktopEditor.control.unauthorized', "Couldn't take control of the desktop: forwarded port {0} rejected your credentials.", SESSION_DESKTOP_CONTROL_PORT);
+		case 'notForwarded':
+			return localize('sessionDesktopEditor.control.notForwarded', "Couldn't take control of the desktop: port {0} is no longer forwarded.", SESSION_DESKTOP_CONTROL_PORT);
+		case 'notListening':
+			return localize('sessionDesktopEditor.control.notListening', "Couldn't take control of the desktop: nothing accepted the connection on port {0}. The desktop may not allow control.", SESSION_DESKTOP_CONTROL_PORT);
+		case 'unsupported':
+			return localize('sessionDesktopEditor.control.unsupported', "This window can't take control of the desktop of the current session.");
+		case 'viewerUnavailable':
+		case 'credentialsRequired':
+		case 'serverVerification':
+		case 'securityFailure':
+			return getViewerStatus(state);
 	}
 }
