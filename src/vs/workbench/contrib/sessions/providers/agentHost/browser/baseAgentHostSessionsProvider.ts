@@ -121,7 +121,7 @@ import { IArtifactModel } from '../../../../../../platform/artifactIntegrations/
 import { IFocusedSessionHostService, ISessionHostService, SessionHostKind } from '../../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsRecentWorkspacesService } from '../../../browser/sessionsRecentWorkspacesService.js';
 import { SessionsListingScopeFilter } from '../../../browser/sessionScope.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDeletion, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, ISessionChatMoveDestination, SessionMoveRefusedError, IDeleteChatOptions, type INestedChatFolderInfo, type INestedChatWorkspace, type INestedChatWorkspaceSupport, NestedChatWorkspaceError, type IForkChatOptions, ISendRequestOptions, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsListingScope, ISessionConfigurationSnapshot, ISessionDeletion, SessionDeletionError, ISessionDraftConfiguration, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionPermissionOption, type ISessionReplacedEvent, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, ICreateNewChatOptions, IHarnessPresentation, type SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import type { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { LEGACY_MIGRATION_OPEN_TIMEOUT_MS, LEGACY_MIGRATION_RESTORE_TIMEOUT_MS, reportLegacyMigrationOpen } from '../../../../chat/browser/agentSessions/agentHost/agentHostLegacyMigration.js';
 import { AgentHostChatMoveTracker } from '../../../../chat/browser/agentSessions/agentHost/agentHostChatMoveTracker.js';
@@ -9206,6 +9206,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const deletionStore = new DisposableStore();
 		const replaced = this._trackReplacedSessions(targets.map(target => target.cached), deletionStore);
 		const chatResources = this._trackChatResources(targets.map(target => target.cached), deletionStore);
+		let failure: { error: unknown } | undefined;
 		try {
 			for (const { rawId, cached } of targets) {
 				await connection.disposeSession(cached.backendUri);
@@ -9219,6 +9220,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 					removed.push(removedSession);
 				}
 			}
+		} catch (error) {
+			failure = { error };
 		} finally {
 			deletionStore.dispose();
 			for (const { rawId, cached } of deleted) {
@@ -9240,6 +9243,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			for (const cached of removed) {
 				cached.dispose();
 			}
+		}
+		if (failure) {
+			// Report the deletions confirmed before the failure, as the caller may no longer receive our events.
+			throw deletedSessions.length > 0 ? new SessionDeletionError(failure.error, deletedSessions) : failure.error;
 		}
 		return deletedSessions;
 	}

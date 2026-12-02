@@ -116,6 +116,13 @@ export interface ISessionChangesetOperationInvokedEvent {
  * archived session."). Moves reject with it for refusals they can explain; anything else is an unexpected failure,
  * whose message isn't meant for the user.
  */
+/** A session deletion that failed after the provider confirmed some of the deletions. */
+export class SessionDeletionError extends Error {
+	constructor(readonly error: unknown, readonly deleted: readonly ISessionDeletion[]) {
+		super(error instanceof Error ? error.message : String(error));
+	}
+}
+
 export class SessionMoveRefusedError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -967,6 +974,7 @@ export interface ISessionsProvider {
 	 * {@link deleteSession} for each id.
 	 * @param sessionIds The IDs of the sessions to delete.
 	 * @returns The confirmed deletions, if the provider reports them, so callers can clean up without its events.
+	 * @throws {SessionDeletionError} with the confirmed deletions when a later deletion fails.
 	 */
 	deleteSessions(sessionIds: readonly string[]): Promise<readonly ISessionDeletion[] | void>;
 

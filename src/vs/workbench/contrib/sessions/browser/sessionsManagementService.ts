@@ -25,7 +25,7 @@ import { dedupeMigratedCopilotCliSessions } from '../../chat/browser/copilotCliE
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ICanvasSessionDraft, IChatDeletedEvent, ISessionCanvasClosedEvent, ISessionChatMoveTarget, ICreateNewChatInSessionOptions, ICreateNewSessionOptions, ICreateNewSessionSlotOptions, IDeferredNewSessionRequestOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, IManagedSessionWorktree, IMarkSessionReadOptions, IProviderSessionType, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsChangeEvent, ISessionsManagementService, NewSessionRequestOptions, WorkspaceNotTrustedError, getSessionChatOfResource } from '../common/sessionsManagement.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from './sessionsProvidersService.js';
-import { IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, IPreparedNewSession, NestedChatWorkspaceError, SessionMoveRefusedError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionCreationTarget, type ISessionDeletion, type ISessionReplacedEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions, type SessionResourceResolveReason } from '../common/sessionsProvider.js';
+import { IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, IPreparedNewSession, NestedChatWorkspaceError, SessionDeletionError, SessionMoveRefusedError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionCreationTarget, type ISessionDeletion, type ISessionReplacedEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions, type SessionResourceResolveReason } from '../common/sessionsProvider.js';
 import { ChatModelSource, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, ISideChatSelection, isActiveSessionStatus, SESSION_WORKSPACE_GROUP_REMOTE, SessionStatus, ISessionType, type SessionCanvasDefinitionSnapshot, getChatHarness } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions, ICanvasReference } from '../../../common/canvasReference.js';
 import { getCanvasDefinitionInstanceId } from '../../canvases/common/canvas.js';
@@ -288,6 +288,19 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			for (const resource of deletion.chatResources) {
 				this.chatService.removeExternalSessionMetadata(resource).catch(error => this.logService.error(error));
 			}
+		}
+	}
+
+	/** Waits for a provider deletion and forgets the confirmed deletions, also those of a deletion that failed partway. */
+	private async _deleteAndForget(deletion: Promise<readonly ISessionDeletion[] | void> | undefined): Promise<void> {
+		try {
+			this._forgetDeletedSessions(await deletion);
+		} catch (error) {
+			if (error instanceof SessionDeletionError) {
+				this._forgetDeletedSessions(error.deleted);
+				throw error.error;
+			}
+			throw error;
 		}
 	}
 
@@ -1870,7 +1883,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 
 	async deleteSession(session: ISession): Promise<void> {
 		// The provider's events may be gone by now if it was withdrawn while deleting.
-		this._forgetDeletedSessions(await this._getProvider(session)?.deleteSession(session.sessionId));
+		await this._deleteAndForget(this._getProvider(session)?.deleteSession(session.sessionId));
 		this._explicitlyMarkedUnreadChats.delete(session.resource);
 		this._onDidDeleteSession.fire(session);
 	}
@@ -1893,7 +1906,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		let firstError: unknown;
 		for (const [provider, providerSessions] of byProvider) {
 			try {
-				this._forgetDeletedSessions(await provider.deleteSessions(providerSessions.map(session => session.sessionId)));
+				await this._deleteAndForget(provider.deleteSessions(providerSessions.map(session => session.sessionId)));
 				for (const session of providerSessions) {
 					this._explicitlyMarkedUnreadChats.delete(session.resource);
 					this._onDidDeleteSession.fire(session);

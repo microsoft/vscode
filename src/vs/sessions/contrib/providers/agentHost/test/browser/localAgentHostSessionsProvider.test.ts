@@ -84,7 +84,7 @@ import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../../workbench/co
 import { ChatModeKind } from '../../../../../../workbench/contrib/chat/common/constants.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
-import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionChangeEvent, ISessionsProvider, SessionDeletionError, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
@@ -12685,12 +12685,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
 		agentHost.failDisposeSessionFor = 'confirmed-second';
 
-		await assert.rejects(provider.deleteSessions([first.sessionId, second.sessionId]), /Failed to dispose confirmed-second/);
+		const error = await provider.deleteSessions([first.sessionId, second.sessionId]).then(() => undefined, error => error);
 
+		assert.ok(error instanceof SessionDeletionError);
 		assert.deepStrictEqual({
+			error: String(error.error),
+			rejected: error.deleted,
 			deleted: changes.flatMap(event => event.deleted ?? []),
 			remaining: provider.getSessions().map(session => session.title.get()),
-		}, { deleted: [deletion], remaining: ['Second'] });
+		}, { error: 'Error: Failed to dispose confirmed-second', rejected: [deletion], deleted: [deletion], remaining: ['Second'] });
 	});
 
 	test('does not infer permanent deletion from catalog removal notifications', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

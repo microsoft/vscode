@@ -59,7 +59,7 @@ import { TestLifecycleService } from '../../../../../workbench/test/common/workb
 import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IAutomationSessionTemplate } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, type ISessionDeletion, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, type ISessionDeletion, SessionDeletionError, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -10039,6 +10039,35 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual(chatService.removedMetadataResources, [main.resource, peer.resource]);
 		});
 	}
+
+	test('forgets confirmed deletions of a bulk deletion that fails after its provider was unregistered', async () => {
+		const deletedChat = { ...stubChat, resource: URI.parse('test:///withdrawn-deleted-chat') };
+		const failedChat = { ...stubChat, resource: URI.parse('test:///withdrawn-failed-chat') };
+		const deleted = stubSession({ sessionId: 'withdrawn-deleted', providerId: 'test', chats: constObservable([deletedChat]) });
+		const failed = stubSession({ sessionId: 'withdrawn-failed', providerId: 'test', chats: constObservable([failedChat]) });
+		const release = new DeferredPromise<void>();
+		const cause = new Error('second deletion failed');
+		const provider = new class extends TestSessionsProvider {
+			override getSessions(): ISession[] { return [deleted, failed]; }
+			override async deleteSessions(): Promise<readonly ISessionDeletion[]> {
+				await release.p;
+				throw new SessionDeletionError(cause, [confirmedDeletion(deleted)]);
+			}
+		}(deleted);
+		const providers: ISessionsProvider[] = [provider];
+		const onDidChangeProviders = disposables.add(new Emitter<ISessionsProvidersChangeEvent>());
+		const providersService = new class extends TestSessionsProvidersService {
+			override readonly onDidChangeProviders = onDidChangeProviders.event;
+		}(providers);
+		const { service, chatService } = createSessionsManagementService(deleted, disposables, providersService);
+
+		const pending = service.deleteSessions([deleted, failed]).then(() => undefined, error => error);
+		providers.pop();
+		onDidChangeProviders.fire({ added: [], removed: [provider] });
+		await release.complete();
+
+		assert.deepStrictEqual({ error: await pending, removed: chatService.removedMetadataResources }, { error: cause, removed: [deletedChat.resource] });
+	});
 
 	suite('deleteSessions', () => {
 
