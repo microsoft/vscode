@@ -5,12 +5,12 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { CopilotHookPolicyRequirement, isCopilotHookPolicyConfirmed } from '../../node/copilot/copilotHookPolicy.js';
+import { CopilotHookPolicyRequirement, getCopilotConfirmedHookPolicy } from '../../node/copilot/copilotHookPolicy.js';
 
 suite('Copilot hook policy', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('confirms a VS Code hooks restriction only when the runtime reports one at least as strict', () => {
+	test('reads the strongest hooks restriction the runtime reports', () => {
 		const reported: Record<string, { readonly settings?: unknown }> = {
 			nothing: {},
 			failClosedOnly: { settings: {} },
@@ -21,16 +21,15 @@ suite('Copilot hook policy', () => {
 			strictWithoutHooks: { settings: { strictPluginOnlyCustomization: ['skills', 'agents', 'mcp'] } },
 			strictFalse: { settings: { strictPluginOnlyCustomization: false } },
 		};
-		const confirmed = (requirement: CopilotHookPolicyRequirement) => Object.entries(reported).filter(([, resolved]) => isCopilotHookPolicyConfirmed(requirement, resolved)).map(([name]) => name);
-
-		assert.deepStrictEqual({
-			none: confirmed(CopilotHookPolicyRequirement.None),
-			pluginHooksOnly: confirmed(CopilotHookPolicyRequirement.PluginHooksOnly),
-			organizationHooksOnly: confirmed(CopilotHookPolicyRequirement.OrganizationHooksOnly),
-		}, {
-			none: Object.keys(reported),
-			pluginHooksOnly: ['allowManagedHooksOnly', 'strictAllSurfaces', 'strictHooks'],
-			organizationHooksOnly: ['allowManagedHooksOnly'],
+		assert.deepStrictEqual(Object.fromEntries(Object.entries(reported).map(([name, resolved]) => [name, getCopilotConfirmedHookPolicy(resolved)])), {
+			nothing: CopilotHookPolicyRequirement.None,
+			failClosedOnly: CopilotHookPolicyRequirement.None,
+			allowManagedHooksOnly: CopilotHookPolicyRequirement.OrganizationHooksOnly,
+			allowManagedHooksOnlyFalse: CopilotHookPolicyRequirement.None,
+			strictAllSurfaces: CopilotHookPolicyRequirement.PluginHooksOnly,
+			strictHooks: CopilotHookPolicyRequirement.PluginHooksOnly,
+			strictWithoutHooks: CopilotHookPolicyRequirement.None,
+			strictFalse: CopilotHookPolicyRequirement.None,
 		});
 	});
 });

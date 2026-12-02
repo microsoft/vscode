@@ -67,7 +67,6 @@ import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
 import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
-import { getCopilotHookPolicyRequirement } from './copilotHookPolicy.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
 import { hasCopilotManagedAutoPreference, omitCopilotManagedModelDefaults, projectCopilotManagedModelConfiguration } from './copilotManagedModelConfiguration.js';
@@ -9417,7 +9416,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// A hooks restriction VS Code policy now requires, and the runtime was not confirmed to enforce at launch, is
 			// re-checked by relaunching, which refuses the turn if the runtime does not report it. Unlike `chat.useHooks`
 			// below it does not wait for background subagents: the next message must not run on the unrestricted runtime.
-			?? (getCopilotHookPolicyRequirement(this._configurationService) > entry.launchHookPolicyRequirement ? 'hookPolicyChanged' : undefined)
+			?? (entry.requiresStricterHookPolicy ? 'hookPolicyChanged' : undefined)
 			// `chat.useHooks` decides at launch which hooks the runtime loads and which callbacks VS Code registers. Background
 			// subagents of an earlier turn would stop with the runtime, so the change waits until they finish.
 			?? (!entry.hasActiveSubagents && (entry.hooksEnabled !== false) !== areCopilotHooksEnabled(this._configurationService) ? 'hooksEnabledChanged' : undefined)
@@ -10063,6 +10062,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (!pending) {
 			return;
 		}
+		if (target.requiresStricterHookPolicy) {
+			// Kept pending for the next turn, whose relaunch checks the policy.
+			this._logService.info(`[Copilot] Holding steering: VS Code hook policy tightened since the runtime launched: chat=${chatKey}`);
+			return;
+		}
 		const sender = pending.sender;
 		if (target.usesScopedGitHubCredentials && sender?.credentials) {
 			const principal = this._credentialSources.get(chatKey)?.principal;
@@ -10087,7 +10091,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	sendSteeringMessage(chat: URI, message: PendingMessage, sender?: IAgentPendingMessageSender, provenance?: AgentMessageProvenance): boolean | Promise<boolean> {
 		const target = this._findChatByUri(chat);
-		if (this._isShuttingDown || !target?.hasRunningTurn || this._preparedTurnLaunches.has(target)) {
+		// A runtime that doesn't enforce a hooks restriction policy now requires isn't steered; the message stays pending
+		// and runs as the next turn, whose relaunch checks the policy.
+		if (this._isShuttingDown || !target?.hasRunningTurn || this._preparedTurnLaunches.has(target) || target.requiresStricterHookPolicy) {
 			return false;
 		}
 		return target.sendSteering(message, sender, provenance);

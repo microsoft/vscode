@@ -34,7 +34,7 @@ import { Promises } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
-import { CopilotHookPolicyRequirement, createCopilotHookPolicyError, getCopilotHookPolicyRequirement, isCopilotHookPolicyConfirmed } from './copilotHookPolicy.js';
+import { assertCopilotHookPolicyConfirmed, CopilotHookPolicyRequirement, getCopilotConfirmedHookPolicy } from './copilotHookPolicy.js';
 import { omitCopilotManagedModelDefaults, type CopilotManagedModelPolicy } from './copilotManagedModelConfiguration.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -439,8 +439,8 @@ export interface ICopilotSessionRuntime {
 	 * memory placement experiment applies to it. Independent of the experiment arm, so both arms report the same exposure.
 	 */
 	setMemoryModeEligible?(eligible: boolean): void;
-	/** The hooks restriction VS Code policy required of this launch, which the runtime confirmed it enforces. */
-	setHookPolicyRequirement?(requirement: CopilotHookPolicyRequirement): void;
+	/** The strongest hooks restriction the runtime's managed settings reported for this launch. */
+	setConfirmedHookPolicy?(confirmed: CopilotHookPolicyRequirement): void;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	createServerSdkTools(toolSearchActive?: boolean): Tool<any>[];
 	/** Tools that let the agent ask the user to turn on Computer Use; empty unless the runtime has it and it is off. */
@@ -1341,14 +1341,14 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			await runtime.applyLaunchSandbox(session, plan.kind === 'resume');
 		};
 		if (plan.kind === 'create') {
-			return this._createSession(plan, config, sandboxConfig, runtime, modelPolicy, built.customAgentHooksEnabled, built.hooksEnabled);
+			return this._createSession(plan, config, sandboxConfig, runtime, modelPolicy, built.customAgentHooksEnabled, built.hooksEnabled, built.confirmedHookPolicy);
 		}
 
 		let fallbackPlan = plan;
 		let fallbackConfig: ICopilotSessionConfig = config;
 		const session = AgentSession.uri('copilotcli', plan.sessionId);
 		try {
-			const raw = await this._resumeSession(session, plan, config);
+			const raw = await this._resumeSession(session, plan, config, built.confirmedHookPolicy);
 			return this._finalizeSession(raw, sandboxConfig, plan, plan.fallback.model?.id, config, runtime, built.customAgentHooksEnabled, built.hooksEnabled, undefined, built.resetAutoTier);
 		} catch (err) {
 			let resumeError = err;
@@ -1360,7 +1360,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				fallbackConfig = { ...config, agents: { ...config.agents, selected: undefined } };
 				this._logService.warn(`[Copilot:${plan.sessionId}] Stored custom agent '${plan.resolvedAgentName}' was not found; retrying resume without a custom agent`);
 				try {
-					const raw = await this._resumeSession(session, fallbackPlan, fallbackConfig);
+					const raw = await this._resumeSession(session, fallbackPlan, fallbackConfig, built.confirmedHookPolicy);
 					return this._finalizeSession(raw, sandboxConfig, fallbackPlan, fallbackPlan.fallback.model?.id, fallbackConfig, runtime, built.customAgentHooksEnabled, built.hooksEnabled, undefined, built.resetAutoTier);
 				} catch (retryErr) {
 					resumeError = retryErr;
@@ -1382,14 +1382,14 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				model: fallbackPlan.fallback.model,
 				longContextWindow: fallbackPlan.fallback.longContextWindow,
 				freeLongContext: fallbackPlan.fallback.freeLongContext,
-			}, fallbackConfig, sandboxConfig, runtime, modelPolicy, built.customAgentHooksEnabled, built.hooksEnabled);
+			}, fallbackConfig, sandboxConfig, runtime, modelPolicy, built.customAgentHooksEnabled, built.hooksEnabled, built.confirmedHookPolicy);
 			this._sessionOpenTelemetry.sdkResumeFallbackCreated(session);
 			this._logService.info(`[Copilot:${plan.sessionId}] Fallback createSession succeeded`);
 			return wrapper;
 		}
 	}
 
-	private async _resumeSession(session: URI, plan: ICopilotResumeSessionLaunchPlan, config: ICopilotSessionConfig): Promise<CopilotSessionWrapper['session']> {
+	private async _resumeSession(session: URI, plan: ICopilotResumeSessionLaunchPlan, config: ICopilotSessionConfig, confirmedHookPolicy: CopilotHookPolicyRequirement): Promise<CopilotSessionWrapper['session']> {
 		const attemptId = generateUuid();
 		const stopWatch = new StopWatch();
 		let outcome = 'error';
@@ -1397,7 +1397,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		try {
 			const raw = await this._sessionOpenTelemetry.withSdkResume(
 				session,
-				() => this._withTraceContext(plan.sessionId, () => this._openWithSandboxConfig(plan.sessionId, config, openConfig => plan.client.resumeSession(plan.sessionId, { ...openConfig, ...this._eagerDiagnostics() }))),
+				() => this._withTraceContext(plan.sessionId, () => this._openWithSandboxConfig(plan.sessionId, config, openConfig => {
+					this._assertHookPolicyConfirmed(plan, confirmedHookPolicy);
+					return plan.client.resumeSession(plan.sessionId, { ...openConfig, ...this._eagerDiagnostics() });
+				})),
 			);
 			outcome = 'success';
 			return raw;
@@ -1421,6 +1424,19 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		return this._otelService.withTraceContext(this._otelService.getSessionTraceContext(sessionId, sessionUri), fn);
 	}
 
+	/**
+	 * Refuses the launch when VS Code policy now requires a stricter hooks restriction than the runtime reported, since
+	 * the runtime would run the hooks the policy blocks. Checked again right before the SDK opens the session.
+	 */
+	private _assertHookPolicyConfirmed(plan: CopilotSessionLaunchPlan, confirmed: CopilotHookPolicyRequirement): void {
+		try {
+			assertCopilotHookPolicyConfirmed(this._configurationService, confirmed);
+		} catch (error) {
+			this._logService.warn(`[Copilot:${plan.sessionId}] Refusing to launch: VS Code policy restricts hooks beyond what the runtime's managed settings report (confirmed=${confirmed})`);
+			throw error;
+		}
+	}
+
 	/** Opens the SDK session, reopening without the open-time sandbox policy when managed policy rejects it; the launch apply then handles the conflict as before. */
 	private async _openWithSandboxConfig<T>(sessionId: string, config: ICopilotSessionConfig, open: (config: ICopilotSessionConfig) => Promise<T>): Promise<T> {
 		try {
@@ -1434,7 +1450,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		}
 	}
 
-	private async _createSession(plan: ICopilotCreateSessionLaunchPlan, config: ICopilotSessionConfig, sandboxConfig: (session: CopilotSessionWrapper['session']) => Promise<void>, runtime: ICopilotSessionRuntime, policy: CopilotManagedModelPolicy | undefined, customAgentHooksEnabled: boolean, hooksEnabled: boolean): Promise<CopilotSessionWrapper> {
+	private async _createSession(plan: ICopilotCreateSessionLaunchPlan, config: ICopilotSessionConfig, sandboxConfig: (session: CopilotSessionWrapper['session']) => Promise<void>, runtime: ICopilotSessionRuntime, policy: CopilotManagedModelPolicy | undefined, customAgentHooksEnabled: boolean, hooksEnabled: boolean, confirmedHookPolicy: CopilotHookPolicyRequirement): Promise<CopilotSessionWrapper> {
 		const model = policy ? omitCopilotManagedModelDefaults(plan.model, policy) : plan.model;
 		const omittedContextDefault = plan.model?.config?.[ContextSizeConfigKey] !== undefined && model?.config?.[ContextSizeConfigKey] === undefined;
 		const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
@@ -1444,25 +1460,28 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			this._logService.info(`[Copilot:${plan.sessionId}] Granting the runtime '${trustWorkingDirectory}' trust for trusted working directory ${plan.workingDirectory.fsPath}${inheritedFrom}`);
 		}
 		const workingDirectory = await getCopilotRuntimeWorkingDirectory(plan);
-		const raw = await this._withTraceContext(plan.sessionId, () => this._openWithSandboxConfig(plan.sessionId, config, openConfig => plan.client.createSession({
-			...openConfig,
-			...this._eagerDiagnostics(),
-			sessionId: plan.sessionId,
-			model: isSelectableAtLaunch(plan.model?.id, config) ? plan.model?.id : undefined,
-			inference: {
-				...openConfig.inference,
-				reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId),
-				contextTier: omittedContextDefault ? undefined : getCopilotContextTier(model, plan.longContextWindow, plan.freeLongContext),
-			},
-			// The SDK caches instruction discovery across sessions; refresh it for every new chat.
-			instructions: { ...openConfig.instructions, refreshCustomInstructions: true },
-			github: {
-				...openConfig.github,
-				...toSdkCapiSessionOptions(resolveCopilotAutoTier(model, this._configurationService, this._logService, plan.sessionId, plan.isInlineChatSurface === true, plan.autoTierSupport?.())),
-			},
-			...(trustWorkingDirectory ? { filesystem: { ...openConfig.filesystem, trustWorkingDirectory } } : {}),
-			workingDirectory,
-		})));
+		const raw = await this._withTraceContext(plan.sessionId, () => this._openWithSandboxConfig(plan.sessionId, config, openConfig => {
+			this._assertHookPolicyConfirmed(plan, confirmedHookPolicy);
+			return plan.client.createSession({
+				...openConfig,
+				...this._eagerDiagnostics(),
+				sessionId: plan.sessionId,
+				model: isSelectableAtLaunch(plan.model?.id, config) ? plan.model?.id : undefined,
+				inference: {
+					...openConfig.inference,
+					reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId),
+					contextTier: omittedContextDefault ? undefined : getCopilotContextTier(model, plan.longContextWindow, plan.freeLongContext),
+				},
+				// The SDK caches instruction discovery across sessions; refresh it for every new chat.
+				instructions: { ...openConfig.instructions, refreshCustomInstructions: true },
+				github: {
+					...openConfig.github,
+					...toSdkCapiSessionOptions(resolveCopilotAutoTier(model, this._configurationService, this._logService, plan.sessionId, plan.isInlineChatSurface === true, plan.autoTierSupport?.())),
+				},
+				...(trustWorkingDirectory ? { filesystem: { ...openConfig.filesystem, trustWorkingDirectory } } : {}),
+				workingDirectory,
+			});
+		}));
 		if (plan.accountContext) {
 			try {
 				await this._accountService.authenticateSession(raw, plan.client, plan.accountContext, runtime.cancellationToken ?? CancellationToken.None);
@@ -1635,7 +1654,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	 * Builds the SDK session config. `resetAutoTier` is set for a resume whose forced Auto tier leaves routing to the
 	 * runtime: a resume config cannot clear the journaled tier, so the launch clears it once the session is open.
 	 */
-	private async _buildSessionConfig(plan: CopilotSessionLaunchPlan, runtime: ICopilotSessionRuntime, onManagedSettingsResolved: () => void): Promise<{ config: ICopilotSessionConfig; modelPolicy: CopilotManagedModelPolicy | undefined; resetAutoTier: boolean; customAgentHooksEnabled: boolean; hooksEnabled: boolean }> {
+	private async _buildSessionConfig(plan: CopilotSessionLaunchPlan, runtime: ICopilotSessionRuntime, onManagedSettingsResolved: () => void): Promise<{ config: ICopilotSessionConfig; modelPolicy: CopilotManagedModelPolicy | undefined; resetAutoTier: boolean; customAgentHooksEnabled: boolean; hooksEnabled: boolean; confirmedHookPolicy: CopilotHookPolicyRequirement }> {
 		const plugins = plan.snapshot.plugins;
 		const canvasRuntimeEnabled = isCopilotCanvasRuntimeEnabled(this._configurationService, plan.isEphemeral === true);
 		if (canvasRuntimeEnabled && !plan.extensionSdkPath) {
@@ -1830,13 +1849,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
 		const bridgedPermissions = this._managedSettingsService.permissions;
-		const hookPolicyRequirement = getCopilotHookPolicyRequirement(this._configurationService);
 		const resolved = await resolveCopilotSessionManagedSettings(plan, runtime.cancellationToken, runtime.reportManagedSettingsActivity);
-		if (hookPolicyRequirement !== CopilotHookPolicyRequirement.None && !isCopilotHookPolicyConfirmed(hookPolicyRequirement, resolved.resolved)) {
-			this._logService.warn(`[Copilot:${plan.sessionId}] Refusing to launch: VS Code policy restricts hooks (requirement=${hookPolicyRequirement}) but the runtime's managed settings do not report the restriction`);
-			throw createCopilotHookPolicyError(hookPolicyRequirement);
-		}
-		runtime.setHookPolicyRequirement?.(hookPolicyRequirement);
+		const confirmedHookPolicy = getCopilotConfirmedHookPolicy(resolved.resolved);
+		this._assertHookPolicyConfirmed(plan, confirmedHookPolicy);
+		runtime.setConfirmedHookPolicy?.(confirmedHookPolicy);
 		runtime.setApprovalPolicy?.(resolved.resolved, bridgedPermissions);
 		const permissionMode = runtime.resolveInitialPermissionMode?.();
 		// The overrides read files without permission checks, so they follow the managed policy that withholds workspace retrieval.
@@ -2065,6 +2081,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				memory: { enabled: memoryEnabled, ...(memoryUserPromptMode ? { mode: 'user-prompt' } : {}) },
 			},
 		};
-		return { config, modelPolicy: resolved, resetAutoTier: resumeAutoTier === null, customAgentHooksEnabled, hooksEnabled };
+		return { config, modelPolicy: resolved, resetAutoTier: resumeAutoTier === null, customAgentHooksEnabled, hooksEnabled, confirmedHookPolicy };
 	}
 }

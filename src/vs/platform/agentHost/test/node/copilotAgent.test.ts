@@ -10899,6 +10899,55 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('refuses a launch when VS Code hook policy tightens while the runtime\'s managed settings resolve', async () => {
+			let client: TestCopilotClient | undefined;
+			const { agent, launches, configurationService } = setup(undefined, [], [], undefined, { onClientCreated: created => { client = created; } });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'hook-policy-launch');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			await provisionSession(agent, { session, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			const resolving = new DeferredPromise<void>();
+			const gate = new DeferredPromise<void>();
+			client!.resolveManagedSettings = async params => {
+				if (params?.workingDirectory) {
+					resolving.complete();
+					await gate.p;
+				}
+				return client!.managedSettingsResolution;
+			};
+			const sending = agent.chats.sendMessage(chat, 'first', [directory], undefined, 'first', undefined, exactChatContext(session, chat, session)).then(() => 'sent', (error: Error) => String(getErrorCode(error)));
+			await resolving.p;
+			configurationService.updateRootConfig({ [AgentHostAllowManagedHooksOnlyPolicyConfigKey]: true });
+			gate.complete();
+
+			assert.deepStrictEqual({ outcome: await sending, sdkLaunches: launches.length }, { outcome: 'policyResolutionFailed', sdkLaunches: 0 });
+		});
+
+		test('keeps steering pending while VS Code hook policy requires more than the running runtime enforces', async () => {
+			const { agent, launches, configurationService } = setup();
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'hook-policy-steering');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			await provisionSession(agent, { session, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			await agent.chats.sendMessage(chat, 'first', [directory], undefined, 'first', undefined, exactChatContext(session, chat, session));
+			launches[0].runtime.emit({
+				id: 'first-user-message', timestamp: new Date().toISOString(), parentId: null,
+				type: 'user.message',
+				data: { content: 'first', messageId: 'sdk-message', turnId: 'sdk-turn' },
+			});
+			const steering = (id: string) => ({ id, message: { text: id, origin: { kind: MessageKind.User } } });
+			configurationService.updateRootConfig({ [AgentHostAllowManagedHooksOnlyPolicyConfigKey]: true });
+			const whileTightened = agent.sendSteeringMessage(chat, steering('blocked'));
+			configurationService.updateRootConfig({ [AgentHostAllowManagedHooksOnlyPolicyConfigKey]: false });
+			const afterRemoved = await agent.sendSteeringMessage(chat, steering('admitted'));
+
+			assert.deepStrictEqual({ whileTightened, afterRemoved, sends: launches[0].runtime.sendCalls }, { whileTightened: false, afterRemoved: true, sends: 2 });
+		});
+
 		test('restores released scoped canvases on observation once a client contributes, across repeated releases', async () => {
 			const directory = URI.file(process.cwd());
 			const initialCanvas = {
