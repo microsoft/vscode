@@ -603,6 +603,7 @@ suite('Sessions - Actions', () => {
 			[MARK_SESSION_UNREAD_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID],
 			[TOGGLE_PIN_SESSION_COMMAND_ID],
 			[MenuId.ChatViewMode.id, 'sessions.sessionHeader.rename'],
+			['sessions.openInChatWindow'],
 		];
 
 		assert.deepStrictEqual({
