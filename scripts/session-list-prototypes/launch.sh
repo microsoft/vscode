@@ -50,6 +50,7 @@ const defaults = {
 	"sessions.prototype.mockSessions.enabled": true,
 	"sessions.prototype.tagsAndViews.enabled": true,
 	"sessions.prototype.quietList.enabled": true,
+	"sessions.prototype.autoDone.enabled": true,
 	"telemetry.telemetryLevel": "off",
 	"workbench.tips.enabled": false,
 };

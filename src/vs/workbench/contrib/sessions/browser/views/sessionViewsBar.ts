@@ -186,6 +186,7 @@ export class SessionViewsBar extends Disposable {
 		container: HTMLElement,
 		private readonly host: ISessionViewsBarHost,
 		visible: IObservable<boolean>,
+		private readonly showTabs: IObservable<boolean>,
 		@ISessionViewsService private readonly viewsService: ISessionViewsService,
 		@ISessionTagsService private readonly tagsService: ISessionTagsService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
@@ -200,6 +201,7 @@ export class SessionViewsBar extends Disposable {
 			const show = visible.read(reader);
 			this.element.style.display = show ? '' : 'none';
 			if (show) {
+				this.tabs.style.display = this.showTabs.read(reader) ? '' : 'none';
 				this.viewsService.views.read(reader);
 				this.viewsService.activeView.read(reader);
 				this.viewsService.draftQuery.read(reader);

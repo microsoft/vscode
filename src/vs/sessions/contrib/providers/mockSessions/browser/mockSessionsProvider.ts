@@ -7,7 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, derived, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ISessionChangeEvent, ISessionModelPickerOptions, ISessionModelsSnapshot, ISessionsProvider, SessionMoveRefusedError } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
@@ -48,6 +48,10 @@ export interface IMockSessionData {
 	/** Seed values for list-owned state of prototypes; the provider itself ignores them. */
 	readonly priority?: string;
 	readonly tags?: readonly string[];
+	/** Whether the session's agent set its tags and priority, which then show as its suggestions. */
+	readonly tagsBy?: 'user' | 'agent';
+	/** When the session's agent declared it done, for the Auto Done prototype. */
+	readonly doneWhen?: 'prMerged' | 'answerRead' | 'manual';
 }
 
 export interface IMockSessionsFile {
@@ -67,10 +71,11 @@ interface IMockSessionEntry {
 	readonly updatedAt: ISettableObservable<Date>;
 	readonly description: ISettableObservable<MarkdownString | undefined>;
 	readonly lastTurnEnd: ISettableObservable<Date | undefined>;
+	readonly pullRequestState: ISettableObservable<'open' | 'closed' | 'merged'>;
 }
 
-/** Activity the development commands simulate on a mock session, as its agent would cause it. */
-export type MockSessionActivity = 'needsInput' | 'finished' | 'failed' | 'working';
+/** Activity the development commands simulate on a mock session, as its agent or the user would cause it. */
+export type MockSessionActivity = 'needsInput' | 'finished' | 'failed' | 'working' | 'merged';
 
 function toStatus(status: IMockSessionData['status']): SessionStatus {
 	switch (status) {
@@ -144,7 +149,8 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 		const status = observableValue('mockSessionStatus', toStatus(data.status));
 		const updatedAtObservable = observableValue('mockSessionUpdatedAt', updatedAt);
 		const workspaceData = data.workspace ? workspaces[data.workspace] : undefined;
-		const workspace = workspaceData && !data.quickChat ? this._createWorkspace(workspaceData, data, userHome) : undefined;
+		const pullRequestState = observableValue<'open' | 'closed' | 'merged'>('mockSessionPullRequestState', data.pr?.state ?? 'open');
+		const workspace = workspaceData && !data.quickChat ? this._createWorkspace(workspaceData, data, userHome, pullRequestState) : undefined;
 		const description = observableValue<MarkdownString | undefined>('mockSessionDescription', data.description ? new MarkdownString(data.description) : undefined);
 		const lastTurnEnd = observableValue<Date | undefined>('mockSessionLastTurnEnd', data.status === 'working' ? undefined : updatedAt);
 
@@ -197,7 +203,7 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 			mainChat: constObservable(mainChat),
 			capabilities: constObservable({ supportsMultipleChats: false, supportsRename: true, supportsDelete: true }),
 		};
-		return { data, session, title, isRead, isArchived, status, updatedAt: updatedAtObservable, description, lastTurnEnd };
+		return { data, session, title, isRead, isArchived, status, updatedAt: updatedAtObservable, description, lastTurnEnd, pullRequestState };
 	}
 
 	/** Simulates what the session's agent would do, so prototypes can be tried against a changing catalog. */
@@ -231,25 +237,39 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 					entry.description.set(new MarkdownString(localize('mockSessions.workingDescription', "Running the unit tests...")), tx);
 					entry.lastTurnEnd.set(undefined, tx);
 					break;
+				case 'merged':
+					// The user merged the session's pull request, so they have seen its result.
+					entry.pullRequestState.set('merged', tx);
+					entry.status.set(SessionStatus.Completed, tx);
+					entry.description.set(undefined, tx);
+					entry.isRead.set(true, tx);
+					break;
 			}
 		});
 		this._fireChanged([entry]);
 	}
 
-	private _createWorkspace(workspace: IMockSessionsWorkspace, data: IMockSessionData, userHome: URI): ISessionWorkspace {
+	private _createWorkspace(workspace: IMockSessionsWorkspace, data: IMockSessionData, userHome: URI, pullRequestState: ISettableObservable<'open' | 'closed' | 'merged'>): ISessionWorkspace {
 		const root = workspace.folder.startsWith('~/')
 			? URI.joinPath(userHome, workspace.folder.substring(2))
 			: URI.file(workspace.folder);
 		const [owner, repo] = workspace.repository?.split('/') ?? [];
-		const pullRequests = data.pr && owner && repo ? [{
+		const pr = data.pr;
+		const gitHubInfo = derived(reader => ({
 			owner,
 			repo,
-			number: data.pr.number,
-			uri: URI.parse(`https://github.com/${owner}/${repo}/pull/${data.pr.number}`),
-			title: data.pr.title ?? data.title,
-			state: data.pr.state,
-			createdByThisSession: true,
-		}] : undefined;
+			...(pr && owner && repo ? {
+				pullRequests: [{
+					owner,
+					repo,
+					number: pr.number,
+					uri: URI.parse(`https://github.com/${owner}/${repo}/pull/${pr.number}`),
+					title: pr.title ?? data.title,
+					state: pullRequestState.read(reader),
+					createdByThisSession: true,
+				}],
+			} : {}),
+		}));
 		return {
 			uri: root,
 			label: workspace.label,
@@ -264,7 +284,7 @@ export class MockSessionsProvider extends Disposable implements ISessionsProvide
 					workTreeUri: undefined,
 					branchName: data.branch,
 					baseBranchName: 'main',
-					gitHubInfo: constObservable({ owner, repo, ...(pullRequests ? { pullRequests } : {}) }),
+					gitHubInfo,
 				} : undefined,
 			}],
 			requiresWorkspaceTrust: false,

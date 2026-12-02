@@ -855,6 +855,18 @@
 			font-weight: 600;
 		}
 
+		/* Tags prototype: an agent suggested this tag or priority and the user has not confirmed it. */
+		.session-tag.suggested,
+		.session-priority.suggested {
+			display: flex;
+			align-items: center;
+			gap: var(--vscode-spacing-size20);
+
+			.codicon {
+				font-size: var(--vscode-codiconFontSize-compact);
+			}
+		}
+
 		/* Quiet list prototype: why a row is in Needs You, and a quiet session that came back. */
 		.session-needs-you-reason {
 			flex-shrink: 0;
@@ -879,6 +891,23 @@
 			flex-shrink: 0;
 			gap: var(--vscode-spacing-size20);
 			color: var(--vscode-textLink-foreground);
+
+			.codicon {
+				font-size: var(--vscode-codiconFontSize-compact);
+			}
+		}
+
+		/* Auto Done prototype: why a session is done, before or after it moved to Done. */
+		.session-done-mark {
+			display: flex;
+			align-items: center;
+			flex-shrink: 0;
+			gap: var(--vscode-spacing-size20);
+			color: var(--vscode-testing-iconPassed);
+
+			&.moved {
+				color: inherit;
+			}
 
 			.codicon {
 				font-size: var(--vscode-codiconFontSize-compact);

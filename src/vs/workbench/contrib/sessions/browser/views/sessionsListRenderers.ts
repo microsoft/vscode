@@ -342,6 +342,10 @@ export interface ISessionRowConfig {
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** The tags and priority of the tags prototype that the row shows. */
 	readonly getTagsAndPriority?: (session: ISession, reader: IReader | undefined) => ISessionTagsEntry | undefined;
+	/** Prototypes: why Auto Done considers the session done, and whether it already moved it to Done. */
+	readonly getDoneMark?: (session: ISession, reader: IReader | undefined) => { readonly label: string; readonly moved: boolean } | undefined;
+	/** Prototypes: lines that end the row's hover, such as who suggested its tags or when it is done. */
+	readonly getHoverNotes?: (session: ISession) => readonly { readonly icon: ThemeIcon; readonly text: string }[];
 	/** Why the session is in the Needs You section of the quiet list prototype. */
 	readonly getNeedsYouReason?: (session: ISession, reader: IReader | undefined) => SessionNeedsYouReason | undefined;
 	/** Whether the session came back from the quiet fold with new activity. */
@@ -362,20 +366,28 @@ export interface ISessionsTreeDelegateLayoutOptions {
 	readonly getHeaderGap?: (section: ISessionSection) => number;
 }
 
-/** Renders the priority of the tags prototype as a small colored label. */
-function renderSessionPriority(container: HTMLElement, priority: number): void {
+/** Renders the priority of the tags prototype as a small colored label, with a sparkle when an agent suggested it. */
+function renderSessionPriority(container: HTMLElement, priority: number, suggested: boolean): void {
 	const element = DOM.append(container, $(`span.session-priority.session-priority-${priority}`, { 'aria-hidden': 'true' }));
-	element.textContent = `P${priority}`;
+	if (suggested) {
+		element.classList.add('suggested');
+		DOM.append(element, renderIcon(Codicon.sparkle));
+	}
+	DOM.append(element, $('span', undefined, `P${priority}`));
 	element.style.setProperty('--session-tag-color', asCssVariable(SESSION_PRIORITY_COLORS[priority]));
 }
 
-/** Renders up to two tags of the tags prototype; tags that do not fit wrap onto a hidden line. */
-function renderSessionTags(container: HTMLElement, tags: readonly string[]): void {
+/** Renders the first tag of the tags prototype and how many more there are, with a sparkle when an agent suggested it. */
+function renderSessionTags(container: HTMLElement, tags: readonly string[], suggested: readonly string[]): void {
 	const element = DOM.append(container, $('span.session-tags', { 'aria-hidden': 'true' }));
-	const maxTags = 2;
+	const maxTags = 1;
 	for (const tag of tags.slice(0, maxTags)) {
 		const tagElement = DOM.append(element, $('span.session-tag'));
-		tagElement.textContent = `#${tag}`;
+		if (suggested.includes(tag)) {
+			tagElement.classList.add('suggested');
+			DOM.append(tagElement, renderIcon(Codicon.sparkle));
+		}
+		DOM.append(tagElement, $('span', undefined, `#${tag}`));
 		tagElement.style.setProperty('--session-tag-color', asCssVariable(getSessionTagColor(tag)));
 	}
 	if (tags.length > maxTags) {
@@ -1638,6 +1650,15 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (triage && DOM.isHTMLElement(hover.content)) {
 					DOM.append(hover.content, $('div', undefined, triage));
 				}
+				const notes = this.rowConfig.getHoverNotes?.(element) ?? [];
+				if (notes.length && DOM.isHTMLElement(hover.content)) {
+					const section = DOM.append(hover.content, $('div.session-summary-hover-section'));
+					for (const note of notes) {
+						const row = DOM.append(section, $('div.session-summary-hover-row'));
+						DOM.append(row, renderIcon(note.icon));
+						DOM.append(row, $('span', undefined, note.text));
+					}
+				}
 				const presentedHover = withSessionsListHoverPresentation(hover);
 				return {
 					...presentedHover,
@@ -1950,10 +1971,24 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(back, { content: localize('sessionBackHover', "Something happened in this quiet session, so it left the fold") }));
 			}
 
+			const doneMark = this.rowConfig.getDoneMark?.(element, reader);
+			if (doneMark) {
+				appendSeparator();
+				const done = DOM.append(template.detailsRow, $('span.session-done-mark'));
+				done.classList.toggle('moved', doneMark.moved);
+				DOM.append(done, renderIcon(Codicon.check));
+				DOM.append(done, $('span', undefined, doneMark.label));
+				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(done, {
+					content: doneMark.moved
+						? localize('sessionDoneMarkMoved', "Auto Done moved this session here: {0}. Bring it back and it stays until it changes.", doneMark.label)
+						: localize('sessionDoneMarkReady', "Done: {0}. It moves to Done when you come back after a while away, or with Move Finished Sessions to Done.", doneMark.label),
+				}));
+			}
+
 			const tagsAndPriority = this.rowConfig.getTagsAndPriority?.(element, reader);
 			// Only urgent priorities earn a badge; P2 and P3 are the quiet default.
 			if (tagsAndPriority?.priority !== undefined && tagsAndPriority.priority <= 1) {
-				renderSessionPriority(template.detailsRow, tagsAndPriority.priority);
+				renderSessionPriority(template.detailsRow, tagsAndPriority.priority, !!tagsAndPriority.suggestedPriority);
 			}
 
 			if (searchHint) {
@@ -2001,7 +2036,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 			// Tags come last: those that do not fit drop out whole at the end of the row. Working and waiting rows show their status instead.
 			if (tagsAndPriority?.tags.length && !hideDetails) {
-				renderSessionTags(template.detailsRow, tagsAndPriority.tags);
+				renderSessionTags(template.detailsRow, tagsAndPriority.tags, tagsAndPriority.suggestedTags ?? []);
 			}
 		}));
 
@@ -3466,6 +3501,25 @@ export class SessionsAccessibilityProvider {
 				?? (status === SessionStatus.Completed ? this.rowConfig.getCompletedStatusMessage?.(element, reader) : undefined);
 			if (historyStatusMessage) {
 				label = localize('sessionItemHistoryStatusAria', "{0}, {1}", label, typeof historyStatusMessage === 'string' ? historyStatusMessage : renderAsPlaintext(historyStatusMessage, { omitMarkdownSyntax: true }));
+			}
+			// Prototypes: why the session needs the user, its priority and tags, which the row shows as text marks.
+			const needsYou = this.rowConfig.getNeedsYouReason?.(element, reader);
+			if (needsYou) {
+				label = localize('sessionNeedsYouAria', "{0}, needs you: {1}", label, getSessionNeedsYouLabel(needsYou));
+			}
+			const tagsAndPriority = this.rowConfig.getTagsAndPriority?.(element, reader);
+			if (tagsAndPriority?.priority !== undefined) {
+				label = localize('sessionPriorityAria', "{0}, priority P{1}", label, tagsAndPriority.priority);
+			}
+			if (tagsAndPriority?.tags.length) {
+				label = localize('sessionTagsAria', "{0}, tags {1}", label, tagsAndPriority.tags.join(', '));
+			}
+			if (tagsAndPriority?.suggestedTags?.length || tagsAndPriority?.suggestedPriority) {
+				label = localize('sessionTagsSuggestedAria', "{0}, suggested by an agent", label);
+			}
+			const doneMark = this.rowConfig.getDoneMark?.(element, reader);
+			if (doneMark) {
+				label = localize('sessionDoneMarkAria', "{0}, done: {1}", label, doneMark.label);
 			}
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {

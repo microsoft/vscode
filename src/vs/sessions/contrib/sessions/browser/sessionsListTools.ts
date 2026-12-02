@@ -28,9 +28,11 @@ import { SESSIONS_LIST_UNGROUPED_PLACEMENT, SessionsList, SessionsListSessionPos
 import { SessionsGrouping, SessionsSorting } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { getSessionFilterOptions, SessionFilter, sessionFilterKey } from '../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { LEGACY_WORKSPACES_AND_GROUPS_GROUPING, SessionsView, SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
-import { ISessionTagsService } from '../../../../workbench/contrib/sessions/browser/sessionTagsService.js';
+import { ISessionTagsEntry, ISessionTagsService } from '../../../../workbench/contrib/sessions/browser/sessionTagsService.js';
 import { ISessionViewsService } from '../../../../workbench/contrib/sessions/browser/sessionViewsService.js';
-import { SESSIONS_PROTOTYPE_TAGS_SETTING } from '../../../../workbench/contrib/sessions/browser/sessionsPrototypes.js';
+import { SESSIONS_PROTOTYPE_AUTO_DONE_SETTING, SESSIONS_PROTOTYPE_TAGS_SETTING } from '../../../../workbench/contrib/sessions/browser/sessionsPrototypes.js';
+import { ISessionAutoDoneService } from '../../../../workbench/contrib/sessions/browser/sessionAutoDoneService.js';
+import { SESSION_DONE_WHEN_VALUES } from '../../../../workbench/contrib/sessions/common/sessionAutoDone.js';
 import { parseSessionQuery } from '../../../../workbench/contrib/sessions/common/sessionQuery.js';
 
 export const ReadSessionsListToolId = 'vscode_readSessionsList';
@@ -49,7 +51,7 @@ const sessionStatusNames: Record<SessionStatus, string> = {
 	[SessionStatus.Error]: 'error',
 };
 
-const sessionsListActions = ['setView', 'createGroup', 'renameGroup', 'deleteGroup', 'moveSessions', 'moveHeader', 'setCollapsed', 'tagSessions', 'setActiveView', 'saveView'] as const;
+const sessionsListActions = ['setView', 'createGroup', 'renameGroup', 'deleteGroup', 'moveSessions', 'moveHeader', 'setCollapsed', 'tagSessions', 'setActiveView', 'saveView', 'setDoneWhen'] as const;
 type SessionsListAction = typeof sessionsListActions[number];
 /** Actions that resolve their targets against the composed list rather than only the list's state services. */
 const listReadingActions: ReadonlySet<string> = new Set<SessionsListAction>(['createGroup', 'moveSessions', 'moveHeader', 'setCollapsed']);
@@ -77,12 +79,17 @@ type SessionsListNodeOutput =
 		readonly hidden?: true;
 		readonly priority?: string;
 		readonly tags?: readonly string[];
+		/** Tags and priority an agent set that the user has not confirmed. */
+		readonly suggested?: readonly string[];
+		/** When the session's agent declared it done, with Auto Done on. */
+		readonly doneWhen?: string;
 	};
 
 interface ISessionsListOperationResult {
 	readonly action: string;
 	readonly ok: boolean;
 	readonly id?: string;
+	readonly note?: string;
 	readonly error?: string;
 }
 
@@ -120,6 +127,7 @@ export class ReadSessionsListTool implements IToolImpl {
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ISessionTagsService private readonly sessionTagsService: ISessionTagsService,
 		@ISessionViewsService private readonly sessionViewsService: ISessionViewsService,
+		@ISessionAutoDoneService private readonly sessionAutoDoneService: ISessionAutoDoneService,
 	) { }
 
 	getToolData(): IToolData {
@@ -130,7 +138,7 @@ export class ReadSessionsListTool implements IToolImpl {
 			icon: Codicon.listTree,
 			displayName: localize('sessionsList.tool.read.displayName', "Read Sessions List"),
 			userDescription: localize('sessionsList.tool.read.userDescription', "Read how the Sessions list is grouped, sorted, filtered, and organized"),
-			modelDescription: `Read the Agents window Sessions list as the user sees it: its view options (grouping, sorting, filters, archived visibility, section capping) and its tree of sections, nested custom groups, and session rows. Use it to find where sessions are and to get the IDs that organizeSessionsList takes before changing the list. Header IDs are stable section IDs: "pinned", "quickchats", "external", "archived" (the Done section), "recent"/"older" when grouped by time, "workspace:<label>", "repository:<owner/name>", "environment:<id>", and "group:<id>" for custom groups. The tree reflects the current filters: sessions they exclude are not listed. Rows and sections that capping hides behind "Show more" are listed with hidden: true. Without headerId, each header lists at most ${MAX_SESSIONS_PER_HEADER} sessions and reports omittedSessions; pass headerId to list every session of one header. The session running this tool is marked current: true. When tags are on, sessions list their "priority" (P0 most urgent to P3) and "tags", and the view state lists the saved views and the active one. This tool changes nothing.`,
+			modelDescription: `Read the Agents window Sessions list as the user sees it: its view options (grouping, sorting, filters, archived visibility, section capping) and its tree of sections, nested custom groups, and session rows. Use it to find where sessions are and to get the IDs that organizeSessionsList takes before changing the list. Header IDs are stable section IDs: "pinned", "quickchats", "external", "archived" (the Done section), "recent"/"older" when grouped by time, "workspace:<label>", "repository:<owner/name>", "environment:<id>", and "group:<id>" for custom groups. The tree reflects the current filters: sessions they exclude are not listed. Rows and sections that capping hides behind "Show more" are listed with hidden: true. Without headerId, each header lists at most ${MAX_SESSIONS_PER_HEADER} sessions and reports omittedSessions; pass headerId to list every session of one header. The session running this tool is marked current: true. When tags are on, sessions list their "priority" (P0 most urgent to P3), "tags", and in "suggested" the ones an agent set that the user has not confirmed, and the view state lists the saved views and the active one. When Auto Done is on, sessions list "doneWhen" when their agent declared when they are done. This tool changes nothing.`,
 			source: ToolDataSource.Internal,
 			when: sessionsListToolsWhen,
 			runsInWorkspace: false,
@@ -176,14 +184,16 @@ export class ReadSessionsListTool implements IToolImpl {
 			tree = [header];
 		}
 		const tagsOn = this.configurationService.getValue<boolean>(SESSIONS_PROTOTYPE_TAGS_SETTING) === true;
+		const autoDoneOn = this.configurationService.getValue<boolean>(SESSIONS_PROTOTYPE_AUTO_DONE_SETTING) === true;
 		const getTags = (sessionId: string) => tagsOn ? this.sessionTagsService.getEntry(sessionId) : undefined;
+		const getDoneWhen = (sessionId: string) => autoDoneOn ? this.sessionAutoDoneService.getDoneWhen(sessionId)?.when : undefined;
 		const output = {
 			view: this.getViewState(view),
 			...(tagsOn ? {
 				savedViews: this.sessionViewsService.views.get().map(savedView => ({ id: savedView.id, label: savedView.label, query: savedView.query })),
 				activeView: this.sessionViewsService.activeView.get().id,
 			} : {}),
-			tree: tree.map(node => toNodeOutput(node, currentSessionId, headerId === undefined ? MAX_SESSIONS_PER_HEADER : undefined, getTags)),
+			tree: tree.map(node => toNodeOutput(node, currentSessionId, headerId === undefined ? MAX_SESSIONS_PER_HEADER : undefined, getTags, getDoneWhen)),
 		};
 		return toolResult(output, headerId === undefined
 			? localize('sessionsList.tool.read.result', "Read the Sessions list")
@@ -217,6 +227,7 @@ export class OrganizeSessionsListTool implements IToolImpl {
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ISessionTagsService private readonly sessionTagsService: ISessionTagsService,
 		@ISessionViewsService private readonly sessionViewsService: ISessionViewsService,
+		@ISessionAutoDoneService private readonly sessionAutoDoneService: ISessionAutoDoneService,
 	) { }
 
 	getToolData(): IToolData {
@@ -233,7 +244,8 @@ Call readSessionsList first: operations take its header IDs and session IDs. Ope
 
 Placement follows the list's precedence: archived > pinned > custom group > ungrouped section. Moving sessions changes only what their destination needs (unarchive, pin or unpin, join or leave a group). Moving sessions to "archived" marks them done; the user can undo it. Archived sessions keep a fixed order, and comparison groups own their membership and cannot be renamed or deleted. Deleting a group deletes its subgroups, ungroups their sessions, and returns their nested sections to the top level. The changes are local presentation state of the list, persisted for the user.
 
-When tags are on, tagSessions sets the priority (P0 most urgent to P3) and tags of sessions; "current" names the session running this tool. Tag the session you run in when the user asks, or when you understand its area and urgency and the user asked you to keep the list organized. Saved views filter the list with a query of space-separated clauses that must all match, with OR between alternatives: "#tag", "-#tag", "priority:<=p1", "priority:none", "ws:<workspace>", "repo:<owner/name>", "status:working,needs-input,done,error", "is:unread", "is:pinned", "has:pr", "pr:open", "updated:<3d", "updated:>2w", "harness:claude", "env:cloud", "group:<name>", or title words.`,
+When tags are on, tagSessions sets the priority (P0 most urgent to P3) and tags of sessions. What you set is a suggestion the user sees marked until they confirm it, and a priority the user set is kept; "current" names the session running this tool. Tag the session you run in when the user asks, or when you understand its area and urgency and the user asked you to keep the list organized. Saved views filter the list with a query of space-separated clauses that must all match, with OR between alternatives: "#tag", "-#tag", "priority:<=p1", "priority:none", "ws:<workspace>", "repo:<owner/name>", "status:working,needs-input,done,error", "is:unread", "is:pinned", "has:pr", "pr:open", "updated:<3d", "updated:>2w", "harness:claude", "env:cloud", "group:<name>", or title words.
+When Auto Done is on, finished sessions move to Done on their own: when their pull request merged or closed, a quick chat a day after the user read it, and other sessions days after the user read them if they have no changes. setDoneWhen declares a better condition for a session, usually the one you run in ("current"): "prMerged" for work that ends with a merge, "answerRead" for a one-off question, "manual" when only the user can tell.`,
 			source: ToolDataSource.Internal,
 			when: sessionsListToolsWhen,
 			runsInWorkspace: false,
@@ -279,8 +291,9 @@ When tags are on, tagSessions sets the priority (P0 most urgent to P3) and tags 
 				stale = false;
 			}
 			try {
-				const id = await this.applyOperation(view, operation, keys, currentSessionId);
-				results.push(id ? { action, ok: true, id } : { action, ok: true });
+				const notes: string[] = [];
+				const id = await this.applyOperation(view, operation, keys, currentSessionId, notes);
+				results.push({ action, ok: true, ...(id ? { id } : {}), ...(notes.length ? { note: notes.join(' ') } : {}) });
 			} catch (error) {
 				results.push({ action, ok: false, error: error instanceof Error ? error.message : String(error) });
 				break;
@@ -308,28 +321,32 @@ When tags are on, tagSessions sets the priority (P0 most urgent to P3) and tags 
 	}
 
 	/** Applies one operation; returns the ID of the group it creates. */
-	private async applyOperation(view: SessionsView & { readonly sessionsControl: SessionsList }, operation: Record<string, unknown>, keys: Map<string, string>, currentSessionId: string | undefined): Promise<string | undefined> {
+	private async applyOperation(view: SessionsView & { readonly sessionsControl: SessionsList }, operation: Record<string, unknown>, keys: Map<string, string>, currentSessionId: string | undefined, notes: string[]): Promise<string | undefined> {
 		const list = view.sessionsControl;
 		const action = operation.action as SessionsListAction;
 		switch (action) {
+			case 'setDoneWhen': {
+				if (this.configurationService.getValue<boolean>(SESSIONS_PROTOTYPE_AUTO_DONE_SETTING) !== true) {
+					throw new SessionsListToolInputError(`Auto Done is off; the user can turn it on with the ${SESSIONS_PROTOTYPE_AUTO_DONE_SETTING} setting.`);
+				}
+				const sessionIds = this.resolveOperationSessions(operation, currentSessionId, action);
+				const when = SESSION_DONE_WHEN_VALUES.find(value => value === operation.when);
+				if (operation.when !== null && !when) {
+					throw new SessionsListToolInputError(`"when" must be one of ${SESSION_DONE_WHEN_VALUES.map(value => `"${value}"`).join(', ')}, or null for the default rules.`);
+				}
+				const { kept } = this.sessionAutoDoneService.setDoneWhen(sessionIds, when, 'agent');
+				if (kept.length) {
+					notes.push(`Kept what the user declared for ${kept.join(', ')}.`);
+				}
+				return undefined;
+			}
 			case 'tagSessions': {
 				this.assertTagsOn();
-				const sessionIds = (optionalStringArray(operation, 'sessions') ?? []).map(id => {
-					if (id === 'current') {
-						if (!currentSessionId) {
-							throw new SessionsListToolInputError('"current" names no session: this tool does not run in a listed session.');
-						}
-						return currentSessionId;
-					}
-					return this.resolveSessions([id])[0].sessionId;
-				});
-				if (!sessionIds.length) {
-					throw new SessionsListToolInputError('"tagSessions" needs "sessions".');
-				}
+				const sessionIds = this.resolveOperationSessions(operation, currentSessionId, action);
 				const addTags = optionalStringArray(operation, 'addTags');
 				const removeTags = optionalStringArray(operation, 'removeTags');
 				if (addTags?.length) {
-					this.sessionTagsService.addTags(sessionIds, addTags);
+					this.sessionTagsService.addTags(sessionIds, addTags, 'agent');
 				}
 				if (removeTags?.length) {
 					this.sessionTagsService.removeTags(sessionIds, removeTags);
@@ -339,7 +356,10 @@ When tags are on, tagSessions sets the priority (P0 most urgent to P3) and tags 
 					if (operation.priority !== null && !match) {
 						throw new SessionsListToolInputError('"priority" must be "P0", "P1", "P2", "P3", or null to clear it.');
 					}
-					this.sessionTagsService.setPriority(sessionIds, match ? Number(match[1]) : undefined);
+					const { kept } = this.sessionTagsService.setPriority(sessionIds, match ? Number(match[1]) : undefined, 'agent');
+					if (kept.length) {
+						notes.push(`Kept the priority the user set on ${kept.join(', ')}.`);
+					}
 				}
 				return undefined;
 			}
@@ -526,6 +546,23 @@ When tags are on, tagSessions sets the priority (P0 most urgent to P3) and tags 
 		return sibling === undefined ? undefined : { siblingId: this.resolveHeader(sibling, keys), position: before !== undefined ? 'before' : 'after' };
 	}
 
+	/** The "sessions" of an operation, where "current" names the session running this tool. */
+	private resolveOperationSessions(operation: Record<string, unknown>, currentSessionId: string | undefined, action: string): string[] {
+		const sessionIds = (optionalStringArray(operation, 'sessions') ?? []).map(id => {
+			if (id === 'current') {
+				if (!currentSessionId) {
+					throw new SessionsListToolInputError('"current" names no session: this tool does not run in a listed session.');
+				}
+				return currentSessionId;
+			}
+			return this.resolveSessions([id])[0].sessionId;
+		});
+		if (!sessionIds.length) {
+			throw new SessionsListToolInputError(`"${action}" needs "sessions".`);
+		}
+		return sessionIds;
+	}
+
 	private assertTagsOn(): void {
 		if (this.configurationService.getValue<boolean>(SESSIONS_PROTOTYPE_TAGS_SETTING) !== true) {
 			throw new SessionsListToolInputError(`Tags and saved views are off; the user can turn them on with the ${SESSIONS_PROTOTYPE_TAGS_SETTING} setting.`);
@@ -581,6 +618,7 @@ const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 							'tagSessions: on "sessions" ("current" for the session running this tool), add "addTags", remove "removeTags", and set "priority".',
 							'setActiveView: show saved view "id" (its ID or label).',
 							'saveView: save a view named "name" that filters with "query", and show it unless "activate" is false; returns its ID.',
+							'setDoneWhen: declare when "sessions" ("current" for the session running this tool) are done, with "when".',
 						].join('\n'),
 					},
 					id: { type: 'string', description: 'Header ID of the group or section the action changes (renameGroup, deleteGroup, moveHeader, setCollapsed), or the saved view to show (setActiveView).' },
@@ -596,6 +634,7 @@ const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 					addTags: { type: 'array', items: { type: 'string' }, description: 'Tags to add, lowercase with dashes, such as "agent-host" (tagSessions).' },
 					removeTags: { type: 'array', items: { type: 'string' }, description: 'Tags to remove (tagSessions).' },
 					priority: { type: ['string', 'null'], enum: ['P0', 'P1', 'P2', 'P3', null], description: 'Priority to set, P0 most urgent; null clears it (tagSessions).' },
+					when: { type: ['string', 'null'], enum: [...SESSION_DONE_WHEN_VALUES, null], description: 'When the sessions are done (setDoneWhen): "prMerged" when their pull request merges, "answerRead" once the user read the answer, "manual" only when the user marks them done; null uses the default rules.' },
 					query: { type: 'string', description: 'Filter query of the view (saveView).' },
 					activate: { type: 'boolean', description: 'Whether to show the saved view; defaults to true (saveView).' },
 					grouping: { type: 'string', enum: Object.values(SessionsGrouping), description: 'Section the list by workspace, repository, environment, or date, or use inbox triage categories (setView). Inbox mode preserves custom organization and presents attention-state categories as collapsible groups, with pinned sessions always visible.' },
@@ -713,11 +752,12 @@ function findHeaderParent(nodes: readonly SessionsListSnapshotNode[], headerId: 
 	return undefined;
 }
 
-function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string | undefined, maxSessions: number | undefined, getTags: (sessionId: string) => { readonly tags: readonly string[]; readonly priority?: number } | undefined): SessionsListNodeOutput {
+function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string | undefined, maxSessions: number | undefined, getTags: (sessionId: string) => ISessionTagsEntry | undefined, getDoneWhen: (sessionId: string) => string | undefined): SessionsListNodeOutput {
 	if (node.type === 'session') {
 		const session = node.session;
 		const workspace = session.workspace.get()?.label;
 		const tags = getTags(session.sessionId);
+		const doneWhen = getDoneWhen(session.sessionId);
 		return {
 			type: 'session',
 			id: session.sessionId,
@@ -729,7 +769,9 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 			...(node.hidden ? { hidden: true } : {}),
 			...(tags?.priority !== undefined ? { priority: `P${tags.priority}` } : {}),
 			...(tags?.tags.length ? { tags: tags.tags } : {}),
-			...(node.children ? { children: node.children.map(child => toNodeOutput(child, currentSessionId, maxSessions, getTags)) } : {}),
+			...(tags?.suggestedTags?.length || tags?.suggestedPriority ? { suggested: [...(tags.suggestedTags ?? []), ...(tags.suggestedPriority ? [`P${tags.priority}`] : [])] } : {}),
+			...(doneWhen ? { doneWhen } : {}),
+			...(node.children ? { children: node.children.map(child => toNodeOutput(child, currentSessionId, maxSessions, getTags, getDoneWhen)) } : {}),
 		};
 	}
 	let sessionCount = 0;
@@ -743,7 +785,7 @@ function toNodeOutput(node: SessionsListSnapshotNode, currentSessionId: string |
 		if (child.type === 'session') {
 			sessionCount++;
 		}
-		children.push(toNodeOutput(child, currentSessionId, maxSessions, getTags));
+		children.push(toNodeOutput(child, currentSessionId, maxSessions, getTags, getDoneWhen));
 	}
 	return {
 		type: node.type,

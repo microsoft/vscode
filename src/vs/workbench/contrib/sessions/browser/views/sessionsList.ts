@@ -32,6 +32,8 @@ import { ResourceMap } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -116,9 +118,11 @@ import { getSessionPullRequests } from '../../common/github/sessionGitHubReferen
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 import { ISessionTagsEntry, ISessionTagsService } from '../sessionTagsService.js';
 import { ISessionViewsService } from '../sessionViewsService.js';
+import { ISessionAutoDoneService } from '../sessionAutoDoneService.js';
+import { getSessionDoneReasonLabel } from '../../common/sessionAutoDone.js';
 import { getSessionQueryFacts } from '../sessionQueryFacts.js';
 import { isEmptySessionQuery, ISessionQuery, matchesSessionQuery } from '../../common/sessionQuery.js';
-import { SESSIONS_PROTOTYPE_QUIET_LIST_AFTER_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_NEEDS_YOU_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_SETTING, SESSIONS_PROTOTYPE_TAGS_SETTING } from '../sessionsPrototypes.js';
+import { SESSIONS_PROTOTYPE_AUTO_DONE_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_AFTER_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_NEEDS_YOU_SETTING, SESSIONS_PROTOTYPE_QUIET_LIST_SETTING, SESSIONS_PROTOTYPE_TAGS_SETTING, SessionItemHasSuggestedTagsContext } from '../sessionsPrototypes.js';
 import { getSessionNeedsYou, SessionNeedsYouReason } from '../../common/sessionNeedsYou.js';
 
 const $ = DOM.$;
@@ -731,6 +735,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly _quietList: IObservable<boolean>;
 	private readonly _needsYouSection: IObservable<boolean>;
 	private readonly _quietAfterHours: IObservable<number>;
+	private readonly _autoDone: IObservable<boolean>;
 	/** Sessions the quiet list folded in the last update, to tell which come back with new activity. */
 	private _lastQuietSessionIds: ReadonlySet<string> = new Set();
 	/** Quiet sessions that came back with new activity, marked until the user opens them. */
@@ -781,6 +786,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
 		@ISessionTagsService private readonly _sessionTagsService: ISessionTagsService,
 		@ISessionViewsService private readonly _sessionViewsService: ISessionViewsService,
+		@ISessionAutoDoneService private readonly _sessionAutoDoneService: ISessionAutoDoneService,
 	) {
 		super();
 		this._hideSideChats = sideChatPlacementService.inSidePane;
@@ -788,6 +794,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._quietList = observableConfigValue(SESSIONS_PROTOTYPE_QUIET_LIST_SETTING, false, this.configurationService);
 		this._needsYouSection = observableConfigValue(SESSIONS_PROTOTYPE_QUIET_LIST_NEEDS_YOU_SETTING, true, this.configurationService);
 		this._quietAfterHours = observableConfigValue(SESSIONS_PROTOTYPE_QUIET_LIST_AFTER_SETTING, 24, this.configurationService);
+		this._autoDone = observableConfigValue(SESSIONS_PROTOTYPE_AUTO_DONE_SETTING, false, this.configurationService);
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
 		this.groupAppearancePicker = this._register(instantiationService.createInstance(SessionGroupAppearancePicker));
@@ -895,6 +902,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getTagsAndPriority: (session, reader) => this.getShownTagsAndPriority(session, reader),
+			getHoverNotes: session => this.getPrototypeHoverNotes(session),
+			getDoneMark: (session, reader) => this.getDoneMark(session, reader),
 			getNeedsYouReason: (session, reader) => this.isNeedsYouSectionShown(reader) ? getSessionNeedsYou(session, reader) : undefined,
 			isBack: (session, reader) => this._backSessionIds.read(reader).has(session.sessionId),
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
@@ -4571,6 +4580,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			[SessionSupportsDeleteContext.key, element.capabilities.get().supportsDelete ?? false],
 			[IsQuickChatSessionContext.key, element.isQuickChat?.get() ?? false],
 			[SessionHasPullRequestContext.key, getSessionPullRequests(element, undefined).length > 0],
+			[SessionItemHasSuggestedTagsContext.key, this._tagsPrototype.get() && selectedSessions.some(session => {
+				const entry = this._sessionTagsService.getEntry(session.sessionId);
+				return !!entry?.suggestedTags?.length || !!entry?.suggestedPriority;
+			})],
 		];
 
 		const disposables = new DisposableStore();
@@ -5105,13 +5118,61 @@ export class SessionsList extends Disposable implements ISessionsList {
 	}
 
 	/** The tags and priority a row shows: without what its view or section already says, which every row of it has. */
+	/** Prototype lines at the end of a row's hover: which tags an agent suggested, and when the session is done. */
+	private getPrototypeHoverNotes(session: ISession): { icon: ThemeIcon; text: string }[] {
+		const notes: { icon: ThemeIcon; text: string }[] = [];
+		const entry = this._tagsPrototype.get() ? this._sessionTagsService.getEntry(session.sessionId) : undefined;
+		const suggested = [...(entry?.suggestedTags ?? []).map(tag => `#${tag}`), ...(entry?.suggestedPriority ? [`P${entry.priority}`] : [])];
+		if (suggested.length) {
+			notes.push({ icon: Codicon.sparkle, text: localize('suggestedTagsHover', "Suggested by an agent: {0}", suggested.join(', ')) });
+		}
+		if (!this._autoDone.get()) {
+			return notes;
+		}
+		const movedReason = this._sessionAutoDoneService.getMovedReason(session.sessionId);
+		if (movedReason) {
+			notes.push({ icon: Codicon.check, text: localize('autoDoneMovedHover', "Auto Done moved it here: {0}. Bring it back and it stays until it changes.", getSessionDoneReasonLabel(movedReason)) });
+		}
+		const verdict = this._sessionAutoDoneService.evaluate(session, undefined);
+		if (verdict) {
+			const text = verdict.reason
+				? localize('autoDoneMetHover', "{0}. Met: it moves to Done when you come back after a while away.", verdict.condition)
+				: verdict.blocker
+					? localize('autoDoneNotMetHover', "{0}. Not yet: {1}.", verdict.condition, verdict.blocker)
+					: localize('autoDoneConditionHover', "{0}.", verdict.condition);
+			const byAgent = this._sessionAutoDoneService.getDoneWhen(session.sessionId)?.source === 'agent';
+			notes.push(byAgent
+				? { icon: Codicon.sparkle, text: localize('autoDoneByAgentHover', "{0} Its agent set this.", text) }
+				: { icon: Codicon.check, text });
+		}
+		return notes;
+	}
+
+	/** Why Auto Done considers a session done: before it moves, and once it moved to Done. */
+	private getDoneMark(session: ISession, reader: IReader | undefined): { label: string; moved: boolean } | undefined {
+		if (!this._autoDone.read(reader)) {
+			return undefined;
+		}
+		if (session.isArchived.read(reader)) {
+			const reason = this._sessionAutoDoneService.getMovedReason(session.sessionId, reader);
+			return reason ? { label: getSessionDoneReasonLabel(reason), moved: true } : undefined;
+		}
+		const reason = this._sessionAutoDoneService.evaluate(session, reader)?.reason;
+		return reason ? { label: getSessionDoneReasonLabel(reason), moved: false } : undefined;
+	}
+
 	private getShownTagsAndPriority(session: ISession, reader: IReader | undefined): ISessionTagsEntry | undefined {
 		if (!this._tagsPrototype.read(reader)) {
 			return undefined;
 		}
 		let entry = this._sessionTagsService.getEntry(session.sessionId, reader);
 		if (entry?.priority !== undefined && this.isGroupedByPriority(reader)) {
-			entry = { tags: entry.tags };
+			entry = { tags: entry.tags, suggestedTags: entry.suggestedTags };
+		}
+		if (entry && entry.tags.length > 1) {
+			// The most used tag first: usually the area, which says the most about where a session belongs.
+			const usage = this._sessionTagsService.knownTags.read(reader);
+			entry = { ...entry, tags: [...entry.tags].sort((a, b) => usage.indexOf(a) - usage.indexOf(b)) };
 		}
 		const query = this._sessionViewsService.effectiveQuery.read(reader);
 		const implied = new Set(query.alternatives.length === 1

@@ -43,6 +43,7 @@ import { AICustomizationManagementCommands } from '../../../../../workbench/cont
 
 import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import '../../../../../workbench/contrib/sessions/browser/views/sessionsListTagActions.js';
+import '../../../../../workbench/contrib/sessions/browser/views/sessionsListPrototypeActions.js';
 
 registerSessionsListActions();
 registerSessionsListReadStateActions();

@@ -277,6 +277,43 @@
 		overflow: hidden;
 	}
 
+	/* Tags prototype: the Sessions header names the saved view and opens the view picker. */
+	.agent-sessions-header-label.view-picker {
+		display: flex;
+		align-items: center;
+		gap: var(--vscode-spacing-size20);
+		min-width: 0;
+		padding: 0 var(--vscode-spacing-size40);
+		margin-left: calc(-1 * var(--vscode-spacing-size40));
+		border-radius: var(--vscode-cornerRadius-medium);
+		cursor: pointer;
+
+		.agent-sessions-header-view-name {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.codicon {
+			flex-shrink: 0;
+			font-size: var(--vscode-codiconFontSize-compact);
+		}
+
+		&:hover {
+			background-color: var(--vscode-toolbar-hoverBackground);
+		}
+
+		&:focus-visible {
+			outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
+		}
+
+		/* While a filter is being edited, the header previews it. */
+		&.editing .agent-sessions-header-view-name {
+			text-decoration: underline dashed var(--vscode-focusBorder);
+		}
+	}
+
 	/* Saved views of the tags prototype: one row of tabs that scrolls sideways rather than wrapping. */
 	.agent-sessions-views-bar-container {
 		flex-shrink: 0;

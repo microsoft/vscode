@@ -34,7 +34,11 @@ import { IViewPaneOptions, IViewPaneLocationColors, ViewPane } from '../../../..
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
-import { SESSIONS_PROTOTYPE_TAGS_SETTING } from '../sessionsPrototypes.js';
+import { SESSIONS_PROTOTYPE_TAGS_SETTING, SESSIONS_PROTOTYPE_TAGS_SWITCHER_SETTING } from '../sessionsPrototypes.js';
+import { ALL_SESSIONS_VIEW_ID, ISessionViewsService } from '../sessionViewsService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { SessionViewsBar } from './sessionViewsBar.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
@@ -604,6 +608,8 @@ export class SessionsView extends ViewPane {
 		@ISessionsListUndoService private readonly undoService: ISessionsListUndoService,
 		@IWorkspaceFolderRepositories private readonly workspaceFolderRepositories: IWorkspaceFolderRepositories,
 		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
+		@ISessionViewsService private readonly sessionViewsService: ISessionViewsService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super(options.headerInTitle ? { ...options, titleMenuId: Menus.SidebarSessionsHeader } : options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.headerInTitle = !!options.headerInTitle;
@@ -1101,13 +1107,21 @@ export class SessionsView extends ViewPane {
 	/** The saved views of the tags prototype, as a row of tabs above the list. */
 	private createViewsBar(container: HTMLElement, sessionsControl: SessionsList, phoneLayout: boolean): void {
 		const tagsPrototype = observableConfigValue(SESSIONS_PROTOTYPE_TAGS_SETTING, false, this.configurationService);
+		const switcher = observableConfigValue<string>(SESSIONS_PROTOTYPE_TAGS_SWITCHER_SETTING, 'header', this.configurationService);
+		this.headerViewPicker = derived(reader => tagsPrototype.read(reader) && switcher.read(reader) !== 'tabs' && !phoneLayout);
+		this._register(autorun(reader => {
+			this.headerViewPicker?.read(reader);
+			this.sessionViewsService.activeView.read(reader);
+			this.sessionViewsService.draftQuery.read(reader);
+			this.updateHeaderLayout();
+		}));
 		const bar = this.viewsBar = this._register(this.instantiationService.createInstance(SessionViewsBar, container, {
 			countSessions: query => sessionsControl.countSessionsMatchingQuery(query),
 			countSessionsNeedingInputOutside: query => sessionsControl.countSessionsNeedingInputOutsideQuery(query),
 			onDidChangeSessions: sessionsControl.onDidUpdate,
 			getWorkspaceLabels: () => sessionsControl.getSessionWorkspaceLabels(),
 			focusList: () => sessionsControl.focus(),
-		}, derived(reader => tagsPrototype.read(reader) && !phoneLayout)));
+		}, derived(reader => tagsPrototype.read(reader) && !phoneLayout), derived(reader => switcher.read(reader) === 'tabs')));
 		let barHeight = -1;
 		const resizeObserver = this._register(new DOM.DisposableResizeObserver('SessionsView.viewsBar', entries => {
 			const height = entries[0]?.contentRect.height ?? 0;
@@ -1125,9 +1139,23 @@ export class SessionsView extends ViewPane {
 
 	/** The views bar of the tags prototype, when the view shows one. */
 	viewsBar: SessionViewsBar | undefined;
+	/** Whether the Sessions header names and switches the saved view of the tags prototype. */
+	private headerViewPicker: IObservable<boolean> | undefined;
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
 		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown());
+		const switchView = (e: UIEvent) => {
+			if (header.label.classList.contains('view-picker')) {
+				DOM.EventHelper.stop(e, true);
+				this.commandService.executeCommand('sessions.prototype.switchView');
+			}
+		};
+		disposables.add(DOM.addDisposableListener(header.label, DOM.EventType.CLICK, switchView));
+		disposables.add(DOM.addDisposableListener(header.label, DOM.EventType.KEY_DOWN, e => {
+			if (e.key === 'Enter' || e.key === ' ') {
+				switchView(e);
+			}
+		}));
 		this.sessionsHeaders.add(header);
 		disposables.add(toDisposable(() => this.sessionsHeaders.delete(header)));
 		this.updateHeaderLayout();
@@ -1654,7 +1682,26 @@ export class SessionsView extends ViewPane {
 				header.row.classList.toggle('inbox-layout', inbox);
 				header.toolbar?.refresh();
 			}
-			header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
+			if (!inbox && this.headerViewPicker?.get()) {
+				// Tags prototype: the header names the saved view and switches it.
+				const view = this.sessionViewsService.activeView.get();
+				const name = view.id === ALL_SESSIONS_VIEW_ID ? localize('sessionsHeader', "Sessions") : view.label;
+				const editing = this.sessionViewsService.draftQuery.get() !== undefined;
+				DOM.reset(header.label, $('span.agent-sessions-header-view-name', undefined, name), renderIcon(Codicon.chevronDown));
+				header.label.classList.add('view-picker');
+				header.label.classList.toggle('editing', editing);
+				header.label.setAttribute('role', 'button');
+				header.label.tabIndex = 0;
+				header.label.setAttribute('aria-label', localize('viewPickerAria', "{0} view. Switch Sessions View", name));
+				header.label.title = view.query ? `${name}: ${view.query}` : name;
+			} else {
+				header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
+				header.label.classList.remove('view-picker', 'editing');
+				header.label.removeAttribute('role');
+				header.label.removeAttribute('tabindex');
+				header.label.removeAttribute('aria-label');
+				header.label.removeAttribute('title');
+			}
 			if (this.headerInTitle) {
 				header.row.style.display = this.isFindWidgetOpen ? '' : 'none';
 				header.label.style.display = this.isFindWidgetOpen ? 'none' : '';
