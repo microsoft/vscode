@@ -122,8 +122,9 @@ export class SessionDesktopViewer extends Disposable {
 		let rfb: IRfb;
 		try {
 			rfb = new Rfb(this.container, url, { shared: true, wsProtocols: ['binary'] });
-		} catch (error) {
-			this.end(errorState('connectionFailed', errorDetail(error)));
+		} catch {
+			// Constructor errors can contain the forwarded address and its credentials.
+			this.end({ kind: 'error', reason: 'connectionFailed' });
 			return;
 		}
 		let closed = false;
@@ -186,9 +187,7 @@ export class SessionDesktopViewer extends Disposable {
 }
 
 function securityFailureDetail(event: Event): string | undefined {
-	const detail = (event as CustomEvent<{ readonly status?: number; readonly reason?: string } | undefined>).detail;
-	if (!detail) {
-		return undefined;
-	}
-	return detail.reason ? `status ${detail.status}: ${detail.reason}` : `status ${detail.status}`;
+	const status = (event as CustomEvent<{ readonly status?: number } | undefined>).detail?.status;
+	// Server-provided reason text may echo the forwarded address.
+	return typeof status === 'number' && Number.isInteger(status) ? `status ${status}` : undefined;
 }

@@ -124,7 +124,28 @@ suite('SessionDesktopViewer', () => {
 			unavailable: [{ kind: 'connecting' }, { kind: 'error', reason: 'viewerUnavailable', detail: 'TypeError: Failed to fetch dynamically imported module' }],
 			refused: [{ kind: 'connecting' }, { kind: 'error', reason: 'connectionFailed', detail: 'The connection closed before the desktop was shown.' }],
 			credentials: { states: [{ kind: 'connecting' }, { kind: 'error', reason: 'credentialsRequired' }], disconnectCount: 1 },
-			rejected: { states: [{ kind: 'connecting' }, { kind: 'error', reason: 'securityFailure', detail: 'status 1: Authentication failed' }], disconnectCount: 0 },
+			rejected: { states: [{ kind: 'connecting' }, { kind: 'error', reason: 'securityFailure', detail: 'status 1' }], disconnectCount: 0 },
+		});
+	});
+
+	test('does not include forwarded addresses from connection errors in diagnostics', async () => {
+		const target = { ...item, url: 'https://desktop.example/vnc?token=test-token' };
+		const states: SessionDesktopViewerState[] = [];
+		const viewer = store.add(new SessionDesktopViewer(document.createElement('div'), target, state => states.push(state), async () => class extends TestRfb {
+			constructor(container: HTMLElement, url: string, options: RfbOptions) {
+				super(container, url, options);
+				throw new Error(`Failed to open ${url}`);
+			}
+		}));
+		await viewer.connect();
+
+		const rejected = createViewer(target);
+		await rejected.viewer.connect();
+		rejected.rfb()?.dispatchEvent(new CustomEvent('securityfailure', { detail: { status: 1, reason: `Rejected ${target.url}` } }));
+
+		assert.deepStrictEqual({ states, rejected: rejected.states }, {
+			states: [{ kind: 'connecting' }, { kind: 'error', reason: 'connectionFailed' }],
+			rejected: [{ kind: 'connecting' }, { kind: 'error', reason: 'securityFailure', detail: 'status 1' }],
 		});
 	});
 });
