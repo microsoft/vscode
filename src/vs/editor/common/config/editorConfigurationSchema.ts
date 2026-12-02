@@ -7,6 +7,7 @@ import type { IJSONSchemaSnippet } from '../../../base/common/jsonSchema.js';
 import { diffEditorDefaultOptions } from './diffEditor.js';
 import { editorOptionsRegistry } from './editorOptions.js';
 import { EDITOR_MODEL_DEFAULTS } from '../core/misc/textModelDefaults.js';
+import { MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING } from '../multiDiffEditor.js';
 import * as nls from '../../../nls.js';
 import { ConfigurationScope, Extensions, IConfigurationNode, IConfigurationPropertySchema, IConfigurationRegistry } from '../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
@@ -96,6 +97,14 @@ const editorConfiguration: IConfigurationNode = {
 			default: 20_000,
 			description: nls.localize('maxTokenizationLineLength', "Lines above this length will not be tokenized for performance reasons")
 		},
+		'editor.textMateWebAssembly': {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('editor.textMateWebAssembly', "Controls whether TextMate grammars are tokenized by the WebAssembly build of the Rust port of vscode-textmate instead of its JavaScript implementation. Requires a window reload."),
+			tags: ['experimental'],
+			experiment: { mode: 'startup' },
+		},
 		'editor.experimental.asyncTokenization': {
 			type: 'boolean',
 			default: true,
@@ -111,6 +120,29 @@ const editorConfiguration: IConfigurationNode = {
 			type: 'boolean',
 			default: false,
 			description: nls.localize('editor.experimental.asyncTokenizationVerification', "Controls whether async tokenization should be verified against legacy background tokenization. Might slow down tokenization. For debugging only."),
+			tags: ['experimental'],
+		},
+		'editor.experimental.editorViewGlyphCache': {
+			type: 'string',
+			enum: ['runs', 'characters'],
+			default: 'characters',
+			enumDescriptions: [
+				nls.localize('editor.experimental.editorViewGlyphCache.runs', "Rasterize each token's text as one image."),
+				nls.localize('editor.experimental.editorViewGlyphCache.characters', "Rasterize each character of ASCII text in a monospace font once per subpixel position, and place it in its cell."),
+			],
+			markdownDescription: nls.localize('editor.experimental.editorViewGlyphCache', "Controls how the renderer of `#editor.experimentalGpuAcceleration#` `editorView` caches text."),
+			tags: ['experimental'],
+		},
+		'editor.experimental.editorViewIncrementalRendering': {
+			type: 'boolean',
+			default: true,
+			markdownDescription: nls.localize('editor.experimental.editorViewIncrementalRendering', "Controls whether the renderer of `#editor.experimentalGpuAcceleration#` `editorView` keeps its pixels between frames and redraws only what changed. When off, it redraws every frame in full."),
+			tags: ['experimental'],
+		},
+		'editor.experimental.editorViewOverscan': {
+			type: 'boolean',
+			default: true,
+			markdownDescription: nls.localize('editor.experimental.editorViewOverscan', "Controls whether the renderer of `#editor.experimentalGpuAcceleration#` `editorView` draws beyond the visible part of the editor, so that scrolling moves its picture instead of drawing it again. It applies at whole-number display scales, with `#editor.experimental.editorViewIncrementalRendering#`."),
 			tags: ['experimental'],
 		},
 		'editor.experimental.treeSitterTelemetry': {
@@ -324,6 +356,12 @@ const editorConfiguration: IConfigurationNode = {
 			type: 'boolean',
 			default: diffEditorDefaultOptions.experimental.useTrueInlineView,
 			description: nls.localize('useTrueInlineView', "If enabled and the editor uses the inline view, word changes are rendered inline."),
+		},
+		[MULTI_DIFF_EDITOR_SYNC_SPLIT_VIEW_SETTING]: {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.WINDOW,
+			description: nls.localize('multiDiffEditor.syncSplitView', "Controls whether resizing the split between the original and modified side of one file in a multi diff editor resizes all files."),
 		},
 	}
 };

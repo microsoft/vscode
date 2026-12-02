@@ -14,6 +14,7 @@ import { TestContextService, TestHistoryService } from '../../../../test/common/
 import { testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 const wslPathBackend = {
+	remoteAuthority: undefined,
 	getWslPath: async (original: string, direction: 'unix-to-win' | 'win-to-unix') => {
 		if (direction === 'unix-to-win') {
 			const match = original.match(/^\/mnt\/(?<drive>[a-zA-Z])\/(?<path>.+)$/);
@@ -256,6 +257,30 @@ suite('Workbench - TerminalEnvironment', () => {
 			});
 		});
 		suite('Windows frontend, Linux backend', () => {
+			test('only translate local drive files for a WSL terminal, before shell quoting', async () => {
+				const driveFile = Uri.parse('file:///c:/workspace/two%20words.txt');
+				const guestFile = Uri.parse('vscode-remote://wsl+Ubuntu/workspace/two%20words.txt');
+				const converted: string[] = [];
+				const prepare = (resource: Uri, remoteAuthority: string) => preparePathForShell(resource, 'bash', 'bash', PosixShellType.Bash, {
+					remoteAuthority,
+					getWslPath: async original => {
+						converted.push(original);
+						return '/drives/c/workspace/two words.txt';
+					}
+				}, OperatingSystem.Linux, true);
+
+				deepStrictEqual([
+					await prepare(driveFile, 'wsl+Ubuntu'),
+					await prepare(guestFile, 'wsl+Ubuntu'),
+					await prepare(driveFile, 'ssh-remote+host'),
+					converted
+				], [
+					`'/drives/c/workspace/two words.txt'`,
+					`'/workspace/two words.txt'`,
+					`'c:/workspace/two words.txt'`,
+					['c:/workspace/two words.txt']
+				]);
+			});
 			test('Bash', async () => {
 				strictEqual(await preparePathForShell('/foo/bar', 'bash', 'bash', PosixShellType.Bash, wslPathBackend, OperatingSystem.Linux, true), `'/foo/bar'`);
 				strictEqual(await preparePathForShell('/foo/bar\'baz', 'bash', 'bash', PosixShellType.Bash, wslPathBackend, OperatingSystem.Linux, true), `'/foo/bar'\\''baz'`);

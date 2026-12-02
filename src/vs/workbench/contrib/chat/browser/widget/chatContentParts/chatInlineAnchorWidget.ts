@@ -71,7 +71,7 @@ type InlineAnchorWidgetMetadata = {
 };
 
 export interface IRenderFileWidgetsOptions {
-	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions) => Promise<boolean>;
+	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions, openToSide?: boolean) => Promise<boolean>;
 	/** When provided, only render links carrying one of these metadata types. */
 	readonly linkTypes?: readonly string[];
 
@@ -327,7 +327,7 @@ export class InlineAnchorWidget extends Disposable {
 
 			let opened = false;
 			const open = async () => {
-				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions)) {
+				if (this.options?.openResource && await this.options.openResource(location.uri, editorOptions, e.altKey)) {
 					opened = true;
 					return;
 				}
@@ -342,7 +342,8 @@ export class InlineAnchorWidget extends Disposable {
 
 				opened = await this.openerService.open(location.uri, {
 					fromUserGesture: true,
-					editorOptions
+					editorOptions,
+					...(e.altKey ? { openToSide: true } : undefined),
 				});
 			};
 

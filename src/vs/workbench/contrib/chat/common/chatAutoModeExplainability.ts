@@ -88,7 +88,7 @@ export function autoModeRoutingHover(part: IChatAutoModeResolutionPart): string 
 		return undefined;
 	}
 	return part.kept
-		? localize('modelRouter.hover.kept', "The chat stays on its model unless the work clearly changes, because switching loses the prompt cache.")
+		? localize('modelRouter.hover.kept', "The chat stays on its route while a message carries on with its earlier work.")
 		: part.defaulted
 			? localize('modelRouter.hover.defaulted', "No route clearly fit this request, or routing was unavailable.")
 			: part.preference

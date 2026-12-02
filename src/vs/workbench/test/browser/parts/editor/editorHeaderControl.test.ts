@@ -12,12 +12,13 @@ import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelSc
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { DEFAULT_EDITOR_PART_OPTIONS, IEditorGroupsView, IEditorGroupView, IEditorGroupViewOptions } from '../../../../browser/parts/editor/editor.js';
 import { EditorHeaderControl } from '../../../../browser/parts/editor/editorHeaderControl.js';
-import { IActiveEditorChangeEvent } from '../../../../common/editor.js';
+import { IActiveEditorChangeEvent, IEditorCommandsContext } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { workbenchInstantiationService } from '../../workbenchTestServices.js';
 
@@ -35,6 +36,13 @@ suite('EditorHeaderControl', () => {
 		}, store);
 		const contextKeyService = store.add(instantiationService.createInstance(ContextKeyService));
 		instantiationService.stub(IContextKeyService, contextKeyService);
+		const commands: unknown[][] = [];
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R | undefined> {
+				commands.push([id, ...args]);
+				return undefined;
+			}
+		}());
 		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
 
 		const hasActions = contextKeyService.createKey<boolean>('test.editorHeader.hasActions', false);
@@ -52,6 +60,7 @@ suite('EditorHeaderControl', () => {
 		}();
 		const heights: number[] = [];
 		const groupView = new class extends mock<IEditorGroupView>() {
+			override readonly id = 1;
 			override get activeEditor() { return activeEditor; }
 			override get activeEditorPane() { return undefined; }
 			override readonly groupsView = groupsView;
@@ -65,6 +74,7 @@ suite('EditorHeaderControl', () => {
 			control,
 			heights,
 			hasActions,
+			commands,
 			state: () => ({
 				height: control.height,
 				display: container.querySelector<HTMLElement>('.editor-group-header')?.style.display,
@@ -205,4 +215,14 @@ suite('EditorHeaderControl', () => {
 		header.activate(store.add(new TestHeaderEditorInput()));
 		assert.deepStrictEqual(header.state(), { height: 0, display: undefined, actionsDisplay: undefined });
 	});
+
+	test('runs its actions on the editor of its group, as the tab row runs the editor actions', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const header = createHeader({ showHeader: true });
+		header.activate(store.add(new TestHeaderEditorInput()));
+		header.hasActions.set(true);
+		await timeout(100);
+		header.container.querySelector<HTMLElement>('.editor-group-header-primary-actions .action-label')!.click();
+		await timeout(0);
+		assert.deepStrictEqual(header.commands, [['test.editorHeader.action', { groupId: 1 } satisfies IEditorCommandsContext]]);
+	}));
 });
