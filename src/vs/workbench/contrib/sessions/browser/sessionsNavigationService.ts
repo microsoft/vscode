@@ -58,6 +58,15 @@ export interface ISessionsNavigationService {
 	openNewSessionInWorkspace(workspace: ISessionWorkspaceConfig, like: ISession | undefined): Promise<void>;
 
 	/**
+	 * Opens a new session that starts in `folderUri`, with the provider `providerId` when given, else the one that resolves
+	 * the folder. Fails when the window cannot start it there.
+	 */
+	openNewSessionInFolder(folderUri: URI, providerId: string | undefined): Promise<void>;
+
+	/** Opens a new chat without a workspace, a quick chat, where the window starts new sessions. */
+	openNewQuickChat(): Promise<void>;
+
+	/**
 	 * Stops showing `chat` of `session`, which was archived, where the window shows it as an open chat. Where it is the
 	 * chat the window shows, the window shows the new-session view instead, as it does for an archived session.
 	 */

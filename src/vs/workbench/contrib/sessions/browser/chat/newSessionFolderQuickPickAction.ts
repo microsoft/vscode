@@ -3,27 +3,23 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Codicon } from '../../../../base/common/codicons.js';
-import { URI } from '../../../../base/common/uri.js';
-import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { ServicesAccessor } from '../../../../editor/browser/editorExtensions.js';
-import { localize, localize2 } from '../../../../nls.js';
-import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { ILabelService } from '../../../../platform/label/common/label.js';
-import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { IsSessionsWindowContext } from '../../../../workbench/common/contextkeys.js';
-import { CHAT_CATEGORY } from '../../../../workbench/contrib/chat/browser/actions/chatActions.js';
-import { IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
-import { resolveChatWindow } from '../../../../workbench/contrib/chatWindow/browser/chatWindowLayoutActions.js';
-import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
-import { ISessionsRecentWorkspacesService } from '../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
-import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
-import { INewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
-import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
-import { WorkspaceSelectionOrigin } from '../../../../workbench/services/sessions/common/workspaceSelection.js';
-import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
+import { localize, localize2 } from '../../../../../nls.js';
+import { Action2 } from '../../../../../platform/actions/common/actions.js';
+import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { CHAT_CATEGORY } from '../../../chat/browser/actions/chatActions.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { IChatWindowService } from '../../../chatWindow/browser/chatWindow.js';
+import { resolveChatWindow } from '../../../chatWindow/browser/chatWindowLayoutActions.js';
+import { Menus } from '../menus.js';
+import { ISessionsNavigationService } from '../sessionsNavigationService.js';
+import { ISessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
 
 export interface IFolderQuickPickItem extends IQuickPickItem {
 	readonly folderUri?: URI;
@@ -65,38 +61,41 @@ export function buildFolderQuickPickItems(
 	return items;
 }
 
-/** Alternative entry point to the new-session workspace picker via {@link IQuickInputService.pick}. */
-class NewSessionPickFolderQuickPickAction extends Action2 {
+/** The id of {@link NewSessionPickFolderQuickPickAction}, whose keybinding each window registers. */
+export const NEW_SESSION_PICK_FOLDER_COMMAND_ID = 'workbench.action.sessions.newSession.pickFolderQuickPick';
+
+/** The Agents window, or an editor window with AI features, which start sessions. */
+const NewSessionInFolderEnabledContext = ContextKeyExpr.or(IsSessionsWindowContext, ChatContextKeys.enabled);
+
+/**
+ * Alternative entry point to the new-session workspace picker via {@link IQuickInputService.pick}: the new session starts
+ * where the window starts new sessions ({@link ISessionsNavigationService.openNewSessionInFolder}), or in the chat window it
+ * is run from.
+ */
+export class NewSessionPickFolderQuickPickAction extends Action2 {
 
 	constructor() {
 		super({
-			id: 'workbench.action.sessions.newSession.pickFolderQuickPick',
+			id: NEW_SESSION_PICK_FOLDER_COMMAND_ID,
 			title: localize2('sessions.newSession.pickFolderQuickPick.label', "New Session in Folder..."),
 			category: CHAT_CATEGORY,
 			f1: true,
-			keybinding: {
-				// Wins over the desktop Open File/Folder actions' Cmd+O when both match.
-				weight: KeybindingWeight.SessionsContrib,
-				when: IsSessionsWindowContext,
-				primary: KeyMod.CtrlCmd | KeyCode.KeyO,
-			},
+			precondition: NewSessionInFolderEnabledContext,
 			menu: {
 				id: Menus.SidebarSessionsNew,
 				group: '1_new',
 				order: 20,
+				when: NewSessionInFolderEnabledContext,
 			},
 		});
 	}
 
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
 		const quickInputService = accessor.get(IQuickInputService);
-		const sessionsService = accessor.get(ISessionsService);
 		const recentWorkspacesService = accessor.get(ISessionsRecentWorkspacesService);
 		const labelService = accessor.get(ILabelService);
 		const fileDialogService = accessor.get(IFileDialogService);
-		const composerService = accessor.get(INewSessionComposerService);
-		const sessionsPartService = accessor.get(ISessionsPartService);
-		const sessionsManagementService = accessor.get(ISessionsManagementService);
+		const navigationService = accessor.get(ISessionsNavigationService);
 		const chatWindowService = accessor.get(IChatWindowService);
 		const chatWindow = resolveChatWindow(accessor, args);
 
@@ -129,14 +128,6 @@ class NewSessionPickFolderQuickPickAction extends Action2 {
 			await chatWindowService.openNewChat(chatWindow, { folder: { uri: folderUri, ...(providerId ? { providerId } : {}) } });
 			return;
 		}
-		composerService.notifyUserWorkspaceSelection();
-		providerId ??= sessionsManagementService.resolveWorkspace(folderUri)?.providerId;
-		await sessionsService.openNewSession();
-		const result = sessionsPartService.getActiveSessionView()?.selectWorkspace(folderUri, { providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
-		if (result !== 'applied') {
-			throw new Error(localize('sessions.newSession.pickFolderQuickPick.failed', "Unable to select the folder for the new session."));
-		}
+		await navigationService.openNewSessionInFolder(folderUri, providerId);
 	}
 }
-
-registerAction2(NewSessionPickFolderQuickPickAction);

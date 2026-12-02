@@ -61,7 +61,6 @@ import { createListHarness, createTestSession, TestCommandService, TestSessionsM
 import '../../browser/sessionsActions.js';
 import '../../browser/views/sessionsViewActions.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
-import '../../../chat/browser/newSessionFolderQuickPickAction.js';
 import { ITestSessionWithChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 class TestQuickInputService extends mock<IQuickInputService>() {

@@ -13,7 +13,7 @@ import { ServicesAccessor } from '../../../../../platform/instantiation/common/i
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
-import { CHAT_CATEGORY } from '../../../chat/browser/actions/chatActions.js';
+import { ACTION_ID_NEW_CHAT, CHAT_CATEGORY } from '../../../chat/browser/actions/chatActions.js';
 import { Menus, SessionHeaderMenus } from '../menus.js';
 import { InAgentsChatPartContext } from './agentsChatPartContext.js';
 import { IAgentsChatPartService } from './agentsChatPart.js';
@@ -25,6 +25,8 @@ import { INewSessionTarget } from '../parts/chatView.js';
 import { SessionIsArchivedContext, SessionIsCreatedContext, SessionItemIsMultiSelectionContext, SessionSupportsRenameContext } from '../../common/contextkeys.js';
 import { SessionItemContextMenuId } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions } from '../views/sessionsListActions.js';
+import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
@@ -208,10 +210,28 @@ export function registerAgentsChatPartActions(): IDisposable {
 
 /**
  * Registers the actions of the Sessions list of an editor window that start a new session in the chat part, until the
- * returned disposable is disposed: in the folder of a session.
+ * returned disposable is disposed: in the folder of a session, and the sessions header's New menu, which the Chat view's
+ * title shows in place of its New Chat menu while it shows the list.
  */
 export function registerAgentsViewNewSessionActions(): IDisposable {
 	const store = new DisposableStore();
+
+	// New Session of the New menu: the Chat view's New Chat, with its keybinding, which starts the window's new session
+	store.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsNew, {
+		command: { id: ACTION_ID_NEW_CHAT, title: localize2('agentsView.newSessionMenu', "New Session"), icon: Codicon.add },
+		group: '1_new',
+		order: 0,
+		when: ContextKeyExpr.and(ChatContextKeys.enabled, IsSessionsWindowContext.negate()),
+	}));
+	store.add(MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
+		submenu: Menus.SidebarSessionsNew,
+		title: localize2('agentsView.newMenu', "New"),
+		icon: Codicon.add,
+		group: 'navigation',
+		order: -1,
+		isSplitButton: true,
+		when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, IsSessionsWindowContext.negate()),
+	}));
 
 	// A new session in the folder or worktree of a session
 	store.add(registerAction2(class extends Action2 {

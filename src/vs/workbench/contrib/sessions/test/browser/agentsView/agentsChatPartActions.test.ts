@@ -32,13 +32,13 @@ import { ISessionsNavigationService } from '../../../browser/sessionsNavigationS
 import { ISessionHost } from '../../../../../services/sessions/browser/sessionHost.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { InAgentsChatPartContext } from '../../../browser/agentsView/agentsChatPartContext.js';
-import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, ContextKeyExpression } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Menus } from '../../../browser/menus.js';
 import { SessionIsCreatedContext, SessionSupportsRenameContext, SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
 import { INewSessionTarget } from '../../../browser/parts/chatView.js';
-import { ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionItemContextMenuId, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionSectionToolbarMenuId, SessionSectionTypeContext } from '../../../browser/views/sessionsListCommon.js';
-import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
+import { ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionItemContextMenuId, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionsGrouping } from '../../../browser/views/sessionsListCommon.js';
+import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { isEqual, isEqualOrParent } from '../../../../../../base/common/resources.js';
@@ -50,6 +50,15 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { ISessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
 import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
+
+import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { ACTION_ID_NEW_CHAT } from '../../../../chat/browser/actions/chatActions.js';
+import { NEW_QUICK_CHAT_COMMAND_ID } from '../../../browser/chat/newQuickChatAction.js';
+import { NEW_SESSION_ACTION_ID } from '../../../common/chatConstants.js';
+import { NEW_SESSION_PICK_FOLDER_COMMAND_ID } from '../../../browser/chat/newSessionFolderQuickPickAction.js';
+import { SessionsViewGroupingContext } from '../../../browser/views/sessionsView.js';
+import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 
 suite('Agents chat part actions', () => {
 
@@ -130,6 +139,45 @@ suite('Agents chat part actions', () => {
 	const userWorkspaces: readonly IRecentSessionWorkspace[] = [{ uri: URI.file('/work/Hello.code-workspace'), name: 'Hello', folders: [URI.file('/work/hello'), URI.file('/work/world')], owned: true }];
 
 	const menuWhen = (menu: Parameters<typeof MenuRegistry.getMenuItems>[0], commandId: string) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).find(item => item.command.id === commandId)?.when?.serialize();
+
+	test('an editor window\'s New menu, Chats header and Chat view title offer the Agents window\'s ways to start a session, with only the keybindings that work there', async () => {
+		store.add(registerSessionsListActions());
+		store.add(registerAgentsViewNewSessionActions());
+		const window = (sessionsWindow: boolean): Record<string, unknown> => ({
+			[IsSessionsWindowContext.key]: sessionsWindow, [ChatContextKeys.enabled.key]: true, [AGENT_HOST_ENABLED_CONTEXT_KEY.key]: true,
+			[SessionWorkspaceEditorAvailableContext.key]: true, [SessionWorkspacesEnabledContext.key]: true, [SessionsViewGroupingContext.key]: SessionsGrouping.Workspace,
+			view: ChatViewId, [ChatContextKeys.chatViewSessionsList.key]: true, [ChatContextKeys.agentSessionsViewerVisible.key]: true, [SessionSectionTypeContext.key]: 'quickchats',
+		});
+		const editorWindow = window(false);
+		const matches = (when: ContextKeyExpression | undefined, context: Record<string, unknown>) => !when || when.evaluate({ getValue: <T>(key: string) => context[key] as T });
+		// Without the Agents window's own New Session, which its sessions code registers, as suites of the same run may do
+		const shown = (menu: MenuId) => MenuRegistry.getMenuItems(menu).filter(item => matches(item.when, editorWindow) && !(isIMenuItem(item) && item.command.id === NEW_SESSION_ACTION_ID))
+			.sort((a, b) => (a.group ?? '').localeCompare(b.group ?? '') || (a.order ?? 0) - (b.order ?? 0))
+			.map(item => isIMenuItem(item) ? `${item.group} ${item.command.id}` : `${item.group} submenu ${item.submenu.id}`);
+		const keybindingIds = [NEW_QUICK_CHAT_COMMAND_ID, NEW_SESSION_PICK_FOLDER_COMMAND_ID];
+		const keybindings = (context: Record<string, unknown>) => KeybindingsRegistry.getDefaultKeybindings().filter(item => keybindingIds.includes(item.command ?? '') && matches(item.when ?? undefined, context)).map(item => item.command);
+
+		assert.deepStrictEqual({
+			newMenu: shown(Menus.SidebarSessionsNew),
+			chatsHeader: shown(SessionSectionToolbarMenuId).filter(item => item.endsWith(NEW_QUICK_CHAT_COMMAND_ID)),
+			chatViewTitle: shown(MenuId.ViewTitle).filter(item => item.includes(Menus.SidebarSessionsNew.id)),
+			// The Agents window registers them with its own sessions code: an editor window has none, where Cmd+O opens files
+			editorWindowKeybindings: keybindings(editorWindow),
+			quickChat: await run(NEW_QUICK_CHAT_COMMAND_ID, undefined),
+		}, {
+			newMenu: [
+				`1_new ${ACTION_ID_NEW_CHAT}`,
+				`1_new ${NEW_QUICK_CHAT_COMMAND_ID}`,
+				`1_new ${NEW_SESSION_PICK_FOLDER_COMMAND_ID}`,
+				`2_workspace ${NEW_SESSION_WORKSPACE_COMMAND_ID}`,
+				`3_group ${NEW_SESSION_GROUP_COMMAND_ID}`,
+			],
+			chatsHeader: [`navigation ${NEW_QUICK_CHAT_COMMAND_ID}`],
+			chatViewTitle: [`navigation submenu ${Menus.SidebarSessionsNew.id}`],
+			editorWindowKeybindings: [],
+			quickChat: [{ folder: undefined, providerId: undefined, sessionTypeId: undefined, noWorkspace: true, newComposer: undefined }],
+		});
+	});
 
 	test('starts a new session in the folder of a session, also in the Chat view while no chat part presents the window\'s sessions', async () => {
 		store.add(registerAgentsViewNewSessionActions());
