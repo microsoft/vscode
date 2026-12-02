@@ -1755,6 +1755,25 @@ suite('AgentHostSessionChangesets', () => {
 				],
 			});
 		});
+
+		test('reports its changes loading while it sets the base branch, before the host reports the computation', async () => {
+			const result = new DeferredPromise<InvokeChangesetOperationResult>();
+			const { changeset } = createBranchChangeset([toOperation(LIST_BASE_BRANCHES_OPERATION_ID), toOperation(SET_BASE_BRANCH_OPERATION_ID)], () => result.p);
+			const loading: boolean[] = [];
+			disposables.add(autorun(reader => {
+				loading.push(changeset.isLoadingChanges.read(reader));
+			}));
+			const selection = changeset.baseBranchSelection?.get();
+			assert.ok(selection);
+
+			const setting = selection.setBaseBranch('refs/heads/main');
+			const whileSetting = [...loading];
+			await result.complete({});
+			await setting;
+
+			// The changeset state stays `Ready` throughout.
+			assert.deepStrictEqual({ whileSetting, settled: loading }, { whileSetting: [false, true], settled: [false, true, false] });
+		});
 	});
 
 	for (const outcome of ['success', 'error'] as const) {

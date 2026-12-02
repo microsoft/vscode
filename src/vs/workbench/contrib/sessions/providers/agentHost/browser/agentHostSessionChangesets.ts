@@ -15,6 +15,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { isMultiRootSession } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { AGENT_MERGE_CHANGESET_ID, ChangesetKind, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { SET_BASE_BRANCH_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentBaseBranchOperationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { ChangesetOperationTargetKind, InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { ChangesetOperation, ChangesetOperationScope, type ChangesetFile, ChangesetOperationStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -447,6 +448,12 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			if (providedChangesObs.read(reader) !== undefined || streamingChangesObs.read(reader) !== undefined) {
 				return false;
 			}
+
+			// Loading starts at the pick, before the host reports the computation against the new base.
+			if (this._locallyRunningOperationCounts.read(reader).has(SET_BASE_BRANCH_OPERATION_ID)) {
+				return true;
+			}
+
 			const changesetState = this.changesetStateObs.read(reader).read(reader);
 
 			// If the changeset state is `undefined`, it means that the first snapshot

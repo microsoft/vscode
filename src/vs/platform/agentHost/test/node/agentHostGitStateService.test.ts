@@ -1205,6 +1205,40 @@ suite('AgentHostGitStateService', () => {
 		});
 	});
 
+	test('publishes and persists a recorded base branch in the Git state a chat reads, and in none it does not have yet', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const defaultChat = buildDefaultChatUri(SESSION);
+		const peer = buildChatUri(SESSION, 'peer');
+		const unread = buildChatUri(SESSION, 'unread');
+		const sessionGitState: ISessionGitState = { branchName: 'feature', baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main', outgoingChanges: 2 };
+		const peerGitState: ISessionGitState = { branchName: 'peer-feature', baseBranchName: 'main', baseBranchRef: 'refs/heads/main' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: sessionGitState });
+		h.stateManager.addChat(SESSION, peer, creationTimeChatStorageResource(SESSION, peer, defaultChat), { workingDirectories: ['file:///chat'] });
+		h.stateManager.setSessionMeta(SESSION, withFolderScopeGitState(h.stateManager.getSessionState(SESSION)?._meta, getWorkingDirectoryScopeId(['file:///chat']), peerGitState));
+		h.stateManager.addChat(SESSION, unread, creationTimeChatStorageResource(SESSION, unread, defaultChat), { workingDirectories: ['file:///unread'] });
+
+		await h.service.setSessionBaseBranch(defaultChat, { kind: 'remote', ref: 'refs/remotes/upstream/release/2', remote: 'upstream', branch: 'release/2' });
+		await h.service.setSessionBaseBranch(peer, { kind: 'local', ref: 'refs/heads/fix', branch: 'fix' });
+		await h.service.setSessionBaseBranch(unread, { kind: 'local', ref: 'refs/heads/fix', branch: 'fix' });
+		await h.whenStateStoreIdle();
+
+		// What the base determines, such as the commits ahead of it, waits for the next read of the checkout.
+		const publishedSession = { ...sessionGitState, baseBranchRef: 'refs/remotes/upstream/release/2', baseBranchName: 'release/2' };
+		assert.deepStrictEqual({
+			session: h.service.getSessionGitState(SESSION),
+			peer: h.service.getSessionGitState(peer),
+			unread: h.service.getSessionGitState(unread),
+			persistedSession: JSON.parse((await h.db.getMetadata(META_GIT_STATE))!),
+			runEvents: h.runEvents,
+		}, {
+			session: publishedSession,
+			peer: { ...peerGitState, baseBranchRef: 'refs/heads/fix', baseBranchName: 'fix' },
+			unread: undefined,
+			persistedSession: publishedSession,
+			runEvents: [],
+		});
+	}));
+
 	test('keeps separate GitHub state and pull requests for a chat in another folder', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const h = createHarness();
 		const chat = buildChatUri(SESSION, 'peer');

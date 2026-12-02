@@ -16,7 +16,7 @@ import { CopilotCliVSCodeAssignmentContextKey } from '../common/copilotCliConfig
 import { logSettingExperimentTrigger } from '../../telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { getSessionRelatedPullRequestUrls, isAhpChatChannel, ISessionGitHubState, ISessionWithDefaultChat, parseSubagentSessionUri, readFolderGitHubState, readFolderScopeGitState, readSessionGitData, readSessionGitHubData, readSessionGitState, readSessionSourceControlState, SessionLifecycle, SessionSourceControlOutcome, withInitialSessionPullRequest, withMostRecentRelatedSessionPullRequest, withMostRecentSessionPullRequest, withFolderGitHubState, withFolderScopeGitState, withSessionGitState, withSessionSourceControlState, type ISessionGitState, type ISessionSourceControlState, type SessionSummaryMeta } from '../common/state/sessionState.js';
-import { IAgentHostGitService } from '../common/agentHostGitService.js';
+import { BaseBranch, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
@@ -1662,6 +1662,19 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			const gitData = readSessionGitData(this._stateManager.getSessionState(sessionKey)?._meta);
 			await this._saveSessionState(sessionKey, META_GIT_DATA_STATE, JSON.stringify(Object.fromEntries(gitData)));
 		});
+	}
+
+	async setSessionBaseBranch(sessionKey: string, baseBranch: BaseBranch): Promise<void> {
+		const gitState = this.getSessionGitState(sessionKey);
+		if (!gitState) {
+			return;
+		}
+		const nextGitState: ISessionGitState = { ...gitState, baseBranchRef: baseBranch.ref, baseBranchName: baseBranch.branch };
+		if (isAhpChatChannel(sessionKey)) {
+			await this._setChatGitState(sessionKey, nextGitState);
+		} else {
+			await this._setSessionGitState(sessionKey, nextGitState);
+		}
 	}
 
 	private async _saveSessionState(sessionKey: string, key: string, value: string): Promise<void> {
