@@ -2777,9 +2777,9 @@ suite('LanguageModelToolsService', () => {
 		assert.deepStrictEqual(testTelemetryService.events
 			.filter(e => e.eventName === 'chat.toolApproval' || e.eventName === 'languageModelToolInvoked')
 			.map(e => [e.eventName, e.data.toolId]), [
-				['chat.toolApproval', hashedId],
-				['languageModelToolInvoked', hashedId],
-			]);
+			['chat.toolApproval', hashedId],
+			['languageModelToolInvoked', hashedId],
+		]);
 	});
 
 	test('call tracking and cleanup', async () => {
