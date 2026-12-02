@@ -137,11 +137,16 @@ class RecordingWarmQuery extends FakeWarmQuery {
 	readonly flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]> = [];
 	readonly permissionModes: PermissionMode[] = [];
 	acknowledgePermissionMode: (mode: PermissionMode) => Promise<void> = () => Promise.resolve();
+	/** The prompt stream the pipeline handed to the SDK, to observe when a prompt is released. */
+	prompts: AsyncIterable<SDKUserMessage> | undefined;
 
 	constructor(private readonly _signal: AbortSignal) { super(); }
 
-	override query(_prompt: string | AsyncIterable<SDKUserMessage>): Query {
+	override query(prompt: string | AsyncIterable<SDKUserMessage>): Query {
 		this.queryCallCount++;
+		if (typeof prompt !== 'string') {
+			this.prompts = prompt;
+		}
 		return new RecordingQuery(this, this._signal);
 	}
 }
@@ -942,22 +947,41 @@ suite('ClaudeSdkPipeline', () => {
 
 	suite('setPermissionMode', () => {
 
-		test('a downgrade requested right as an elevated write is acknowledged is still applied', async () => {
+		/** Binds a query with a first prompt and returns the SDK-side prompt reader past it. */
+		async function bindWithFirstPrompt(disposables: Pick<DisposableStore, 'add'>) {
 			let warm!: RecordingWarmQuery;
 			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
 			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'default');
 			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* stream ends on dispose */ });
 			await flushMicrotasks();
+			const prompts = warm.prompts![Symbol.asyncIterator]();
+			await prompts.next();
+			return { pipeline, warm, prompts };
+		}
+
+		test('a downgrade requested right as an elevated write is acknowledged is applied before a waiting prompt is queued', async () => {
+			const { pipeline, warm, prompts } = await bindWithFirstPrompt(disposables);
 			const acknowledgeBypass = new DeferredPromise<void>();
-			warm.acknowledgePermissionMode = mode => mode === 'bypassPermissions' ? acknowledgeBypass.p : Promise.resolve();
+			const acknowledgeDefault = new DeferredPromise<void>();
+			warm.acknowledgePermissionMode = mode => mode === 'bypassPermissions' ? acknowledgeBypass.p : acknowledgeDefault.p;
+			const events: string[] = [];
 
 			const elevated = pipeline.setPermissionMode('bypassPermissions');
+			// Waits for the in-flight elevated write before queueing.
+			pipeline.send(makePrompt('p2'), 'turn-B').catch(() => { /* stream ends on dispose */ });
+			const queued = prompts.next().then(() => events.push('prompt queued'));
 			// Runs right after the write sees the acknowledgement and finds nothing left to apply.
 			const downgraded = acknowledgeBypass.p.then(() => pipeline.setPermissionMode('default'));
 			acknowledgeBypass.complete();
-			await Promise.all([elevated, downgraded]);
+			await timeout(0);
+			events.push('default acknowledged');
+			acknowledgeDefault.complete();
+			await Promise.all([elevated, downgraded, queued]);
 
-			assert.deepStrictEqual(warm.permissionModes, ['bypassPermissions', 'default']);
+			assert.deepStrictEqual({ permissionModes: warm.permissionModes, events }, {
+				permissionModes: ['bypassPermissions', 'default'],
+				events: ['default acknowledged', 'prompt queued'],
+			});
 		});
 
 		test('send does not queue a prompt when the newly bound query rejects a buffered downgrade', async () => {

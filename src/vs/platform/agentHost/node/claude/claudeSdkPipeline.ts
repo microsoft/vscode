@@ -441,9 +441,10 @@ export class ClaudeSdkPipeline extends Disposable {
 			this._bindWarmQuery();
 			await this._replayCurrentConfig();
 		}
-		// The replay only logs failures. Never queue a prompt on a query that has not
-		// acknowledged the requested permission mode, such as a policy downgrade.
-		if (this._permissionModeWrite?.query === this._query || this._currentPermissionMode !== this._appliedPermissionMode) {
+		// The replay only logs failures. Queue the prompt only once the current query has
+		// acknowledged the latest requested permission mode. A downgrade can be requested
+		// while this waits, for example right as an earlier elevated write is acknowledged.
+		while (this._query && !this._needsRebind && (this._permissionModeWrite?.query === this._query || (this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode))) {
 			await this._applyCurrentPermissionMode();
 		}
 		this._ensureConsumerLoop();

@@ -2109,13 +2109,15 @@ export class CodexAgent extends Disposable implements IAgent {
 			permissions: this._permissionProfile(this._readSessionConfig(owner, session.chatChannel), resolved.sandboxMode, session.agentMergeTurn ? false : undefined),
 			approvalsReviewer: resolved.approvalsReviewer,
 		};
+		// A managed restriction downgrades the reviewer even when the saved sandbox or
+		// approval policy no longer matches the ones this turn was started with.
+		const managedDowngrade = this._isAutoApprovePolicyRestricted() && requested.approvalsReviewer === 'user';
 		const isCurrent = () => !session.disposed && session.turnPermissions === turn
 			&& session.currentAppTurnId === turnId
 			&& session.threadId === threadId && this._isCurrentConnection(connection);
 		void turn.updates.queue(async () => {
-			if (!isCurrent() || requested.approvalPolicy !== turn.applied.approvalPolicy
-				|| requested.permissions !== turn.applied.permissions
-				|| requested.approvalsReviewer === turn.applied.approvalsReviewer) {
+			if (!isCurrent() || requested.approvalsReviewer === turn.applied.approvalsReviewer
+				|| (!managedDowngrade && (requested.approvalPolicy !== turn.applied.approvalPolicy || requested.permissions !== turn.applied.permissions))) {
 				return;
 			}
 			// The live API changes only the reviewer for subsequent steps. Sandbox
@@ -2127,7 +2129,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				approvalsReviewer: requested.approvalsReviewer,
 			});
 			if (result.status === 'applied' && isCurrent()) {
-				turn.applied = requested;
+				turn.applied = { ...turn.applied, approvalsReviewer: requested.approvalsReviewer };
 			}
 		}).catch(error => {
 			this._logService.warn(`[Codex:${session.sessionId}] Failed to update the active turn's approvals`, error);
