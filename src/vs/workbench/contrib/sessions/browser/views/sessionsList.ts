@@ -5086,6 +5086,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this._backSessionIds.get().has(session.sessionId)) {
 			return false;
 		}
+		// The user brought it back from Done to keep it in view.
+		if (this._autoDone.get() && this._sessionAutoDoneService.isRestored(session)) {
+			return false;
+		}
 		return now - session.updatedAt.get().getTime() >= this._quietAfterHours.get() * 3_600_000;
 	}
 

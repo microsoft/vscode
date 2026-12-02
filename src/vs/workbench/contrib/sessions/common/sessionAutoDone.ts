@@ -91,10 +91,10 @@ export function evaluateSessionDone(session: ISession, context: ISessionDoneCont
 		}
 		if (pullRequestState === 'closed') {
 			return context.declared === SessionDoneWhen.PullRequestMerged
-				? { condition, blocker: localize('autoDone.blocker.prClosed', "pull request #{0} closed without merging", pullRequest.number) }
+				? { condition, blocker: localize('autoDone.blocker.prClosed', "its pull request closed without merging") }
 				: { condition, reason: SessionDoneReason.PullRequestClosed };
 		}
-		return { condition, blocker: localize('autoDone.blocker.prOpen', "pull request #{0} is open", pullRequest.number) };
+		return { condition, blocker: localize('autoDone.blocker.prOpen', "its pull request is open") };
 	}
 	if (context.declared === SessionDoneWhen.PullRequestMerged) {
 		return { condition, blocker: localize('autoDone.blocker.noPr', "it has no pull request yet") };

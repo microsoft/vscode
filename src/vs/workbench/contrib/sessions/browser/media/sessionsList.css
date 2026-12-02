@@ -839,6 +839,14 @@
 			overflow: hidden;
 			white-space: nowrap;
 
+			/* An empty, full-height first item, so that even the first tag wraps onto the hidden line when it does not fit. */
+			&::before {
+				content: '';
+				flex: 0 0 0;
+				height: 100%;
+				margin-inline-end: calc(-1 * var(--vscode-spacing-size40));
+			}
+
 			.session-tag {
 				flex-shrink: 0;
 				color: var(--session-tag-color);
@@ -903,7 +911,7 @@
 			align-items: center;
 			flex-shrink: 0;
 			gap: var(--vscode-spacing-size20);
-			color: var(--vscode-testing-iconPassed);
+			color: var(--vscode-charts-green);
 
 			&.moved {
 				color: inherit;

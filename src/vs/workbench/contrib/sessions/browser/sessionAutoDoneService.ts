@@ -71,6 +71,8 @@ export interface ISessionAutoDoneService {
 	run(trigger: SessionAutoDoneTrigger): Promise<number>;
 	/** Brings sessions back from Done, into their custom groups; they stay until they change again. */
 	restore(sessionIds: readonly string[]): Promise<void>;
+	/** Whether the user brought the session back from Done and it has not changed since. */
+	isRestored(session: ISession, reader?: IReader): boolean;
 	dismissReceipt(): void;
 	/** Declarations of agents for sessions that have none yet, such as from mock data. */
 	seed(doneWhen: ReadonlyMap<string, SessionDoneWhen>): void;
@@ -257,6 +259,8 @@ class SessionAutoDoneService extends Disposable implements ISessionAutoDoneServi
 	async restore(sessionIds: readonly string[]): Promise<void> {
 		const ids = new Set(sessionIds);
 		const moved = this._moved.get();
+		// Recorded first, so the list already keeps the sessions in view when they come back.
+		this._markRestored(sessionIds);
 		for (const session of this._managementService.getSessions().filter(candidate => ids.has(candidate.sessionId))) {
 			const groupId = moved.get(session.sessionId)?.groupId;
 			if (session.isArchived.get()) {
@@ -266,7 +270,11 @@ class SessionAutoDoneService extends Disposable implements ISessionAutoDoneServi
 				this._groupsService.addToGroup(session.sessionId, groupId);
 			}
 		}
-		this._markRestored(sessionIds);
+	}
+
+	isRestored(session: ISession, reader?: IReader): boolean {
+		const restoredAt = (reader ? this._restored.read(reader) : this._restored.get()).get(session.sessionId);
+		return restoredAt !== undefined && (reader ? session.updatedAt.read(reader) : session.updatedAt.get()).getTime() <= restoredAt;
 	}
 
 	dismissReceipt(): void {
