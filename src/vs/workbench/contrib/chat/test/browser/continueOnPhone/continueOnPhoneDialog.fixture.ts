@@ -10,7 +10,7 @@ import { IHostService } from '../../../../../services/host/browser/host.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../test/browser/componentFixtures/fixtureUtils.js';
 import { ContinueOnPhoneDialog, IContinueOnPhoneOptions } from '../../../browser/continueOnPhone/continueOnPhoneDialog.js';
 
-const taskUrl = URI.parse('https://github.com/copilot/tasks/9f3c2b1a-5d4e-4c3b-8a7f-1e2d3c4b5a69');
+const taskUrl = URI.parse('https://github.com/copilot/tasks/9f3c2b1a-5d4e-4c3b-8a7f-1e2d3c4b5a69?source=vscode');
 
 export default defineThemedFixtureGroup({ path: 'chat/continueOnPhone/' }, {
 	CloudSession: defineComponentFixture({ render: ctx => renderDialog(ctx, { url: taskUrl, title: 'Fix flaky terminal tests' }) }),

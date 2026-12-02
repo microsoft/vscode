@@ -135,6 +135,8 @@ Drafts may expose `preparationProgress` with a startup phase, an action to open 
 
 Sessions backed by a remote agent host may expose `remoteConnectionStatus`, derived from their backing provider; it is absent when the session has no remote host. Its session-facing disconnected variant may include a machine-readable failure reason.
 
+Providers may expose `webUrl`, a web page where the session can be followed and steered from another device, such as a cloud task's GitHub task page, which GitHub Mobile opens in the app. It is absent when the session has none. Session menus offer continuing a session on the web and in GitHub Mobile only for sessions that have one.
+
 Providers may expose immutable creation provenance when a session was created by
 another session. `createdBySession` identifies the creating session and may also
 identify its chat and turn. The reference is observable so list presentation can

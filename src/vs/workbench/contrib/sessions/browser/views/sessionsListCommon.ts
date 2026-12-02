@@ -68,8 +68,6 @@ export const SessionItemInGroupContext = new RawContextKey<boolean>('sessionItem
 export const SessionItemInExternalSectionContext = new RawContextKey<boolean>('sessionItem.inExternalSection', false);
 export const SessionItemIsCloudContext = new RawContextKey<boolean>('sessionItem.isCloud', false);
 export const SessionItemCanImportContext = new RawContextKey<boolean>('sessionItem.canImport', false);
-/** Whether the session item has a web page where it can be followed and steered, such as its GitHub task page. */
-export const SessionItemHasWebUrlContext = new RawContextKey<boolean>('sessionItem.hasWebUrl', false);
 /** Whether the session item is the session of an automation run. */
 export const SessionItemIsAutomationContext = new RawContextKey<boolean>('sessionItem.isAutomation', false);
 /** Whether a canvas of the session item is pinned to the sidebar. */

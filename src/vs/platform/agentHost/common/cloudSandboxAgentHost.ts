@@ -38,6 +38,9 @@ export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSand
  */
 export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudSandbox.portForwarding.enabled';
 
+/** Configuration key offering to open a cloud sandbox session on the web and in GitHub Mobile. */
+export const CloudSandboxOpenOnWebAndMobileSettingId = 'chat.agentHost.cloudSandbox.openOnWebAndMobile.enabled';
+
 /**
  * Whether cloud sandbox sessions can be created or connected to. A sandbox is reached over the
  * remote-agent-host relay, so it needs that setting too.
@@ -224,9 +227,23 @@ export function cloudSandboxTaskResource(taskId: string): URI {
 	return URI.from({ scheme: CLOUD_SANDBOX_TASK_SCHEME, path: `/${taskId}` });
 }
 
+/** The ID of the task a {@link cloudSandboxTaskResource} names, or `undefined` for any other resource. */
+export function getCloudSandboxTaskId(resource: URI | undefined): string | undefined {
+	if (resource?.scheme !== CLOUD_SANDBOX_TASK_SCHEME) {
+		return undefined;
+	}
+	const taskId = resource.path.slice(1);
+	return taskId && !taskId.includes('/') ? taskId : undefined;
+}
+
 /** The task's page on GitHub, where it can be followed and steered. GitHub Mobile opens these pages in the app. */
 export function cloudSandboxTaskWebUrl(taskId: string): URI {
 	return URI.from({ scheme: 'https', authority: 'github.com', path: `/copilot/tasks/${taskId}` });
+}
+
+/** A task page as VS Code shares it with GitHub Mobile, tagged so the app can tell where it was opened from. */
+export function cloudSandboxTaskMobileUrl(webUrl: URI): URI {
+	return webUrl.with({ query: 'source=vscode' });
 }
 
 /** Whether a default-titled task has remained queued and unmodified for at least 24 hours. */

@@ -5,22 +5,21 @@
 
 import './media/continueOnPhone.css';
 import { $, addDisposableListener, append, EventType } from '../../../../../base/browser/dom.js';
-import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Dialog, DialogContentsAlignment } from '../../../../../base/browser/ui/dialog/dialog.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { parseLinkedText } from '../../../../../base/common/linkedText.js';
 import { encodeQrCode, IQrCode } from '../../../../../base/common/qrCode.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { createWorkbenchDialogOptions } from '../../../../browser/parts/dialogs/dialog.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 
-/** GitHub Mobile's landing page, which links to the App Store and Google Play. */
-const GITHUB_MOBILE_URL = 'https://github.com/mobile';
+const APP_STORE_URL = 'https://apps.apple.com/app/github/id1477376905';
+const GOOGLE_PLAY_URL = 'https://play.google.com/store/apps/details?id=com.github.android';
 
 /** The light modules around the symbol that scanners need to find it. */
 const QUIET_ZONE_MODULES = 4;
@@ -32,7 +31,7 @@ export interface IContinueOnPhoneOptions {
 	readonly title?: string;
 }
 
-/** Shows a QR code that continues a session on a phone, and its link for copying. */
+/** Shows a QR code that opens a session in GitHub Mobile, and its link. */
 export class ContinueOnPhoneDialog extends Disposable {
 
 	private readonly _dialog: Dialog;
@@ -43,18 +42,17 @@ export class ContinueOnPhoneDialog extends Disposable {
 		@IKeybindingService keybindingService: IKeybindingService,
 		@IHostService hostService: IHostService,
 		@IOpenerService private readonly _openerService: IOpenerService,
-		@IClipboardService private readonly _clipboardService: IClipboardService,
 	) {
 		super();
 		const slots: { body?: HTMLElement } = {};
 		this._dialog = this._register(new Dialog(
 			layoutService.activeContainer,
-			localize('continueOnPhone.title', "Continue on Your Phone"),
-			[localize('continueOnPhone.copyLink', "Copy Link"), localize('continueOnPhone.close', "Close")],
+			localize('continueOnPhone.title', "Open on Mobile"),
+			[localize('continueOnPhone.close', "Close")],
 			createWorkbenchDialogOptions({
 				type: 'none',
 				icon: Codicon.deviceMobile,
-				cancelId: 1,
+				cancelId: 0,
 				alignment: DialogContentsAlignment.Vertical,
 				renderBody: container => { slots.body = container; },
 				extraClasses: ['continue-on-phone-dialog'],
@@ -67,19 +65,15 @@ export class ContinueOnPhoneDialog extends Disposable {
 
 	/** Shows the modal, and resolves once it closed. */
 	async show(): Promise<void> {
-		const result = await this._dialog.show();
-		if (result.button === 0) {
-			await this._clipboardService.writeText(this._options.url.toString(true));
-			status(localize('continueOnPhone.copied', "Link copied"));
-		}
+		await this._dialog.show();
 	}
 
 	private _renderBody(container: HTMLElement): void {
 		const url = this._options.url.toString(true);
 		const element = append(container, $('.continue-on-phone'));
 		append(element, $('p.continue-on-phone-description', undefined, this._options.title
-			? localize('continueOnPhone.descriptionWithTitle', "Scan the QR code with your phone's camera to continue \"{0}\" in GitHub Mobile.", this._options.title)
-			: localize('continueOnPhone.description', "Scan the QR code with your phone's camera to continue in GitHub Mobile.")));
+			? localize('continueOnPhone.descriptionWithTitle', "Scan with your phone or tablet to open \"{0}\" in GitHub Mobile.", this._options.title)
+			: localize('continueOnPhone.description', "Scan with your phone or tablet to open this session in GitHub Mobile.")));
 
 		const qr = append(element, $('.continue-on-phone-qr', {
 			role: 'img',
@@ -87,17 +81,24 @@ export class ContinueOnPhoneDialog extends Disposable {
 		}));
 		qr.appendChild(renderQrCodeSvg(encodeQrCode(url)));
 
-		const link = append(element, $<HTMLAnchorElement>('a.continue-on-phone-link', { href: url }, url));
+		this._appendLink(element, url, url, 'continue-on-phone-link');
+
+		const hint = append(element, $('p.continue-on-phone-hint'));
+		const getApp = localize({ key: 'continueOnPhone.getApp', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "Don't have GitHub Mobile? Get it for [iOS]({0}) or [Android]({1}).", APP_STORE_URL, GOOGLE_PLAY_URL);
+		for (const node of parseLinkedText(getApp).nodes) {
+			if (typeof node === 'string') {
+				append(hint, node);
+			} else {
+				this._appendLink(hint, node.label, node.href);
+			}
+		}
+	}
+
+	private _appendLink(container: HTMLElement, label: string, href: string, className?: string): void {
+		const link = append(container, $<HTMLAnchorElement>(className ? `a.${className}` : 'a', { href }, label));
 		this._register(addDisposableListener(link, EventType.CLICK, e => {
 			e.preventDefault();
-			this._openerService.open(this._options.url, { openExternal: true });
-		}));
-
-		const hint = append(element, $('p.continue-on-phone-hint', undefined, localize('continueOnPhone.noApp', "Don't have GitHub Mobile?"), ' '));
-		const getApp = append(hint, $<HTMLAnchorElement>('a', { href: GITHUB_MOBILE_URL }, localize('continueOnPhone.getApp', "Get the app")));
-		this._register(addDisposableListener(getApp, EventType.CLICK, e => {
-			e.preventDefault();
-			this._openerService.open(URI.parse(GITHUB_MOBILE_URL), { openExternal: true });
+			this._openerService.open(URI.parse(href), { openExternal: true });
 		}));
 	}
 }

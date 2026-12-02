@@ -253,6 +253,8 @@ import './contrib/sessions/browser/agentsView/agentHostWorktreeChatResolver.cont
 import './contrib/chat/browser/contextContrib/chatContext.contribution.js';
 import './contrib/imageCarousel/browser/imageCarousel.contribution.js';
 import './contrib/sessions/browser/chatView/chatViewSessionsList.contribution.js';
+// Open on > Web and Mobile for cloud sessions
+import './contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 // Forwarded ports of the cloud sandbox a chat runs in
 import './contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution.js';
 import './contrib/sessions/providers/remoteAgentHost/browser/editorCloudSandboxPorts.contribution.js';

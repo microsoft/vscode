@@ -28,6 +28,9 @@ import { IContextMenuService } from '../../../../../platform/contextview/browser
 import { IConfirmation, IConfirmationResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { CloudSandboxOpenOnWebAndMobileSettingId, cloudSandboxTaskResource, cloudSandboxTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { OPEN_SESSION_ON_WEB_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -575,12 +578,13 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
-	test('Open in offers GitHub.com and GitHub Mobile for a session with a web page, and opens that page', async () => {
-		const webUrl = URI.parse('https://github.com/copilot/tasks/task-1');
-		const session: ISession = { ...createTestSession('Cloud').session, webUrl: constObservable(webUrl) };
+	test('Open on offers the web and GitHub Mobile for a session with a web page, and opens it on vscode.dev', async () => {
+		const session: ISession = { ...createTestSession('Cloud').session, resource: cloudSandboxTaskResource('task-1'), webUrl: constObservable(cloudSandboxTaskWebUrl('task-1')) };
 		const harness = createListHarness(disposables, [session]);
 		const { instantiationService, store } = harness;
-		const contextKeyService = store.add(new ContextKeyService(instantiationService.get(IConfigurationService)));
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		await configurationService.setUserConfiguration(CloudSandboxOpenOnWebAndMobileSettingId, true);
+		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -588,6 +592,7 @@ suite('Sessions list context menus', () => {
 		store.add(instantiationService.createInstance(SessionsArchiveActionsContribution));
 		const opened: string[] = [];
 		instantiationService.stub(IOpenerService, { open: async (resource: URI | string) => { opened.push(resource.toString()); return true; } });
+		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: 'stable' }));
 		const contextMenuService = new TestContextMenuService();
 		instantiationService.stub(IContextMenuService, contextMenuService);
 		const container = harness.createContainer(400, 500);
@@ -602,16 +607,19 @@ suite('Sessions list context menus', () => {
 		assert.ok(row);
 
 		dispatchContextMenu(row);
-		const openIn = contextMenuService.delegate!.getActions().find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Open in');
+		const actions = contextMenuService.delegate!.getActions();
+		const openOn = actions.find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Open on');
 		contextMenuService.delegate!.onHide?.(false);
-		await instantiationService.invokeFunction(CommandsRegistry.getCommand('sessions.list.openOnGitHub')!.handler, [session]);
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand(OPEN_SESSION_ON_WEB_COMMAND_ID)!.handler, [session]);
 
 		assert.deepStrictEqual({
-			openIn: openIn?.actions.map(action => action instanceof Separator ? '---' : action.label),
+			navigation: actions.slice(0, actions.findIndex(action => action instanceof Separator)).map(action => action.label),
+			openOn: openOn?.actions.map(action => action.label),
 			opened,
 		}, {
-			openIn: ['Split View', '---', 'Editor Window', '---', 'GitHub.com', 'GitHub Mobile...'],
-			opened: [webUrl.toString()],
+			navigation: ['Open in', 'Open on', 'Open Customizations'],
+			openOn: isWeb ? ['Mobile'] : ['Web', 'Mobile'],
+			opened: ['https://vscode.dev/agents?session=cloud-sandbox-task%3A%2Ftask-1'],
 		});
 	});
 
