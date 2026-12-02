@@ -172,6 +172,36 @@ suite('Sessions - Session View', () => {
 		});
 	}
 
+	test('a composer that sends a draft\'s first request stays with it also as its pane clears its draft, such as for a workspace-less draft: the pane gets a composer of its own, which the next draft keeps', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService } = createSessionViewTestServices(store);
+		const createdViews: TestNewSessionView[] = [];
+		instantiationService.stub(IChatViewFactory, new class extends mock<IChatViewFactory>() {
+			override createNewChatView(): AbstractChatView {
+				// Kept as its pane clears its draft, as a composer of a workspace-less draft is
+				const view = new class extends TestNewSessionView {
+					override get preserveOnSessionClear(): boolean { return true; }
+				}();
+				createdViews.push(view);
+				return view;
+			}
+		}());
+		stubSessionsHostLayout(instantiationService);
+		const host = store.add(instantiationService.createInstance(SessionView, undefined));
+
+		host.openPane(testPaneOf(createTestActiveSession('sending', false, { isNewSessionRequestInProgress: constObservable(true) })), {});
+		host.openPane(testPaneOf(undefined), {});
+		host.openPane(testPaneOf(createTestActiveSession('next', false)), {});
+
+		assert.deepStrictEqual({
+			disposed: createdViews.map(view => view.disposed),
+			shown: createdViews.findIndex(view => host.element.contains(view.element)),
+		}, {
+			disposed: [true, false],
+			shown: 1,
+		});
+	});
+
 	test('is a pane host in the host it is created in, for as long as it lives', () => {
 		const { instantiationService, sessionHostService } = createSessionViewTestServices(disposables);
 		stubSessionsHostLayout(instantiationService);

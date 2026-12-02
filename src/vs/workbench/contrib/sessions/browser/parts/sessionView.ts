@@ -288,12 +288,12 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		this._openSessionDisposables.add(this._handleContextKeys(content));
 
 		this._header.setSession(content);
+		// The composer that sends the previous draft's first request stays with that request, which goes on when its pane
+		// shows another draft, or none, and gives the prompt back if it fails: the pane gets a composer of its own.
+		const previousSending = !!previous && previous !== session && !isSessionCreated(previous) && !!previous.isNewSessionRequestInProgress?.get();
 		if (session && content && !isSessionCreated(session)) {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			// The composer that sends the previous draft's first request stays with that request, which goes on when its pane
-			// shows another draft and gives the prompt back if it fails: another draft gets a composer of its own.
-			const previousSending = !!previous && previous !== session && !isSessionCreated(previous) && !!previous.isNewSessionRequestInProgress?.get();
 			if (!view || view.kind !== 'newSession' || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
@@ -352,7 +352,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		} else {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view?.preserveOnSessionClear) {
+			if (!view?.preserveOnSessionClear || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}
