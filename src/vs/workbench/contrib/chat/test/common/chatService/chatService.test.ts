@@ -7392,34 +7392,6 @@ suite('ChatService', () => {
 			assert.deepStrictEqual(request.response?.response.value.map(part => part.kind === 'markdownContent' ? part.content.value : part.kind), ['continued']);
 		});
 
-		test('continues progress streaming after removing a temporary progress item', async () => {
-			const onDidStartServerRequest = testDisposables.add(new Emitter<IChatSessionServerRequest>());
-			const progressObs = observableValue<IChatProgress[]>('progress', []);
-			const { resource } = setupRemoteProvider({
-				history: [],
-				progressObs,
-				isCompleteObs: observableValue<boolean>('complete', false),
-				interruptActiveResponseCallback: async () => true,
-				onDidStartServerRequest: onDidStartServerRequest.event,
-			});
-
-			const testService = createChatService();
-			const ref = await testService.acquireOrLoadSession(resource, ChatAgentLocation.Chat, CancellationToken.None);
-			assert.ok(ref);
-			testDisposables.add(ref);
-			onDidStartServerRequest.fire({ id: 'turn-1', prompt: 'server request' });
-
-			const request = ref.object.lastRequest!;
-			const prefix = { kind: 'markdownContent', content: new MarkdownString('prefix') } satisfies IChatProgress;
-			const temporary = { kind: 'markdownContent', content: new MarkdownString('temporary') } satisfies IChatProgress;
-			const next = { kind: 'markdownContent', content: new MarkdownString('next') } satisfies IChatProgress;
-			progressObs.set([prefix, temporary], undefined);
-			progressObs.set([prefix], undefined);
-			progressObs.set([prefix, next], undefined);
-
-			assert.deepStrictEqual(request.response?.response.value.map(part => part.kind === 'markdownContent' ? part.content.value : part.kind), ['prefix', 'temporary', 'next']);
-		});
-
 		test('already-complete session at load time: no initial pending request, response is completed via autorun', async () => {
 			const progressObs = observableValue<IChatProgress[]>('progress', []);
 			const isCompleteObs = observableValue<boolean>('isComplete', true);

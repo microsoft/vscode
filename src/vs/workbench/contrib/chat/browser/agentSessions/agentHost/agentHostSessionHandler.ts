@@ -1074,13 +1074,6 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		this.progressObs.set([...current, ...items], undefined);
 	}
 
-	removeProgress(item: IChatProgress): void {
-		const current = this.progressObs.get();
-		if (current.includes(item)) {
-			this.progressObs.set(current.filter(candidate => candidate !== item), undefined);
-		}
-	}
-
 	/**
 	 * Marks the active turn as complete.
 	 */
@@ -3362,10 +3355,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const chatURI = initial.chat.toString();
 
 			if (!this._isOwnedClientToolRequest(initial)) {
-				if (initial.kind === SessionInputRequestKind.ToolConfirmation
-					&& initial.toolCall.contributor?.kind !== ToolCallContributorKind.Client) {
-					this._watchForUnobservedToolConfirmation(request$, backendSession, sessionResource, itemStore);
-				}
 				return;
 			}
 
@@ -3478,97 +3467,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 				}));
 			}
-		}));
-	}
-
-	private _watchForUnobservedToolConfirmation(
-		request$: IObservable<ObservedSessionInputRequest>,
-		backendSession: URI,
-		sessionResource: URI,
-		store: DisposableStore,
-	): void {
-		const fallback = store.add(new MutableDisposable<DisposableStore>());
-		let fallbackKey: string | undefined;
-		let fallbackInvocation: ChatToolInvocation | undefined;
-		store.add(autorun(reader => {
-			const request = request$.read(reader);
-			if (request.kind !== SessionInputRequestKind.ToolConfirmation
-				|| request.toolCall.status !== ToolCallStatus.PendingConfirmation
-				|| request.toolCall.contributor?.kind === ToolCallContributorKind.Client) {
-				fallback.clear();
-				return;
-			}
-
-			const toolCallKey = this._toolCallKey(request.chat, request.turnId, request.toolCall.toolCallId);
-			if (this._renderedRequests.read(reader).has(toolCallKey)) {
-				fallback.clear();
-				return;
-			}
-			const owner = this._getClientToolOwner(backendSession, sessionResource);
-			if (!this._activeClientEntries.has(owner.sessionResource)) {
-				fallback.clear();
-				return;
-			}
-			const chatSession = this._activeSessions.get(owner.sessionResource);
-			if (!chatSession) {
-				fallback.clear();
-				return;
-			}
-			if (fallback.value) {
-				if (fallbackKey === toolCallKey && fallbackInvocation) {
-					fallbackInvocation.updatePreparedInvocation(
-						toolCallStateToPreparedInvocation(request.toolCall, backendSession, this._config.connectionAuthority, owner.sessionResource.authority, undefined, this._config.connection.resourceUris),
-						fallbackInvocation.parameters,
-					);
-					return;
-				}
-				fallback.clear();
-			}
-
-			const confirmationStore = new DisposableStore();
-			const cancellation = confirmationStore.add(new CancellationTokenSource());
-			const invocation = toolCallStateToInvocation(
-				request.toolCall,
-				undefined,
-				backendSession,
-				this._config.connectionAuthority,
-				owner.sessionResource.authority,
-				undefined,
-				this._config.connection.resourceUris,
-			);
-			fallbackKey = toolCallKey;
-			fallbackInvocation = invocation;
-			confirmationStore.add(toDisposable(() => {
-				cancellation.cancel();
-				if (!IChatToolInvocation.isComplete(invocation)) {
-					invocation.didExecuteTool(undefined);
-				}
-				chatSession.removeProgress(invocation);
-				if (fallbackInvocation === invocation) {
-					fallbackKey = undefined;
-					fallbackInvocation = undefined;
-				}
-			}));
-			fallback.value = confirmationStore;
-			chatSession.appendProgress([invocation]);
-			const getPendingCall = () => {
-				const current = request$.read(undefined);
-				return current.kind === SessionInputRequestKind.ToolConfirmation
-					&& current.toolCall.status === ToolCallStatus.PendingConfirmation
-					&& this._toolCallKey(current.chat, current.turnId, current.toolCall.toolCallId) === toolCallKey
-					? current.toolCall
-					: undefined;
-			};
-			this._signalToolConfirmation();
-			this._awaitToolConfirmation(
-				invocation,
-				request.toolCall.toolCallId,
-				backendSession,
-				request.turnId,
-				cancellation.token,
-				getPendingCall,
-				request.chat,
-			);
 		}));
 	}
 
@@ -5236,9 +5134,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			opts.sink([invocation]);
 		}
 
+		store.add(this._watchSubagentToolCall(part$, invocation, opts, subagentContext));
 		store.add(autorun(reader => {
 			const toolCall = part$.read(reader).toolCall;
-			this._trackSubagentToolCall(toolCall, invocation, opts, subagentContext);
 			if ((toolCall.status === ToolCallStatus.Completed || toolCall.status === ToolCallStatus.Cancelled) && !IChatToolInvocation.isComplete(invocation)) {
 				this._finalizeToolInvocation(invocation, toolCall, opts);
 			}
@@ -5336,7 +5234,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._signalToolConfirmation();
 			this._awaitToolConfirmation(invocation, toolCallId, opts.backendSession, opts.turnId, opts.cancellationToken, getPendingCall, opts.chatURI);
 		}
-		this._trackSubagentToolCall(initial, invocation, opts, subagentContext);
 		const outputTerminalAttachment: IOutputTerminalAttachment = {
 			disposable: new MutableDisposable()
 		};
@@ -5437,8 +5334,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}
 			}
 
-			this._trackSubagentToolCall(tc, invocation, opts, subagentContext);
-
 			if ((status === ToolCallStatus.Completed || status === ToolCallStatus.Cancelled) && !IChatToolInvocation.isComplete(invocation)) {
 				// Detach live non-PTY output before completion synchronously rebuilds the terminal subpart.
 				if (status === ToolCallStatus.Completed) {
@@ -5448,6 +5343,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				this._finalizeToolInvocation(invocation, tc, opts);
 			}
 		}));
+		store.add(this._watchSubagentToolCall(part$, invocation, opts, subagentContext));
 
 		// If the turn ends with the tool still mid-flight (e.g. external
 		// cancellation), settle the invocation so the UI does not get stuck.
@@ -5513,23 +5409,24 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 	}
 
+	/** Watch for a late catalog entry during the turn; only known child owners need tracking after it ends. */
+	private _watchSubagentToolCall(part$: IObservable<ToolCallResponsePart>, invocation: ChatToolInvocation, opts: IObserveTurnOptions, context: ISubagentContext): IDisposable {
+		return autorun(reader => this._trackSubagentToolCall(part$.read(reader).toolCall, invocation, opts, context, reader));
+	}
+
 	/** Retains tools in their owning chat's snapshot and keeps launch discovery alive after the parent turn ends. */
-	private _trackSubagentToolCall(toolCall: ToolCallState, invocation: ChatToolInvocation, opts: IObserveTurnOptions, context: ISubagentContext): void {
+	private _trackSubagentToolCall(toolCall: ToolCallState, invocation: ChatToolInvocation, opts: IObserveTurnOptions, context: ISubagentContext, reader?: IReader): void {
 		const snapshotTools = context.snapshots.get(opts.chatURI)?.toolCalls;
 		if (snapshotTools && !snapshotTools.has(toolCall.toolCallId)) {
 			snapshotTools.set(toolCall.toolCallId, invocation);
-		}
-		const hasCatalogChild = context.chats.get().some(chat => chat.parentChat === opts.chatURI && chat.toolCallId === toolCall.toolCallId);
-		if (!canOwnSubagentChat(toolCall) && !hasCatalogChild
-			&& toolCall.status !== ToolCallStatus.Streaming
-			&& toolCall.status !== ToolCallStatus.Running
-			&& toolCall.status !== ToolCallStatus.PendingConfirmation) {
-			return;
 		}
 		let tracked = context.toolCalls.get(toolCall.toolCallId);
 		if (tracked) {
 			tracked.set({ toolCall, invocation }, undefined);
 		} else {
+			if (!canOwnSubagentChat(toolCall) && !context.chats.read(reader).some(chat => chat.parentChat === opts.chatURI && chat.toolCallId === toolCall.toolCallId)) {
+				return;
+			}
 			tracked = observableValue(context, { toolCall, invocation });
 			context.toolCalls.set(toolCall.toolCallId, tracked);
 			const state = tracked;
@@ -5567,7 +5464,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const observation = subagentContext.observations.get(toolCallId);
 		const isObserved = !!observation;
 		const currentData = invocation.toolSpecificData?.kind === 'subagent' ? invocation.toolSpecificData : undefined;
-		const prepared = toolCallStateToPreparedInvocation(toolCall, opts.backendSession, this._config.connectionAuthority, opts.sessionResource.authority, undefined, this._config.connection.resourceUris);
 		// Host-advertised resources are authoritative when duplicate catalog edges exist.
 		const advertisedChatResource = readToolCallMeta(toolCall).subagentChatUri;
 		const chats = subagentContext.chats.read(reader);
@@ -5576,8 +5472,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			? childChats[0]
 			: childChats.find(chat => chat.resource === advertisedChatResource);
 		if (!canOwnSubagentChat(toolCall) && !childChat) {
+			if (observation) {
+				this._disposeSubagentObservation(subagentContext, toolCallId, observation.chatResource);
+			}
+			if (currentData?.isChatAvailable) {
+				currentData.isChatAvailable = false;
+				invocation.notifyToolSpecificDataChanged();
+			}
 			return;
 		}
+		const prepared = toolCallStateToPreparedInvocation(toolCall, opts.backendSession, this._config.connectionAuthority, opts.sessionResource.authority, undefined, this._config.connection.resourceUris);
 		const protocolData = prepared.toolSpecificData?.kind === 'subagent'
 			? prepared.toolSpecificData
 			: childChat ? {
@@ -5649,7 +5553,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			&& shouldObserveSubagentChat(toolCall, !!childChat)
 			&& (!opts.subagentSnapshot?.waitForActivity || isObserved || hasActiveDescendant || !!(childChat && (childChat.status & SessionStatus.InProgress)));
 		if (observation && (observation.chatResource !== childChatUri || !shouldObserve)) {
-			subagentContext.observations.deleteAndDispose(toolCallId);
+			this._disposeSubagentObservation(subagentContext, toolCallId, observation.chatResource);
 		}
 		if (childChatUri === undefined || subagentContext.observations.has(toolCallId)) {
 			return;
@@ -5777,7 +5681,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (!renderedBySnapshot) {
 			opts.sink([invocation]);
 		}
-		this._trackSubagentToolCall(initial, invocation, opts, subagentContext);
+		store.add(this._watchSubagentToolCall(part$, invocation, opts, subagentContext));
 
 		let confirmationDispatched = false;
 
@@ -5836,7 +5740,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
-			this._trackSubagentToolCall(tc, invocation, opts, subagentContext);
 			const cancellation = tc.status === ToolCallStatus.Cancelled
 				? {
 					reason: tc.reason === ToolCallCancellationReason.Skipped ? ToolConfirmKind.Skipped : ToolConfirmKind.Denied,
@@ -6794,6 +6697,19 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return innerParts;
 	}
 
+	/** Locally settled cards are not authoritative snapshots to adopt if the child returns. */
+	private _disposeSubagentObservation(context: ISubagentContext, toolCallId: string, childChatUri: string): void {
+		for (const resource of getSubagentChatDescendants(context.chats.get(), childChatUri)) {
+			const snapshot = context.snapshots.get(resource);
+			for (const [id, part] of snapshot?.toolCalls ?? []) {
+				if (part instanceof ChatToolInvocation && !IChatToolInvocation.isComplete(part)) {
+					snapshot?.toolCalls.delete(id);
+				}
+			}
+		}
+		context.observations.deleteAndDispose(toolCallId);
+	}
+
 	/** Forwards active child tools into the parent pill; catalog-settled subtrees release observation after their terminal actions. */
 	private async _observeSubagentSession(
 		sessionResource: URI,
@@ -6845,16 +6761,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					data.duration = Math.max(0, Date.now() - data.startedAt);
 				}
 			}
-			// Disposal settles in-flight cards locally; those are not authoritative snapshots to adopt on recovery.
-			for (const resource of getSubagentChatDescendants(subagentContext.chats.read(undefined), childChatUri)) {
-				const snapshot = subagentContext.snapshots.get(resource);
-				for (const [toolCallId, part] of snapshot?.toolCalls ?? []) {
-					if (part instanceof ChatToolInvocation && !IChatToolInvocation.isComplete(part)) {
-						snapshot?.toolCalls.delete(toolCallId);
-					}
-				}
-			}
-			subagentContext.observations.deleteAndDispose(parentToolCallId);
+			this._disposeSubagentObservation(subagentContext, parentToolCallId, childChatUri);
 			parentInvocation.notifyToolSpecificDataChanged();
 			this._logService.warn(`[AgentHost] Failed to subscribe to subagent chat: ${childChatUri}`, error);
 		};

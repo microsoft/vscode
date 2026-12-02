@@ -2854,63 +2854,33 @@ suite('AgentHostClientTools', () => {
 				'the initial snapshot invocation should be completed, not orphaned');
 		});
 
-		for (const approved of [true, false]) {
-			test(`surfaces an unobserved session confirmation and routes ${approved ? 'approval' : 'denial'} to its chat`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-				const { handler, connection } = createHandlerWithMocks(disposables, []);
-				const sessionResource = URI.parse('agent-host-copilot:/session-1');
-				const backendSession = AgentSession.uri('copilot', 'session-1').toString();
-				const subagentChat = buildSubagentChatUri(backendSession, 'task-call-1');
-				const session = await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
-				disposables.add(toDisposable(() => session.dispose()));
+		test('does not auto-deny an unclaimed session confirmation', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { handler, connection } = createHandlerWithMocks(disposables, []);
+			const sessionResource = URI.parse('agent-host-copilot:/session-1');
+			const backendSession = AgentSession.uri('copilot', 'session-1').toString();
+			const subagentChat = buildSubagentChatUri(backendSession, 'task-call-1');
+			await handler.provideChatSessionContent(sessionResource, CancellationToken.None);
 
-				connection.applySessionAction(URI.parse(backendSession), {
-					type: ActionType.SessionInputNeededSet,
-					request: {
-						id: 'approval-1',
-						kind: SessionInputRequestKind.ToolConfirmation,
-						chat: subagentChat,
-						turnId: 'subagent-turn-1',
-						toolCall: {
-							status: ToolCallStatus.PendingConfirmation,
-							toolCallId: 'mcp-call-1',
-							toolName: 'computer_use',
-							displayName: 'Computer use',
-							invocationMessage: 'Use computer',
-							contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-1' },
-						},
-					},
-				});
-				await timeout(0);
-
-				const progress = (session as unknown as { progressObs: IObservable<IChatProgress[]> }).progressObs.get();
-				const invocation = progress.find((part): part is ChatToolInvocation => part instanceof ChatToolInvocation && part.toolCallId === 'mcp-call-1');
-				assert.ok(invocation);
-				const confirmation = connection.dispatchedActions.find(entry => isChatAction(entry.action)
-					&& entry.action.type === ActionType.ChatToolCallConfirmed
-					&& entry.action.toolCallId === 'mcp-call-1');
-				assert.strictEqual(confirmation, undefined);
-
-				IChatToolInvocation.confirmWith(invocation, approved
-					? { type: ToolConfirmKind.UserAction }
-					: { type: ToolConfirmKind.Denied, source: 'user' });
-				await timeout(0);
-
-				const sent = connection.dispatchedActions.find(entry => isChatAction(entry.action)
-					&& entry.action.type === ActionType.ChatToolCallConfirmed
-					&& entry.action.toolCallId === 'mcp-call-1');
-				assert.deepStrictEqual({
-					state: invocation.state.get().type,
-					channel: sent?.channel,
-					turnId: sent?.action.type === ActionType.ChatToolCallConfirmed ? sent.action.turnId : undefined,
-					approved: sent?.action.type === ActionType.ChatToolCallConfirmed ? sent.action.approved : undefined,
-				}, {
-					state: approved ? IChatToolInvocation.StateKind.Executing : IChatToolInvocation.StateKind.Cancelled,
-					channel: subagentChat,
+			connection.applySessionAction(URI.parse(backendSession), {
+				type: ActionType.SessionInputNeededSet,
+				request: {
+					id: 'approval-1',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: subagentChat,
 					turnId: 'subagent-turn-1',
-					approved,
-				});
-			}));
-		}
+					toolCall: {
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'powershell-call-1',
+						toolName: 'powershell',
+						displayName: 'PowerShell',
+						invocationMessage: 'Run PowerShell',
+					},
+				},
+			});
+			await timeout(UNOBSERVED_CLIENT_TOOL_GRACE_MS + 1);
+
+			assert.strictEqual(connection.dispatchedActions.some(entry => entry.action.type === ActionType.ChatToolCallConfirmed && entry.action.toolCallId === 'powershell-call-1'), false);
+		}));
 
 		test('does not cancel an unclaimed chat input request', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { handler, connection } = createHandlerWithMocks(disposables, []);
