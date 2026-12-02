@@ -3,6 +3,7 @@
 	"private": true,
 	"type": "commonjs",
 	"devDependencies": {
+		"@novnc/novnc": "1.7.0",
 		"@playwright/test": "^1.61.1",
 		"@vscode/test-electron": "^2.4.0",
 		"@vscode/test-web": "^0.0.81",

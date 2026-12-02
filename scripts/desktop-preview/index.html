@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- Copyright (c) Microsoft Corporation. Licensed under the MIT License. -->
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_HASH'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Read-only desktop preview</title>
+	<style>
+		:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+		body { max-width: 56rem; margin: auto; padding: 1rem; }
+		#screen { width: 100%; aspect-ratio: 16 / 9; }
+		pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+	</style>
+</head>
+<body>
+	<main>
+		<h1>Read-only desktop preview</h1>
+		<p>This is a local sample, not your sandbox. Keyboard and pointer input are not forwarded.</p>
+		<button id="connection" disabled>Connect Sample</button>
+		<button id="advance" disabled>Advance Sample Frame</button>
+		<p role="status" id="status">Viewer not loaded. Build the preview and reload this page.</p>
+		<figure>
+			<div id="screen" inert></div>
+			<figcaption id="description">No desktop displayed.</figcaption>
+		</figure>
+		<details>
+			<summary>Third-party notices</summary>
+			<p>Viewer: noVNC 1.7.0 (https://github.com/novnc/noVNC/tree/v1.7.0).</p>
+			<pre>THIRD_PARTY_NOTICES</pre>
+		</details>
+	</main>
+	<script type="module">/* VIEWER_BUNDLE */</script>
+</body>
+</html>
