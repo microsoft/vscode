@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { isWslcExecutable, toWslcCommand } from '../../node/devContainerEngine.js';
+import { getWslcErrorCode, isWslcExecutable, toWslcCommand } from '../../node/devContainerEngine.js';
 
 suite('Dev Container engines', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -59,5 +59,27 @@ suite('Dev Container engines', () => {
 	test('recognizes WSLc by the file name of an executable path', () => {
 		const paths = ['wslc', 'WSLC.EXE', 'C:\\Program Files\\WSL\\wslc.exe', 'c:/tools/WslC', 'docker', 'C:\\WSL\\wslc.cmd', 'C:\\wslc\\docker.exe', 'mywslc.exe'];
 		assert.deepStrictEqual(paths.filter(isWslcExecutable), ['wslc', 'WSLC.EXE', 'C:\\Program Files\\WSL\\wslc.exe', 'c:/tools/WslC']);
+	});
+
+	test('reads the error code that WSLc prints after its error message', () => {
+		const error = (message: string, label: string, code: string) => `${message}\r\n${label}: ${code}\r\nIf this error was unexpected, please consider searching for existing issues or filing a new issue at https://github.com/microsoft/WSL/issues.\r\n`;
+		assert.deepStrictEqual([
+			error('Session not found: \'wslc-cli-user\'', 'Error code', 'WSLC_E_SESSION_NOT_FOUND'),
+			error('Katastrophaler Fehler', 'Fehlercode', 'Wsl/Service/CreateSession/E_UNEXPECTED'),
+			error('Access is denied.', 'エラー コード', '0x80070005'),
+			error('Le délai d’attente a expiré.', 'Code d’erreur ', '?(64)/ERROR_TIMEOUT'),
+			// Other text after a label, such as a path or name, is not a code.
+			'Object not found: MY_CONTAINER-1\r\n',
+			error('Failed', 'Error code', 'C:\\Users\\user'),
+			'',
+		].map(getWslcErrorCode), [
+			'WSLC_E_SESSION_NOT_FOUND',
+			'Wsl/Service/CreateSession/E_UNEXPECTED',
+			'0x80070005',
+			'?(64)/ERROR_TIMEOUT',
+			undefined,
+			undefined,
+			undefined,
+		]);
 	});
 });

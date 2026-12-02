@@ -4,11 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { win32 } from '../../../base/common/path.js';
+import { devContainerEngineErrorCodePattern } from '../common/devContainerAgentHost.js';
 import type { ICommandResult } from './devContainerSamples.js';
 
 /** Whether an executable path names WSLc: its file name is `wslc` or `wslc.exe`, in any case and with either path separator. */
 export function isWslcExecutable(path: string): boolean {
 	return /^wslc(?:\.exe)?$/i.test(win32.basename(path));
+}
+
+/** The line after WSLc's error message with its error code, e.g., `Error code: WSLC_E_SESSION_NOT_FOUND`, whose label WSLc localizes. */
+const wslcErrorCodeLinePattern = new RegExp(String.raw`^[^:\r\n]{1,40}:[ \t]*(?<code>${devContainerEngineErrorCodePattern})[ \t]*\r?$`, 'm');
+
+/** The error code that WSLc printed with its error message, if any. */
+export function getWslcErrorCode(output: string): string | undefined {
+	return wslcErrorCodeLinePattern.exec(output)?.groups?.code;
 }
 
 /** A Docker CLI command converted for another container engine's CLI. */
