@@ -2751,10 +2751,10 @@ suite('LanguageModelToolsService', () => {
 		testTelemetryService.reset();
 
 		// Test error telemetry
-		const errorTool = registerToolForTest(testService, store, 'errorTool', {
+		const errorTool = registerToolForTest(testService, store, 'mcp_private_errorTool', {
 			prepareToolInvocation: async () => ({}),
 			invoke: async () => { throw new Error('Tool error'); }
-		});
+		}, { source: { type: 'mcp', collectionId: 'collection', definitionId: 'server', label: 'Private', serverLabel: undefined, instructions: undefined } });
 
 		stubGetSession(testChatService, sessionId + '2', { requestId: 'req2' });
 
@@ -2773,7 +2773,13 @@ suite('LanguageModelToolsService', () => {
 		const errorEvents = testTelemetryService.events.filter(e => e.eventName === 'languageModelToolInvoked');
 		assert.strictEqual(errorEvents.length, 1, 'should have error telemetry event');
 		assert.strictEqual(errorEvents[0].data.result, 'error');
-		assert.strictEqual(errorEvents[0].data.toolId, 'errorTool');
+		const hashedId = 'sha256:9daf7b7816df8fa2044126a522867d8ba2dcad5ca41894dde4022449977ee0de';
+		assert.deepStrictEqual(testTelemetryService.events
+			.filter(e => e.eventName === 'chat.toolApproval' || e.eventName === 'languageModelToolInvoked')
+			.map(e => [e.eventName, e.data.toolId]), [
+				['chat.toolApproval', hashedId],
+				['languageModelToolInvoked', hashedId],
+			]);
 	});
 
 	test('call tracking and cleanup', async () => {

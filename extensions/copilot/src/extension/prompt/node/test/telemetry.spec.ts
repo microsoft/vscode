@@ -11,7 +11,17 @@ import { gunzipSync, gzipSync } from 'zlib';
 import { ChatLocation } from '../../../../platform/chat/common/commonTypes';
 import * as telemetry from '../../../../platform/telemetry/common/telemetry';
 import { SpyingTelemetryService } from '../../../../platform/telemetry/node/spyingTelemetryService';
-import { createTelemetryWithId, formatModelMessageTextForTelemetry, getModeNameForTelemetry, sendConversationalMessageTelemetry } from '../telemetry';
+import { createTelemetryWithId, formatModelMessageTextForTelemetry, getModeNameForTelemetry, getStandardToolCounts, sendConversationalMessageTelemetry } from '../telemetry';
+
+test('standard tool counts preserve built-in names and counts but hash custom names', () => {
+	const privateTool = 'mcp_private_lookup';
+	const counts = new Map([['read_file', 1], ['copilot_readFile', 3], [privateTool, 2]]);
+	expect(getStandardToolCounts(counts)).toEqual({
+		read_file: 1,
+		copilot_readFile: 3,
+		[`sha256:${createHash('sha256').update(privateTool).digest('hex')}`]: 2,
+	});
+});
 
 suite('getModeNameForTelemetry', () => {
 	function modeInstructions(props: Partial<ChatRequestModeInstructions>): ChatRequestModeInstructions {

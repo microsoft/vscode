@@ -6,7 +6,7 @@
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
 import { assertNever } from '../../../../../base/common/assert.js';
 import { RunOnceScheduler, timeout } from '../../../../../base/common/async.js';
-import { encodeBase64 } from '../../../../../base/common/buffer.js';
+import { encodeBase64, encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { arrayEqualsC } from '../../../../../base/common/equals.js';
@@ -65,6 +65,14 @@ const jsonSchemaRegistry = Registry.as<JSONContributionRegistry.IJSONContributio
 interface IToolEntry {
 	data: IToolData;
 	impl?: IToolImpl;
+}
+
+async function getTelemetryToolId({ id, source }: IToolData): Promise<string> {
+	if (source.type === 'internal') {
+		return id;
+	}
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+	return `sha256:${encodeHex(VSBuffer.wrap(new Uint8Array(digest)))}`;
 }
 
 interface ITrackedCall {
@@ -705,7 +713,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				// suppresses its own confirmation under Autopilot and never reaches it. The tool
 				// is not run, and an info note explains why.
 				if (riskSkipExplanation) {
-					this._logToolApprovalTelemetry(tool, dto, { type: ToolConfirmKind.Skipped, source: 'riskAssessment' });
+					await this._logToolApprovalTelemetry(tool, dto, { type: ToolConfirmKind.Skipped, source: 'riskAssessment' });
 					// Terminal and edit tools hide their invocation part once complete, so show the
 					// reason as a separate info note.
 					this._chatService.appendProgress(request, {
@@ -725,7 +733,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 						this.playAccessibilitySignal([toolInvocation], dto.context?.sessionResource);
 					}
 					const userConfirmed = await IChatToolInvocation.awaitConfirmation(toolInvocation, token);
-					this._logToolApprovalTelemetry(tool, dto, userConfirmed);
+					await this._logToolApprovalTelemetry(tool, dto, userConfirmed);
 					if (userConfirmed.type === ToolConfirmKind.Denied) {
 						throw new CancellationError();
 					}
@@ -747,7 +755,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 						dto.toolSpecificData = undefined;
 					}
 				} else {
-					this._logToolApprovalTelemetry(tool, dto, autoConfirmed ?? { type: ToolConfirmKind.ConfirmationNotNeeded });
+					await this._logToolApprovalTelemetry(tool, dto, autoConfirmed ?? { type: ToolConfirmKind.ConfirmationNotNeeded });
 				}
 			} else {
 				prepareTimeWatch = StopWatch.create(true);
@@ -820,7 +828,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				{
 					result: 'success',
 					chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-					toolId: activeTool.data.id,
+					toolId: await getTelemetryToolId(activeTool.data),
 					toolExtensionId: activeTool.data.source.type === 'extension' ? activeTool.data.source.extensionId.value : undefined,
 					toolSourceKind: activeTool.data.source.type,
 					prepareTimeMs: prepareTimeWatch?.elapsed(),
@@ -834,7 +842,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				{
 					result,
 					chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-					toolId: activeTool.data.id,
+					toolId: await getTelemetryToolId(activeTool.data),
 					toolExtensionId: activeTool.data.source.type === 'extension' ? activeTool.data.source.extensionId.value : undefined,
 					toolSourceKind: activeTool.data.source.type,
 					prepareTimeMs: prepareTimeWatch?.elapsed(),
@@ -870,7 +878,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return this.prepareToolInvocation(tool, dto, forceConfirmationReason, token);
 	}
 
-	private _logToolApprovalTelemetry(tool: IToolEntry, dto: IToolInvocation, reason: ConfirmedReason): void {
+	private async _logToolApprovalTelemetry(tool: IToolEntry, dto: IToolInvocation, reason: ConfirmedReason): Promise<void> {
 		const confirmKindNames: Record<ToolConfirmKind, string> = {
 			[ToolConfirmKind.Denied]: 'denied',
 			[ToolConfirmKind.ConfirmationNotNeeded]: 'confirmationNotNeeded',
@@ -898,7 +906,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				sandboxWrapped: terminalData?.commandLine.isSandboxWrapped,
 				requestUnsandboxedExecution: terminalData?.requestUnsandboxedExecution,
 				chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-				toolId: tool.data.id,
+				toolId: await getTelemetryToolId(tool.data),
 				toolExtensionId: tool.data.source.type === 'extension' ? tool.data.source.extensionId.value : undefined,
 				toolSourceKind: tool.data.source.type,
 			});
