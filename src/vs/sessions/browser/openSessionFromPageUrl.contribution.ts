@@ -5,7 +5,7 @@
 
 import { mainWindow } from '../../base/browser/window.js';
 import { onUnexpectedError } from '../../base/common/errors.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../base/common/lifecycle.js';
 import { runOnChange } from '../../base/common/observable.js';
 import { URI } from '../../base/common/uri.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
@@ -14,38 +14,55 @@ import { parseAgentsWebSessionLink } from '../../workbench/contrib/sessions/comm
 import { ISessionsManagementService } from '../../workbench/contrib/sessions/common/sessionsManagement.js';
 
 /**
- * Opens the session the page was opened for, such as from Open on > Web in a desktop window, as soon as its provider
- * lists it. Cloud tasks are listed after sign-in, so this waits for them, unless the user navigates elsewhere first.
+ * Opens the session with the given resource as soon as its provider lists it, also when it is archived, unless the user
+ * navigates first. Returns what waits for the session to be listed.
+ */
+export function openSessionWhenListed(resource: URI, sessionsManagementService: ISessionsManagementService, sessionsService: ISessionsService): IDisposable {
+	// The user may have navigated before this ran.
+	if (sessionsService.navigationRequest.get()) {
+		return Disposable.None;
+	}
+	const tryOpen = () => {
+		if (!sessionsManagementService.getSession(resource)) {
+			return false;
+		}
+		sessionsService.openSession(resource, { source: 'link' }).catch(onUnexpectedError);
+		return true;
+	};
+	if (tryOpen()) {
+		return Disposable.None;
+	}
+	const pending = new DisposableStore();
+	// Providers list archived sessions only on request.
+	pending.add(sessionsManagementService.acquireArchivedSessionItems());
+	pending.add(sessionsManagementService.onDidChangeSessions(() => {
+		if (tryOpen()) {
+			pending.dispose();
+		}
+	}));
+	pending.add(runOnChange(sessionsService.navigationRequest, () => pending.dispose()));
+	return pending;
+}
+
+/**
+ * Opens the session the page was opened for, such as from Open on > Web in a desktop window. Cloud tasks are listed after
+ * sign-in, so this waits for them.
  */
 export class OpenSessionFromPageUrlContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'sessions.openSessionFromPageUrl';
 
-	private readonly _pending = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _pending = this._register(new MutableDisposable());
 
 	constructor(
-		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
-		@ISessionsService private readonly _sessionsService: ISessionsService,
+		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
+		@ISessionsService sessionsService: ISessionsService,
 	) {
 		super();
 		const resource = parseAgentsWebSessionLink(mainWindow.location.search);
-		if (resource && !this._tryOpen(resource)) {
-			const store = this._pending.value = new DisposableStore();
-			store.add(this._sessionsManagementService.onDidChangeSessions(() => {
-				if (this._tryOpen(resource)) {
-					this._pending.clear();
-				}
-			}));
-			store.add(runOnChange(this._sessionsService.navigationRequest, () => this._pending.clear()));
+		if (resource) {
+			this._pending.value = openSessionWhenListed(resource, sessionsManagementService, sessionsService);
 		}
-	}
-
-	private _tryOpen(resource: URI): boolean {
-		if (!this._sessionsManagementService.getSession(resource)) {
-			return false;
-		}
-		this._sessionsService.openSession(resource, { source: 'link' }).catch(onUnexpectedError);
-		return true;
 	}
 }
 
