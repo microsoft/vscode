@@ -47201,12 +47201,10 @@ suite('AgentService (node dispatcher)', () => {
 				_meta: { 'vscode.devContainerWorktree': { version: 1, handle: '00000000-0000-4000-8000-000000000001' } },
 			});
 
-			// Wait for the fire-and-forget persistence to flush
-			await new Promise(r => setTimeout(r, 50));
+			await getTestSessionStateStore(localService).whenIdle(session);
 			const persistedConfigValues = JSON.parse((await sessionDb.getMetadata('configValues'))!);
 			await getTestSessionStateStore(localService).update(session, 'configValues', () => JSON.stringify({
-				autoApprove: 'autoApprove',
-				[SessionConfigKey.SandboxEnabled]: 'off',
+				...persistedConfigValues,
 				[SessionConfigKey.ShellInitScripts]: [{ shell: 'bash', script: 'export STALE=1' }],
 			}), SessionStateMirrorFlush.Immediate);
 			getStateManager(localService).removeSession(session.toString());
@@ -47226,7 +47224,7 @@ suite('AgentService (node dispatcher)', () => {
 				listedDevContainerWorktree: listed[0]?._meta?.['vscode.devContainerWorktree'],
 				devContainerWorktree: state!._meta?.['vscode.devContainerWorktree'],
 			}, {
-				persistedConfigValues: { autoApprove: 'autoApprove' },
+				persistedConfigValues: { autoApprove: 'autoApprove', sandboxEnabled: 'off' },
 				config: { autoApprove: 'autoApprove', sandboxEnabled: 'off' },
 				listedDevContainerWorktree: { version: 1, handle: '00000000-0000-4000-8000-000000000001' },
 				devContainerWorktree: { version: 1, handle: '00000000-0000-4000-8000-000000000001' },

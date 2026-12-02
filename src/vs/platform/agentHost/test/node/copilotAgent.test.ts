@@ -3922,6 +3922,7 @@ suite('CopilotAgent', () => {
 			SessionConfigKey.Mode,
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
+			SessionConfigKey.SandboxPreferences,
 		].sort());
 	});
 
