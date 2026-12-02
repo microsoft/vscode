@@ -125,6 +125,10 @@ import { ICopilotHomeService } from '../../../../../../platform/environment/comm
 import { TestCopilotHomeService } from '../../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
 import { TestPathService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestUserDataProfileService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
+import { IUserDataProfileService } from '../../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
+import { AgentHostSandboxSettingsSource } from '../../../../../../workbench/contrib/chat/common/agentHostSandboxPreferences.js';
+import { sandboxPreferencesProperty } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import type { CanvasState } from '../../../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { requireMintedTestChatOwner } from '../../../../../../platform/agentHost/test/common/mintedChatUri.js';
@@ -888,6 +892,7 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 	instantiationService.stub(ILogService, new NullLogService());
 	const storageService = options?.storageService ?? disposables.add(new InMemoryStorageService());
 	instantiationService.stub(IStorageService, storageService);
+	instantiationService.stub(IUserDataProfileService, new TestUserDataProfileService());
 	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: options?.extUri ?? extUriIgnorePathCase }));
 	instantiationService.stub(ISessionsRecentWorkspacesService, options?.recentWorkspacesService ?? upcastPartial<ISessionsRecentWorkspacesService>({
 		onDidChangeRecentWorkspaces: Event.None,
@@ -8625,6 +8630,23 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual(agentHost.createSessionConfigs[0]?.config, { autoApprove: 'autoApprove' });
+	});
+
+	test('eager sandbox creation preserves the provenance of the draft settings', async () => {
+		const configurationService = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
+		const storageService = disposables.add(new InMemoryStorageService());
+		agentHost.onResolveSessionConfig = async request => ({
+			schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: request.config ?? {},
+		});
+		const created = new DeferredPromise<void>();
+		agentHost.onCreateSession = () => created.complete();
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService, storageService });
+		provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
+		await created.p;
+		const source = new AgentHostSandboxSettingsSource(storageService, new TestUserDataProfileService());
+		assert.deepStrictEqual(agentHost.createSessionConfigs.map(call => call.config?.sandboxPreferences), [
+			{ userSettings: [{ source: await source.resolve(source.resource, agentHost.clientConnectionKind), rules: { allowLocalNetwork: false } }] },
+		]);
 	});
 
 	test('createNewSession does not seed autoApprove when chat.defaultConfiguration approvals is manual', () => {
@@ -16374,7 +16396,10 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		test('viewing a chat keeps its sandbox state; only a new peer takes the viewing profile', async () => {
 			const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxEnabled]: 'on', [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
-			const provider = createProvider(disposables, agentHost, undefined, { configurationService: settings });
+			const storage = disposables.add(new InMemoryStorageService());
+			const source = new AgentHostSandboxSettingsSource(storage, new TestUserDataProfileService());
+			const sourceId = await source.resolve(source.resource, agentHost.clientConnectionKind);
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService: settings, storageService: storage });
 			const id = 'view-other-profile';
 			const session = setupMultiChatSession(provider, id);
 			const main = buildDefaultChatUri(AgentSession.uri('copilotcli', id));
@@ -16393,7 +16418,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				unconfirmedPeer: provider.getSessionSandboxEnabled(session.sessionId, peer.resource),
 				requests: agentHost.createdChats.map(call => call.options?.config),
 				rootWrites: agentHost.dispatchedActions.filter(({ action }) => action.type === ActionType.RootConfigChanged),
-			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: false } }], rootWrites: [] });
+			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxEnabled: 'on', sandboxPreferences: { userSettings: [{ source: sourceId, rules: { allowLocalNetwork: false } }] } }], rootWrites: [] });
 		});
 
 		test('does not silently copy another chat on a legacy sandbox host even without personal preferences', async () => {

@@ -3,19 +3,27 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceCancellationError, Sequencer } from '../../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
+import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { localize } from '../../../../../../nls.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID, IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { readHostSandboxProfile } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { getSessionChatResource, StateComponents, type ChatConfigState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChatOriginKind, getSessionChatResource, StateComponents, type ChatConfigState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { readChatSandboxState, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, splitChatConfigPatch } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatProvidersConfigKey } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isAutoApprovePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSettingsSource, getSandboxSettingsUpdate } from '../../../common/agentHostSandboxPreferences.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { getLocalAgentHostSessionProvider, resolveAgentHostChatSession, toAgentHostBackendSessionUri } from './agentHostSessionUri.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from './agentHostSessionWorkingDirectoryResolver.js';
@@ -58,6 +66,62 @@ export function getAgentHostChatConfigChain(state: SessionState, backendChat: st
 export function getAgentHostChatOwnAgent(state: SessionState, backendChat: string | undefined): string | undefined {
 	const provider = backendChat !== undefined ? state.chats?.find(chat => chat.resource.toString() === backendChat)?.provider : undefined;
 	return provider !== undefined && provider !== state.provider ? provider : undefined;
+}
+
+export function isIndependentCopilotChat(state: SessionState, chat: string): boolean {
+	const summary = state.chats.find(candidate => candidate.resource === chat);
+	return (!!summary || chat === state.defaultChat) && (!summary?.origin || summary.origin.kind === ChatOriginKind.User)
+		&& (summary?.provider ?? state.provider) === COPILOT_CLI_AGENT_PROVIDER_ID;
+}
+
+const sandboxWrites = new WeakMap<IAgentSubscription<ChatState>, Sequencer>();
+
+/** Re-read after the previous host acknowledgment: a reset must see an edit still in flight. */
+export function refreshAgentHostSandboxSettings(connection: IAgentConnection, readSession: () => SessionState | undefined, chat: string, subscription: IAgentSubscription<ChatState>, configuration: IConfigurationService, source: AgentHostSandboxSettingsSource, token: CancellationToken, settingId?: string, settingsResource = source.resource): Promise<void> {
+	let sequencer = sandboxWrites.get(subscription);
+	if (!sequencer) {
+		sequencer = new Sequencer();
+		sandboxWrites.set(subscription, sequencer);
+	}
+	return raceCancellationError(sequencer.queue(() => applySandboxSettings(connection, readSession(), chat, subscription, configuration, source, settingsResource, token, settingId)), token);
+}
+
+async function applySandboxSettings(connection: IAgentConnection, state: SessionState | undefined, chat: string, subscription: IAgentSubscription<ChatState>, configuration: IConfigurationService, source: AgentHostSandboxSettingsSource, settingsResource: URI, token: CancellationToken, settingId?: string): Promise<void> {
+	if (token.isCancellationRequested || !isEqual(source.resource, settingsResource)) {
+		throw new CancellationError();
+	}
+	const root = connection.rootState.value;
+	if (!state) {
+		throw new Error(localize('agentHost.sandboxChatNotLoaded', "The chat's sandbox settings have not loaded. Reconnect before continuing."));
+	}
+	if (!isIndependentCopilotChat(state, chat) || readHostSandboxProfile(connection)) {
+		return;
+	}
+	if (subscription.value instanceof Error) {
+		throw subscription.value;
+	}
+	if (!subscription.verifiedValue) {
+		throw new Error(localize('agentHost.sandboxChatNotLoaded', "The chat's sandbox settings have not loaded. Reconnect before continuing."));
+	}
+	const config = getAgentHostChatConfig(state, chat, member => member === chat ? subscription.verifiedValue : undefined, hostPublishesCompleteChatConfig(root));
+	if (!config && getAgentHostChatOwnAgent(state, chat) !== undefined) {
+		throw new Error(localize('agentHost.sandboxChatNotLoaded', "The chat's sandbox settings have not loaded. Reconnect before continuing."));
+	}
+	const update = await getSandboxSettingsUpdate(configuration, source, connection.clientConnectionKind, config?.values ?? {}, settingId);
+	if (!update) {
+		return;
+	}
+	const property = config?.schema.properties[SessionConfigKey.SandboxPreferences];
+	if (!root || root instanceof Error || !property?.chatMutable || property.readOnly || !property.properties?.update) {
+		throw new Error(localize('agentHost.cannotRefreshSandbox', "This agent host can't apply your current sandbox settings to this chat. Check the connection and update the host before continuing."));
+	}
+	if (token.isCancellationRequested || !isEqual(source.resource, settingsResource)) {
+		throw new CancellationError();
+	}
+	const result = await connection.dispatchConfirmed(chat, subscription, { type: ActionType.ChatConfigChanged, config: update }, token);
+	if (result.rejectionReason) {
+		throw new Error(localize('agentHost.refreshSandboxRejected', "The chat's sandbox settings could not be updated: {0}", result.rejectionReason));
+	}
 }
 
 /**

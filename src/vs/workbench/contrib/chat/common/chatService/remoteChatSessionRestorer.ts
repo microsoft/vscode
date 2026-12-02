@@ -131,6 +131,7 @@ export class RemoteChatSessionRestorer extends Disposable {
 	private _state = RestoreState.Replaying;
 	private readonly _model: ChatModel;
 	private readonly _session: IChatSession;
+	get session(): IChatSession { return this._session; }
 	private readonly _hasProgressStreaming: boolean;
 	private readonly _budget: CooperativeMutationBudget;
 	private readonly _marks = new Set<string>();

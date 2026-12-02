@@ -9,7 +9,7 @@ import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../.
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Delayer, disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource, cancelOnDispose } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
@@ -86,7 +86,8 @@ import { AuthenticateTargetKind, AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND
 import { ChangesetStatus, ChatOriginKind, getSessionChatResource, getErrorResponsePart, getInlineToolInput, getTurnError, isChatReadOnly, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, SessionStatus, StateComponents, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, TurnState, mergeSessionWithDefaultChat, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, type ChatState, type ISessionFileDiff, type ISessionWithDefaultChat, type ICompletedToolCall, type InputRequestResponsePart, type MarkdownResponsePart, type Message, type MessageAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type ModelSelection, type PendingMessage, type ReasoningResponsePart, type RootState, type ChatInputAnswer, type ChatInputQuestion, type ChatSummary, type SessionState, type StringOrMarkdown, type ToolCallPendingConfirmationState, type ToolCallResponsePart, type ToolCallRunningState, type ToolCallState, type ToolInput, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
 import { parsePermissionGrantOptionId, PermissionGrantScope } from '../../../../../../platform/agentHost/common/permissionRules.js';
 import { mirrorAgentHostGrants } from './agentHostPermissionMirror.js';
 import { SAVE_SANDBOX_PATH } from '../../../../../../platform/agentHost/common/sandboxPathGrant.js';
@@ -134,7 +135,8 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
-import { assertSandboxConfigSupported, getInitialSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, assertSandboxConfigSupported, getSandboxRuleKey, resolveInitialSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
+import { isIndependentCopilotChat, refreshAgentHostSandboxSettings } from './applyAgentHostSessionConfig.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
@@ -896,6 +898,8 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 	readonly renameSession: IChatSession['renameSession'];
 	readonly transferredState: IChatSession['transferredState'];
 	prepareForClientTools: IChatSession['prepareForClientTools'];
+	prepareForUserQueue: IChatSession['prepareForUserQueue'];
+	readonly lifetimeToken = cancelOnDispose(this._store);
 
 	constructor(
 		readonly sessionResource: URI,
@@ -1426,6 +1430,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	static readonly QUEUED_TURN_HANDOFF_MS = 10_000;
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
+	private readonly _locallyUsedSandboxChats = new WeakSet<AgentHostChatSession>();
+	private readonly _sandboxSettingsSource: AgentHostSandboxSettingsSource;
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
@@ -1620,9 +1626,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		@ITextFileService textFileService: ITextFileService,
 		@IComputerUseSetupService private readonly _computerUseSetupService: IComputerUseSetupService,
 		@IChatSessionReviewPreferencesService reviewPreferences: IChatSessionReviewPreferencesService,
+		@IPreferencesService preferencesService: IPreferencesService,
 	) {
 		super();
 		this._config = config;
+		this._sandboxSettingsSource = this._instantiationService.createInstance(AgentHostSandboxSettingsSource);
+		this._register(preferencesService.onWillSaveUserSetting(({ key, target, saved }) => {
+			if (!getSandboxRuleKey(key) || (target === ConfigurationTarget.USER_REMOTE && config.connection.clientConnectionKind !== AgentHostClientConnectionKind.RemoteExtensionHost)) {
+				return;
+			}
+			const resource = this._chatWidgetService.lastFocusedWidget?.viewModel?.sessionResource;
+			const active = resource && this._activeSessions.get(resource);
+			if (active && this._locallyUsedSandboxChats.has(active)) {
+				const settingsResource = this._sandboxSettingsSource.resource;
+				void saved.then(async () => {
+					if (!this._store.isDisposed && this._activeSessions.get(resource) === active && isEqual(settingsResource, this._sandboxSettingsSource.resource)) {
+						await this._refreshSandboxSettings(resource, active.lifetimeToken, key, settingsResource);
+					}
+				}).catch(error => {
+					if (!isCancellationError(error)) {
+						this._notificationService.error(getErrorMessage(error));
+					}
+				});
+			}
+		}));
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -2224,6 +2251,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		this._activeSessions.set(sessionResource, session);
 		this._configureActiveClientReconciliation(sessionResource, resolvedSession, sessionSubscription);
 		session.prepareForClientTools = token => this._ensureActiveClient(sessionResource, resolvedSession, token);
+		session.prepareForUserQueue = async () => {
+			const token = session.lifetimeToken;
+			if (isNewSession && !sessionResource.fragment && !this._chatURIsBySessionResource.has(sessionResource)) {
+				const provisional = await raceCancellationError(this._provisionalService.waitForPending(sessionResource), token);
+				const backend = this._resolveSessionUri(sessionResource);
+				const creating = this._config.connection.getInflightSessionCreate?.(backend);
+				if (creating) {
+					await raceCancellationError(creating, token);
+				} else if (!provisional && !this._resolveAdvertisedSessionUri(sessionResource) && !this._config.connection.getSubscriptionUnmanaged(StateComponents.Session, backend)) {
+					// The queue is still local. The first turn supplies sandbox settings when it creates the backend.
+					return;
+				}
+			}
+			await this._refreshSandboxSettings(sessionResource, token);
+		};
 
 		// Subscribing again after a failed chat read would overwrite its visible error with an empty history.
 		if (!isNewSession && chatURI !== undefined && chatSubscription?.verifiedValue) {
@@ -2430,6 +2472,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
+				// Creation already captured these. Replaying a draft on the owning session could change other chats.
+				delete sessionConfig[SessionConfigKey.SandboxPreferences];
+				delete sessionConfig[SessionConfigKey.SandboxEnabled];
 				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
 				if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, SessionConfigKey.WorktreeFolders)) {
 					delete sessionConfig[SessionConfigKey.WorktreeFolders];
@@ -3885,6 +3930,37 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	// ---- Turn handling (state-driven) ---------------------------------------
 
+	private async _refreshSandboxSettings(resource: URI, token: CancellationToken, settingId?: string, settingsResource?: URI): Promise<void> {
+		if (this._isInvocationAbandoned(token)) {
+			throw new CancellationError();
+		}
+		const active = this._activeSessions.get(resource);
+		const session = this._resolveSessionUri(resource).toString();
+		const sessionSub = this._ensureSessionSubscription(session);
+		await this._whenSubscriptionHydrated(sessionSub, token);
+		if (this._isInvocationAbandoned(token)) {
+			throw new CancellationError();
+		}
+		if (sessionSub.value instanceof Error) {
+			throw sessionSub.value;
+		}
+		const state = this._requireRawSessionState(session);
+		const chat = this._chatURIsBySessionResource.get(resource) ?? this._resolveChatUriFromState(resource, state);
+		if (!isIndependentCopilotChat(state, chat)) {
+			return;
+		}
+		this._setChatURI(resource, chat);
+		const subscription = this._ensureChatSubscription(session, chat);
+		await this._whenSubscriptionHydrated(subscription, token);
+		if (this._isInvocationAbandoned(token)) {
+			throw new CancellationError();
+		}
+		await refreshAgentHostSandboxSettings(this._config.connection, () => sessionSub.verifiedValue, chat, subscription, this._configurationService, this._sandboxSettingsSource, token, settingId, settingsResource);
+		if (active && this._activeSessions.get(resource) === active) {
+			this._locallyUsedSandboxChats.add(active);
+		}
+	}
+
 	private async _handleTurn(
 		session: URI,
 		request: IChatAgentRequest,
@@ -3899,6 +3975,12 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		onFailureStage('prepareTurn');
+		if (!request.isSystemInitiated && (!request.agentHostMessageOrigin || request.agentHostMessageOrigin.kind === MessageKind.User) && !request.hideFromTranscript) {
+			await this._refreshSandboxSettings(request.sessionResource, cancellationToken);
+			if (this._isInvocationAbandoned(cancellationToken)) {
+				return;
+			}
+		}
 		// Synchronous, so the turn dispatched next observes the current script.
 		this._shellInitSynchronizer.reconcile(session);
 		if (request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
@@ -7420,7 +7502,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			throw new CancellationError();
 		}
 		if (!this._environmentService.isSessionsWindow) {
-			const sandboxConfig = getInitialSandboxConfig(this._configurationService, this._config.provider, this._config.connection.clientConnectionKind);
+			const sandboxConfig = await resolveInitialSandboxConfig(this._configurationService, this._config.provider, this._config.connection.clientConnectionKind, this._sandboxSettingsSource);
 			if (Object.keys(sandboxConfig).length > 0) {
 				config = { ...sandboxConfig, ...config };
 			}

@@ -26,8 +26,8 @@ export function getRootSandboxConfig(configuration: IAgentConfigurationService):
 
 export function getChatSandboxPreferences(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget): ISandboxConfigValue {
 	const baseline = getRootSandboxConfig(configuration);
-	const personal = readSandboxPreferences(configuration.getChatConfigValues(target));
-	return personal ? mergeSandboxConfig(baseline, personal) : baseline ?? {};
+	const { userSettings, ...chatRules } = readSandboxPreferences(configuration.getChatConfigValues(target)) ?? {};
+	return (userSettings ?? []).reduce((rules, layer) => mergeSandboxConfig(rules, layer.rules), mergeSandboxConfig(baseline, chatRules));
 }
 
 /**

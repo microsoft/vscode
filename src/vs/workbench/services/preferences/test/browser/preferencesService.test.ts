@@ -91,6 +91,21 @@ suite('PreferencesService', () => {
 		assert.strictEqual(options.query, 'test query');
 	});
 
+	test('only this editor saving a personal setting signals a live update', async () => {
+		const configuration = new TestConfigurationService();
+		const preferences = createTestObject(undefined, configuration);
+		const saved: string[] = [];
+		disposables.add(preferences.onWillSaveUserSetting(({ key, saved: write }) => {
+			void write.then(() => saved.push(key));
+		}));
+		await configuration.updateValue('external', true);
+		await preferences.updateSetting('folder', false, {}, ConfigurationTarget.WORKSPACE_FOLDER);
+		await preferences.updateSetting('language', false, { overrideIdentifiers: ['go'] }, ConfigurationTarget.USER_LOCAL);
+		await preferences.updateSetting('local', undefined, {}, ConfigurationTarget.USER_LOCAL);
+		await preferences.updateSetting('remote', [], {}, ConfigurationTarget.USER_REMOTE);
+		assert.deepStrictEqual(saved, ['local', 'remote']);
+	});
+
 	test('opens the settings JSON file as an untyped text editor', async () => {
 		const testObject = createTestObject();
 		await testObject.openUserSettings({ jsonEditor: true });

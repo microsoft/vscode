@@ -26,6 +26,7 @@ import { agentSandboxDiagnosticsMetaKey, agentSandboxLocalNetworkRequiredMetaKey
 import { withSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
 import { withChatSandboxState, withSessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import { assignHostSandboxProfile, readHostSandboxProfile } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { sandboxPreferencesProperty } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { TestSandboxProfilesHost } from '../../../../../../platform/agentHost/test/common/sandboxProfilesTestUtils.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -46,6 +47,9 @@ import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../pla
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { ISandboxDependencyInstallOptions, ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
 import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { AgentHostSandboxSettingsSource } from '../../../common/agentHostSandboxPreferences.js';
+import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
+import { TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import type { IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../../../platform/agentHost/common/agent.js';
 import { ITerminalInstance, ITerminalService, type ICreateTerminalOptions } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalCreateOptions, IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
@@ -108,6 +112,7 @@ suite('AgentHostSandboxNotification', () => {
 		instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+		instantiationService.stub(IUserDataProfileService, new TestUserDataProfileService());
 		instantiationService.stub(IProductService, { applicationName: 'code' });
 		instantiationService.stub(IDialogService, {
 			confirm: async options => {
@@ -1826,6 +1831,23 @@ suite('AgentHostSandboxNotification', () => {
 	test('enables the user setting after confirmation when the host uses Default', async () => {
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue();
+		const chat = 'ahp-chat://host/main';
+		const state = subscription.verifiedValue;
+		subscription.value = { ...state, provider: 'copilotcli', defaultChat: chat, config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: { sandboxEnabled: 'off' } } };
+		const chatState: ChatState = { resource: chat, title: '', status: SessionStatus.Idle, modifiedAt: '', turns: [] };
+		const host = resolution!.connection;
+		const states: Partial<ComponentToState> = { [StateComponents.Chat]: chatState };
+		host.getSubscription = <T extends StateComponents>(kind: T, uri: URI) => {
+			assert.strictEqual(uri.toString(), chat);
+			const value = states[kind];
+			return { object: upcastPartial<IAgentSubscription<ComponentToState[T]>>({ value, verifiedValue: value }), dispose() { } };
+		};
+		host.dispatchConfirmed = async (channel, _sub, action) => {
+			dispatched.push([channel, action]);
+			return { channel, serverSeq: 1, action, origin: undefined };
+		};
+		const source = instantiationService.createInstance(AgentHostSandboxSettingsSource);
+		const sourceId = await source.resolve(source.resource, host.clientConnectionKind);
 		subscription.setLocalNetworkRequired(true);
 		const service = new NotificationService();
 		createNotification(resource, subscription, service);
@@ -1843,7 +1865,7 @@ suite('AgentHostSandboxNotification', () => {
 		links[0].click();
 		const [{ command, args }] = invoked;
 		assert.ok(command.startsWith('_chat.enableLocalNetwork.'));
-		const write = stub(configurationService, 'updateValue').resolves();
+		const write = stub(configurationService, 'updateValue').callsFake((key, value) => configurationService.setUserConfiguration(key, value));
 		await instantiationService.invokeFunction(CommandsRegistry.getCommand(command)!.handler, ...args);
 
 		assert.deepStrictEqual({
@@ -1867,7 +1889,7 @@ suite('AgentHostSandboxNotification', () => {
 			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [resource],
-			dispatched: [],
+			dispatched: [[chat, { type: ActionType.ChatConfigChanged, config: { sandboxPreferences: { update: { source: sourceId, rules: { allowLocalNetwork: true }, key: 'allowLocalNetwork' } } } }]],
 		});
 	});
 

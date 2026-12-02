@@ -30,7 +30,7 @@ import { SessionConfigKey } from '../../../../../../platform/agentHost/common/se
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from './applyAgentHostSessionConfig.js';
+import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, isIndependentCopilotChat, readAgentHostChatSandboxState, refreshAgentHostSandboxSettings } from './applyAgentHostSessionConfig.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
@@ -39,6 +39,8 @@ import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../pla
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { AgentHostSandboxSettingsSource } from '../../../common/agentHostSandboxPreferences.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ITerminalInstance, ITerminalService } from '../../../../terminal/browser/terminal.js';
@@ -133,6 +135,7 @@ export class AgentHostSandboxNotification extends Disposable {
 	private _installWait: CancellationTokenSource | undefined;
 	/** Cancelled on disposal, so outstanding repair waits stop and their continuations do not run. */
 	private readonly _repairLifetime = new CancellationTokenSource();
+	private readonly _sandboxSettingsSource: AgentHostSandboxSettingsSource;
 	/** The terminal Repair runs its commands in, reused so `sudo` asks for the password once. */
 	private _repairTerminal: { readonly host: IAgentConnection; readonly instance: ITerminalInstance } | undefined;
 	private _required = false;
@@ -151,11 +154,13 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IDialogService private readonly _dialogService: IDialogService,
 		@IProductService private readonly _productService: IProductService,
 		@IStorageService private readonly _storageService: IStorageService,
+		@IInstantiationService instantiationService: IInstantiationService,
 		@ITerminalService private readonly _terminalService: ITerminalService,
 		@ITerminalSandboxService private readonly _terminalSandboxService: ITerminalSandboxService,
 		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
 	) {
 		super();
+		this._sandboxSettingsSource = instantiationService.createInstance(AgentHostSandboxSettingsSource);
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
 		this._certificateId = `agentHost.sandboxCertificate.${_sessionResource.toString()}`;
 		let dismissedSessions = AgentHostSandboxNotification._dismissedSessions.get(this._notificationService);
@@ -540,6 +545,12 @@ export class AgentHostSandboxNotification extends Disposable {
 			run: () => connection[method]!(chat, certificate.scopeId),
 		};
 	}
+	private _getPersonalNetworkChat(state: SessionState): string | undefined {
+		const { chat, config } = this._readChat(state);
+		const property = config?.schema.properties[SessionConfigKey.SandboxPreferences];
+		return chat && isIndependentCopilotChat(state, chat) && property?.chatMutable && !property.readOnly && property.properties?.update ? chat : undefined;
+	}
+
 	private _getLocalNetworkMessage(state: SessionState): MarkdownString {
 		if (readSessionSandboxPolicy(state)?.allowLocalNetwork === false) {
 			return new MarkdownString().appendText(localize('agentHost.sandboxLocalNetworkManagedDetail', "Your organization blocks local network access on this agent host. Contact your administrator."));
@@ -549,7 +560,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		const message = new MarkdownString().appendText(profile
 			? localize('agentHost.sandboxLocalNetworkProfile', "Sandboxing requires local network access on this agent host, which uses the profile \"{0}\".", profile.name)
 			: localize('agentHost.sandboxLocalNetworkRequiredDetail', "Sandboxing requires local network access on this agent host."));
-		if (profile === undefined) {
+		if (profile === undefined || (profile === null && !this._getPersonalNetworkChat(state))) {
 			const root = connection?.rootState.value;
 			if (root && !(root instanceof Error)) {
 				const command = 'workbench.action.openSettings';
@@ -575,27 +586,42 @@ export class AgentHostSandboxNotification extends Disposable {
 				|| !connection || profile === undefined || (profile?.id ?? null) !== profileId || (profile && !this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled))) {
 				throw new Error(localize('agentHost.localNetworkUnavailable', "The sandbox configuration changed. Review the current local network guidance before trying again."));
 			}
-			return { connection, profile };
+			const chat = !profile ? this._getPersonalNetworkChat(state) : undefined;
+			if (!profile && !chat) {
+				throw new Error(localize('agentHost.localNetworkUnavailable', "The sandbox configuration changed. Review the current local network guidance before trying again."));
+			}
+			return { connection, profile, state, chat };
 		};
-		const { connection, profile } = target();
+		const { connection, profile, chat } = target();
+		const settingsResource = chat ? this._sandboxSettingsSource.resource : undefined;
 		const { confirmed } = await this._dialogService.confirm({
 			message: profile
 				? localize('agentHost.confirmProfileLocalNetwork', "Enable local network access for sandbox profile \"{0}\"?", profile.name)
 				: localize('agentHost.confirmUserLocalNetwork', "Enable local network access in your user settings?"),
 			detail: profile
 				? localize('agentHost.profileLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This updates the assigned profile. If it is saved on this computer, connected hosts using that profile are updated too. Your user settings will not change.")
-				: localize('agentHost.userLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This applies to all agent hosts that inherit your user setting."),
+				: localize('agentHost.userLocalNetworkScope', "Sandboxed processes can reach services on the host and its private network. This changes your user setting and applies it to this chat. The agent host defaults do not change."),
 			primaryButton: localize('agentHost.enableLocalNetwork', "Enable Local Network Access"),
 		});
 		if (!confirmed) {
 			return;
 		}
 		const current = target();
-		if (connection !== current.connection) {
+		if (connection !== current.connection || chat !== current.chat || (settingsResource && !isEqual(settingsResource, this._sandboxSettingsSource.resource))) {
 			throw new Error(localize('agentHost.localNetworkHostChanged', "The agent host connection changed. Try again on the connected host."));
 		}
-		if (!current.profile) {
+		if (chat) {
 			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
+			const refreshed = target();
+			if (refreshed.connection !== connection || refreshed.chat !== current.chat) {
+				throw new Error(localize('agentHost.localNetworkHostChanged', "The agent host connection changed. Try again on the connected host."));
+			}
+			const sub = connection.getSubscription(StateComponents.Chat, URI.parse(chat), 'AgentHostSandboxNotification');
+			try {
+				await refreshAgentHostSandboxSettings(connection, () => this._subscription.verifiedValue, chat, sub.object, this._configurationService, this._sandboxSettingsSource, this._repairLifetime.token, key, settingsResource);
+			} finally {
+				sub.dispose();
+			}
 			return;
 		}
 		const library = readSandboxProfiles(this._storageService);

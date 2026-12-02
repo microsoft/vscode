@@ -10598,6 +10598,16 @@ suite('AgentService (node dispatcher)', () => {
 			const session = await first.createSession({ legacyChatUris: true, provider: 'copilotcli', config: { sandboxEnabled: 'off', sandboxPreferences: { allowLocalNetwork: true } } });
 			const peer = URI.parse(buildChatUri(session, 'inherited'));
 			await first.createChat(session, peer);
+			const defaultChat = buildDefaultChatUri(session);
+			let seq = 0;
+			const edit = async (source: string, rules: Record<string, unknown>, service = first) => {
+				const clientSeq = ++seq;
+				const applied = Event.toPromise(Event.filter(service.onDidAction, envelope => envelope.origin?.clientSeq === clientSeq));
+				service.dispatchAction(defaultChat, { type: ActionType.ChatConfigChanged, config: { sandboxPreferences: { update: { source, rules } } } }, 'client', clientSeq);
+				return (await applied).rejectionReason;
+			};
+			assert.strictEqual(await edit('a', { allowLocalNetwork: false }), undefined);
+			assert.strictEqual(await edit('b', { allowedNetworkDomains: [] }), undefined);
 			getConfigurationService(first).setChatSandboxEnabled({ session: session.toString(), chat: peer.toString() }, true);
 			await getTestSessionStateStore(first).whenIdle(undefined);
 			first.dispose();
@@ -10610,7 +10620,17 @@ suite('AgentService (node dispatcher)', () => {
 				const effective = getSessionSandboxConfig(config, target);
 				return [config.getChatConfigValues(target)?.sandboxEnabled, effective.enabled, effective.allowLocalNetwork];
 			};
-			assert.deepStrictEqual([read(buildDefaultChatUri(session)), read(peer.toString())], [['off', 'off', true], ['default', 'off', false]]);
+			const beforeReset = read(defaultChat);
+			const stored = config.getChatConfigValues({ session: session.toString(), chat: defaultChat })?.sandboxPreferences;
+			config.updateRootConfig({ sandboxProfile: { id: 'named', name: 'Named', sandbox: {} } });
+			assert.match(await edit('a', {}, second) ?? '', /assigned sandbox profile/);
+			config.updateRootConfig({ sandboxProfile: {} });
+			assert.match(await edit('a', { enabled: 'on' }, second) ?? '', /Invalid chat sandbox preferences/);
+			assert.strictEqual(await edit('a', {}, second), undefined);
+			assert.deepStrictEqual([stored, beforeReset, read(defaultChat), read(peer.toString())], [
+				{ allowLocalNetwork: true, userSettings: [{ source: 'a', rules: { allowLocalNetwork: false } }, { source: 'b', rules: { allowedNetworkDomains: [] } }] },
+				['off', 'off', false], ['off', 'off', true], ['default', 'off', false],
+			]);
 		});
 
 		test('a new chat starts from the default chat\'s current values, a fork from its source\'s own, also after a restart', async () => {

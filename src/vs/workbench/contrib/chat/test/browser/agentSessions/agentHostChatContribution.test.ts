@@ -65,6 +65,7 @@ import { ContextKeyService } from '../../../../../../platform/contextkey/browser
 import { ContextKeyExpr, IContextKeyService, type ContextKeyValue } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TERMINAL_AUTO_APPROVE_SETTING_ID, URL_AUTO_APPROVE_SETTING_ID } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
+import { applySandboxSettingsUpdate, sandboxPreferencesProperty } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { permissionGrantOptionId, PermissionGrantScope } from '../../../../../../platform/agentHost/common/permissionRules.js';
 import { SAVE_SANDBOX_PATH, SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH } from '../../../../../../platform/agentHost/common/sandboxPathGrant.js';
 import { readAgentPermissionResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentPermissionResponseMeta.js';
@@ -154,7 +155,8 @@ import { AgentHostSessionListController } from '../../../browser/agentSessions/a
 import { AgentHostSessionListStore, type IAgentHostSessionListConnection } from '../../../browser/agentSessions/agentHost/agentHostSessionListStore.js';
 import { AgentHostSnapshotController } from '../../../browser/agentSessions/agentHost/agentHostSnapshotController.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
-import { TestChatEntitlementService, TestFileService } from '../../../../../test/common/workbenchTestServices.js';
+import { TestChatEntitlementService, TestFileService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
+import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { isResourceEditorInput, ITextDiffEditorPane, IUntypedEditorInput } from '../../../../../common/editor.js';
 import { WorkspaceHasVirtualContentContext } from '../../../../../common/contextkeys.js';
@@ -175,6 +177,7 @@ import { ChatModelConfigurationStore } from '../../../browser/widget/input/chatM
 import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IPreferencesService, type IUserSettingSaveEvent } from '../../../../../services/preferences/common/preferences.js';
 import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { IAgentSubscription, RootStateSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ITerminalChatService, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -916,6 +919,7 @@ class MockCommandService extends mock<ICommandService>() {
 
 class MockChatWidgetService extends mock<IChatWidgetService>() {
 	declare readonly _serviceBrand: undefined;
+	override lastFocusedWidget: IChatWidget | undefined;
 
 	override readonly onDidChangeFocusedSession = Event.None;
 	override readonly onDidChangeWidgetVisibility = Event.None;
@@ -1241,6 +1245,9 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		ensureSyncedCustomizationProvider: () => { },
 	});
 	instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+	instantiationService.stub(IUserDataProfileService, new TestUserDataProfileService());
+	const userSettingSaves = disposables.add(new Emitter<IUserSettingSaveEvent>());
+	instantiationService.stub(IPreferencesService, { onWillSaveUserSetting: userSettingSaves.event });
 	instantiationService.stub(IChatSessionReviewPreferencesService, disposables.add(instantiationService.createInstance(ChatSessionReviewPreferencesService)));
 	instantiationService.stub(ICustomizationHarnessService, {
 		registerExternalHarness: () => toDisposable(() => { }),
@@ -1401,7 +1408,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 	instantiationService.stub(IEditorService, new class extends mock<IEditorService>() { });
 	instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 
-	return { instantiationService, contextKeyService, agentHostService, chatAgentService, chatWidgetService, chatService, openerService, activeClientService, seedActiveClient, chatSessionContributions, chatSessionItemControllers, newSessionFolderService, trustController, modelService, workingCopyService, commandService, accessibilitySignalCalls, editingSessionProviders, textFileRetention };
+	return { instantiationService, contextKeyService, agentHostService, chatAgentService, chatWidgetService, chatService, openerService, activeClientService, seedActiveClient, chatSessionContributions, chatSessionItemControllers, newSessionFolderService, trustController, modelService, workingCopyService, commandService, accessibilitySignalCalls, editingSessionProviders, textFileRetention, userSettingSaves };
 }
 
 function createSessionListStore(disposables: DisposableStore, instantiationService: TestInstantiationService, connection: IAgentHostSessionListConnection): AgentHostSessionListStore {
@@ -1430,7 +1437,7 @@ function createSessionListController(disposables: DisposableStore, instantiation
 }
 
 function createContribution(disposables: DisposableStore, opts?: { backendSessionScheme?: string; authServiceOverride?: Partial<IAuthenticationService>; workingDirectoryResolver?: { resolve(sessionResource: URI): URI | undefined; isNewSession?: (sessionResource: URI) => boolean; resolveCreation?: (sessionResource: URI) => IAgentHostSessionCreation | undefined }; languageModels?: ReadonlyMap<string, ILanguageModelChatMetadata>; provisionalServiceOverride?: Partial<IAgentHostUntitledProvisionalSessionService>; languageModelToolsServiceOverride?: Partial<ILanguageModelToolsService>; configOverrides?: Record<string, unknown>; provider?: string; chatSessionsServiceOverride?: Partial<IChatSessionsService>; chatDebugServiceOverride?: Partial<IChatDebugService>; remoteAgentHostServiceOverride?: Partial<IRemoteAgentHostService>; customizationServiceOverride?: IAgentHostCustomizationService; agentHostTerminalServiceOverride?: Partial<IAgentHostTerminalService>; languageModelsServiceOverride?: Partial<ILanguageModelsService>; workspaceFolders?: readonly URI[]; defaultAccountOverride?: Partial<IDefaultAccountService>; hideAutoExplainability?: boolean; pendingTreatment?: Promise<void>; requiresWorkspaceTrust?: boolean; retainConsumedSteeringMessages?: boolean; supportsComputerUseSetup?: boolean; canvasPresentationAvailable?: IObservable<boolean>; computerUseSetupService?: IComputerUseSetupService; useSessionTitleForDefaultChat?: boolean; mirrorsPermissionGrants?: boolean }) {
-	const { instantiationService, agentHostService, chatAgentService, chatWidgetService, chatService, openerService, trustController, modelService, workingCopyService, accessibilitySignalCalls, editingSessionProviders, textFileRetention } = createTestServices(disposables, opts?.workingDirectoryResolver, opts?.authServiceOverride, opts?.languageModels, opts?.provisionalServiceOverride, false, opts?.languageModelToolsServiceOverride, opts?.configOverrides, opts?.chatSessionsServiceOverride, opts?.chatDebugServiceOverride, opts?.remoteAgentHostServiceOverride, opts?.customizationServiceOverride, opts?.agentHostTerminalServiceOverride, opts?.languageModelsServiceOverride, opts?.workspaceFolders, opts?.defaultAccountOverride);
+	const { instantiationService, agentHostService, chatAgentService, chatWidgetService, chatService, openerService, trustController, modelService, workingCopyService, accessibilitySignalCalls, editingSessionProviders, textFileRetention, userSettingSaves } = createTestServices(disposables, opts?.workingDirectoryResolver, opts?.authServiceOverride, opts?.languageModels, opts?.provisionalServiceOverride, false, opts?.languageModelToolsServiceOverride, opts?.configOverrides, opts?.chatSessionsServiceOverride, opts?.chatDebugServiceOverride, opts?.remoteAgentHostServiceOverride, opts?.customizationServiceOverride, opts?.agentHostTerminalServiceOverride, opts?.languageModelsServiceOverride, opts?.workspaceFolders, opts?.defaultAccountOverride);
 
 	if (opts?.hideAutoExplainability || opts?.pendingTreatment) {
 		const pending = opts?.pendingTreatment;
@@ -1477,7 +1484,7 @@ function createContribution(disposables: DisposableStore, opts?: { backendSessio
 	}));
 	const contribution = disposables.add(instantiationService.createInstance(AgentHostContribution));
 
-	return { contribution, listController, sessionHandler, agentHostService, chatAgentService, chatWidgetService, chatService, instantiationService, openerService, trustController, modelService, workingCopyService, accessibilitySignalCalls, editingSessionProviders, textFileRetention };
+	return { contribution, listController, sessionHandler, agentHostService, chatAgentService, chatWidgetService, chatService, instantiationService, openerService, trustController, modelService, workingCopyService, accessibilitySignalCalls, editingSessionProviders, textFileRetention, userSettingSaves };
 }
 
 function createByokLanguageModelTestData(groupName?: string): { languageModels: ReadonlyMap<string, ILanguageModelChatMetadata>; languageModelsServiceOverride: Partial<ILanguageModelsService> } {
@@ -1812,6 +1819,120 @@ suite('AgentHostChatContribution', () => {
 	});
 
 	suite('session model configuration', () => {
+		test('a queued sandbox refresh resolves an unmapped peer from the host catalog', async () => {
+			const { sessionHandler, agentHostService, instantiationService } = createContribution(disposables, {
+				provider: 'copilotcli', workingDirectoryResolver: { resolve: () => undefined, isNewSession: () => true },
+			});
+			const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
+			sinon.stub(instantiationService.get(IConfigurationService), 'inspect').callsFake(id => settings.inspect(id));
+			agentHostService.setRootState({ agents: [] });
+			const backend = AgentSession.uri('copilotcli', 'sandbox-queue');
+			const main = buildDefaultChatUri(backend);
+			const peer = 'ahp-chat:/opaque-peer';
+			const summary: SessionSummary = { resource: backend.toString(), provider: 'copilotcli', title: '', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
+			const peerSummary = createDefaultChatSummary(summary, peer);
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary), defaultChat: main, chats: [createDefaultChatSummary(summary, main), peerSummary],
+				config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: {} },
+			});
+			agentHostService.chatStates.set(peer, createChatState(peerSummary));
+			const channels: string[] = [];
+			agentHostService.dispatchConfirmed = async (channel, _sub, action) => {
+				channels.push(channel);
+				return { channel, serverSeq: 1, action, origin: undefined };
+			};
+			const resource = URI.from({ scheme: 'agent-host-copilot', path: backend.path, fragment: getAgentHostChatId(peer) });
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+			await session.prepareForUserQueue!();
+			session.dispose();
+			assert.deepStrictEqual({ channels, retained: agentHostService.getSubscriptionUnmanaged(StateComponents.Chat, URI.parse(peer)) }, { channels: [peer], retained: undefined });
+		});
+
+		test('queueing in a new draft does not subscribe to a nonexistent sandbox session', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables, {
+				provider: 'copilotcli', workingDirectoryResolver: { resolve: () => undefined, isNewSession: () => true },
+			});
+			const backend = AgentSession.uri('copilotcli', 'sandbox-draft');
+			agentHostService.failNextSubscriptionFor.add(backend.toString());
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(URI.from({ scheme: 'agent-host-copilot', path: backend.path }), CancellationToken.None));
+			await session.prepareForUserQueue!();
+			assert.ok(agentHostService.failNextSubscriptionFor.has(backend.toString()));
+		});
+
+		test('closing a chat cancels a queued sandbox refresh while its state is loading', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables, {
+				provider: 'copilotcli', workingDirectoryResolver: { resolve: () => undefined, isNewSession: () => true },
+			});
+			const backend = AgentSession.uri('copilotcli', 'sandbox-closing');
+			agentHostService.pendingSubscriptions.add(backend.toString());
+			const resource = URI.from({ scheme: 'agent-host-copilot', path: backend.path, fragment: 'peer' });
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+			const cancelled = assert.rejects(session.prepareForUserQueue!(), isCancellationError);
+			session.dispose();
+			await cancelled;
+		});
+
+		test('opening history is passive; a user turn and a live Settings save target only the locally used chat', async () => {
+			const { sessionHandler, agentHostService, chatWidgetService, chatAgentService, instantiationService, userSettingSaves } = createContribution(disposables, { provider: 'copilotcli' });
+			const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
+			const settings = new TestConfigurationService({ [key]: false, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off' });
+			sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IConfigurationService)), 'inspect').callsFake(id => settings.inspect(id));
+			agentHostService.setRootState({ agents: [] });
+			const backend = AgentSession.uri('copilotcli', 'sandbox-resume');
+			const resource = URI.parse('agent-host-copilot:/sandbox-resume');
+			const main = buildDefaultChatUri(backend);
+			const peer = buildChatUri(backend, 'peer');
+			const summary: SessionSummary = { resource: backend.toString(), provider: 'copilotcli', title: 'Resume', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
+			const chats = [main, peer].map(chat => createDefaultChatSummary(summary, chat));
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: main, chats,
+				config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: true } } },
+			});
+			const writes: [string, unknown][] = [];
+			let current: Record<string, unknown> = { sandboxPreferences: { allowLocalNetwork: true } };
+			agentHostService.dispatchConfirmed = async (channel, _sub, action) => {
+				assert.ok(action.type === ActionType.ChatConfigChanged);
+				const preferences = applySandboxSettingsUpdate(action.config, current);
+				current = { sandboxPreferences: preferences };
+				writes.push([channel, preferences?.userSettings?.at(-1)?.rules]);
+				const envelope = { channel, serverSeq: writes.length, origin: undefined, action: { ...action, config: current } };
+				agentHostService.fireAction(envelope);
+				return envelope;
+			};
+			const focus = (sessionResource: URI) => chatWidgetService.lastFocusedWidget = upcastPartial<IChatWidget>({ viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource }) });
+			const save = (saved = Promise.resolve()) => userSettingSaves.fire({ key, target: ConfigurationTarget.USER_LOCAL, saved });
+			const peerResource = resource.with({ fragment: 'peer' });
+			for (const opened of [resource, peerResource]) {
+				disposables.add(await sessionHandler.provideChatSessionContent(opened, CancellationToken.None));
+				focus(opened);
+				save();
+			}
+			const turn = chatAgentService.registeredAgents.get('agent-host-copilot')!.impl.invoke(makeRequest({ sessionResource: resource }), () => { }, [], CancellationToken.None);
+			await timeout(10);
+			const started = agentHostService.dispatchedActions.find(({ action }) => action.type === ActionType.ChatTurnStarted);
+			assert.ok(started?.action.type === ActionType.ChatTurnStarted);
+			agentHostService.fireAction({ channel: main, action: started.action, serverSeq: 3, origin: { clientId: started.clientId, clientSeq: started.clientSeq } });
+			agentHostService.fireAction({ channel: main, action: chatTurnComplete(started.action.turnId, 1), serverSeq: 4, origin: undefined });
+			await turn;
+			await settings.setUserConfiguration(key, true);
+			save(); // Focus is still on the passive peer.
+			focus(resource);
+			const pending = new DeferredPromise<void>();
+			save(pending.p);
+			focus(peerResource);
+			await pending.complete();
+			await timeout(0);
+			focus(resource);
+			const switching = new DeferredPromise<void>();
+			save(switching.p);
+			await settings.setUserConfiguration(key, false);
+			const profiles = instantiationService.get(IUserDataProfileService);
+			sinon.stub(profiles, 'currentProfile').value({ ...profiles.currentProfile, settingsResource: URI.file('/other-profile/settings.json') });
+			await switching.complete();
+			await timeout(0);
+			assert.deepStrictEqual(writes, [[main, { allowLocalNetwork: false }], [main, { allowLocalNetwork: true }]]);
+		});
+
 		test('projects and removes the exact peer chat policy without using another chat report', async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables, { provider: 'copilotcli' });
 			const backend = AgentSession.uri('copilotcli', 'model-policy-owner');

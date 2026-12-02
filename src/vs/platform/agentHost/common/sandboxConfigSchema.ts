@@ -223,26 +223,96 @@ for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacF
 	preferenceProperties[key] = { ...preferenceProperties[key], properties: pathLists };
 }
 
-export const sandboxPreferencesProperty = schemaProperty<Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled>>({
+export type SandboxRules = Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled>;
+
+export interface ISandboxSettingsLayer {
+	readonly source: string;
+	readonly rules: SandboxRules;
+}
+
+export type SandboxPreferences = SandboxRules & { readonly userSettings?: readonly ISandboxSettingsLayer[] };
+
+const ruleSchema = schemaProperty<SandboxRules>({ type: 'object', title: localize('agentHost.config.sandboxRules', "Sandbox Rules"), properties: preferenceProperties });
+const userSettingsLayer: SessionConfigPropertySchema = {
+	type: 'object',
+	title: localize('agentHost.config.sandboxUserSettings', "Explicit User Sandbox Settings"),
+	properties: {
+		source: { type: 'string', title: localize('agentHost.config.sandboxSettingsSource', "Settings Source") },
+		rules: ruleSchema.protocol,
+	},
+	required: ['source', 'rules'],
+};
+
+const userSettingsUpdate = schemaProperty<ISandboxSettingsLayer & { readonly key?: keyof SandboxRules }>({
+	...userSettingsLayer,
+	properties: { ...userSettingsLayer.properties, key: { type: 'string', title: localize('agentHost.config.editedSandboxSetting', "Edited Setting") } },
+});
+
+export const sandboxPreferencesProperty = schemaProperty<SandboxPreferences>({
 	type: 'object',
 	title: localize('agentHost.config.sandboxPreferences', "Chat Sandbox Preferences"),
-	properties: preferenceProperties,
+	properties: {
+		...preferenceProperties,
+		userSettings: { type: 'array', title: userSettingsLayer.title, items: userSettingsLayer },
+		update: userSettingsUpdate.protocol,
+	},
 	chatMutable: true,
 	sessionMutable: true,
 });
 
+function validRules(value: SandboxRules): boolean {
+	return ruleSchema.validate(value) && Object.keys(value).every(key => Object.hasOwn(preferenceProperties, key))
+		&& (!value.credentials || (Object.keys(value.credentials).every(key => key === 'envVars')
+			&& Object.values(value.credentials.envVars ?? {}).every(entry => Object.keys(entry).every(key => key === 'injectHosts'))));
+}
+
 /** Unrecognized fields must not become SDK inputs, particularly inside credential injection rules. */
-export function readSandboxPreferences(values: Readonly<Record<string, unknown>> | undefined): Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled> | undefined {
+export function readSandboxPreferences(values: Readonly<Record<string, unknown>> | undefined): SandboxPreferences | undefined {
 	const value = values?.[SessionConfigKey.SandboxPreferences];
 	if (value === undefined) {
 		return undefined;
 	}
-	if (!sandboxPreferencesProperty.validate(value) || Object.keys(value).some(key => !Object.hasOwn(preferenceProperties, key))
-		|| (value.credentials && (Object.keys(value.credentials).some(key => key !== 'envVars')
-			|| Object.values(value.credentials.envVars ?? {}).some(entry => Object.keys(entry).some(key => key !== 'injectHosts'))))) {
+	if (sandboxPreferencesProperty.validate(value)) {
+		const { userSettings, ...rules } = value;
+		if (validRules(rules) && (!userSettings || userSettings.every(layer => layer.source.length > 0 && validRules(layer.rules)))) {
+			return value;
+		}
+	}
+	throw new Error(localize('agentHost.config.invalidSandboxPreferences', "Invalid chat sandbox preferences."));
+}
+
+/** Replaces this profile's contribution without overwriting a deliberate chat choice or another profile's fallback. */
+export function updateSandboxSettingsLayer(current: SandboxPreferences | undefined, layer: ISandboxSettingsLayer, key?: keyof SandboxRules): SandboxPreferences {
+	const { userSettings = [], ...rules } = current ?? {};
+	const layers = userSettings.flatMap(existing => {
+		if (existing.source !== layer.source) {
+			return [existing];
+		}
+		const remaining = { ...existing.rules };
+		if (!key) {
+			return [];
+		}
+		delete remaining[key];
+		return Object.keys(remaining).length ? [{ source: existing.source, rules: remaining }] : [];
+	});
+	if (Object.keys(layer.rules).length) {
+		layers.push(layer);
+	}
+	return layers.length ? { ...rules, userSettings: layers } : rules;
+}
+
+/** Materializes a client edit against the host's current chat state before the action is published or persisted. */
+export function applySandboxSettingsUpdate(config: Readonly<Record<string, unknown>>, current: Readonly<Record<string, unknown>>): SandboxPreferences | undefined {
+	const value = config[SessionConfigKey.SandboxPreferences];
+	if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'update')) {
+		return undefined;
+	}
+	const update: unknown = Reflect.get(value, 'update');
+	if (Object.keys(value).length !== 1 || !userSettingsUpdate.validate(update) || !update.source || !validRules(update.rules)
+		|| (update.key !== undefined && (!Object.hasOwn(preferenceProperties, update.key) || Object.keys(update.rules).some(key => key !== update.key)))) {
 		throw new Error(localize('agentHost.config.invalidSandboxPreferences', "Invalid chat sandbox preferences."));
 	}
-	return value;
+	return updateSandboxSettingsLayer(readSandboxPreferences(current), { source: update.source, rules: update.rules }, update.key);
 }
 
 /** Matches the product defaults on a host that has never been configured by a client. */

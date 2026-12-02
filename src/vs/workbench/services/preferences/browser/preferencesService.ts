@@ -15,7 +15,7 @@ import { IPosition } from '../../../../editor/common/core/position.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import * as nls from '../../../../nls.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService, type IConfigurationUpdateOverrides } from '../../../../platform/configuration/common/configuration.js';
 import { Extensions, getDefaultValue, IConfigurationRegistry, OVERRIDE_PROPERTY_REGEX } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { FileOperationError, FileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -31,7 +31,7 @@ import { IJSONEditingService } from '../../configuration/common/jsonEditing.js';
 import { GroupDirection, IEditorGroupsService } from '../../editor/common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService, MODAL_GROUP, PreferredGroup, SIDE_GROUP } from '../../editor/common/editorService.js';
 import { KeybindingsEditorInput } from './keybindingsEditorInput.js';
-import { DEFAULT_SETTINGS_EDITOR_SETTING, FOLDER_SETTINGS_PATH, getDefaultSettingsResource, IKeybindingsEditorPane, IOpenKeybindingsEditorOptions, IOpenSettingsOptions, IPreferencesEditorModel, IPreferencesService, ISetting, ISettingsEditorOptions, ISettingsGroup, SETTINGS_AUTHORITY, USE_SPLIT_JSON_SETTING, validateSettingsEditorOptions } from '../common/preferences.js';
+import { DEFAULT_SETTINGS_EDITOR_SETTING, FOLDER_SETTINGS_PATH, getDefaultSettingsResource, IKeybindingsEditorPane, IOpenKeybindingsEditorOptions, IOpenSettingsOptions, IPreferencesEditorModel, IPreferencesService, ISetting, ISettingsEditorOptions, ISettingsGroup, IUserSettingSaveEvent, SETTINGS_AUTHORITY, USE_SPLIT_JSON_SETTING, validateSettingsEditorOptions } from '../common/preferences.js';
 import { PreferencesEditorInput, SettingsEditor2Input, SplitSettingsEditorInput } from '../common/preferencesEditorInput.js';
 import { defaultKeybindingsContents, DefaultKeybindingsEditorModel, DefaultRawSettingsEditorModel, DefaultSettings, DefaultSettingsEditorModel, Settings2EditorModel, SettingsEditorModel, WorkspaceConfigurationEditorModel } from '../common/preferencesModels.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
@@ -59,6 +59,8 @@ export class PreferencesService extends Disposable implements IPreferencesServic
 
 	private readonly _onDidDefaultSettingsContentChanged = this._register(new Emitter<URI>());
 	readonly onDidDefaultSettingsContentChanged = this._onDidDefaultSettingsContentChanged.event;
+	private readonly _onWillSaveUserSetting = this._register(new Emitter<IUserSettingSaveEvent>());
+	readonly onWillSaveUserSetting = this._onWillSaveUserSetting.event;
 
 	private _defaultUserSettingsContentModel: DefaultSettings | undefined;
 	private _defaultWorkspaceSettingsContentModel: DefaultSettings | undefined;
@@ -113,6 +115,14 @@ export class PreferencesService extends Disposable implements IPreferencesServic
 
 	get userSettingsResource(): URI {
 		return this.userDataProfileService.currentProfile.settingsResource;
+	}
+
+	updateSetting(key: string, value: unknown, overrides: IConfigurationUpdateOverrides, target: ConfigurationTarget): Promise<void> {
+		const saved = this.configurationService.updateValue(key, value, overrides, target, { handleDirtyFile: 'save' });
+		if (!overrides.overrideIdentifiers?.length && (target === ConfigurationTarget.USER_LOCAL || target === ConfigurationTarget.USER_REMOTE || target === ConfigurationTarget.APPLICATION)) {
+			this._onWillSaveUserSetting.fire({ key, target, saved });
+		}
+		return saved;
 	}
 
 	get workspaceSettingsResource(): URI | null {

@@ -175,6 +175,25 @@ suite('Session sandbox configuration', () => {
 			afterPolicyRemoval: { readonlyPaths: ['/keep', '/read'], readwritePaths: ['/inherited', '/upgrade'], deniedPaths: ['/secret'] },
 			base: { readonlyPaths: ['/upgrade', '/keep'], readwritePaths: ['/inherited'], deniedPaths: ['/secret'] },
 		});
+
+	});
+
+	test('explicit profile rules take precedence over chat rules within managed restrictions', () => {
+		const { configuration, create } = setupSession();
+		const paths = AgentHostSandboxKey.UserConfiguredPaths;
+		const session = create('resumed', {
+			sandboxEnabled: 'on',
+			sandboxPreferences: {
+				allowLocalNetwork: false, [paths]: { readonlyPaths: ['/chat'], deniedPaths: ['/denied'] },
+				userSettings: [{ source: 'active', rules: { allowLocalNetwork: true, [paths]: { readonlyPaths: [] } } }],
+			},
+		});
+		const target = { session, chat: buildDefaultChatUri(session) };
+		const personal = getSessionSandboxConfig(configuration, target, 'linux');
+		configuration.setSessionSandboxPolicy(session, { enabled: true, allowLocalNetwork: false });
+		assert.deepStrictEqual([personal.enabled, personal.allowLocalNetwork, personal[paths], Object.hasOwn(personal, 'userSettings'), getSessionSandboxConfig(configuration, target).allowLocalNetwork], [
+			'on', true, { readwritePaths: [], readonlyPaths: [], deniedPaths: ['/denied'] }, false, false,
+		]);
 	});
 
 	test('workspace paths compose before Session upgrades and managed filesystem lists', () => {

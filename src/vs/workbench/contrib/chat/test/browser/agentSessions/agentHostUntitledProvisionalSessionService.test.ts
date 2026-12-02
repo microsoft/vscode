@@ -18,6 +18,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { ChatConfiguration, ChatModeKind } from '../../../common/constants.js';
@@ -25,6 +26,9 @@ import type { ILanguageModelChatMetadata } from '../../../common/languageModels.
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { AgentHostPrewarmSessionsSettingId, IAgentCreateSessionConfig, IAgentHostService, IAgentResolveSessionConfigParams } from '../../../../../../platform/agentHost/common/agentService.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
+import { sandboxPreferencesProperty } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { AgentHostSandboxSettingsSource } from '../../../common/agentHostSandboxPreferences.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { AhpErrorCodes } from '../../../../../../platform/agentHost/common/state/protocol/errors.js';
@@ -34,7 +38,8 @@ import type { InitializeResult } from '../../../../../../platform/agentHost/comm
 import { CustomizationType, type ClientPluginCustomization, type ConfigSchema, type SessionActiveClient } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
-import { TestLifecycleService } from '../../../../../test/common/workbenchTestServices.js';
+import { TestLifecycleService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
+import { IUserDataProfileService } from '../../../../../services/userDataProfile/common/userDataProfile.js';
 import { IWorkspaceContextService, IWorkspace, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { MessageKind, StateComponents, TurnState, type AgentInfo, type ComponentToState, type RootState, type Turn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
@@ -316,6 +321,8 @@ suite('AgentHostUntitledProvisionalSessionService', () => {
 		legacyApprovalRestricted = false;
 		onDidChangeWorkspaceFolders = ds.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		insta = ds.add(new TestInstantiationService());
+		insta.stub(IStorageService, ds.add(new InMemoryStorageService()));
+		insta.stub(IUserDataProfileService, new TestUserDataProfileService());
 		insta.stub(IAgentHostService, agentHost);
 		insta.stub(IAgentHostConnectionsService, {
 			onDidChangeSessionResolution: onDidChangeSessionResolution.event,
@@ -416,6 +423,20 @@ suite('AgentHostUntitledProvisionalSessionService', () => {
 			}],
 		});
 	}
+
+	test('a prewarmed chat and its replacement retain resettable sandbox preferences', async () => {
+		const ui = URI.parse('agent-host-copilotcli:/untitled-sandbox');
+		const real = ui.with({ path: '/rebound' });
+		await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false);
+		const discovery: ResolveSessionConfigResult = { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: {} };
+		agentHost.resolveQueue.push(discovery, discovery);
+		await provisional.getOrCreate(ui, 'copilotcli', undefined);
+		seedImportedConversation(real);
+		await provisional.tryRebind(ui, real, 'copilotcli');
+		const source = insta.createInstance(AgentHostSandboxSettingsSource);
+		const preferences = { userSettings: [{ source: await source.resolve(source.resource, agentHost.clientConnectionKind), rules: { allowLocalNetwork: false } }] };
+		assert.deepStrictEqual(agentHost.createCalls.map(call => call.config?.sandboxPreferences), [preferences, preferences]);
+	});
 
 	for (const hostPolicy of [false, true]) {
 		test(`prewarming preserves configured approval until host discovery (hostPolicy=${hostPolicy})`, async () => {

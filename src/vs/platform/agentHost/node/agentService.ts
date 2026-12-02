@@ -41,7 +41,7 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
-import { readSandboxPreferences } from '../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, applySandboxSettingsUpdate, getSandboxProfileAssignment, readSandboxPreferences, sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
@@ -14621,6 +14621,17 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new Error('The session has no config.');
 		}
 		const values = this._configurationService.getChatConfigValues(target) ?? {};
+		const preferences = applySandboxSettingsUpdate(action.config, values);
+		if (preferences) {
+			const origin = this._stateManager.getChatOrigin(chat);
+			if (action.replace || !schema.properties[SessionConfigKey.SandboxPreferences]?.properties?.update || (origin && origin.kind !== ChatOriginKind.User)) {
+				throw new Error('Cannot refresh personal sandbox settings on this chat.');
+			}
+			if (getSandboxProfileAssignment(this._configurationService.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile))) {
+				throw new Error('Cannot refresh personal sandbox settings while the host has an assigned sandbox profile.');
+			}
+			action = { ...action, config: { ...action.config, [SessionConfigKey.SandboxPreferences]: preferences } };
+		}
 		const hostWritten = (key: string) => (HOST_WRITTEN_SESSION_CONFIG_KEYS as readonly string[]).includes(key) || schema.properties[key]?.readOnly === true;
 		for (const [key, value] of Object.entries(action.config)) {
 			if (hostWritten(key)) {
@@ -14862,6 +14873,13 @@ export class AgentService extends Disposable implements IAgentService {
 		// Client replacements must neither overwrite nor drop host-owned authorization state or runtime reports.
 		if (action.type === ActionType.SessionConfigChanged) {
 			const configAction = action as SessionConfigChangedAction;
+			// Session writes also trigger provider side effects outside the state manager.
+			try {
+				readSandboxPreferences(configAction.config);
+			} catch (error) {
+				this._stateManager.rejectClientAction(channel, action, origin, toErrorMessage(error));
+				return;
+			}
 			const current = this._stateManager.getSessionState(sessionChannel)?.config;
 			if (current?.schema.properties.availableApprovalModes?.readOnly === true) {
 				try {

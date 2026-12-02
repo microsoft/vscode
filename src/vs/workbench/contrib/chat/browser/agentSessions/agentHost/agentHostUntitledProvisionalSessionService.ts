@@ -72,7 +72,7 @@ import { areSessionWorkingDirectoriesEqual } from '../../../../../../platform/ag
 import { MessageKind, StateComponents, withSessionMultiRootMetadata, type Message, type ModelSelection } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
-import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
@@ -81,7 +81,7 @@ import { localize } from '../../../../../../nls.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
-import { getInitialSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getInitialSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatMode } from '../../../common/chatModes.js';
@@ -355,6 +355,7 @@ interface IEntry {
 	 * `state.config.values`.
 	 */
 	config: Record<string, unknown>;
+	resolveSandboxPreferences?: ReturnType<typeof captureSandboxPreferences>;
 	/**
 	 * Monotonic revision of {@link config}. Async generation creation snapshots
 	 * this value, discarding and recreating its candidate after a newer edit.
@@ -417,6 +418,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private readonly _retired = new ResourceSet();
 	private readonly _sequencer = new SequencerByKey<string>();
 	private readonly _onDidChange = this._register(new Emitter<URI>());
+	private readonly _sandboxSettingsSource: AgentHostSandboxSettingsSource;
 	readonly onDidChange = this._onDidChange.event;
 
 	constructor(
@@ -433,8 +435,10 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@ILifecycleService lifecycleService: ILifecycleService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
+		this._sandboxSettingsSource = instantiationService.createInstance(AgentHostSandboxSettingsSource);
 
 		// Local host only: quitting waits for it, so start tearing down drafts early (not awaited) to overlap the rest of shutdown.
 		if (!_environmentService.remoteAuthority) {
@@ -771,6 +775,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return undefined;
 		}
 		const entry = this._createEntry(provider, { ...(this._getInitialConfig(sessionResource) ?? {}) }, 0, workingDirectory);
+		entry.resolveSandboxPreferences = captureSandboxPreferences(entry.config, this._sandboxSettingsSource, this._agentHostService.clientConnectionKind);
 		this._entries.set(sessionResource, entry);
 		return entry;
 	}
@@ -873,11 +878,22 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		return newAgentHostSessionUri(provider, generateUuid(), this._agentHostService.initializeResult.get());
 	}
 
+	private async _resolveDraftSandboxPreferences(entry: IEntry): Promise<void> {
+		if (entry.resolveSandboxPreferences) {
+			const preferences = await entry.resolveSandboxPreferences();
+			entry.config = { ...entry.config, [SessionConfigKey.SandboxPreferences]: preferences };
+			entry.resolveSandboxPreferences = undefined;
+		}
+	}
+
 	/**
 	 * Ensures the published generation realizes the draft's current folder and config.
 	 * It keeps the previous generation hidden until a valid candidate can replace it, discarding stale candidates along the way.
 	 */
 	private async _reconcileGeneration(sessionResource: URI, entry: IEntry): Promise<URI | undefined> {
+		if (entry.resolveSandboxPreferences) {
+			await this._resolveDraftSandboxPreferences(entry);
+		}
 		while (this._entries.get(sessionResource) === entry && !entry.disposed) {
 			const currentGeneration = this._generationMatchingDesiredState(entry);
 			if (currentGeneration) {
@@ -1039,6 +1055,12 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			if (!oldEntry || oldEntry.disposed || !oldEntry.ownsBackend) {
 				return undefined;
 			}
+			if (oldEntry.resolveSandboxPreferences) {
+				await this._resolveDraftSandboxPreferences(oldEntry);
+				if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
+					return undefined;
+				}
+			}
 
 			let newBackendSession = this._toBackendUri(newSessionResource, provider);
 			// Imports materialize eagerly, so carry their history and model into the rebound session.
@@ -1046,7 +1068,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 
 			while (this._entries.get(oldSessionResource) === oldEntry && !oldEntry.disposed) {
 				// The workbench cache is authoritative; backend state can lag synchronous chip edits.
-				const config = { ...oldEntry.config };
+				let config = { ...oldEntry.config };
 				const configVersion = oldEntry.configVersion;
 				// The draft's own primary is authoritative: it mirrors what
 				// `_computeEntryWorkingDirectories(oldEntry)` sends to the backend, so
@@ -1087,6 +1109,17 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 				}
 				if (!reused) {
+					if (config[SessionConfigKey.SandboxPreferences] !== undefined || config[SessionConfigKey.SandboxEnabled] !== undefined) {
+						try {
+							config = await resolveInitialAgentHostApprovalConfig(this._configurationService, this._agentHostService, provider, targetWorkingDirectory, config);
+						} catch (error) {
+							this._restoreImportedConversation(newSessionResource, imported);
+							throw error;
+						}
+						if (oldEntry.configVersion !== configVersion) {
+							continue;
+						}
+					}
 					if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
 						this._restoreImportedConversation(newSessionResource, imported);
 						return undefined;

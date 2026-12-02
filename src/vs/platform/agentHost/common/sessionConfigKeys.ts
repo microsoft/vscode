@@ -25,7 +25,7 @@ export const enum SessionConfigKey {
 	Permissions = 'permissions',
 	/** Requested sandbox enablement; `default` follows the host. */
 	SandboxEnabled = 'sandboxEnabled',
-	/** Sparse personal sandbox rules captured when the chat is created. */
+	/** Sparse chat rules and explicit user settings, kept separate from enablement. */
 	SandboxPreferences = 'sandboxPreferences',
 	/** `'isolation'` — host-owned `'folder'` or `'worktree'` selection. */
 	Isolation = 'isolation',
