@@ -243,6 +243,10 @@ export class SessionEnvironmentPicker extends Disposable {
 		return { element: slot, dispose: () => store.dispose() };
 	}
 
+	protected canOpenRemotesEditor(): boolean {
+		return !!CommandsRegistry.getCommand(OPEN_REMOTES_EDITOR_COMMAND_ID);
+	}
+
 	showPicker(): void {
 		const trigger = this._trigger;
 		if (!trigger || this.actionWidgetService.isVisible) {
@@ -251,7 +255,7 @@ export class SessionEnvironmentPicker extends Disposable {
 		const remotesEnabled = this.configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId);
 		const environmentPickerEnabled = this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING);
 		// Only a window that can open the Remote Environments editor, such as the Agents window, manages remotes there
-		const canManage = remotesEnabled && environmentPickerEnabled && !!CommandsRegistry.getCommand(OPEN_REMOTES_EDITOR_COMMAND_ID);
+		const canManage = remotesEnabled && environmentPickerEnabled && this.canOpenRemotesEditor();
 		const showManage = canManage && this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 		const items: IActionListItem<IEnvironmentPickerItem>[] = this.environments.get().map(environment => ({
 			kind: ActionListItemKind.Action,

@@ -389,6 +389,7 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 	});
 	instantiationService.stub(ISessionsListModelService, new class extends mock<ISessionsListModelService>() {
 		override readonly onDidChange = onDidChangeListModel.event;
+		override readonly highPrioritySessionIds = constObservable(new Set<string>());
 		override readonly pinnedSectionIds = pinnedSectionIds;
 		override pinSection(sectionId: string): void {
 			if (!pinnedSectionIds.get().includes(sectionId)) {
