@@ -8,6 +8,7 @@ import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ConfigurationScope, IConfigurationPropertySchema } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ConfigurationKeyValuePairs, ConfigurationMigration } from '../../../../common/configuration.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
@@ -21,6 +22,22 @@ import { ChatViewId } from '../chat.js';
 import { ChatCustomizationsTelemetry } from './chatCustomizationsTelemetry.js';
 
 export const chatCustomizationsConfigurationProperties: Record<string, IConfigurationPropertySchema> = {
+	'chat.customizations.location': {
+		type: 'string',
+		enum: ['auto', 'sidebar', 'sessionsHeader', 'chatToolbar', 'chatInput'],
+		enumDescriptions: [
+			localize('chat.customizations.location.auto', "Use the default location for the window and sidebar layout."),
+			localize('chat.customizations.location.sidebar', "Below the Sessions view in the Agents window. Uses the Chat toolbar in editor windows."),
+			localize('chat.customizations.location.sessionsHeader', "At the top left of the Sessions view in the Agents window. Uses the Chat toolbar in editor windows."),
+			localize('chat.customizations.location.chatToolbar', "In the Chat toolbar."),
+			localize('chat.customizations.location.chatInput', "Inside the chat input, after the model pickers and before the voice controls."),
+		],
+		description: localize('chat.customizations.location', "Controls where the Customizations button appears. Explicit choices override the default location."),
+		deprecationMessage: localize('chat.customizations.location.deprecated', "Use `chat.customizations.showInChatInput` instead."),
+		default: 'auto',
+		scope: ConfigurationScope.APPLICATION,
+		tags: ['experimental'],
+	},
 	[ChatConfiguration.ChatCustomizationsShowInChatInput]: {
 		type: 'boolean',
 		description: localize('chat.customizations.showInChatInput', "Controls whether the Customizations button is shown in the chat input. When disabled, editor windows show it in the Chat toolbar instead. The Agents window always provides a separate Customizations entry in the Sessions view."),
@@ -36,7 +53,7 @@ export const chatCustomizationsConfigurationMigrations: ConfigurationMigration[]
 	includeApplication: true,
 	migrateFn: (value, accessor) => {
 		const result: ConfigurationKeyValuePairs = [['chat.customizations.location', { value: undefined }]];
-		if (accessor(ChatConfiguration.ChatCustomizationsShowInChatInput) === undefined) {
+		if (accessor(ChatConfiguration.ChatCustomizationsShowInChatInput, ConfigurationTarget.APPLICATION) === undefined) {
 			if (value === 'chatInput') {
 				result.push([ChatConfiguration.ChatCustomizationsShowInChatInput, { value: true }]);
 			} else if (value === 'sidebar' || value === 'sessionsHeader' || value === 'chatToolbar') {

@@ -56,12 +56,28 @@ suite('Chat configuration', () => {
 
 	test('replaces customization location with a default-on chat input button setting', () => {
 		const setting = chatCustomizationsConfigurationProperties[ChatConfiguration.ChatCustomizationsShowInChatInput];
+		const legacySetting = chatCustomizationsConfigurationProperties['chat.customizations.location'];
 		assert.deepStrictEqual({
-			legacy: chatCustomizationsConfigurationProperties['chat.customizations.location'],
+			legacy: {
+				type: legacySetting.type,
+				scope: legacySetting.scope,
+				hasDeprecationMessage: !!legacySetting.deprecationMessage,
+				included: legacySetting.included,
+			},
 			type: setting.type,
 			default: setting.default,
 			scope: setting.scope,
-		}, { legacy: undefined, type: 'boolean', default: true, scope: ConfigurationScope.APPLICATION });
+		}, {
+			legacy: {
+				type: 'string',
+				scope: ConfigurationScope.APPLICATION,
+				hasDeprecationMessage: true,
+				included: undefined,
+			},
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+		});
 	});
 
 	test('migrates explicit customization placements without overriding the new preference', async () => {
@@ -70,7 +86,10 @@ suite('Chat configuration', () => {
 		assert.deepStrictEqual({
 			application: migration.includeApplication,
 			placements: await Promise.all(['chatInput', 'chatToolbar', 'sidebar', 'sessionsHeader', 'auto', undefined, 'invalid'].map(value => migration.migrateFn(value, () => undefined))),
-			explicit: await Promise.all([true, false].map(value => migration.migrateFn('chatInput', () => value))),
+			explicit: await Promise.all([true, false].map(value => migration.migrateFn('chatInput', (_key, target) => {
+				assert.strictEqual(target, ConfigurationTarget.APPLICATION);
+				return value;
+			}))),
 		}, {
 			application: true,
 			placements: [
