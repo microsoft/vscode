@@ -52,6 +52,8 @@ For example:
 
 `iconMaskPath` can also be used alone for a fully foreground-colored icon. The theme-level `usesCurrentColor` option retains its existing behavior: it masks the complete `iconPath` instead of layering the separate mask.
 
+`IconLabel` provides the foreground-layer element automatically. Standalone file-icon hosts can opt in by adding `monaco-file-icon-wrapper` and a decorative `monaco-file-icon` child, sizing the child and its mask together. Hosts without that child retain the base SVG fallback.
+
 ## Color icon artwork
 
 - The CSS icon is based on the [CSS-Next small logo](https://github.com/CSS-Next/logo.css/blob/main/css.small.svg), released under CC0 1.0. Its purple background is adjusted to `#8458b4` for contrast in dark themes.

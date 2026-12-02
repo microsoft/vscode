@@ -240,7 +240,7 @@ export class FileIconThemeLoader {
 		if (!iconThemeDocument.iconDefinitions) {
 			return result;
 		}
-		const selectorByDefinitionId: { [def: string]: { before: css.Builder; icon: css.Builder } } = {};
+		const selectorByDefinitionId: { [def: string]: { before: css.Builder; icon: css.Builder; standalone: css.Builder } } = {};
 		const coveredLanguages: { [languageId: string]: boolean } = {};
 
 		const iconThemeDocumentLocationDirname = resources.dirname(iconThemeDocumentLocation);
@@ -253,10 +253,11 @@ export class FileIconThemeLoader {
 				if (defId) {
 					let list = selectorByDefinitionId[defId];
 					if (!list) {
-						list = selectorByDefinitionId[defId] = { before: new css.Builder(), icon: new css.Builder() };
+						list = selectorByDefinitionId[defId] = { before: new css.Builder(), icon: new css.Builder(), standalone: new css.Builder() };
 					}
 					list.before.push(css.inline`${selector}::before`);
 					list.icon.push(css.inline`${selector} > .monaco-file-icon`);
+					list.standalone.push(css.inline`${selector}:where(:not(.monaco-icon-label, .monaco-file-icon-wrapper))::before`);
 				}
 			}
 
@@ -438,7 +439,7 @@ export class FileIconThemeLoader {
 		}
 
 		for (const defId in selectorByDefinitionId) {
-			const { before: selectors, icon: iconSelectors } = selectorByDefinitionId[defId];
+			const { before: selectors, icon: iconSelectors, standalone: standaloneSelectors } = selectorByDefinitionId[defId];
 			const definition = iconThemeDocument.iconDefinitions[defId];
 			if (definition) {
 				const imagePath = definition.iconPath || definition.iconMaskPath;
@@ -449,6 +450,7 @@ export class FileIconThemeLoader {
 					const maskPath = css.asCSSUrl(resolvePath(definition.iconMaskPath));
 					const iconPath = definition.iconPath ? css.asCSSUrl(resolvePath(definition.iconPath)) : css.inline`none`;
 					cssRules.push(css.inline`${selectors.join(', ')} { content: none; }`);
+					cssRules.push(css.inline`${standaloneSelectors.join(', ')} { content: ${emQuad}; background-image: ${definition.iconPath ? iconPath : maskPath}; }`);
 					cssRules.push(css.inline`${iconSelectors.join(', ')} { --file-icon-display: inline-block; --file-icon-mask: ${maskPath}; background-image: ${iconPath}; }`);
 				} else if (imagePath) {
 					const iconPath = css.asCSSUrl(resolvePath(imagePath));

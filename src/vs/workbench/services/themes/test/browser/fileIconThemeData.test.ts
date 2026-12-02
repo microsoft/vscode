@@ -17,6 +17,9 @@ import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IExtensionResourceLoaderService } from '../../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
 import { mock } from '../../../../test/common/workbenchTestServices.js';
 import { FileIconThemeData, FileIconThemeLoader } from '../../browser/fileIconThemeData.js';
+import '../../../../contrib/welcomeGettingStarted/browser/media/gettingStarted.css';
+import '../../../../contrib/chat/browser/widget/media/chat.css';
+import '../../../../contrib/chat/browser/widget/chatContentParts/media/chatInlineAnchorWidget.css';
 
 declare const __readFileInTests: (path: string) => Promise<string>;
 
@@ -541,7 +544,7 @@ suite('FileIconThemeData', () => {
 			showLanguageModeIcons: false,
 		});
 		container.style.fontSize = '13px';
-		const standalone = append(container, $('span.file-icon'));
+		const standalone = append(container, $('span.file-icon.monaco-file-icon-wrapper'));
 		const icon = append(standalone, $('span.monaco-file-icon', { 'aria-hidden': 'true' }));
 		const base = mainWindow.getComputedStyle(icon);
 		const mask = mainWindow.getComputedStyle(icon, '::before');
@@ -560,6 +563,81 @@ suite('FileIconThemeData', () => {
 			image: [base.backgroundSize.replace(/ auto$/, ''), base.backgroundPosition],
 			mask: [mask.maskSize.replace(/ auto$/, ''), mask.maskPosition],
 		}, { display: 'inline-block', size: ['12px', '12px'], image: ['12px', '50% 50%'], mask: ['12px', '50% 50%'] });
+	});
+
+	test('Welcome keeps only its product icon when the file theme provides a foreground layer', async () => {
+		const { container, label } = await renderTheme({
+			iconDefinitions: { mixed: { iconPath: './color.svg', iconMaskPath: './neutral.svg' } },
+			file: 'mixed',
+			showLanguageModeIcons: false,
+		});
+		container.classList.add('file-icons-enabled');
+		append(container, $('.show-file-icons')).append(label.element);
+		label.setLabel('Welcome', undefined, { extraClasses: ['file-icon', 'vscode_getting_started_page-name-file-icon'] });
+		const product = mainWindow.getComputedStyle(label.element, '::before');
+		assert.deepStrictEqual({
+			product: product.content !== 'none' && product.backgroundImage.includes('code-icon.svg'),
+			mask: product.maskImage,
+			layer: mainWindow.getComputedStyle(label.element.querySelector<HTMLElement>('.monaco-file-icon')!).display,
+		}, { product: true, mask: 'none', layer: 'none' });
+	});
+
+	test('attachment foreground layers use compact artwork without adding a second gap', async () => {
+		const { container, label } = await renderTheme({
+			iconDefinitions: { mixed: { iconPath: './color.svg', iconMaskPath: './neutral.svg' } },
+			file: 'mixed',
+			showLanguageModeIcons: false,
+		});
+		container.classList.add('monaco-workbench');
+		container.style.setProperty('--vscode-codiconFontSize-compact', '12px');
+		const session = append(container, $('.interactive-session'));
+		const context = append(session, $('.chat-attached-context'));
+		append(context, $('.chat-attached-context-attachment.show-file-icons')).append(label.element);
+		label.setLabel('file', undefined, { extraClasses: ['file-icon'] });
+		const icon = label.element.querySelector<HTMLElement>('.monaco-file-icon')!;
+		const base = mainWindow.getComputedStyle(icon);
+		const mask = mainWindow.getComputedStyle(icon, '::before');
+		assert.deepStrictEqual({
+			size: [base.width, base.height],
+			margin: base.marginRight,
+			alignment: base.alignSelf,
+			gap: mainWindow.getComputedStyle(label.element).columnGap,
+			image: [base.backgroundSize, base.backgroundPosition],
+			mask: [mask.maskSize, mask.maskPosition],
+		}, { size: ['12px', '12px'], margin: '0px', alignment: 'center', gap: '4px', image: ['contain', '50% 50%'], mask: ['contain', '50% 50%'] });
+	});
+
+	test('standalone consumers keep base artwork while chat wrappers render a compact foreground layer', async () => {
+		const { container } = await renderTheme({
+			iconDefinitions: { mixed: { iconPath: './color.svg', iconMaskPath: './neutral.svg' } },
+			file: 'mixed',
+			showLanguageModeIcons: false,
+		});
+		const standalone = append(container, $('span.file-icon'));
+		const fallback = mainWindow.getComputedStyle(standalone, '::before');
+		const states = ['chat-inline-anchor-widget', 'chat-codeblock-pill-widget'].map(className => {
+			const pill = append(container, $(`span.${className}.show-file-icons`));
+			pill.style.fontSize = '14px';
+			const host = append(pill, $('span.icon.file-icon.monaco-file-icon-wrapper', { 'aria-hidden': 'true' }));
+			const icon = append(host, $('span.monaco-file-icon'));
+			const base = mainWindow.getComputedStyle(icon);
+			const mask = mainWindow.getComputedStyle(icon, '::before');
+			return {
+				display: base.display,
+				image: base.backgroundImage.includes('color.svg'),
+				mask: mask.maskImage.includes('neutral.svg'),
+				compactSize: [base.width, base.height].every(size => Math.abs(parseFloat(size) - 12.6) < 0.02),
+				artwork: [base.backgroundSize, mask.maskSize],
+				legacyContent: mainWindow.getComputedStyle(host, '::before').content,
+			};
+		});
+		assert.deepStrictEqual({
+			fallback: { content: fallback.content, image: fallback.backgroundImage.includes('color.svg') },
+			states,
+		}, {
+			fallback: { content: '"\u2001"', image: true },
+			states: Array(2).fill({ display: 'inline-block', image: true, mask: true, compactSize: true, artwork: ['contain', 'contain'], legacyContent: 'none' }),
+		});
 	});
 
 	test('expanding a folder replaces its foreground layer with the expanded image', async () => {
