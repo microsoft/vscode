@@ -26,10 +26,11 @@ import { SessionIsArchivedContext, SessionIsCreatedContext, SessionItemIsMultiSe
 import { SessionItemContextMenuId } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions } from '../views/sessionsListActions.js';
 import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
-import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { NEW_QUICK_CHAT_COMMAND_ID, QuickChatEnabledContext } from '../chat/newQuickChatAction.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
+import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { AGENTS_CHAT_PART_CLOSE_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
 import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../common/sessionConfig.js';
 
@@ -231,6 +232,13 @@ export function registerAgentsViewNewSessionActions(): IDisposable {
 		order: -1,
 		isSplitButton: true,
 		when: ContextKeyExpr.and(ChatViewSessionsListTitleContext, IsSessionsWindowContext.negate()),
+	}));
+	// New Quick Chat's keybinding, as the Agents window's, outside the editor area. New Session in Folder... gets none: Cmd+O opens files here
+	store.add(KeybindingsRegistry.registerKeybindingRule({
+		id: NEW_QUICK_CHAT_COMMAND_ID,
+		weight: KeybindingWeight.WorkbenchContrib,
+		primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
+		when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext.negate(), EditorAreaFocusContext.negate()),
 	}));
 
 	// A new session in the folder or worktree of a session

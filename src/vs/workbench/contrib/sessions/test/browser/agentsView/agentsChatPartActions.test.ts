@@ -140,7 +140,7 @@ suite('Agents chat part actions', () => {
 
 	const menuWhen = (menu: Parameters<typeof MenuRegistry.getMenuItems>[0], commandId: string) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).find(item => item.command.id === commandId)?.when?.serialize();
 
-	test('an editor window\'s New menu, Chats header and Chat view title offer the Agents window\'s ways to start a session, with only the keybindings that work there', async () => {
+	test('an editor window\'s New menu, Chats header and Chat view title offer the Agents window\'s ways to start a session, with its keybindings except Cmd+O', async () => {
 		store.add(registerSessionsListActions());
 		store.add(registerAgentsViewNewSessionActions());
 		const window = (sessionsWindow: boolean): Record<string, unknown> => ({
@@ -161,7 +161,7 @@ suite('Agents chat part actions', () => {
 			newMenu: shown(Menus.SidebarSessionsNew),
 			chatsHeader: shown(SessionSectionToolbarMenuId).filter(item => item.endsWith(NEW_QUICK_CHAT_COMMAND_ID)),
 			chatViewTitle: shown(MenuId.ViewTitle).filter(item => item.includes(Menus.SidebarSessionsNew.id)),
-			// The Agents window registers them with its own sessions code: an editor window has none, where Cmd+O opens files
+			// New Quick Chat's, as the Agents window's; none for New Session in Folder..., where Cmd+O opens files
 			editorWindowKeybindings: keybindings(editorWindow),
 			quickChat: await run(NEW_QUICK_CHAT_COMMAND_ID, undefined),
 		}, {
@@ -174,7 +174,7 @@ suite('Agents chat part actions', () => {
 			],
 			chatsHeader: [`navigation ${NEW_QUICK_CHAT_COMMAND_ID}`],
 			chatViewTitle: [`navigation submenu ${Menus.SidebarSessionsNew.id}`],
-			editorWindowKeybindings: [],
+			editorWindowKeybindings: [NEW_QUICK_CHAT_COMMAND_ID],
 			quickChat: [{ folder: undefined, providerId: undefined, sessionTypeId: undefined, noWorkspace: true, newComposer: undefined }],
 		});
 	});
