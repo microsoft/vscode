@@ -26,7 +26,7 @@ import { hasWorkspaceFileExtension } from '../../../../platform/workspace/common
 import { isRecentWorkspace, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { observableSessionWorkspacesEnabled } from '../common/sessionConfig.js';
 import { ISessionWorkspaceFileContent, ISessionWorkspaceFileEdit, SessionWorkspaceFile } from '../common/sessionWorkspaceFile.js';
-import { IRecentSessionWorkspace, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspaceAppearance, ISessionWorkspaceRemoveOptions, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesService.js';
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';

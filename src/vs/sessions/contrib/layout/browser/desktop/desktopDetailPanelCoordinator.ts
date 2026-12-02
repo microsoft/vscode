@@ -5,8 +5,10 @@
 
 import { Sequencer } from '../../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, derivedObservableWithCache, IObservable } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedObservableWithCache, IObservable, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { MicrotaskDelay } from '../../../../../base/common/symbols.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -56,6 +58,7 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 
 	readonly hasChangesDetails = derived(this, reader => this._hasChanges.read(reader)
 		|| (this._checks.read(reader)?.checks.read(reader).length ?? 0) > 0);
+	readonly detailsRevealed: IObservable<void>;
 
 	get hiddenTransiently(): boolean { return this._transientHide !== undefined; }
 	get hiddenByEditor(): boolean { return this._transientHide === 'editor'; }
@@ -76,6 +79,13 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
+		// A reveal can precede hiding Editor in the same synchronous layout transition.
+		this.detailsRevealed = observableSignalFromEvent(this, Event.debounce(
+			Event.filter(this._layoutService.onDidChangePartVisibility, event => event.partId === Parts.AUXILIARYBAR_PART && event.visible),
+			(_, event) => event,
+			MicrotaskDelay,
+			false, false, undefined, this._store,
+		));
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._checks = getChangesViewChecksObs(gitHubService, configurationService, mainWindowHost.session, _changesViewService.activeSessionRepositoryObs);
 		this._hasDockedDetailsContext = HasDockedDetailsContext.bindTo(contextKeyService);
@@ -101,12 +111,17 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 	}
 
 	setHiddenTransiently(hidden: boolean, byEditor = false): void {
+		const returnFocusToEditor = hidden && byEditor && this._layoutService.hasFocus(Parts.AUXILIARYBAR_PART)
+			&& this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow);
 		this._transientHide = hidden ? (byEditor ? 'editor' : 'layout') : undefined;
 		this._changingVisibility = true;
 		try {
 			this._layoutService.setAuxiliaryBarHiddenForResize(hidden);
 		} finally {
 			this._changingVisibility = false;
+		}
+		if (returnFocusToEditor) {
+			this._layoutService.focusPart(Parts.EDITOR_PART, mainWindow);
 		}
 	}
 

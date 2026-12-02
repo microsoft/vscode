@@ -13,7 +13,7 @@ import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../..
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
-import { IRecentSessionWorkspace } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 
 /**

@@ -18,12 +18,12 @@ import { IWorkspaceContextService, WorkbenchMode, WorkspaceFolder } from '../../
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkspaceFolderCreationData } from '../../../../platform/workspaces/common/workspaces.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
-import { IAgentsModeFolder, IAgentsModeService, IAgentsModeWorkspace } from '../../../services/agentsMode/common/agentsMode.js';
+import { getAgentsModeWindowWorkspaceFile, IAgentsModeFolder, IAgentsModeService, IAgentsModeWorkspace } from '../../../services/agentsMode/common/agentsMode.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IHistoryService } from '../../../services/history/common/history.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
 import { ensureSessionWorktreesTrusted } from '../../../services/sessions/browser/worktreeTrust.js';
-import { ISessionWorkspace } from '../../../services/sessions/common/session.js';
+import { ISessionWorkspace, ISessionWorkspaceConfig } from '../../../services/sessions/common/session.js';
 import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceFolderLabelService } from '../../../services/workspaces/common/workspaceFolderLabelService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
@@ -93,8 +93,8 @@ class SessionWorkspaceFolderMount extends Disposable {
 	private showing: IFoldersToShow | undefined;
 
 	/**
-	 * The last folders the window showed, kept apart from the empty workspace a quick chat or an untrusted session
-	 * shows for a while, so that they come back when nothing else is to be shown.
+	 * The last folders the window showed, kept apart from the empty workspace an untrusted session, or in the Agents window a
+	 * quick chat, shows for a while, so that they come back when nothing else is to be shown.
 	 */
 	private lastShown: IShownFolders | undefined;
 
@@ -142,15 +142,19 @@ class SessionWorkspaceFolderMount extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			const activeChat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
+			const activeChatWorkspace = activeChat?.workspace.read(reader);
 			let target: MountTarget;
-			if (activeChat || !fallBackWhenNoChat) {
-				target = { kind: 'session', workspace: activeChat?.workspace.read(reader) };
+			if (activeChatWorkspace || !fallBackWhenNoChat) {
+				target = { kind: 'session', workspace: activeChatWorkspace };
 			} else {
-				// The last shown folders, or an untrusted filter folder, show once the user trusts them
-				target = this.readFallbackTarget(reader) ?? { kind: 'lastShown' };
-				if (target.kind !== 'session') {
-					this.trustedFoldersChanged.read(reader);
-				}
+				// A chat without a workspace, such as a quick chat, leaves an editor window on its folder: the Sessions filter folder
+				// or the last shown, not the untitled new session
+				target = this.readFallbackTarget(reader, !activeChat) ?? { kind: 'lastShown' };
+			}
+			// An editor window shows what the user trusts: the last shown folders or an untrusted filter folder once they trust
+			// them, and a session's workspace file only while all its folders are trusted
+			if (fallBackWhenNoChat) {
+				this.trustedFoldersChanged.read(reader);
 			}
 			const token = cancelOnDispose(reader.store);
 			this.queue.queue(() => this.updateWorkspaceFolders(target, () => !token.isCancellationRequested && isActive())).catch(onUnexpectedError);
@@ -158,11 +162,12 @@ class SessionWorkspaceFolderMount extends Disposable {
 	}
 
 	/**
-	 * What an editor window in Agents mode shows when no chat is shown, so that its workspace is as rarely empty as
-	 * possible: the untitled new session, else the folder picked in the Sessions filter, else the last folders shown.
+	 * What an editor window in Agents mode shows when no chat with a workspace is shown, so that its workspace is as rarely
+	 * empty as possible: the untitled new session while no chat is shown, else the folder picked in the Sessions filter,
+	 * else the last folders shown.
 	 */
-	private readFallbackTarget(reader: IReader): MountTarget | undefined {
-		const draftWorkspace = this.sessionsManagementService.newSession.read(reader)?.workspace.read(reader);
+	private readFallbackTarget(reader: IReader, withNewSession: boolean): MountTarget | undefined {
+		const draftWorkspace = withNewSession ? this.sessionsManagementService.newSession.read(reader)?.workspace.read(reader) : undefined;
 		if (draftWorkspace) {
 			return { kind: 'session', workspace: draftWorkspace };
 		}
@@ -217,6 +222,16 @@ class SessionWorkspaceFolderMount extends Disposable {
 		}
 
 		if (target.kind === 'scope') {
+			// The scope of a window of a `.code-workspace` file, its own, is that file: the window shows that workspace, never the file as a folder
+			const ownWorkspaceFile = getAgentsModeWindowWorkspaceFile(this.agentsModeService);
+			if (ownWorkspaceFile && this.uriIdentityService.extUri.isEqual(target.scope, ownWorkspaceFile)) {
+				const windowFolders = this.agentsModeService.windowFolders.map(uri => ({ uri, name: basename(uri) }));
+				const folders = await this.getReadableFolders(windowFolders);
+				if (folders.length !== windowFolders.length || !await this.areTrusted(folders)) {
+					return this.resolveFolders({ kind: 'lastShown' });
+				}
+				return { folders, name: undefined, isFallback: true, requiresTrust: true, workspace: { folders, workspaceFile: ownWorkspaceFile } };
+			}
 			const folders = await this.getReadableFolders([this.getScopeFolderData(target.scope)]);
 			// A filter folder this window can't read, or that the user doesn't trust, shows the last folders shown, as no
 			// filter folder does. Trust is never granted on the user's behalf, nor is its prompt shown.
@@ -244,10 +259,30 @@ class SessionWorkspaceFolderMount extends Disposable {
 		// The workspace is named as the sessions list groups the session: by the workspace file it was created in, and with
 		// two or more folders and no workspace file, by its workspace's label. One folder names the window itself.
 		const name = folders.length === 0 ? undefined : folders.length > 1 ? sessionWorkspaceGroupLabel(workspace) : workspace?.workspaceConfig?.name;
-		// An editor window shows the workspace file the session was created in while the session's folders are still its folders
-		const workspaceConfig = workspace?.workspaceConfig;
-		const workspaceFile = workspaceConfig && folders.length === workspaceConfig.folders.length && folders.every((folder, index) => this.uriIdentityService.extUri.isEqual(folder.uri, workspaceConfig.folders[index])) ? workspaceConfig.uri : undefined;
-		return { folders, name, isFallback: false, requiresTrust, workspace: workspaceFile ? { folders, workspaceFile } : undefined };
+		const shownWorkspace = this.fallBackWhenNoChat ? await this.resolveSessionWorkspaceFile(folders, workspace?.workspaceConfig) : undefined;
+		return { folders, name, isFallback: false, requiresTrust, workspace: shownWorkspace };
+	}
+
+	/**
+	 * The workspace file a session was created in, with all its folders, as an editor window shows it while the session works
+	 * in place in folders of it: also in only some of them, as a session of a provider without chat folders works in its
+	 * default folder alone. A session in a worktree, or in a folder the workspace doesn't have, shows its own folders, as
+	 * does one while another folder of the workspace can't be read or isn't trusted.
+	 */
+	private async resolveSessionWorkspaceFile(folders: readonly IFolderToShow[], workspaceConfig: ISessionWorkspaceConfig | undefined): Promise<IAgentsModeWorkspace | undefined> {
+		const extUri = this.uriIdentityService.extUri;
+		if (!workspaceConfig || folders.length === 0 || !folders.every(folder => workspaceConfig.folders.some(uri => extUri.isEqual(uri, folder.uri)))) {
+			return undefined;
+		}
+		const workspaceFolders = workspaceConfig.folders.map(uri => folders.find(folder => extUri.isEqual(folder.uri, uri)) ?? { uri, name: basename(uri) });
+		const others = workspaceFolders.filter(folder => !folders.includes(folder));
+		if (others.length > 0) {
+			const readable = await this.getReadableFolders(others);
+			if (readable.length !== others.length || !await this.areTrusted(others)) {
+				return undefined;
+			}
+		}
+		return { folders: workspaceFolders, workspaceFile: workspaceConfig.uri };
 	}
 
 	private async getReadableFolders<T extends IWorkspaceFolderCreationData>(folders: readonly T[]): Promise<T[]> {

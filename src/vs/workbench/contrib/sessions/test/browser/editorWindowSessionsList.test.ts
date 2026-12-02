@@ -10,7 +10,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IViewletViewOptions } from '../../../../browser/parts/views/viewsViewlet.js';
-import { AGENTS_MODE_SESSIONS_GROUPINGS, ChatViewSessionsGroupingState, createEditorWindowSessionsScope, createEditorWindowSessionsViewOptions, EDITOR_WINDOW_SESSIONS_GROUPINGS, EditorWindowSessionsList } from '../../browser/agentsView/editorWindowSessionsList.js';
+import { ChatViewSessionsGroupingState, createEditorWindowSessionsScope, createEditorWindowSessionsViewOptions, EDITOR_WINDOW_SESSIONS_GROUPINGS, EditorWindowSessionsList } from '../../browser/agentsView/editorWindowSessionsList.js';
 import { ChatViewSessionsListProvider } from '../../browser/agentsView/chatViewSessionsList.js';
 import { EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, ISessionsViewLocator, SessionsView, SessionsViewId } from '../../browser/views/sessionsView.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
@@ -23,6 +23,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
@@ -30,7 +31,9 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { registerSessionsListAccessibilityHelp, registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
 import { registerSessionsListConfiguration, sessionsListConfigurationProperties } from '../../browser/sessionsConfiguration.js';
-import { NEW_SESSION_WELCOME_GRAPHIC_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
+import { COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, WORKSPACE_OPT_OUT_SETTING } from '../../common/chatConstants.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 
 suite('EditorWindowSessionsList', () => {
 
@@ -39,9 +42,14 @@ suite('EditorWindowSessionsList', () => {
 	function createWindow() {
 		const onDidChangeWorkbenchScope = store.add(new Emitter<URI | undefined>());
 		const onDidChangeWorkbenchMode = store.add(new Emitter<WorkbenchMode>());
+		const onDidChangeWorkspaceFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
 		let scope: URI | undefined = URI.file('/work/vscode');
 		let mode = WorkbenchMode.Editor;
+		let folders = [URI.file('/work/vscode')];
 		return {
+			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
+			getWorkspace: () => upcastPartial<IWorkspace>({ folders: folders.map(uri => upcastPartial<IWorkspaceFolder>({ uri })) }),
+			setFolders: (value: URI[]) => { folders = value; onDidChangeWorkspaceFolders.fire({ added: [], removed: [], changed: [] }); },
 			onDidChangeWorkbenchScope: onDidChangeWorkbenchScope.event,
 			getWorkbenchScope: () => scope,
 			setScope: (value: URI | undefined) => { scope = value; onDidChangeWorkbenchScope.fire(value); },
@@ -49,6 +57,15 @@ suite('EditorWindowSessionsList', () => {
 			getWorkbenchMode: () => mode,
 			setMode: (value: WorkbenchMode) => { mode = value; onDidChangeWorkbenchMode.fire(value); },
 		};
+	}
+
+	function createProvider(window: IWorkspaceContextService) {
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		const workspaces = SessionWorkspacesEnabledContext.bindTo(contextKeyService);
+		const chat = ChatContextKeys.enabled.bindTo(contextKeyService);
+		workspaces.set(true);
+		chat.set(true);
+		return { provider: new ChatViewSessionsListProvider(window, contextKeyService), workspaces, chat };
 	}
 
 	test('the providers list only the sessions of the window\'s folders in a folder window, and every session in a plain empty window and in the Agents window', () => {
@@ -93,7 +110,7 @@ suite('EditorWindowSessionsList', () => {
 	test('only the Chat view\'s list offers Inbox, remembered apart from the Agents window, and keeps replies in the current chat', () => {
 		const scoped = observableValue('scoped', true);
 		const describe = (inbox: boolean) => {
-			const options = createEditorWindowSessionsViewOptions({ id: SessionsViewId } as IViewletViewOptions, scoped, inbox ? new ChatViewSessionsListProvider(upcastPartial<IWorkspaceContextService>(createWindow())).groupings : constObservable(EDITOR_WINDOW_SESSIONS_GROUPINGS), 'title', inbox);
+			const options = createEditorWindowSessionsViewOptions({ id: SessionsViewId } as IViewletViewOptions, scoped, inbox ? createProvider(upcastPartial<IWorkspaceContextService>(createWindow())).provider.groupings : constObservable(EDITOR_WINDOW_SESSIONS_GROUPINGS), 'title', inbox);
 			return { groupings: options.groupings?.get(), groupingState: options.groupingState?.ctor, inboxAutoAdvance: options.inboxAutoAdvance, leaveInboxWithoutChat: options.leaveInboxWithoutChat };
 		};
 		assert.deepStrictEqual({ editorWindow: describe(false), chatView: describe(true) }, {
@@ -107,25 +124,32 @@ suite('EditorWindowSessionsList', () => {
 		});
 	});
 
-	test('the Chat view\'s list groups by time, environment or Inbox, and in Agents mode also by workspace, following the mode', () => {
+	test('the Chat view\'s list offers Workspace while it shows all sessions with workspaces and Chat enabled, and in Agents mode, by time outside Agents mode', () => {
 		const window = createWindow();
-		const chatViewGroupings = new ChatViewSessionsListProvider(upcastPartial<IWorkspaceContextService>(window)).groupings;
-		const chatViewSeen: string[][] = [];
-		store.add(autorun(reader => { chatViewSeen.push([...chatViewGroupings.read(reader).offered]); }));
-		// Without a scope, as a plain empty window, it still groups as an editor window
+		const { provider, workspaces, chat } = createProvider(upcastPartial<IWorkspaceContextService>(window));
+		const state = () => ({ offered: [...provider.groupings.get().offered], default: provider.groupings.get().default });
+		const seen: ReturnType<typeof state>[] = [];
+		store.add(autorun(reader => { provider.groupings.read(reader); seen.push(state()); }));
+		// All sessions: Workspace while workspaces and Chat are enabled
 		window.setScope(undefined);
+		workspaces.set(false);
+		workspaces.set(true);
+		chat.set(false);
+		chat.set(true);
+		// Narrowed to the window's folders, but not without folders
+		window.setScope(URI.file('/work/vscode'));
+		window.setFolders([]);
+		window.setFolders([URI.file('/work/vscode')]);
+		// The Agents mode offers Workspace as before, whatever the workspaces setting
 		window.setMode(WorkbenchMode.Agents);
+		workspaces.set(false);
+		workspaces.set(true);
 		window.setMode(WorkbenchMode.Editor);
 
-		assert.deepStrictEqual({ chatViewSeen, chatViewDefault: chatViewGroupings.get().default, all: AGENTS_MODE_SESSIONS_GROUPINGS }, {
-			chatViewSeen: [
-				[SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Inbox],
-				[SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Inbox],
-				[SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Inbox],
-			],
-			chatViewDefault: SessionsGrouping.Date,
-			all: { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace], default: SessionsGrouping.Workspace },
-		});
+		const scoped = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
+		const all = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
+		const agents = { ...all, default: SessionsGrouping.Workspace };
+		assert.deepStrictEqual(seen, [scoped, all, scoped, all, scoped, all, scoped, all, scoped, agents, scoped]);
 	});
 
 	test('the editor window list is scoped to its folders, but not while it is about all sessions or in the Agents mode, following folders, scope and mode', () => {
@@ -247,14 +271,33 @@ suite('EditorWindowSessionsList', () => {
 
 	test('registering the settings of the sessions list registers those of the New Session composer for an editor window, while held', () => {
 		const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
-		const registered = () => [WORKSPACE_OPT_OUT_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING].map(key => configurationRegistry.getConfigurationProperties()[key]?.experiment?.mode);
+		const keys = [WORKSPACE_OPT_OUT_SETTING, NEW_SESSION_WELCOME_GRAPHIC_SETTING, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING, COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING, NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING, NEW_SESSION_WELCOME_PHRASES_SETTING, NEW_SESSION_WELCOME_NAME_SETTING, NEW_SESSION_WELCOME_MESSAGES_SETTING];
+		const registered = () => Object.fromEntries(keys.map(key => {
+			const property = configurationRegistry.getConfigurationProperties()[key];
+			return [key, property && { default: property.default, experiment: property.experiment?.mode }];
+		}));
 		// The Agents window's New Session composer, which other tests load, may hold them for good
 		const before = registered();
 		const settings = registerSessionsListConfiguration();
 		const held = registered();
 		settings.dispose();
 
-		assert.deepStrictEqual({ held, after: registered() }, { held: ['auto', 'auto'], after: before });
+		assert.deepStrictEqual({ held, after: registered() }, {
+			// As the Agents window registers them, so that the composer of an editor window is the Agents window's
+			held: {
+				[WORKSPACE_OPT_OUT_SETTING]: { default: false, experiment: 'auto' },
+				[NEW_SESSION_WELCOME_GRAPHIC_SETTING]: { default: 'none', experiment: 'auto' },
+				[ENVIRONMENT_PICKER_SETTING]: { default: true, experiment: 'auto' },
+				[ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: { default: true, experiment: 'auto' },
+				[NEW_SESSION_COMPOSER_OPTIONS_EXPANDED_SETTING]: { default: true, experiment: 'auto' },
+				[COLLAPSED_SESSION_OPTIONS_SHOW_ICONS_SETTING]: { default: false, experiment: 'auto' },
+				[NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING]: { default: false, experiment: 'auto' },
+				[NEW_SESSION_WELCOME_PHRASES_SETTING]: { default: true, experiment: 'auto' },
+				[NEW_SESSION_WELCOME_NAME_SETTING]: { default: '', experiment: undefined },
+				[NEW_SESSION_WELCOME_MESSAGES_SETTING]: { default: { mode: 'append', phrases: [] }, experiment: undefined },
+			},
+			after: before,
+		});
 	});
 
 	test('with its header in the view title, the Sessions view shows only the find widget in its header row while Find is open, at the row\'s full width', () => {

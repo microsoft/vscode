@@ -27,7 +27,7 @@ import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessio
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
@@ -143,7 +143,7 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 	picker.renderCategoryTriggers(dom.append(host, dom.$('.sessions-chat-toolbar')), [{
 		label: 'Workspace',
 		ariaLabel: 'Choose a workspace for the new session',
-		icon: Codicon.project,
+		icon: Codicon.folder,
 		reflectsWorkspace: true,
 		attachesContext: false,
 	}]);

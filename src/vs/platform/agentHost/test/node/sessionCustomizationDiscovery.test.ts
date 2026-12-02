@@ -621,7 +621,7 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
-	test('with chat.useHooks off, lists repository hooks and custom agent files that declare hooks as turned off, and keeps user and policy hooks', async () => {
+	test('with chat.useHooks off, lists repository, user and plugin hooks and custom agent files that declare hooks as turned off, and keeps policy hooks', async () => {
 		const guard = await seed('/workspace/.github/agents/guard.agent.md', '---\nname: guard\nhooks:\n  sessionStart:\n    - type: command\n      bash: echo hi\n---\nBody');
 		const helper = await seed('/home/.copilot/agents/helper.agent.md', '---\nname: helper\nhooks:\n  sessionStart:\n    - type: command\n      bash: echo hi\n---\nBody');
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
@@ -635,8 +635,10 @@ suite('SessionCustomizationDiscovery', () => {
 				{ id: 'repository', hookType: 'sessionStart', origin: 'repository', projectPath: workspace.fsPath, definitionFileUri: URI.file('/workspace/.github/hooks/a.json').toString(), enabled: true },
 				{ id: 'user', hookType: 'sessionStart', origin: 'user', enabled: true },
 				{ id: 'policy', hookType: 'sessionStart', origin: 'policy', enabled: true },
+				{ id: 'plugin', hookType: 'preToolUse', origin: 'plugin', pluginId: 'opaque-plugin', enabled: true },
 			], warnings: [], errors: [],
 		}));
+		client.rpc.plugins.list = async () => ({ plugins: [{ id: 'opaque-plugin', rootPath: '/plugins/example', name: 'example', enabled: true, marketplace: '' }] });
 		client.rpc.agents.discover = async () => ({ agents: [guard, helper].map(uri => ({ id: uri.path, name: basename(uri), description: '', path: uri.fsPath, source: 'project' })) }) as unknown as Awaited<ReturnType<CopilotClient['rpc']['agents']['discover']>>;
 		const result = await discovery.discover(client, CancellationToken.None);
 		// Sessions also leave out the hooks of custom agents the host doesn't list, so the reason is published without hooks too.
@@ -644,6 +646,8 @@ suite('SessionCustomizationDiscovery', () => {
 		assert.deepStrictEqual({
 			changes,
 			withoutHooks: withoutHooks.find(item => item.uri === 'agent-discovery://copilot/hooks/turnedOff')?.children,
+			// A plugin hook that won't run is published once, in the turned-off directory; its plugin is still listed.
+			pluginHooks: result.filter(item => item.type === CustomizationType.Plugin).map(item => item.children?.map(child => ({ id: child.id, enabled: child.type === CustomizationType.Hook ? child.enabled : undefined }))),
 			directories: result.filter(item => item.contents === CustomizationType.Hook && item.children?.length).map(item => ({
 				enabled: item.type === CustomizationType.Directory ? item.enabled : undefined,
 				load: item.type === CustomizationType.Directory ? item.load : undefined,
@@ -652,12 +656,19 @@ suite('SessionCustomizationDiscovery', () => {
 		}, {
 			changes: 1,
 			withoutHooks: [],
+			pluginHooks: [[]],
 			directories: [
-				{ enabled: true, load: { kind: CustomizationLoadStatus.Loaded }, children: [{ name: 'sessionStart', enabled: true, source: 'user' }, { name: 'sessionStart', enabled: true, source: 'policy' }] },
+				{ enabled: true, load: { kind: CustomizationLoadStatus.Loaded }, children: [{ name: 'sessionStart', enabled: true, source: 'policy' }] },
 				{
 					enabled: false,
 					load: { kind: CustomizationLoadStatus.Degraded, message: 'Won\'t run because hooks are turned off in the chat.useHooks setting.' },
-					children: [{ name: 'sessionStart', enabled: false, source: 'repository' }, { name: 'guard.agent.md', enabled: false, source: 'repository' }, { name: 'helper.agent.md', enabled: false, source: 'user' }],
+					children: [
+						{ name: 'sessionStart', enabled: false, source: 'repository' },
+						{ name: 'sessionStart', enabled: false, source: 'user' },
+						{ name: 'preToolUse', enabled: false, source: 'plugin' },
+						{ name: 'guard.agent.md', enabled: false, source: 'repository' },
+						{ name: 'helper.agent.md', enabled: false, source: 'user' },
+					],
 				},
 			],
 		});

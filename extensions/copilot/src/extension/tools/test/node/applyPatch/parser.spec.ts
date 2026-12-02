@@ -159,6 +159,20 @@ suite('applyPatch parser', () => {
 		`);
 	});
 
+	it('compares every context line when matching by edit distance', () => {
+		const docs = {
+			'a.ts': new StringTextDocumentWithLanguageId('import a from \'a\';\n\nfunction one() {\n\treturn 1;\n}\n\nfunction two() {\n\treturn 2;\n}\n', 'typescript')
+		};
+		const apply = (lines: string[]) => {
+			const [parsed] = text_to_patch(['*** Begin Patch', '*** Update File: a.ts', '@@', ...lines, '*** End Patch'].join('\n'), docs);
+			return patch_to_commit(parsed, docs).changes['a.ts'].newContent;
+		};
+
+		// The context has a typo in `function two () {`: the edit must still go to `two`, not to the first blank line
+		expect(apply([' }', ' ', ' function two () {', '-\treturn 2;', '+\treturn 22;', ' }'])).toBe('import a from \'a\';\n\nfunction one() {\n\treturn 1;\n}\n\nfunction two() {\n\treturn 22;\n}\n');
+		expect(() => apply([' ', ' function three() {', '-\treturn 3;', '+\treturn 33;', ' }'])).toThrow('Invalid context');
+	});
+
 	it('tolerates missing patch end', () => {
 		const input = `*** Begin Patch\n*** Update File: a.txt\n@@\n-world\n+world hello\n@@\n-hello\n+hello world`;
 

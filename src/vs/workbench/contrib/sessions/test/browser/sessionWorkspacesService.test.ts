@@ -39,7 +39,7 @@ import { SessionWorkspacesService } from '../../browser/sessionWorkspacesService
 import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../common/sessionConfig.js';
 import { SessionWorkspaceFile } from '../../common/sessionWorkspaceFile.js';
-import { IRecentSessionWorkspace, SessionWorkspaceError } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { localDrive, localFile, pathOf } from '../common/sessionWorkspaceTestPaths.js';
 
 suite('SessionWorkspacesService', () => {
