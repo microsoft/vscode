@@ -176,7 +176,7 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 			}
 			return;
 		}
-		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer };
+		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer, ...(target.noWorkspace ? { noWorkspace: true } : {}) };
 		await this._chatViewHostService.newChat(aimed, { ownChat: true, preserveFocus: options?.preserveFocus });
 	}
 

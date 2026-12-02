@@ -147,6 +147,8 @@ export interface IOpenNewComposerOptions {
 	readonly modeId?: string;
 	/** Require the composer's drafts to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
+	/** Aims the composer at a chat without a workspace, a quick chat, rather than at the window's folder ({@link INewSessionTarget.noWorkspace}). */
+	readonly noWorkspace?: boolean;
 	/** Opens the composer to the side. */
 	readonly toSide?: boolean;
 	readonly draftSlot?: never;

@@ -133,8 +133,9 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 
 	/** In a new composer aimed at a chat without a workspace, also in place of a composer that shows, as the Agents window's Chat does. */
 	async openNewQuickChat(): Promise<void> {
+		// Through the sessions service, whose new composer supersedes its opens still resolving, as the sessions list's are
 		this._open.start();
-		await this._presenter.openComposer({ noWorkspace: true }, { newComposer: true });
+		await this._sessionsService.openNewSession({ newComposer: true, noWorkspace: true });
 	}
 
 	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {
