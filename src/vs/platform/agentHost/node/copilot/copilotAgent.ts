@@ -1496,7 +1496,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private _clientGeneration = 0;
 	/** Server names in the user's Copilot MCP configuration at its last read; `undefined` until it has been read. */
 	private _userMcpServerNames: ReadonlySet<string> | undefined;
-	private _clientStartupAuthentication: { readonly connectorsEnabled: boolean; readonly enterpriseHost: string | undefined; readonly token: string | undefined } | undefined;
+	private _clientStartupAuthentication: { readonly enterpriseHost: string | undefined; readonly token: string | undefined } | undefined;
 	private _clientStarting: Promise<CopilotClient> | undefined;
 	/**
 	 * Coalesces the whole acquire-and-self-heal sequence in `_ensureClient` so
@@ -1875,6 +1875,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._restartClientIfStartupConfigChanged().catch(err =>
 				this._logService.error('[Copilot] Failed to apply root config change', err)
 			);
+			this._closeSessionsWithStaleConnectorSetting();
 			this._revokeSessionTelemetryIfDisabled().catch(err =>
 				this._logService.error('[Copilot] Failed to revoke session telemetry', err)
 			);
@@ -2226,14 +2227,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		while (true) {
 			const client = await this._ensureClient();
 			const authentication = this._clientStartupAuthentication;
-			if (!this._areCopilotConnectorsEnabled() || authentication?.connectorsEnabled
+			// Connector enablement is a per-session option, so only Enterprise still requires the client's startup token to match.
+			if (!this._areCopilotConnectorsEnabled() || authentication
 				&& authentication.enterpriseHost === this._getEnterpriseHost()
-				// GitHub.com Connectors use session credentials; Enterprise still requires the client's startup token to match.
 				&& (!authentication.enterpriseHost || authentication.token === this._githubCredentials.token)) {
 				return client;
 			}
 
-			await this._requestClientRestart('Copilot Connector startup configuration changed before session launch');
+			await this._requestClientRestart('GitHub Enterprise authentication changed before Copilot Connector session launch');
 			if (!this._client) {
 				continue;
 			}
@@ -2325,7 +2326,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getEnterpriseHost(),
 			this._isSystemProxyEnabled(),
 			this._isGitHubMcpServerEnabled(),
-			this._areCopilotConnectorsEnabled(),
 			this._managedSettingsService.permissions,
 			this._isLocalIndexEnabled(),
 			this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true,
@@ -2581,6 +2581,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		for (const session of this._allLiveSessions()) {
 			void this._scheduleConnectorRefresh(session);
 		}
+		queueMicrotask(() => this._closeSessionsWithStaleConnectorSetting());
 		// The runtime handles `/computer on|off` and the agent's card without telling the host.
 		void this._computerUseAvailability.refresh();
 		this._releaseDrainingModelSources();
@@ -3415,6 +3416,42 @@ export class CopilotAgent extends Disposable implements IAgent {
 			}
 		}
 		await Promise.all(sessions.map(session => this._scheduleConnectorRefresh(session)));
+	}
+
+	/** Whether the SDK session was launched with a Connector setting other than the current one. Background subagents stop with the runtime, so the change waits for them. */
+	private _requiresConnectorSettingRefresh(session: CopilotAgentSession): boolean {
+		return !session.hasActiveSubagents && session.connectorsEnabled !== undefined && session.connectorsEnabled !== this._areCopilotConnectorsEnabled();
+	}
+
+	/**
+	 * Connector availability is fixed when an SDK session opens. A setting change therefore closes each session that
+	 * launched with the other value once that session is idle, and its next use resumes it with the current setting.
+	 * This never restarts a client, so no chat waits for another chat to go idle.
+	 */
+	private _closeSessionsWithStaleConnectorSetting(): void {
+		for (const session of this._allLiveSessions()) {
+			void this._scheduleStaleConnectorSessionDisposal(session);
+		}
+	}
+
+	private _scheduleStaleConnectorSessionDisposal(session: CopilotAgentSession): Promise<void> {
+		// An unsent draft's early launch has nothing on disk to resume; its first send replaces it instead.
+		const skip = () => !!this._shutdownPromise || session.isDisposed || session.hasActiveTurn || !this._requiresConnectorSettingRefresh(session)
+			|| [...this._provisionalSessions.values()].some(provisional => this._getEarlyLaunch(provisional)?.launch.session === session);
+		if (skip()) {
+			return Promise.resolve();
+		}
+		return this._queueChat(session.sessionId, session.sessionId, 'disposeStaleConnectorSession', async () => {
+			if (skip() || this._findSessionBySdkId(session.sessionId) !== session) {
+				return;
+			}
+			this._logService.info(`[Copilot:${session.sessionId}] Copilot Connectors setting changed; closing the idle SDK session so it resumes with the current setting`);
+			const canvasHandoff = session.takeCanvasProjection();
+			if (canvasHandoff) {
+				this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+			}
+			await this._destroyLiveSession(session, true);
+		}).catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Failed to close a session launched with a stale Copilot Connectors setting`, error));
 	}
 
 	private _scheduleConnectorRefresh(session: CopilotAgentSession): Promise<void> {
@@ -5758,7 +5795,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._builtinPluginDirectories = builtinPluginDirectories.map(directory => URI.file(directory));
 			this._clientGeneration++;
 			this._managedSettingsResolver.invalidate();
-			this._clientStartupAuthentication = { connectorsEnabled: startupConfig.copilotConnectors, enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
+			this._clientStartupAuthentication = { enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
 			this._clientStarting = undefined;
 			void this._refreshDisconnectedApprovalModes(client, this._clientGeneration);
 			void this._computerUseAvailability.refresh({ policy: true });
@@ -9379,6 +9416,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			// `chat.useHooks` decides at launch which hooks the runtime loads and which callbacks VS Code registers. Background
 			// subagents of an earlier turn would stop with the runtime, so the change waits until they finish.
 			?? (!entry.hasActiveSubagents && (entry.hooksEnabled !== false) !== areCopilotHooksEnabled(this._configurationService) ? 'hooksEnabledChanged' : undefined)
+			// The runtime decides Connector availability when a session opens, so a session launched with the other value is
+			// replaced on its own at this boundary: a turn never starts on a session that disagrees with the setting.
+			?? (this._requiresConnectorSettingRefresh(entry) ? 'connectorsEnabledChanged' : undefined)
 			// The chat changed owner since this runtime launched: relaunch with the new owner's configuration at this turn boundary.
 			?? (!isEqual(entry.launchOwner, context.ownerSession) ? 'ownerChanged' : undefined)
 			?? (currentSnapshot && entry.clientToolsRequireRestart(currentSnapshot.tools) ? 'clientToolsChanged' : undefined);

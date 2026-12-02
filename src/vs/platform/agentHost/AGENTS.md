@@ -223,6 +223,10 @@ The shared sign-in dialog offers Microsoft immediately when the M365 setting is 
 Copilot Connectors use the SDK session's GitHub credentials, including refreshable token providers. At create and resume, `CopilotSessionLauncher` checks `sessionAccountSelection`, obtains the opaque account ID from `session.rpc.connectors.getAccount()`, and reconciles that account without enumerating global accounts or matching tokens. Unsupported runtimes and unavailable accounts are logged and skip Connector reconciliation without preventing ordinary chat.
 
 Connector token rotation follows the normal per-session credential update path rather than requiring a shared-client restart. GitHub Enterprise continues to use client-level authentication; startup configuration changes, credential-mode changes, and failed credential updates retain their safe deferred-restart behavior. This does not change Agent Host action dispatch ordering or make history reads independent of SDK session restoration.
+se, and fix 
+### Copilot Connector enablement
+
+The Connector setting is a per-session runtime option that the runtime decides when an SDK session opens, not client startup configuration, so changing it neither restarts the shared client nor makes a session launch wait for other chats. New and resumed SDK sessions read the setting when they launch. A live session launched with the other value is replaced on its own, like other launch-time settings: the per-chat refresh before a turn reports `connectorsEnabledChanged`, so a turn never starts on a session that disagrees with the setting, and a setting change or the end of a turn closes such a session once it has no active turn or background subagent, leaving its next use to resume it. This reuses launch-time Connector setup, applies equally to sessions on a scoped runtime, and does not update Connector flags in a running SDK session.
 
 ### Live Copilot Connector reconciliation
 
