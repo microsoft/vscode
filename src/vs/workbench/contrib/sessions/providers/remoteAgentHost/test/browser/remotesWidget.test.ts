@@ -2212,18 +2212,20 @@ suite('RemotesWidget', () => {
 		assignHostSandboxProfile(host, strict);
 		const inSync = label();
 
-		// Save to My Profiles preserves host updatedAt.
-		assignHostSandboxProfile(host, { id: 'remote-only', name: 'Remote', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 450 });
+		// Save to My Profiles preserves host updatedAt, and a local name disambiguation with identical settings is not out of sync.
+		assignHostSandboxProfile(host, { id: 'remote-only', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 450 });
 		const select = parent.querySelector<HTMLSelectElement>('[data-remote-id="tunnel:laptop"] select')!;
-		select.selectedIndex = Array.from(select.options, option => option.text).indexOf('Save "Remote" to My Profiles');
+		select.selectedIndex = Array.from(select.options, option => option.text).indexOf('Save "Strict" to My Profiles');
 		select.dispatchEvent(new Event('change'));
-		const savedTimestamp = readSandboxProfiles(storageService).find(p => p.id === 'remote-only')?.updatedAt;
+		const saved = readSandboxProfiles(storageService).find(p => p.id === 'remote-only');
 
-		assert.deepStrictEqual({ localNewer, hostNewer, inSync, savedTimestamp }, {
+		assert.deepStrictEqual({ localNewer, hostNewer, inSync, savedName: saved?.name, savedTimestamp: saved?.updatedAt, afterDisambiguatedSave: label() }, {
 			localNewer: 'Sandbox profile for Laptop: Strict, out of sync because this host does not have your latest local changes. Reconnect to Laptop, or choose Default and then re-select Strict to apply them.',
 			hostNewer: 'Sandbox profile for Laptop: Strict, out of sync because this host has a newer version. Choose Default and then re-select Strict to apply this machine\'s version.',
 			inSync: 'Sandbox profile for Laptop',
+			savedName: 'Strict (2)',
 			savedTimestamp: 450,
+			afterDisambiguatedSave: 'Sandbox profile for Laptop',
 		});
 	});
 

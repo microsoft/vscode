@@ -126,18 +126,19 @@ export function fromHostSandboxProfile(assignment: ISandboxProfileAssignment): I
 	};
 }
 
-/** Returns whether a host's copy of a profile differs in name or settings from this machine's copy. */
+/** Returns whether a host's copy of a profile differs in sandbox settings from this machine's copy. */
 export function isSandboxProfileOutOfSync(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
-	const converted = toHostSandboxProfile(local);
-	return host.name !== converted.name || !equals(host.sandbox, converted.sandbox);
+	return !equals(host.sandbox, toHostSandboxProfile(local).sandbox);
 }
 
 /**
  * Returns whether this machine's local profile should be pushed to a reconnecting host:
- * only when the local copy has a strictly newer `updatedAt` timestamp and its content differs.
+ * only when the local copy has a strictly newer `updatedAt` timestamp and its name or settings differ.
  */
 export function shouldPushSandboxProfileToHost(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
-	return typeof local.updatedAt === 'number'
-		&& local.updatedAt > (host.updatedAt ?? 0)
-		&& isSandboxProfileOutOfSync(host, local);
+	if (typeof local.updatedAt !== 'number' || local.updatedAt <= (host.updatedAt ?? 0)) {
+		return false;
+	}
+	const converted = toHostSandboxProfile(local);
+	return host.name !== converted.name || !equals(host.sandbox, converted.sandbox);
 }
