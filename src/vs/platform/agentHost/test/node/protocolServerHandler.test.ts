@@ -2498,12 +2498,24 @@ suite('ProtocolServerHandler', () => {
 	test('scoped relay owners manage Automations within granted directories when runs use host credentials', async () => {
 		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
 		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
-		stateManager.setAutomationCatalogState({ entries: [] });
 		const granted = join(process.cwd(), 'src');
+		const definition = (directories: readonly string[], extra?: { target?: { kind: AutomationTargetKind.Chat; session: string; chat: string }; _meta?: Record<string, unknown> }) => ({
+			title: 'Daily summary',
+			message: { text: 'Summarize the repository.', origin: { kind: MessageKind.Automation } },
+			session: { workingDirectories: directories.map(directory => URI.file(directory).toString()) },
+			enabled: true,
+			triggers: [],
+			...extra,
+		});
+		const entry = (resource: string, directory: string): AutomationEntry => ({
+			resource, definition: definition([directory]), runs: [], operations: [],
+			createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+		});
+		stateManager.setAutomationCatalogState({ entries: [entry('ahp-automation:/granted', join(granted, 'vs')), entry('ahp-automation:/host-only', join(process.cwd(), 'build'))] });
 		const relay = disposables.add(new MockProtocolServer());
 		const handler = disposables.add(new ProtocolServerHandler(
 			agentService, stateManager, relay,
-			{ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {}, relayResourceRoots: () => [granted] },
+			{ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {}, relayResourceRoots: () => [granted], defaultDirectory: URI.file(join(granted, 'vs')).toString() },
 			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
 			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
@@ -2519,26 +2531,29 @@ suite('ProtocolServerHandler', () => {
 			transport.simulateMessage(request(1, 'initialize', { clientId, protocolVersions: [PROTOCOL_VERSION] }));
 			return transport;
 		};
-		const definition = (directory: string, target?: { kind: AutomationTargetKind.Chat; session: string; chat: string }) => ({
-			title: 'Daily summary',
-			message: { text: 'Summarize the repository.', origin: { kind: MessageKind.Automation } },
-			session: { workingDirectories: [URI.file(directory).toString()] },
-			enabled: true,
-			triggers: [],
-			...(target ? { target } : {}),
-		});
 		const owner = connect('scoped-owner', '123');
 		const anonymous = connect('scoped-anonymous', undefined);
 		await handler.whenIdle();
-		const create = (transport: MockProtocolTransport, clientSeq: number, resource: string, value: ReturnType<typeof definition>) =>
-			transport.simulateMessage(notification('dispatchAction', { channel: AUTOMATION_CATALOG_URI, clientSeq, action: { type: ActionType.AutomationCreateRequested, resource, definition: value } }));
-		create(owner, 1, 'ahp-automation:/inside', definition(join(granted, 'vs')));
-		create(owner, 2, 'ahp-automation:/outside', definition(join(process.cwd(), 'build')));
-		create(owner, 3, 'ahp-automation:/chat', definition(join(granted, 'vs'), { kind: AutomationTargetKind.Chat, session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' }));
-		create(anonymous, 1, 'ahp-automation:/anonymous', definition(join(granted, 'vs')));
-		owner.simulateMessage(request(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/inside', requestId: 'run-1' }));
-		owner.simulateMessage(request(11, 'vscode/deleteAutomation', { automation: 'ahp-automation:/inside', deleteHistory: true }));
-		anonymous.simulateMessage(request(12, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/inside', requestId: 'run-2' }));
+		let clientSeq = 0;
+		const dispatch = (transport: MockProtocolTransport, action: ClientAutomationAction) =>
+			transport.simulateMessage(notification('dispatchAction', { channel: AUTOMATION_CATALOG_URI, clientSeq: ++clientSeq, action }));
+		const create = (transport: MockProtocolTransport, resource: string, value: ReturnType<typeof definition>) =>
+			dispatch(transport, { type: ActionType.AutomationCreateRequested, resource, definition: value });
+		const inside = join(granted, 'vs');
+		create(owner, 'ahp-automation:/inside', definition([inside]));
+		create(owner, 'ahp-automation:/outside', definition([join(process.cwd(), 'build')]));
+		create(owner, 'ahp-automation:/folderless', definition([]));
+		create(owner, 'ahp-automation:/chat', definition([inside], { target: { kind: AutomationTargetKind.Chat, session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } }));
+		create(owner, 'ahp-automation:/scheduled-chat', definition([inside], { _meta: { 'vscode.scheduledChat': { conversation: { session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } } } }));
+		create(anonymous, 'ahp-automation:/anonymous', definition([inside]));
+		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { title: 'Renamed' } });
+		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/host-only', changes: { title: 'Renamed' } });
+		dispatch(owner, { type: ActionType.AutomationRemoved, resource: 'ahp-automation:/host-only' });
+		owner.simulateMessage(request(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' }));
+		owner.simulateMessage(request(11, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/host-only', requestId: 'run-2' }));
+		owner.simulateMessage(request(12, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true }));
+		owner.simulateMessage(request(13, 'vscode/deleteAutomation', { automation: 'ahp-automation:/host-only', deleteHistory: true }));
+		anonymous.simulateMessage(request(14, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-3' }));
 		await handler.whenIdle();
 		const initialize = findResponse(owner.sent, 1);
 		const responseOf = (transport: MockProtocolTransport, id: number) => {
@@ -2548,17 +2563,17 @@ suite('ProtocolServerHandler', () => {
 		assert.deepStrictEqual({
 			advertised: initialize && hasKey(initialize, { result: true }) ? (initialize.result as InitializeResult).automations : undefined,
 			autonomous: initialize && hasKey(initialize, { result: true }) ? supportsAgentHostAutonomousAutomations(initialize.result as InitializeResult) : undefined,
-			created: agentService.handledActions.map(action => hasKey(action, { resource: true }) ? action.resource : action.type),
-			run: responseOf(owner, 10),
-			deleted: responseOf(owner, 11),
-			anonymousRun: responseOf(anonymous, 12),
+			handled: agentService.handledActions.map(action => `${action.type} ${hasKey(action, { resource: true }) ? action.resource : ''}`),
+			folderlessDirectories: agentService.handledActions.flatMap(action => action.type === ActionType.AutomationCreateRequested && action.resource === 'ahp-automation:/folderless' ? action.definition.session.workingDirectories ?? [] : []),
+			runs: [responseOf(owner, 10), responseOf(owner, 11), responseOf(anonymous, 14)],
+			deletions: [responseOf(owner, 12), responseOf(owner, 13)],
 		}, {
 			advertised: { create: {}, schedules: {}, runCancellation: {} },
 			autonomous: true,
-			created: ['ahp-automation:/inside'],
-			run: 'ok',
-			deleted: 'ok',
-			anonymousRun: AHP_AUTH_REQUIRED,
+			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/inside`, `${ActionType.AutomationCreateRequested} ahp-automation:/folderless`, `${ActionType.AutomationUpdateRequested} ahp-automation:/granted`],
+			folderlessDirectories: [URI.file(inside).toString()],
+			runs: ['ok', AhpErrorCodes.PermissionDenied, AHP_AUTH_REQUIRED],
+			deletions: ['ok', AhpErrorCodes.PermissionDenied],
 		});
 	});
 

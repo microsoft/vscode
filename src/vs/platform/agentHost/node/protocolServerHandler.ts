@@ -48,7 +48,7 @@ import { readSideChatWithoutContext } from '../common/meta/agentHostSideChatMeta
 import { withoutAgentPermissionFeedback } from '../common/meta/agentPermissionResponseMeta.js';
 import { readChatWorkspaceValue, readCreateChatWorkspaceMeta } from '../common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { AGENT_HOST_CREATE_SESSION_IMPORT_CHUNK_CHARS, AGENT_HOST_CREATE_SESSION_IMPORT_MAX_STAGED_CHARS, readCreateSessionImportMeta, StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, withoutCreateSessionImportMeta } from '../common/meta/agentHostCreateSessionImportMeta.js';
-import { AgentHostAutomationHistoryCapabilityMetaKey, AgentHostAutomationHistoryDeletionStateCapabilityMetaKey, AgentHostAutomationHistoryReceiptsCapabilityMetaKey, AgentHostAutonomousAutomationsCapabilityMetaKey, AgentHostScheduledChatExistingConversationCapabilityMetaKey } from '../common/meta/agentHostAutomationsMeta.js';
+import { AgentHostAutomationHistoryCapabilityMetaKey, AgentHostAutomationHistoryDeletionStateCapabilityMetaKey, AgentHostAutomationHistoryReceiptsCapabilityMetaKey, AgentHostAutonomousAutomationsCapabilityMetaKey, AgentHostScheduledChatExistingConversationCapabilityMetaKey, getAgentHostScheduledChat } from '../common/meta/agentHostAutomationsMeta.js';
 import { requestsAgentHostMultipleChatProviders } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { ChatProvidersConfigKey } from '../common/agentHostChatProviders.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, readClientConnectionKind, readClientDevDeviceId, readClientMachineId, readClientTelemetryLevel, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
@@ -74,8 +74,8 @@ import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../com
 import type { CommandMap } from '../common/state/protocol/messages.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
-import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type AutomationAction } from '../common/state/sessionActions.js';
-import { AutomationTargetKind } from '../common/state/protocol/channels-automation/state.js';
+import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type ClientAutomationAction } from '../common/state/sessionActions.js';
+import { AutomationTargetKind, type AutomationDefinition } from '../common/state/protocol/channels-automation/state.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
 import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import { agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../common/agentHostChannel.js';
@@ -2815,7 +2815,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return this._agentService.listAutomationTriggerDefinitions(params);
 		},
 		runAutomation: async (_client, params) => {
-			this._checkAutomationClient(_client);
+			await this._checkRelayAutomation(_client, params.automation);
 			return this._agentService.runAutomation(params);
 		},
 		fetchAutomationRuns: async (_client, params) => {
@@ -3245,7 +3245,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				rejection = 'Working-directory resource could not be authorized';
 			}
 		}
-		if (!rejection && isAutomationAction(action) && this._config.scopedRelayCredentials) {
+		if (!rejection && isAutomationAction(action) && action.type !== ActionType.AutomationSet && this._config.scopedRelayCredentials) {
+			action = this._withRelayAutomationDefaultDirectory(action);
 			rejection = await this._getRelayAutomationRejection(client, action);
 		}
 		if (client.disposables.isDisposed) {
@@ -3675,21 +3676,65 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private async _getRelayAutomationRejection(client: IConnectedClient, action: AutomationAction): Promise<string | undefined> {
+	/** Relay Automation sessions, like relay sessions, use the host's default directory when none is chosen. */
+	private _withRelayAutomationDefaultDirectory(action: ClientAutomationAction): ClientAutomationAction {
+		const directory = this._config.defaultDirectory;
+		if (!directory) {
+			return action;
+		}
+		if (action.type === ActionType.AutomationCreateRequested && !action.definition.session.workingDirectories?.length) {
+			return { ...action, definition: { ...action.definition, session: { ...action.definition.session, workingDirectories: [directory] } } };
+		}
+		if (action.type === ActionType.AutomationUpdateRequested && action.changes.session && !action.changes.session.workingDirectories?.length) {
+			return { ...action, changes: { ...action.changes, session: { ...action.changes.session, workingDirectories: [directory] } } };
+		}
+		return action;
+	}
+
+	private async _getRelayAutomationRejection(client: IConnectedClient, action: ClientAutomationAction): Promise<string | undefined> {
 		try {
 			this._checkAutomationClient(client);
 		} catch (error) {
 			return toErrorMessage(error);
 		}
-		const template = action.type === ActionType.AutomationCreateRequested ? action.definition
-			: action.type === ActionType.AutomationUpdateRequested ? action.changes : undefined;
-		if (template?.target?.kind === AutomationTargetKind.Chat) {
+		const existing = this._getAutomationDefinition(action.resource);
+		const definition = action.type === ActionType.AutomationCreateRequested ? action.definition
+			: action.type === ActionType.AutomationUpdateRequested ? { ...existing, ...action.changes } : existing;
+		return definition ? this._getRelayAutomationDefinitionRejection(definition) : undefined;
+	}
+
+	/** Rejects relay access to an existing Automation that runs outside the relay's grants. */
+	private async _checkRelayAutomation(client: IConnectedClient, automation: unknown): Promise<void> {
+		this._checkAutomationClient(client);
+		if (!this._config.scopedRelayCredentials || typeof automation !== 'string') {
+			return;
+		}
+		const definition = this._getAutomationDefinition(automation);
+		const rejection = definition && await this._getRelayAutomationDefinitionRejection(definition);
+		if (rejection) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, rejection);
+		}
+	}
+
+	private _getAutomationDefinition(resource: string): Partial<AutomationDefinition> | undefined {
+		const key = URI.parse(resource).toString();
+		return this._stateManager.getAutomationCatalogState()?.entries.find(entry => URI.parse(entry.resource).toString() === key)?.definition;
+	}
+
+	/** Relay Automations may only create sessions in granted workspaces; they never continue an existing chat. */
+	private async _getRelayAutomationDefinitionRejection(definition: Partial<AutomationDefinition>): Promise<string | undefined> {
+		const scheduledChat = getAgentHostScheduledChat(definition);
+		if (definition.target?.kind === AutomationTargetKind.Chat || scheduledChat === null || scheduledChat?.conversation) {
 			return 'Automations that continue an existing chat are unavailable to relay clients';
 		}
 		if (!this._config.relayResourceRoots) {
 			return undefined;
 		}
-		for (const directory of template?.session?.workingDirectories ?? []) {
+		const directories = definition.session?.workingDirectories ?? [];
+		if (directories.length === 0) {
+			return 'Automations require a host workspace grant';
+		}
+		for (const directory of directories) {
 			try {
 				if (!await this._isGrantedRelayResource(directory, false)) {
 					return 'Automation working directory is outside the host workspace grants';
@@ -4466,7 +4511,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === ImportSessionExtensionMethod) {
 			return this._handleImportSessionRequest(params);
 		}
-		if (method === DeleteAutomationExtensionMethod || method === AcknowledgeAutomationDeletionExtensionMethod) {
+		if (method === DeleteAutomationExtensionMethod && this._agentService.deleteAutomation) {
+			const automation = params && typeof params === 'object' ? (params as { automation?: unknown }).automation : undefined;
+			return this._checkRelayAutomation(client, automation).then(() => this._handleDeleteAutomationRequest(params));
+		}
+		if (method === AcknowledgeAutomationDeletionExtensionMethod) {
 			try {
 				this._checkAutomationClient(client);
 			} catch (error) {
