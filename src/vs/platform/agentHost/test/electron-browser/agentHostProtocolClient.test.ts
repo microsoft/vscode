@@ -9463,6 +9463,107 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('awaits deferred canonical workspace trust lookup before releasing queued requests on connect and reconnect', async function () {
+			this.timeout(10_000);
+			const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+			const identity = `vscode-remote://${authority}`;
+			const folder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/repo' });
+			const transports: TestClientProtocolTransport[] = [];
+			let pendingTrust = new DeferredPromise<boolean>();
+			const trustService = new class extends TestWorkspaceTrustManagementService {
+				override getTrustedUris() { return []; }
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: await pendingTrust.p }; }
+			};
+			const client = disposables.add(new AgentHostProtocolClient(
+				identity,
+				() => {
+					const t = disposables.add(new TestClientProtocolTransport());
+					transports.push(t);
+					onDidCreateTransport.fire();
+					return t;
+				},
+				{
+					reconnectPolicy: immediateReconnectPolicy,
+					resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
+					workspaceTrustCandidates: { getUris: () => [folder] },
+				},
+				new NullLogService(),
+				createPermissionService(),
+				new TestConfigurationService(),
+				NullTelemetryService,
+				workspaceTrustEnablementService,
+				trustService,
+				createWorkspaceTrustServices().request,
+			));
+
+			// Initial connect: queue a session request while connecting; neither Connected nor the queued request may release until trust resolves.
+			let connectResolved = false;
+			const connectPromise = client.connect().then(() => { connectResolved = true; });
+			const initialListPromise = client.listSessions();
+			transports[0].connectDeferred.complete();
+			const initReq = await waitForRequest(transports[0], 'initialize');
+			transports[0].fireMessage({
+				jsonrpc: '2.0', id: initReq.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 5, agents: [] },
+			});
+			await flushMicrotasks();
+			const beforeConnectTrust = {
+				connectResolved,
+				state: client.connectionState,
+				listSent: findRequest(transports[0], 'listSessions') !== undefined,
+			};
+
+			pendingTrust.complete(true);
+			await connectPromise;
+			const initialListReq = await waitForRequest(transports[0], 'listSessions');
+			transports[0].fireMessage({ jsonrpc: '2.0', id: initialListReq.id, result: { items: [] } });
+			await initialListPromise;
+			const connectTrustIndex = transports[0].sentMessages.indexOf(findRootConfigNotification(transports[0].sentMessages, AgentHostWorkspaceTrustConfigKey));
+			const connectListIndex = transports[0].sentMessages.indexOf(initialListReq);
+
+			// Reconnect: defer canonical trust again and queue a request while reconnecting.
+			pendingTrust = new DeferredPromise<boolean>();
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const reconnectListPromise = client.listSessions();
+			const reconnectTransport = await waitForTransport(transports, 1);
+			reconnectTransport.connectDeferred.complete();
+			const reconnectReq = await waitForRequest(reconnectTransport, 'reconnect');
+			reconnectTransport.fireMessage({
+				jsonrpc: '2.0', id: reconnectReq.id,
+				result: { type: ReconnectResultType.Replay, actions: [], missing: [] },
+			});
+			await flushMicrotasks();
+			const beforeReconnectTrust = {
+				state: client.connectionState,
+				listSent: findRequest(reconnectTransport, 'listSessions') !== undefined,
+			};
+
+			pendingTrust.complete(true);
+			await waitForConnectedWithin(client);
+			const reconnectListReq = await waitForRequest(reconnectTransport, 'listSessions');
+			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: reconnectListReq.id, result: { items: [] } });
+			await reconnectListPromise;
+			const reconnectTrustIndex = reconnectTransport.sentMessages.indexOf(findRootConfigNotification(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey));
+			const reconnectListIndex = reconnectTransport.sentMessages.indexOf(reconnectListReq);
+
+			assert.deepStrictEqual({
+				beforeConnectTrust,
+				connectTrustValue: findRootConfigValue(transports[0].sentMessages, AgentHostWorkspaceTrustConfigKey),
+				connectTrustBeforeList: connectTrustIndex >= 0 && connectTrustIndex < connectListIndex,
+				beforeReconnectTrust,
+				reconnectTrustValue: findRootConfigValue(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+				reconnectTrustBeforeList: reconnectTrustIndex >= 0 && reconnectTrustIndex < reconnectListIndex,
+			}, {
+				beforeConnectTrust: { connectResolved: false, state: AgentHostClientState.Connecting, listSent: false },
+				connectTrustValue: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+				connectTrustBeforeList: true,
+				beforeReconnectTrust: { state: AgentHostClientState.Reconnecting, listSent: false },
+				reconnectTrustValue: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+				reconnectTrustBeforeList: true,
+			});
+		});
+
 		test('retries with a fresh initialize when the factory transport closes during initial connect', async function () {
 			this.timeout(10_000);
 			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy);

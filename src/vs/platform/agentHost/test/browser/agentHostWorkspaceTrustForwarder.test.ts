@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -47,7 +47,7 @@ suite('AgentHostWorkspaceTrustForwarder', () => {
 				resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
 				candidates: { getUris: () => [folder] },
 				isConnected: () => true,
-				isClosed: () => false,
+				canDispatch: () => true,
 				dispatch: trust => dispatched.push(trust),
 			},
 			enablement,
@@ -97,7 +97,7 @@ suite('AgentHostWorkspaceTrustForwarder', () => {
 				resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
 				candidates: { getUris: () => [folder] },
 				isConnected: () => connected,
-				isClosed: () => false,
+				canDispatch: () => connected,
 				dispatch: trust => dispatched.push(trust),
 			},
 			enablement,
@@ -108,8 +108,7 @@ suite('AgentHostWorkspaceTrustForwarder', () => {
 		await forwarder.update(true);
 		ready = true;
 		initialized.complete();
-		await Promise.resolve();
-		await Promise.resolve();
+		await timeout(0);
 
 		// Remote agent host updates forwarded roots when setRemoteTrustAuthorities changes while connected.
 		const sshDispatched: IAgentHostWorkspaceTrust[] = [];
@@ -133,7 +132,7 @@ suite('AgentHostWorkspaceTrustForwarder', () => {
 				connectionAuthority: sshConnectionAuthority,
 				resourceUris: createAgentHostResourceUriMapper(sshConnectionAuthority),
 				isConnected: () => connected,
-				isClosed: () => false,
+				canDispatch: () => connected,
 				dispatch: trust => sshDispatched.push(trust),
 			},
 			enablement,
@@ -155,7 +154,7 @@ suite('AgentHostWorkspaceTrustForwarder', () => {
 				connectionAuthority: 'local',
 				resourceUris: createAgentHostResourceUriMapper('local'),
 				isConnected: () => true,
-				isClosed: () => false,
+				canDispatch: () => true,
 				dispatch: trust => localDispatched.push(trust),
 			},
 			enablement,

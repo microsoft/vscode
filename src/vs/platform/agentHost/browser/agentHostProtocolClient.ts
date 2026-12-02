@@ -414,6 +414,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private readonly _connectionAuthority: string;
 	readonly resourceUris: IAgentHostResourceUriMapper;
 	private readonly _workspaceTrustForwarder: AgentHostWorkspaceTrustForwarder;
+	/** True while post-handshake setup can send root config directly ahead of queued outbox traffic. */
+	private _canSendHandshakeConfig = false;
 	private _serverSeq = 0;
 	private _nextClientSeq = 1;
 	private _defaultDirectory: string | undefined;
@@ -768,7 +770,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				resourceUris: this.resourceUris,
 				candidates: options?.workspaceTrustCandidates,
 				isConnected: () => this._state.kind === AgentHostClientState.Connected,
-				isClosed: () => this._state.kind === AgentHostClientState.Closed || this._state.kind === AgentHostClientState.Incompatible,
+				canDispatch: () => this._state.kind === AgentHostClientState.Connected || this._canSendHandshakeConfig,
 				dispatch: trust => this._dispatchRootConfig({ [AgentHostWorkspaceTrustConfigKey]: trust }),
 			},
 			this._workspaceTrustEnablementService,
@@ -788,6 +790,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * transport-level reconnect.
 	 */
 	private _installTransport(transport: IProtocolTransport): void {
+		this._canSendHandshakeConfig = false;
 		this._lastSuccessfulResponseAt = undefined;
 		const listeners = new DisposableStore();
 		listeners.add(transport);
@@ -820,6 +823,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (this._state.kind === next.kind) {
 			return;
 		}
+		this._canSendHandshakeConfig = false;
 		if (this._state.kind === AgentHostClientState.Reconnecting) {
 			this._reconnectDeadlineTimer.cancel();
 			const reconnect = this._state.reconnect;
@@ -1008,12 +1012,20 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				initialSubscriptions: [ROOT_STATE_URI],
 			}, { bypassInitializeQueue: true }));
 			this._logService.info(`[RemoteAgentHostProtocol] Initialized: address=${this._address} clientId=${this._clientId} durationMs=${watch.elapsed()}`);
-			this._applyInitializeResult(result);
+			this._canSendHandshakeConfig = true;
+			const workspaceTrustReady = this._applyInitializeResult(result);
 			// Keep the snapshot even if connection setup must finish on a later replay reconnect.
 			this._hydrateInitializedRootState(result);
 			if (this._resolveInitialAuthentication || this._resolveAdvertisedAuthentication || this._authentication.size > 0) {
 				stage = 'authentication';
 				await this._traceConnection('protocol.authentication', () => this._restoreAuthentication(AgentHostClientState.Connecting));
+				if (this._state.kind !== AgentHostClientState.Connecting) {
+					throw transportLostError(this._address);
+				}
+			}
+			if (workspaceTrustReady) {
+				stage = 'workspaceTrust';
+				await this._raceClose(workspaceTrustReady);
 				if (this._state.kind !== AgentHostClientState.Connecting) {
 					throw transportLostError(this._address);
 				}
@@ -1085,6 +1097,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * and let the service decide whether to spin up a fresh client.
 	 */
 	private _handleTransportClose(reason: ConnectionCloseReason = this._transport.closeReason ?? 'unknown'): void {
+		this._canSendHandshakeConfig = false;
 		this._closeTransportChannels();
 		this._closeForwardedConnections();
 		this._onDidInvalidateTransport.fire(this._transport);
@@ -1332,7 +1345,14 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			// be a freshly restarted process that never received these values (the
 			// reconnect result itself carries none), which would otherwise leave
 			// early-read config like the migrate flag at its host-side default.
-			this._forwardClientConfig(false);
+			this._canSendHandshakeConfig = true;
+			const workspaceTrustReady = this._forwardClientConfig(false);
+			if (workspaceTrustReady) {
+				await this._raceClose(workspaceTrustReady);
+				if (!await this._continueReconnectAfterResume(reconnect, attempt, transport)) {
+					return;
+				}
+			}
 
 			// Drain the outbox BEFORE the transition so listeners reacting to
 			// {@link onDidChangeConnectionState} that synchronously dispatch see
@@ -1748,7 +1768,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		};
 	}
 
-	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): void {
+	private _applyInitializeResult(result: IAgentHostExtensionInitializeResult, forwardClientConfig = true): Promise<void> | undefined {
 		this._authenticationHandshake = result;
 		transaction(tx => {
 			this._initializeResult.set(result, tx);
@@ -1761,8 +1781,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._defaultDirectory = typeof directory === 'string' ? URI.parse(directory).path : URI.revive(directory).path;
 		}
 		if (forwardClientConfig) {
-			this._forwardClientConfig();
+			return this._forwardClientConfig();
 		}
+		return undefined;
 	}
 
 	private _hydrateInitializedRootState(result: IAgentHostExtensionInitializeResult): void {
@@ -1786,20 +1807,21 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 * key-plus-transform can't express: values derived from several settings, and
 	 * settings contributed by an extension rather than by core.
 	 */
-	private _forwardClientConfig(includeManagedSettings = true): void {
+	private _forwardClientConfig(includeManagedSettings = true): Promise<void> | undefined {
 		if (this._isWebPubSubRelay()) {
-			return;
+			return undefined;
 		}
 		this._dispatchRootConfig(resolveAgentHostConfigurationSyncPatch(this._configurationService, getAgentHostConfigurationSyncTarget(this._resourceIdentity)));
 		this._dispatchRootConfig({ [LegacyDynamicAutoTiersConfigKey]: true });
 		this._updateTelemetryLevel();
 		this._updateTerminalAutoApproveEnabled();
 		this._updateAutoApprovePolicyRestriction();
-		void this._workspaceTrustForwarder.update(true);
+		const workspaceTrustReady = this._workspaceTrustForwarder.update(true);
 		this._updateDisableRepoInfoTelemetry();
 		if (includeManagedSettings) {
 			void this._updateManagedSettingsPermissions();
 		}
+		return workspaceTrustReady;
 	}
 
 	/**
@@ -2342,7 +2364,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	/**
 	 * Dispatch a client action to the server. Returns the clientSeq used.
 	 */
-	private dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction, _clientId: string, clientSeq: number): void {
+	private dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction, _clientId: string, clientSeq: number, sendDuringSetup = false): void {
 		if (action.type === ActionType.ChatTurnStarted && this._expiredRelayAuthentication && this._usesPagedChatHistory(URI.parse(channel))) {
 			this._expiredRelayAuthentication.unsentTurns.add(clientSeq);
 			return;
@@ -2354,7 +2376,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				chatResource: channel, turnId: action.turnId, timestamp: Date.now(), outcome: 'info',
 			});
 		}
-		this._sendNotification('dispatchAction', { channel, clientSeq, action });
+		this._sendNotification('dispatchAction', { channel, clientSeq, action }, sendDuringSetup);
 	}
 
 	/**
@@ -3965,25 +3987,25 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	/** Send a typed JSON-RPC notification for a protocol-defined method. */
-	private _sendNotification<M extends keyof ClientNotificationMap>(method: M, params: ClientNotificationMap[M]['params']): void {
-		this._sendNotificationMessage(method, params);
+	private _sendNotification<M extends keyof ClientNotificationMap>(method: M, params: ClientNotificationMap[M]['params'], sendDuringSetup = false): void {
+		this._sendNotificationMessage(method, params, sendDuringSetup);
 	}
 
 	private _sendExtensionNotification<M extends keyof IRemoteAgentHostExtensionNotificationMap>(method: M, params: IRemoteAgentHostExtensionNotificationMap[M]['params'], sendDuringReconnect = false): void {
 		this._sendNotificationMessage(method, params, sendDuringReconnect);
 	}
 
-	private _sendNotificationMessage(method: string, params: unknown, sendDuringReconnect = false): void {
+	private _sendNotificationMessage(method: string, params: unknown, sendDuringSetup = false): void {
 		if (this._state.kind === AgentHostClientState.Closed || this._state.kind === AgentHostClientState.Incompatible) {
 			return;
 		}
 		// eslint-disable-next-line local/code-no-dangerous-type-assertions
 		const message = { jsonrpc: '2.0' as const, method, params } as ProtocolMessage;
-		if (isClientTransport(this._transport) && this._state.kind === AgentHostClientState.Connecting) {
+		if (isClientTransport(this._transport) && this._state.kind === AgentHostClientState.Connecting && !sendDuringSetup) {
 			this._state.outbox.push(message);
 			return;
 		}
-		if (this._state.kind === AgentHostClientState.Reconnecting && !sendDuringReconnect) {
+		if (this._state.kind === AgentHostClientState.Reconnecting && !sendDuringSetup) {
 			// Queue for the new transport — drained by {@link _drainAfterReconnect}
 			// once the soft-reconnect handshake completes. The outbox persists
 			// across failed attempts so a message rides through retry cycles
@@ -4116,7 +4138,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this.dispatchAction(ROOT_STATE_URI, {
 			type: ActionType.RootConfigChanged,
 			config,
-		}, this._clientId, 0);
+		}, this._clientId, 0, this._canSendHandshakeConfig);
 	}
 
 	private _updateDisableRepoInfoTelemetry(): void {

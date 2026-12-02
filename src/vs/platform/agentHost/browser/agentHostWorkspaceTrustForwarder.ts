@@ -34,7 +34,7 @@ export interface IAgentHostWorkspaceTrustForwarderOptions {
 	readonly resourceUris: IAgentHostResourceUriMapper;
 	readonly candidates?: IAgentHostWorkspaceTrustCandidates;
 	readonly isConnected: () => boolean;
-	readonly isClosed: () => boolean;
+	readonly canDispatch: () => boolean;
 	readonly dispatch: (trust: IAgentHostWorkspaceTrust) => void;
 }
 
@@ -101,8 +101,8 @@ export class AgentHostWorkspaceTrustForwarder extends Disposable {
 		this._trackedCandidateUris.add(uri);
 	}
 
-	/** Recomputes and forwards the host's workspace trust snapshot. Pass `force: true` on connect/reconnect. */
-	update(force = false): Promise<void> {
+	/** Recomputes and forwards the host's workspace trust snapshot. Returns a promise only when async candidate lookups are pending. */
+	update(force = false): Promise<void> | undefined {
 		if (force) {
 			this._forceDispatch = true;
 		}
@@ -110,7 +110,7 @@ export class AgentHostWorkspaceTrustForwarder extends Disposable {
 		const enabled = this._workspaceTrustEnablementService.isWorkspaceTrustEnabled();
 		if (!enabled) {
 			this._dispatch({ enabled: false, trustedUris: [] });
-			return Promise.resolve();
+			return undefined;
 		}
 
 		const isLocal = this._options.resourceIdentity === LOCAL_AGENT_HOST_RESOURCE_IDENTITY;
@@ -138,7 +138,7 @@ export class AgentHostWorkspaceTrustForwarder extends Disposable {
 				}
 			}
 			this._dispatch({ enabled: true, trustedUris });
-			return Promise.resolve();
+			return undefined;
 		}
 
 		const matchingRemoteAuthorities = this._collectMatchingRemoteAuthorities(remoteAuthority);
@@ -179,7 +179,7 @@ export class AgentHostWorkspaceTrustForwarder extends Disposable {
 
 		if (candidates.length === 0) {
 			this._dispatch({ enabled: true, trustedUris });
-			return Promise.resolve();
+			return undefined;
 		}
 
 		return (async () => {
@@ -191,7 +191,7 @@ export class AgentHostWorkspaceTrustForwarder extends Disposable {
 					return undefined;
 				}
 			}));
-			if (this._store.isDisposed || generation !== this._updateGeneration || this._options.isClosed()) {
+			if (this._store.isDisposed || generation !== this._updateGeneration || !this._options.canDispatch()) {
 				return;
 			}
 			for (const trustedCandidate of results) {
