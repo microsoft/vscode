@@ -16,8 +16,10 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { CompressedVirtualizedScrollView } from '../../../../../editor/browser/widget/multiDiffEditor/compressedVirtualizedScrollView.js';
-import { IRange } from '../../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { Comment, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { createCodeEditorServices } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
@@ -30,6 +32,7 @@ import { CommentThreadConnector } from '../../browser/commentThreadConnector.js'
 import { ICommentThreadFloatingWidgetHost, ReviewFloatingWidget } from '../../browser/commentThreadFloatingWidget.js';
 import { computeFloatingWidgetPlacement, FloatingWidgetSizeModel, getCenteredTop, getConnectorPath, getConnectorPoints, getDefaultFloatingWidgetWidth, getPlacementBesideLines, getRevealScrollTop, getRowsOutlinePath, getViewZoneOffset, getWidthBesideCode, IFloatingWidgetPlacementRequest, IRect, isInTheWayOf, shouldDockFloatingWidgets } from '../../browser/commentThreadFloatingWidgetLayout.js';
 import { FloatingWidgetDockZone, FloatingWidgetRoom } from '../../browser/commentThreadFloatingWidgetRoom.js';
+import { SimpleCommentEditor } from '../../browser/simpleCommentEditor.js';
 import '../../browser/media/review.css';
 import '../../../../browser/media/style.css';
 
@@ -46,9 +49,26 @@ suite('Comment thread floating widget', () => {
 	}
 
 	/**
+	 * Options for {@link createFloatingWidget}.
+	 */
+	interface IFloatingWidgetOptions {
+		readonly editorSize?: dom.IDimension;
+		/**
+		 * Shows the editor in a multi diff view of the given height, which shows part of the editor and makes room for
+		 * the widget below the editor's content.
+		 */
+		readonly viewHeight?: number;
+		readonly text?: string;
+		/** The code that the thread is about, which a thread for the whole file has none of. */
+		readonly range?: IRange;
+		/** Lets the thread be replied to. The test writes the reply in the returned model. */
+		readonly canReply?: boolean;
+	}
+
+	/**
 	 * Displays a real floating widget for a thread with the given comments.
 	 */
-	async function createFloatingWidget(comments: Comment[] = [], commentService: Partial<ICommentService> = {}, contextMenuService: Partial<IContextMenuService> = {}) {
+	async function createFloatingWidget(comments: Comment[] = [], commentService: Partial<ICommentService> = {}, contextMenuService: Partial<IContextMenuService> = {}, options: IFloatingWidgetOptions = {}) {
 		const container = dom.append(mainWindow.document.body, dom.$('div'));
 		container.classList.add('monaco-workbench');
 		container.style.setProperty('--vscode-focusBorder', 'rgb(0, 120, 212)');
@@ -64,24 +84,48 @@ suite('Comment thread floating widget', () => {
 			getCommentController: () => undefined,
 			setCurrentCommentThread: () => { },
 			setActiveEditingCommentThread: () => { },
+			setActiveCommentAndThread: async () => { },
 			hasReactionHandler: () => false,
 			...commentService,
 		});
-		const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container, { dimension: { width: 1200, height: 600 }, lineHeight: 20 }, { contributions: [] }));
-		editor.setModel(store.add(createTextModel('example')));
+		const replyModel = store.add(createTextModel(''));
+		// The reply's comment editor is a plain editor, which is moved into the reply once the reply is created.
+		const replyEditor = options.canReply ? store.add(instantiationService.createInstance(CodeEditorWidget, dom.$('div'), {}, { contributions: [] })) : undefined;
+		if (replyEditor) {
+			instantiationService.stubInstance(SimpleCommentEditor, replyEditor);
+			instantiationService.stub(ITextModelService, {
+				createModelReference: async () => ({
+					object: new class extends mock<IResolvedTextEditorModel>() {
+						override readonly textEditorModel = replyModel;
+					},
+					dispose: () => { }
+				})
+			});
+		}
+		const view = options.viewHeight !== undefined ? dom.append(container, dom.$('.multiDiffEditor')) : undefined;
+		if (view) {
+			view.style.height = `${options.viewHeight}px`;
+			view.style.overflow = 'hidden';
+		}
+		const editor = store.add(instantiationService.createInstance(CodeEditorWidget, view ?? container, { dimension: options.editorSize ?? { width: 1200, height: 600 }, lineHeight: 20 }, { contributions: [] }));
+		editor.setModel(store.add(createTextModel(options.text ?? 'example')));
 		const thread = new class extends mock<CommentThread<IRange>>() {
 			override readonly onDidChangeComments = VSCodeEvent.None;
 			override readonly onDidChangeCanReply = VSCodeEvent.None;
 			override readonly onDidChangeLabel = VSCodeEvent.None;
 			override readonly onDidChangeCollapsibleState = VSCodeEvent.None;
 			override readonly onDidChangeState = VSCodeEvent.None;
+			override readonly onDidChangeInput = VSCodeEvent.None;
 			override readonly initialCollapsibleState = CommentThreadCollapsibleState.Expanded;
 			override collapsibleState = CommentThreadCollapsibleState.Expanded;
 			override readonly comments = comments;
-			override readonly canReply = false;
+			override readonly canReply = !!options.canReply;
+			override readonly range = options.range;
 			override readonly resource = editor.getModel()!.uri.toString();
 			override isDocumentCommentThread(): this is CommentThread<IRange> { return true; }
 		}();
+		// The room asks for the widget's area when it makes room for it, at an animation frame after the widget is shown.
+		const room = view ? store.add(new FloatingWidgetRoom(editor, () => [widget.getDocumentRect()])) : undefined;
 		const host: ICommentThreadFloatingWidgetHost = {
 			getLayout: () => undefined,
 			setLayout: () => { },
@@ -89,11 +133,34 @@ suite('Comment thread floating widget', () => {
 			setLastChosenSize: () => { },
 			addWidget: () => toDisposable(() => { }),
 			getOtherWidgets: () => [],
-			getRoom: () => undefined,
+			getRoom: () => room,
 		};
 		const widget = store.add(instantiationService.createInstance(ReviewFloatingWidget, editor, 'test', thread, undefined, undefined, host));
-		await widget.display(undefined, false);
-		return { container, widget };
+		await widget.display(options.range, false);
+		if (replyEditor) {
+			// The reply of a thread with comments starts out collapsed, which hides its comment editor.
+			container.querySelector('.comment-form')!.prepend(replyEditor.getContainerDomNode());
+		}
+		return { container, widget, editor, replyModel };
+	}
+
+	/**
+	 * Waits, a frame at a time, for the widget and its reply to stop moving and resizing, which they do as the browser
+	 * renders and the resize observers report the changes.
+	 * @returns Whether they settled within a few frames.
+	 */
+	async function waitForWidgetToSettle(card: HTMLElement): Promise<boolean> {
+		const measure = () => JSON.stringify([card.getBoundingClientRect(), card.querySelector('.comment-form .monaco-editor')?.getBoundingClientRect()]);
+		let previous = measure();
+		for (let frame = 0; frame < 10; frame++) {
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			const current = measure();
+			if (current === previous) {
+				return true;
+			}
+			previous = current;
+		}
+		return false;
 	}
 
 	suite('drag focus', () => {
@@ -188,6 +255,55 @@ suite('Comment thread floating widget', () => {
 				labels: ['👍', '🎉'],
 				fitsEmoji: true,
 			});
+		});
+	});
+
+	suite('growing reply', () => {
+		const comment: Comment = { uniqueIdInThread: 1, body: 'Looks good', userName: 'Reviewer' };
+		const text = Array.from({ length: 40 }, (_, index) => `const line${index + 1} = ${index + 1};`).join('\n');
+
+		/**
+		 * Expands the reply of the widget, writes a reply of the given number of lines in it, and measures how far the
+		 * widget is from the edges of the editor, and the reply's comment editor, once they settled.
+		 */
+		async function writeReply(container: HTMLElement, editor: ICodeEditor, replyModel: ITextModel, lineCount: number) {
+			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
+			card.querySelector<HTMLElement>('.review-thread-reply-button')!.click();
+			replyModel.setValue(Array(lineCount).fill('Reply').join('\n'));
+			const settled = await waitForWidgetToSettle(card);
+			const editorRect = editor.getDomNode()!.getBoundingClientRect();
+			const cardRect = card.getBoundingClientRect();
+			const replyRect = card.querySelector('.comment-form .monaco-editor')!.getBoundingClientRect();
+			return {
+				settled,
+				docked: card.classList.contains('docked'),
+				marginAbove: Math.round(cardRect.top - editorRect.top),
+				marginBelow: Math.round(editorRect.bottom - cardRect.bottom),
+				replyInCard: replyRect.top >= cardRect.top && replyRect.bottom <= cardRect.bottom,
+				replyHeight: replyRect.height,
+			};
+		}
+
+		test('moves a floating widget up, and limits its reply, to keep the reply in a short editor', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 1200, height: 300 }, text, range: new Range(10, 1, 10, 1), canReply: true });
+			const { settled, docked, marginAbove, marginBelow, replyInCard } = await writeReply(container, editor, replyModel, 30);
+
+			assert.deepStrictEqual({ settled, docked, marginAbove, marginBelow, replyInCard }, { settled: true, docked: false, marginAbove: 8, marginBelow: 8, replyInCard: true });
+		});
+
+		test('settles once its reply is limited, in a multi diff view that is a fraction of a pixel tall', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 1200, height: 900 }, viewHeight: 300.6, text, range: new Range(10, 1, 10, 1), canReply: true });
+			const { settled, replyInCard, replyHeight } = await writeReply(container, editor, replyModel, 30);
+
+			assert.deepStrictEqual({ settled, replyInCard, wholePixels: Number.isInteger(replyHeight) }, { settled: true, replyInCard: true, wholePixels: true });
+		});
+
+		test('scrolls the editor down to show a docked widget as its reply grows past the bottom of the editor', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 400, height: 300 }, text, range: new Range(3, 1, 3, 1), canReply: true });
+			const scrollTop = editor.getScrollTop();
+			const { settled, docked, marginBelow, replyInCard } = await writeReply(container, editor, replyModel, 6);
+
+			assert.deepStrictEqual({ settled, docked, scrolled: editor.getScrollTop() > scrollTop, marginBelow, replyInCard }, { settled: true, docked: true, scrolled: true, marginBelow: 8, replyInCard: true });
 		});
 	});
 
@@ -895,6 +1011,32 @@ suite('Comment thread floating widget', () => {
 			// The editor became shorter than the widget after the widget was shown. Its top is 100px below the editor's top.
 			model.updateUpwardShift(0, code, 440, 900, 400);
 			assert.strictEqual(model.upwardShift, 92);
+		});
+
+		test('lets the reply grow until the widget is as tall as the editor, or one that became shorter while the reply is grown', () => {
+			const model = createModel();
+			model.updateGrowth(collapsedReply);
+			model.updateGrowth(expandedReply);
+			const captured = { room: model.getRoomBelowComments(expandedReply), height: model.getHeight(expandedReply, undefined) };
+			// Like the part of the multi diff editor that is in view, the editor can be a fraction of a pixel tall.
+			model.fitEditorHeight(400.6);
+			const shorter = { room: model.getRoomBelowComments(expandedReply), height: model.getHeight(expandedReply, undefined) };
+			// The widget doesn't grow past the size it captured when the editor became taller instead.
+			model.fitEditorHeight(900);
+			const taller = model.getRoomBelowComments(expandedReply);
+			model.fitEditorHeight(400);
+			model.updateGrowth(collapsedReply);
+			const collapsed = model.getRoomBelowComments(expandedReply);
+			model.updateGrowth(expandedReply);
+			model.fitEditorHeight(400);
+			model.resetGrowth();
+			assert.deepStrictEqual({ captured, shorter, taller, collapsed, reset: model.getRoomBelowComments(expandedReply) }, {
+				captured: { room: 364, height: 440 },
+				shorter: { room: 164, height: 384 },
+				taller: 364,
+				collapsed: 364,
+				reset: 364,
+			});
 		});
 
 		test('stays within the area that the editor can scroll through', () => {
