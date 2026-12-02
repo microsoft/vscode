@@ -53,7 +53,7 @@ export const sessionsListConfigurationProperties = {
 		type: 'boolean',
 		tags: ['experimental'],
 		markdownDescription: localize('sessions.list.inboxHighPriority.enabled', "Lets you mark sessions as high priority from their context menu in Inbox Mode (`#sessions.list.inboxEnabled#`). Marked sessions show a flag and appear first in their current section."),
-		default: false,
+		default: true,
 	},
 	[SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING]: {
 		type: 'string',

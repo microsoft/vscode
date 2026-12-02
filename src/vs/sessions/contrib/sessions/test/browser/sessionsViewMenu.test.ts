@@ -50,6 +50,7 @@ import { findOnboardingTarget } from '../../../../../workbench/contrib/onboardin
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { ChatEntitlementContextKeys } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { sessionsListConfigurationProperties } from '../../../../../workbench/contrib/sessions/browser/sessionsConfiguration.js';
 import { IAgentHostSessionsProvider, LocalAgentHostRegistration } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -968,11 +969,12 @@ suite('Sessions - View Menu', () => {
 		});
 	});
 
-	test('high priority can be marked and removed from the Inbox menu, and is hidden when disabled', async () => {
+	test('high priority is available by default in Inbox Mode and is hidden when disabled', async () => {
 		const sessions = ['older', 'newer'].map((id, index) => buildTestSession({ id, title: id, minutesAgo: 1 - index, status: SessionStatus.NeedsInput }).session);
 		const harness = createListHarness(store, sessions);
 		const services = harness.instantiationService;
 		const configuration = services.get(IConfigurationService) as TestConfigurationService;
+		await configuration.setUserConfiguration(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, sessionsListConfigurationProperties[SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING].default);
 		const context = store.add(new ContextKeyService(configuration));
 		ChatContextKeys.enabled.bindTo(context).set(true);
 		const grouping = SessionsViewGroupingContext.bindTo(context);
@@ -983,8 +985,9 @@ suite('Sessions - View Menu', () => {
 		services.stub(ICommandService, 'executeCommand', async (id: string, ...args: unknown[]) => CommandsRegistry.getCommand(id)!.handler(services, ...args));
 		let menu: IContextMenuDelegate | undefined;
 		services.stub(IContextMenuService, { showContextMenu: (delegate: IContextMenuDelegate) => { menu = delegate; } });
+		const opened: URI[] = [];
 		const list = store.add(services.createInstance(TestSessionsList, harness.createContainer(), {
-			grouping: () => grouping.get() === SessionsGrouping.Inbox ? SessionsGrouping.Inbox : SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+			grouping: () => grouping.get() === SessionsGrouping.Inbox ? SessionsGrouping.Inbox : SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: resource => { opened.push(resource); },
 		}));
 		list.layout(600, 400);
 		const action = () => {
@@ -1000,8 +1003,6 @@ suite('Sessions - View Menu', () => {
 			await configuration.setUserConfiguration(key, value);
 			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: id => id === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
 		};
-		const off = action()?.label;
-		await enable(true);
 		const mark = action()!;
 		await mark.run();
 		await retry(async () => {
@@ -1012,6 +1013,30 @@ suite('Sessions - View Menu', () => {
 		const mixed = action()!;
 		await mixed.run();
 		const marked = flags();
+		list.setFocusedItem({ section: SessionInboxSection.ReadyForYou });
+		const item = { session: sessions[1].resource };
+		const row = list.getItemRow(item)!;
+		const flag = row.querySelector<HTMLElement>('.session-high-priority')!;
+		const toolbar = row.querySelector<HTMLElement>('.session-title-toolbar')!;
+		const flagInset = () => row.getBoundingClientRect().right - flag.getBoundingClientRect().right;
+		const restingFlagInset = flagInset();
+		const restingToolbarWidth = toolbar.getBoundingClientRect().width;
+		list.setFocusedItem(item);
+		list.focus();
+		const focusedToolbar = toolbar.getBoundingClientRect();
+		const focusedFlag = flag.getBoundingClientRect();
+		assert.deepStrictEqual({
+			restingToolbarWidth, actionsBeforeFlag: focusedToolbar.width > 0 && focusedToolbar.right <= focusedFlag.left,
+			keepsRightEdge: flagInset() === restingFlagInset,
+		}, { restingToolbarWidth: 0, actionsBeforeFlag: true, keepsRightEdge: true });
+		const inlineRemove = flag.querySelector<HTMLElement>('[role="button"][aria-label="Remove High Priority"]')!;
+		inlineRemove.focus();
+		inlineRemove.click();
+		await retry(async () => assert.deepStrictEqual({ flags: flags(), opened, treeFocused: getActiveElement()?.getAttribute('role') }, {
+			flags: [[true, true], [false, false]], opened: [], treeFocused: 'tree',
+		}), 10, 100);
+		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
+		await action()!.run();
 		await enable(false);
 		const disabled = { label: action()?.label, flags: flags() };
 		await enable(true);
@@ -1024,8 +1049,8 @@ suite('Sessions - View Menu', () => {
 		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
 		const remove = action()!;
 		await remove.run();
-		assert.deepStrictEqual({ off, mark: mark.label, mixed: mixed.label, marked, disabled, outsideInbox, remove: remove.label, cleared: flags() }, {
-			off: undefined, mark: 'Mark as High Priority', mixed: 'Mark as High Priority', marked: [[true, true], [true, true]],
+		assert.deepStrictEqual({ mark: mark.label, mixed: mixed.label, marked, disabled, outsideInbox, remove: remove.label, cleared: flags() }, {
+			mark: 'Mark as High Priority', mixed: 'Mark as High Priority', marked: [[true, true], [true, true]],
 			disabled: { label: undefined, flags: [[false, false], [false, false]] }, outsideInbox: { label: undefined, flags: [[false, false], [false, false]] },
 			remove: 'Remove High Priority', cleared: [[false, false], [false, false]],
 		});

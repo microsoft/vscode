@@ -863,7 +863,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 		}));
 		this.searchFilter = new SessionsListSearchFilter(session => this.getSessionSearchDocument(session));
-		const highPriorityEnabled = observableConfigValue(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, false, this.configurationService);
+		const highPriorityEnabled = observableConfigValue(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, true, this.configurationService);
 		this._inboxHighPriorityIds = derived(this, reader => this._inboxMode.read(reader) && highPriorityEnabled.read(reader)
 			? this._sessionsListModelService.highPrioritySessionIds.read(reader) : undefined);
 		this._register(runOnChange(this._inboxHighPriorityIds, () => this.scheduleListUpdate()));
@@ -897,6 +897,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			shouldShowComparisonAttemptStatus: (s, reader) => this.shouldShowComparisonAttemptStatus(s, reader),
 			slotPanes: this._sessionsNavigationService.slotPanes,
 			getMultiSelectedSessions: s => this.getMultiSelectedSessions(s),
+			removeHighPriority: session => this._sessionsListModelService.setHighPriority([session], false),
 			handleToolbarAction: async (action, session) => {
 				if (!this.isInboxLayout()) {
 					return false;
