@@ -849,6 +849,7 @@ export class TabbedModelPicker extends Disposable {
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
+			isUBB: context.isUBB,
 		});
 		for (const [id, pair] of sections.speedVariants) {
 			this._speedVariants.set(id, pair);
