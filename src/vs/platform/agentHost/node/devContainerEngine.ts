@@ -12,12 +12,19 @@ export function isWslcExecutable(path: string): boolean {
 	return /^wslc(?:\.exe)?$/i.test(win32.basename(path));
 }
 
-/** The line after WSLc's error message with its error code, e.g., `Error code: WSLC_E_SESSION_NOT_FOUND`, whose label WSLc localizes. */
-const wslcErrorCodeLinePattern = new RegExp(String.raw`^[^:\r\n]{1,40}:[ \t]*(?<code>${devContainerEngineErrorCodePattern})[ \t]*\r?$`, 'm');
+/**
+ * The line after WSLc's error message with its error code, e.g., `Error code: WSLC_E_SESSION_NOT_FOUND`, whose label WSLc
+ * localizes, some languages with a full-width colon.
+ */
+const wslcErrorCodeLinePattern = new RegExp(String.raw`^[^:\uFF1A\r\n]{1,40}[:\uFF1A][ \t]*(?<code>${devContainerEngineErrorCodePattern})[ \t]*\r?$`, 'gm');
 
-/** The error code that WSLc printed with its error message, if any. */
+/** The error code that WSLc printed after its error message, if any: the last line with one, since the message may have others. */
 export function getWslcErrorCode(output: string): string | undefined {
-	return wslcErrorCodeLinePattern.exec(output)?.groups?.code;
+	let code: string | undefined;
+	for (const match of output.matchAll(wslcErrorCodeLinePattern)) {
+		code = match.groups?.code;
+	}
+	return code;
 }
 
 /** A Docker CLI command converted for another container engine's CLI. */

@@ -174,7 +174,7 @@ suite('DevContainerAgentHostProtocol', () => {
 		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'agentHostStart', cause: 'agentHostExit' });
 		// Engine error codes are fixed identifiers, so others are unknown.
 		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'up', cause: 'daemon', engineErrorCode: 'WSLC_E_SESSION_NOT_FOUND' });
-		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'up', cause: 'daemon', engineErrorCode: 'C:\\Users\\user' });
+		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'up', cause: 'daemon', engineErrorCode: 'Users/Alice/PRIVATE_PROJECT' });
 		// Causes of newer hosts are other, while their unknown stages are dropped.
 		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'up', cause: 'unknown' });
 		client.handleNotification(DevContainerConnectFailureNotification, { connectionId: config.connectionId, stage: 'unknown' });
