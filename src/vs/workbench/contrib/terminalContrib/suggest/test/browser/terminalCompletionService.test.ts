@@ -193,6 +193,23 @@ suite('TerminalCompletionService', () => {
 			assert.deepStrictEqual(labels, shells.map(() => ['.', './safe.txt', '../', '~']));
 		});
 
+		test('rejects unsafe current and parent directory labels while preserving safe paths', async () => {
+			validResources = [URI.file('/test'), URI.file('/test/unsafe;name'), URI.file('/test/safe')];
+			const options: TerminalCompletionResourceOptions = { cwd: URI.file('/test'), showDirectories: true, pathSeparator: '/' };
+			const shells = [GeneralShellType.PowerShell, WindowsShellType.CommandPrompt, undefined];
+			const labels = await Promise.all(shells.map(async shell => {
+				const unsafePrompt = 'cd ./unsafe;name/';
+				const safePrompt = 'cd ./safe/';
+				const unsafe = await terminalCompletionService.resolveResources(options, unsafePrompt, unsafePrompt.length, provider, capabilities, shell);
+				const safe = await terminalCompletionService.resolveResources(options, safePrompt, safePrompt.length, provider, capabilities, shell);
+				return {
+					unsafe: unsafe?.map(item => item.label),
+					safe: safe?.map(item => item.label)
+				};
+			}));
+			assert.deepStrictEqual(labels, shells.map(() => ({ unsafe: [], safe: ['./safe/', './safe/../'] })));
+		});
+
 		test('rejects control characters in array and list provider labels', () => runWithFakedTimers({}, async () => {
 			configurationService.setUserConfiguration(TerminalSuggestSettingId.Providers, {});
 			store.add(terminalCompletionService.registerTerminalCompletionProvider('test', 'array', {

@@ -654,8 +654,8 @@ export class TerminalCompletionService extends Disposable implements ITerminalCo
 		this._logService.trace(`TerminalCompletionService#resolveResources done`);
 		return resourceCompletions.filter(item => {
 			const label = isString(item.label) ? item.label : item.label.label;
-			if (hasTerminalControlCharacters(label)) {
-				this._logService.trace('TerminalCompletionService#resolveResources rejected a completion with control characters');
+			if (hasUnsafeTerminalResourceLabel(label, shellType)) {
+				this._logService.trace('TerminalCompletionService#resolveResources rejected an unsafe resource completion');
 				return false;
 			}
 			return true;
