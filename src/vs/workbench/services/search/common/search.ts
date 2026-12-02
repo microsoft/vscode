@@ -4,11 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { mapArrayOrNot } from '../../../../base/common/arrays.js';
+import { CachedFunction } from '../../../../base/common/cache.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import * as glob from '../../../../base/common/glob.js';
+import { normalizeDriveLetter } from '../../../../base/common/labels.js';
+import { Lazy } from '../../../../base/common/lazy.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import * as objects from '../../../../base/common/objects.js';
-import * as extpath from '../../../../base/common/extpath.js';
+import { isWindows } from '../../../../base/common/platform.js';
+import { extUri, extUriIgnorePathCase } from '../../../../base/common/resources.js';
 import { fuzzyContains, getNLines } from '../../../../base/common/strings.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { IFilesConfiguration } from '../../../../platform/files/common/files.js';
@@ -505,34 +510,77 @@ export function getExcludes(configuration: ISearchConfiguration, includeSearchEx
 	return allExcludes;
 }
 
-export function pathIncludedInQuery(queryProps: ICommonQueryProps<URI>, fsPath: string): boolean {
-	const globOptions = queryProps.ignoreGlobCase ? { ignoreCase: true } : undefined;
-	if (queryProps.excludePattern && glob.parseExcludeExpression(queryProps.excludePattern, globOptions).matches(fsPath)) {
-		return false;
+function normalizeSearchResource(resource: URI): URI {
+	if (isWindows && resource.scheme === Schemas.file && !resource.authority) {
+		return resource.with({ path: '/' + normalizeDriveLetter(resource.path.slice(1)) });
 	}
+	return resource;
+}
 
-	if (queryProps.includePattern || queryProps.usingSearchPaths) {
-		if (queryProps.includePattern && glob.match(queryProps.includePattern, fsPath, globOptions)) {
-			return true;
+function createFolderExcludeFilter(pattern: glob.IExpression, options: glob.IGlobOptions | undefined): (path: string) => boolean {
+	const parsed = glob.parseExcludeExpression(pattern, options);
+	const matchesDirectory = new CachedFunction((directory: string) => {
+		for (let path = directory; path !== '.'; path = paths.posix.dirname(path)) {
+			if (typeof parsed.matchesExclude(path) === 'string') {
+				return true;
+			}
 		}
+		return false;
+	});
+	return path => (typeof parsed.matchesExclude(path) === 'string' || matchesDirectory.get(paths.posix.dirname(path))) && !parsed.isExcepted(path);
+}
 
-		// If searchPaths are being used, the extra file must be in a subfolder and match the pattern, if present
-		if (queryProps.usingSearchPaths) {
-			return !!queryProps.folderQueries && queryProps.folderQueries.some(fq => {
-				const searchPath = fq.folder.fsPath;
-				if (extpath.isEqualOrParent(fsPath, searchPath, queryProps.ignoreGlobCase)) {
-					const relPath = paths.relative(searchPath, fsPath);
-					return !fq.includePattern || !!glob.match(fq.includePattern, relPath, globOptions);
-				} else {
+function compileIncludeOnDemand(pattern: glob.IExpression | undefined, options: glob.IGlobOptions | undefined): Lazy<glob.ParsedExpression> | undefined {
+	// A changed-files query can list thousands of paths even when there are no open resources to match.
+	return pattern && new Lazy(() => glob.parse(pattern, options));
+}
+
+/** Compiles the query's path filters for reuse across a batch of resources. */
+export function createQueryResourceFilter(query: ICommonQueryProps<URI>, ignoreGlobCase = query.ignoreGlobCase): (resource: URI) => boolean {
+	const options = ignoreGlobCase ? { ignoreCase: true } : undefined;
+	const globalExclude = query.excludePattern && glob.parseExcludeExpression(query.excludePattern, options);
+	const globalInclude = compileIncludeOnDemand(query.includePattern, options);
+	const folders = query.folderQueries.map(fq => {
+		const folderOptions = fq.ignoreGlobCase ? { ignoreCase: true } : options;
+		return {
+			root: normalizeSearchResource(fq.folder),
+			uriComparer: folderOptions ? extUriIgnorePathCase : extUri,
+			include: query.usingSearchPaths ? compileIncludeOnDemand(fq.includePattern, folderOptions) : undefined,
+			excludes: fq.excludePattern?.map(({ folder, pattern }) => ({
+				base: folder && normalizeSearchResource(folder),
+				matches: createFolderExcludeFilter(pattern, folderOptions)
+			}))
+		};
+	});
+
+	return resource => {
+		if (globalExclude?.matches(resource.fsPath)) {
+			return false;
+		}
+		const included = globalInclude ? !!globalInclude.value(resource.fsPath) : !query.usingSearchPaths;
+		resource = normalizeSearchResource(resource);
+		let inSearchFolder = false;
+		for (const { root, uriComparer, include, excludes } of folders) {
+			if (!uriComparer.isEqualOrParent(resource, root)) {
+				continue;
+			}
+			inSearchFolder = true;
+			const relativePath = uriComparer.relativePath(root, resource)!;
+			if (excludes?.some(({ base, matches }) => {
+				if (base && !uriComparer.isEqualOrParent(resource, base)) {
 					return false;
 				}
-			});
+				const path = base ? uriComparer.relativePath(base, resource) : relativePath;
+				return !!path && matches(path);
+			})) {
+				continue;
+			}
+			if (included || (query.usingSearchPaths && (!include || include.value(relativePath)))) {
+				return true;
+			}
 		}
-
-		return false;
-	}
-
-	return true;
+		return !inSearchFolder && included;
+	};
 }
 
 export enum SearchErrorCode {

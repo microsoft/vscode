@@ -140,6 +140,7 @@
 		"src/vs/workbench/contrib/chat/browser/attachments/chatReferenceAttachmentWidget.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/attachments/transcriptContextAttachmentWidget.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts",
+		"src/vs/workbench/contrib/sessions/browser/automations/automations.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chatDailyUsage.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chatManagement/chatManagement.contribution.ts",
 		"src/vs/workbench/contrib/chat/browser/chatParticipant.contribution.ts",

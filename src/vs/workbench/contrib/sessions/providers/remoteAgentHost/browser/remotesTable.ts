@@ -182,17 +182,7 @@ export function getRemoteMetadataLabel(remote: ICustomizationRemote, column: 'sy
 		return remote.metadata?.activeSessionCount === undefined ? '' : String(remote.metadata.activeSessionCount);
 	}
 	const timestamp = getRemoteActivityTime(remote);
-	if (timestamp === undefined) {
-		return '';
-	}
-	const age = Date.now() - timestamp;
-	const day = 24 * 60 * 60 * 1000;
-	if (!RemoteAgentHostConnectionStatus.isConnected(remote.connectionStatus) && remote.availability !== 'online' && !remote.startsOnConnect && age > 7 * day) {
-		return localize('remotes.activityOverSevenDays', ">7 days ago");
-	}
-	return age >= day && age <= 7 * day
-		? Math.floor(age / day) === 1 ? localize('remotes.activityOneDay', "1 day ago") : localize('remotes.activityDays', "{0} days ago", Math.floor(age / day))
-		: fromNow(timestamp, true);
+	return timestamp === undefined ? '' : fromNow(timestamp, true);
 }
 
 function getRemoteOperatingSystemLabel(remote: ICustomizationRemote): string {

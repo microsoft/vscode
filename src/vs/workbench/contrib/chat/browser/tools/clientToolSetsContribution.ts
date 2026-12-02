@@ -69,20 +69,6 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 			}));
 
 			this._register(this._registerDynamicToolSet(toolsService, {
-				id: 'vscode-automations',
-				referenceName: 'vscodeAutomations',
-				icon: Codicon.calendar,
-				description: localize('clientToolSet.automations.description', "Automations"),
-				detail: localize('clientToolSet.automations.detail', "List, configure, run, and delete scheduled agent automations."),
-				members: [
-					'listAutomations',
-					'configureAutomation',
-					'runAutomation',
-					'deleteAutomation',
-				],
-			}));
-
-			this._register(this._registerDynamicToolSet(toolsService, {
 				id: 'vscode-sessions-list',
 				referenceName: 'vscodeSessionsList',
 				icon: Codicon.listTree,
@@ -107,6 +93,20 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 				],
 			}));
 		}
+
+		this._register(this._registerDynamicToolSet(toolsService, {
+			id: 'vscode-automations',
+			referenceName: 'vscodeAutomations',
+			icon: Codicon.calendar,
+			description: localize('clientToolSet.automations.description', "Automations"),
+			detail: localize('clientToolSet.automations.detail', "List, configure, run, and delete scheduled agent automations."),
+			members: [
+				'listAutomations',
+				'configureAutomation',
+				'runAutomation',
+				'deleteAutomation',
+			],
+		}));
 
 		this._register(this._registerDynamicToolSet(toolsService, {
 			id: 'vscode-browser',

@@ -25,7 +25,7 @@ import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
 import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
-import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../workspaceEditor/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -300,6 +300,59 @@ export const INSET_ROW_GAP = 2;
  */
 export const DEFAULT_APPROVAL_ROW_MAX_LINES = 3;
 
+/**
+ * Shared per-list row configuration consumed by {@link SessionItemRenderer},
+ * {@link SessionChatItemRenderer}, {@link SessionsTreeDelegate}, and
+ * {@link SessionsAccessibilityProvider}. Keeping layout, approval, status, and
+ * badge settings in one object guarantees virtual row heights, rendered DOM,
+ * and ARIA labels cannot drift out of sync.
+ */
+export interface ISessionRowConfig {
+	readonly grouping: () => SessionsGrouping;
+	readonly isPinned: (session: ISession) => boolean;
+	readonly compact: () => boolean;
+	readonly useCompactQuickChatRows: boolean;
+	/** Whether status presentation derives from the main chat instead of the aggregate session. */
+	readonly deriveStatusFromMainChat: boolean;
+	readonly approvalModel: AgentSessionApprovalModel | undefined;
+	readonly approvalRowMaxLines: number;
+	/**
+	 * Whether the session row surfaces an approval from any of its chats (`true` for
+	 * flat lists with no chat rows; `false` for trees where chats render their own rows).
+	 */
+	readonly aggregateChatApprovals: boolean;
+	readonly ciFixModel?: ISessionCIFixModel;
+	/** Sessions whose collapsed child rows contribute active status to the parent row. */
+	readonly collapsedSessionIds?: IObservable<ReadonlySet<string>>;
+	readonly isWorkspaceScoped?: () => boolean;
+	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
+	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
+	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
+	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
+	readonly externalApplicationBadgeMode?: IObservable<ExternalSessionApplicationBadgeMode>;
+	readonly externalApplicationBadgeShowFrom?: IObservable<boolean>;
+	readonly reportExternalApplicationBadgeModeExperimentTrigger?: () => void;
+	readonly reportExternalApplicationBadgeShowFromExperimentTrigger?: () => void;
+	readonly showMetadataWhileActive?: (session: ISession) => boolean;
+	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
+	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
+	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
+	/** Scheduled messages keyed by their exact chat resource. */
+	readonly scheduledRequests?: IObservable<ReadonlyMap<string, readonly IChatScheduledRequest[]>>;
+}
+
+export interface ISessionsTreeDelegateLayoutOptions {
+	readonly isPhone?: () => boolean;
+	readonly useInsetRowSpacing?: boolean;
+	readonly sectionRowHeight?: number;
+	readonly titleOnlyQuickChatRowHeight?: number;
+	/** The gap above a header, which its row's height includes; see {@link SESSION_SPACED_HEADER_CLASS}. */
+	readonly getHeaderGap?: (section: ISessionSection) => number;
+}
+
 //#region Tree Delegate
 
 /** The gap in pixels above a header row of {@link SESSION_SPACED_HEADER_CLASS}, which its height includes. */
@@ -332,38 +385,26 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 	private static readonly PLACEHOLDER_HEIGHT = SessionsTreeDelegate.ITEM_HEIGHT_QUICK_CHAT;
 
 	constructor(
-		private readonly _approvalModel: AgentSessionApprovalModel | undefined,
-		private readonly _isPhone: () => boolean,
-		private readonly _isCompact: () => boolean,
-		private readonly _getSessionStatus: (session: ISession) => SessionStatus,
-		private readonly _approvalRowMaxLines: number = DEFAULT_APPROVAL_ROW_MAX_LINES,
-		private readonly _ciFixModel: ISessionCIFixModel | undefined = undefined,
-		private readonly _useCompactQuickChatRows = true,
-		/**
-		 * Whether the session row surfaces an approval from any of its chats. Lists
-		 * that render nested chats as their own rows (the main sessions tree) keep
-		 * this `false` so the session row only shows its main chat's approval;
-		 * flat, chat-less lists (blocked sessions, automations) set it `true`.
-		 */
-		private readonly _aggregateChatApprovals = false,
-		private readonly _useInsetRowSpacing = false,
-		private readonly _isComparisonAttempt: (session: ISession) => boolean = () => false,
-		private readonly _sectionRowHeight?: number,
-		private readonly _isInbox: () => boolean = () => false,
-		private readonly _titleOnlyQuickChatRowHeight?: number,
-		/** The gap above a header, which its row's height includes; see {@link SESSION_SPACED_HEADER_CLASS}. */
-		private readonly _getHeaderGap: (section: ISessionSection) => number = () => 0,
+		private readonly _rowConfig: ISessionRowConfig,
+		private readonly _layoutOptions: ISessionsTreeDelegateLayoutOptions = {},
 	) { }
 
+	private isPhone(): boolean {
+		return this._layoutOptions.isPhone?.() ?? false;
+	}
+
 	private withInsetRowSpacing(height: number): number {
-		return height + (this._useInsetRowSpacing ? INSET_ROW_GAP : 0);
+		return height + (this._layoutOptions.useInsetRowSpacing ? INSET_ROW_GAP : 0);
 	}
 
 	getHeight(element: SessionListItem, reader?: IReader): number {
+		const isPhone = this.isPhone();
+		const isCompact = this._rowConfig.compact();
+		const isInbox = this._rowConfig.grouping() === SessionsGrouping.Inbox;
 		if (isPendingSessionItem(element)) {
-			return this.withInsetRowSpacing(this._isPhone() ? SessionsTreeDelegate.ITEM_HEIGHT_PHONE
-				: this._isCompact() ? SessionsTreeDelegate.ITEM_HEIGHT_COMPACT
-					: this._isInbox() ? 44 : SessionsTreeDelegate.ITEM_HEIGHT);
+			return this.withInsetRowSpacing(isPhone ? SessionsTreeDelegate.ITEM_HEIGHT_PHONE
+				: isCompact ? SessionsTreeDelegate.ITEM_HEIGHT_COMPACT
+					: isInbox ? 44 : SessionsTreeDelegate.ITEM_HEIGHT);
 		}
 		if (isSessionChatItem(element)) {
 			return this.getHeightWithoutChatWorkspace(element);
@@ -374,16 +415,16 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 
 		if (isSessionSection(element)) {
 			if (isShortcutSection(element.id)) {
-				return this.withInsetRowSpacing(this._sectionRowHeight ?? SessionsTreeDelegate.SECTION_HEIGHT);
+				return this.withInsetRowSpacing(this._layoutOptions.sectionRowHeight ?? SessionsTreeDelegate.SECTION_HEIGHT);
 			}
 			// Workspace and group headers expand and collapse on tap.
-			return (this._sectionRowHeight ?? SessionsTreeDelegate.SECTION_HEIGHT) + this._getHeaderGap(element);
+			return (this._layoutOptions.sectionRowHeight ?? SessionsTreeDelegate.SECTION_HEIGHT) + (this._layoutOptions.getHeaderGap?.(element) ?? 0);
 		}
 		if (isSessionGroupItem(element)) {
-			return this._sectionRowHeight ?? SessionsTreeDelegate.SECTION_HEIGHT;
+			return this._layoutOptions.sectionRowHeight ?? SessionsTreeDelegate.SECTION_HEIGHT;
 		}
 		if (isSessionShowMore(element)) {
-			return this.withInsetRowSpacing(this._sectionRowHeight ?? SessionsTreeDelegate.SHOW_MORE_HEIGHT);
+			return this.withInsetRowSpacing(this._layoutOptions.sectionRowHeight ?? SessionsTreeDelegate.SHOW_MORE_HEIGHT);
 		}
 		if (isSessionPlaceholder(element)) {
 			return SessionsTreeDelegate.PLACEHOLDER_HEIGHT;
@@ -392,37 +433,41 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 		const session = element;
 		let extraHeight = 0;
 		let approval: IAgentSessionApprovalInfo | undefined;
-		if (this._approvalModel) {
+		if (this._rowConfig.approvalModel) {
 			// In the main tree only the main chat's approval renders on the session
 			// row (nested/side chats surface theirs on their own rows); flat lists
 			// with no chat rows aggregate an approval from any of the session's chats.
-			approval = getSessionRowApproval(this._approvalModel, session, reader, this._aggregateChatApprovals);
+			approval = getSessionRowApproval(this._rowConfig.approvalModel, session, reader, this._rowConfig.aggregateChatApprovals);
 			if (approval) {
-				extraHeight += SessionItemRenderer.getApprovalRowHeight(approval, this._approvalRowMaxLines);
+				extraHeight += SessionItemRenderer.getApprovalRowHeight(approval, this._rowConfig.approvalRowMaxLines);
 			}
 		}
-		if (!approval && this._isCompact() && this._getSessionStatus(session) === SessionStatus.NeedsInput) {
-			extraHeight += SessionsTreeDelegate.INPUT_NEEDED_ROW_HEIGHT;
+		if (!approval && isCompact) {
+			const collapsed = this._rowConfig.collapsedSessionIds?.get().has(session.sessionId) ?? true;
+			if (getSessionRowStatus(session, undefined, this._rowConfig.deriveStatusFromMainChat, collapsed) === SessionStatus.NeedsInput) {
+				extraHeight += SessionsTreeDelegate.INPUT_NEEDED_ROW_HEIGHT;
+			}
 		}
-		if (this._ciFixModel?.getCIFix(session).read(reader)) {
+		if (this._rowConfig.ciFixModel?.getCIFix(session).read(reader)) {
 			extraHeight += SessionItemRenderer.CI_ROW_HEIGHT;
 		}
 
+		const isComparisonAttempt = this._rowConfig.getComparisonAttemptLabel?.(session) !== undefined;
 		let height: number;
-		if (this._isPhone()) {
-			if (this._titleOnlyQuickChatRowHeight !== undefined && extraHeight === 0
-				&& this._useCompactQuickChatRows && isQuickChatSession(session) && !this._isComparisonAttempt(session)) {
-				return this._titleOnlyQuickChatRowHeight;
+		if (isPhone) {
+			if (this._layoutOptions.titleOnlyQuickChatRowHeight !== undefined && extraHeight === 0
+				&& this._rowConfig.useCompactQuickChatRows && isQuickChatSession(session) && !isComparisonAttempt) {
+				return this._layoutOptions.titleOnlyQuickChatRowHeight;
 			}
 			height = SessionsTreeDelegate.ITEM_HEIGHT_PHONE;
-		} else if (this._isComparisonAttempt(session)) {
+		} else if (isComparisonAttempt) {
 			height = SessionsTreeDelegate.ITEM_HEIGHT_COMPARISON_ATTEMPT;
-		} else if (this._useCompactQuickChatRows && isQuickChatSession(session)) {
+		} else if (this._rowConfig.useCompactQuickChatRows && isQuickChatSession(session)) {
 			height = SessionsTreeDelegate.ITEM_HEIGHT_QUICK_CHAT;
-		} else if (this._isCompact()) {
+		} else if (isCompact) {
 			height = SessionsTreeDelegate.ITEM_HEIGHT_COMPACT;
 		} else {
-			height = this._isInbox() ? 44 : SessionsTreeDelegate.ITEM_HEIGHT;
+			height = isInbox ? 44 : SessionsTreeDelegate.ITEM_HEIGHT;
 		}
 		return this.withInsetRowSpacing(height + extraHeight);
 	}
@@ -432,30 +477,30 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 	}
 
 	private getChatBaseHeight(): number {
-		if (this._isPhone()) {
-			return SessionsTreeDelegate.CHAT_ITEM_HEIGHT_PHONE + (this._isCompact() ? 0 : SessionsTreeDelegate.CHAT_FOLDER_ROW_HEIGHT);
+		if (this.isPhone()) {
+			return SessionsTreeDelegate.CHAT_ITEM_HEIGHT_PHONE + (this._rowConfig.compact() ? 0 : SessionsTreeDelegate.CHAT_FOLDER_ROW_HEIGHT);
 		}
-		return this._isCompact() ? SessionsTreeDelegate.ITEM_HEIGHT_COMPACT : SessionsTreeDelegate.ITEM_HEIGHT;
+		return this._rowConfig.compact() ? SessionsTreeDelegate.ITEM_HEIGHT_COMPACT : SessionsTreeDelegate.ITEM_HEIGHT;
 	}
 
 	private withChatApprovalHeight(element: ISessionChatItem, height: number): number {
-		if (!this._approvalModel) {
+		if (!this._rowConfig.approvalModel) {
 			return height;
 		}
-		const approval = this._approvalModel.getApproval(element.chat.resource).get();
+		const approval = this._rowConfig.approvalModel.getApproval(element.chat.resource).get();
 		if (!approval) {
 			return height;
 		}
 		return height
-			+ SessionItemRenderer.getApprovalRowHeight(approval, this._approvalRowMaxLines)
-			+ (this._isPhone() ? SessionsTreeDelegate.CHAT_APPROVAL_PHONE_BOTTOM_SLACK : 0);
+			+ SessionItemRenderer.getApprovalRowHeight(approval, this._rowConfig.approvalRowMaxLines)
+			+ (this.isPhone() ? SessionsTreeDelegate.CHAT_APPROVAL_PHONE_BOTTOM_SLACK : 0);
 	}
 
 	hasDynamicHeight(element: SessionListItem): boolean {
 		if (isSessionChatItem(element)) {
-			return !!this._approvalModel;
+			return !!this._rowConfig.approvalModel;
 		}
-		return (!!this._approvalModel || !!this._ciFixModel) && isSessionItem(element);
+		return (!!this._rowConfig.approvalModel || !!this._rowConfig.ciFixModel) && isSessionItem(element);
 	}
 
 	getTemplateId(element: SessionListItem): string {
@@ -551,6 +596,19 @@ export function getCreatorHoverData(
 	return { title: creator.title.get(), onOpen: () => openerService.open(target).catch(onUnexpectedError) };
 }
 
+export interface ISessionChatItemRendererOptions {
+	readonly onDidDoubleClickRename: (item: ISessionChatItem) => void;
+	readonly onDidFinishRename: () => void;
+	readonly getSummaryHoverOptions: (item: ISessionChatItem) => IDelayedHoverOptions;
+	readonly onDidChangeUpdatedAt: () => void;
+	readonly activeGuideSessionIds?: IObservable<ReadonlySet<string>>;
+	readonly getGroupDepth?: (item: ISessionChatItem) => number;
+	readonly getComparisonConnectorPosition?: (session: ISession) => SessionGroupConnectorPosition | undefined;
+	readonly getAgentMergeConfiguration?: (item: ISessionChatItem) => IObservable<ISessionAgentMergeConfiguration | undefined>;
+	readonly scheduledIndicatorRenderer?: ScheduledRequestsIndicatorRenderer;
+	readonly focusChat?: (item: ISessionChatItem) => void;
+}
+
 export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionChatItemTemplate> {
 	static readonly TEMPLATE_ID = 'session-chat-item';
 	readonly templateId = SessionChatItemRenderer.TEMPLATE_ID;
@@ -567,36 +625,14 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 	private renameState: (IInlineRenameValueState & { readonly item: ISessionChatItem }) | undefined;
 
 	constructor(
-		private readonly hoverService: IHoverService,
-		private readonly instantiationService: IInstantiationService,
-		private readonly contextKeyService: IContextKeyService,
-		private readonly sessionsManagementService: ISessionsManagementService,
-		private readonly contextViewService: IContextViewService,
-		private readonly markdownRendererService: IMarkdownRendererService | undefined,
-		private readonly approvalModel: AgentSessionApprovalModel | undefined,
-		private readonly approvalRowMaxLines: number,
-		private readonly onDidDoubleClickRename: (item: ISessionChatItem) => void,
-		private readonly onDidFinishRename: () => void,
-		private readonly getSummaryHoverOptions: (item: ISessionChatItem) => IDelayedHoverOptions,
-		private readonly compact: () => boolean,
-		private readonly onDidChangeUpdatedAt: () => void,
-		/**
-		 * Session IDs whose hierarchy indent/connector guides show while the
-		 * pointer is outside the Sessions pane, i.e. the session (or one of its
-		 * chats) is selected or keyboard-focused. While the pointer is over the
-		 * pane, CSS shows every hierarchy's guides.
-		 */
-		private readonly activeGuideSessionIds: IObservable<ReadonlySet<string>> = constObservable(EMPTY_GUIDE_SESSION_IDS),
-		/** How many groups deep the custom group whose rows include a chat row is nested; the row steps in by that many levels. */
-		private readonly getGroupDepth: (item: ISessionChatItem) => number = () => 0,
-		private readonly getComparisonConnectorPosition: (session: ISession) => SessionGroupConnectorPosition | undefined = () => undefined,
-		/** The Agent Merge configuration of the chat's folder, which decides how its pull request icon reads. */
-		private readonly getAgentMergeConfiguration: (item: ISessionChatItem) => IObservable<ISessionAgentMergeConfiguration | undefined> = () => constObservable(undefined),
-		/** While searching, the field a standalone chat matched in that neither its row, through `shownTexts`, nor its section headers show. */
-		private readonly getSearchHint: (item: ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined = () => undefined,
-		private readonly getComparisonAttemptLabel: (session: ISession, chat: IChat) => string | undefined = () => undefined,
-		private readonly scheduledIndicatorRenderer?: ScheduledRequestsIndicatorRenderer,
-		private readonly focusChat: (item: ISessionChatItem) => void = () => undefined,
+		private readonly rowConfig: ISessionRowConfig,
+		private readonly options: ISessionChatItemRendererOptions,
+		@IHoverService private readonly hoverService: IHoverService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@IContextViewService private readonly contextViewService: IContextViewService,
+		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionChatItemTemplate {
@@ -657,14 +693,14 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 
 		template.elementDisposables.clear();
-		this.scheduledIndicatorRenderer?.render(() => element.chat.resource, template, () => this.focusChat(element));
+		this.options.scheduledIndicatorRenderer?.render(() => element.chat.resource, template, () => this.options.focusChat?.(element));
 		template.titleToolbar.context = element;
-		const groupDepth = this.getGroupDepth(element);
+		const groupDepth = this.options.getGroupDepth?.(element) ?? 0;
 		setSessionGroupDepth(template.container, groupDepth);
 		template.elementDisposables.add(toDisposable(() => template.container.classList.remove('renaming')));
 		template.container.classList.toggle('last-chat', element.isLast);
 		template.container.classList.toggle('standalone', !!element.standalone);
-		const comparisonConnectorPosition = element.standalone ? undefined : this.getComparisonConnectorPosition(element.session);
+		const comparisonConnectorPosition = element.standalone ? undefined : this.options.getComparisonConnectorPosition?.(element.session);
 		template.container.classList.toggle('session-comparison-chat', comparisonConnectorPosition !== undefined);
 		if (comparisonConnectorPosition === 'middle') {
 			const connector = DOM.append(template.container, $('span.session-comparison-chat-connector', { 'aria-hidden': 'true' }));
@@ -673,11 +709,11 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		template.isStandaloneContext.set(!!element.standalone);
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		template.elementDisposables.add(autorun(reader => {
-			template.title.set(this.getComparisonAttemptLabel(element.session, element.chat) ?? getChatTitle(element.chat, reader), createMatches(node.filterData));
+			template.title.set(this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader), createMatches(node.filterData));
 			const status = element.chat.status.read(reader);
 			const isArchived = element.chat.isArchived.read(reader);
 			const isRead = element.chat.isRead.read(reader);
-			const completedStateIcon = getChatCompletedStateIcon(element.session, element.chat, reader, () => agentMergeConfiguration ??= this.getAgentMergeConfiguration(element));
+			const completedStateIcon = getChatCompletedStateIcon(element.session, element.chat, reader, () => agentMergeConfiguration ??= this.options.getAgentMergeConfiguration?.(element) ?? constObservable(undefined));
 			const capabilities = getChatCapabilities(element.chat, element.session, reader);
 			template.canArchiveContext.set(capabilities.canArchive && !element.movingFrom);
 			template.canDeleteContext.set(capabilities.canDelete && !element.movingFrom);
@@ -707,7 +743,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			const updatedAtTimestamp = sortUpdatedAt?.getTime();
 			if (previousUpdatedAtTimestamp !== updatedAtTimestamp) {
 				previousUpdatedAtTimestamp = updatedAtTimestamp;
-				this.onDidChangeUpdatedAt();
+				this.options.onDidChangeUpdatedAt();
 			}
 			template.container.classList.toggle('has-folder-label', !!folderLabel);
 			DOM.clearNode(template.compactHoverDescription);
@@ -716,11 +752,11 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(badge, { content: folderLabel }));
 			}
 
-			const showDetailsRow = !this.compact();
+			const showDetailsRow = !this.rowConfig.compact();
 			const showsFolder = showDetailsRow && statusMessage === undefined && !!folderLabel && !!chatWorkspace;
 			// While searching, a done chat on its own row names the field it matched in that its row doesn't show: in its
 			// details row, or next to its title when it has none.
-			const searchHint = element.standalone ? this.getSearchHint(element, showsFolder && folderLabel ? [folderLabel] : []) : undefined;
+			const searchHint = element.standalone ? this.rowConfig.getSearchHint?.(element, showsFolder && folderLabel ? [folderLabel] : []) : undefined;
 			DOM.clearNode(template.titleSearchHint);
 			template.titleSearchHint.classList.toggle('visible', !!searchHint && !showDetailsRow);
 			if (searchHint && !showDetailsRow) {
@@ -778,10 +814,10 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			}
 		}));
 		template.elementDisposables.add(autorun(reader => {
-			const showGuides = !element.standalone && this.activeGuideSessionIds.read(reader).has(element.session.sessionId);
+			const showGuides = !element.standalone && (this.options.activeGuideSessionIds?.read(reader) ?? EMPTY_GUIDE_SESSION_IDS).has(element.session.sessionId);
 			template.container.classList.toggle('session-hierarchy-guides-visible', showGuides);
 		}));
-		template.elementDisposables.add(this.hoverService.setupDelayedHover(template.container, () => this.getSummaryHoverOptions(element), { groupId: 'sessions-list' }));
+		template.elementDisposables.add(this.hoverService.setupDelayedHover(template.container, () => this.options.getSummaryHoverOptions(element), { groupId: 'sessions-list' }));
 		template.elementDisposables.add(DOM.addDisposableListener(template.titleContainer, DOM.EventType.DBLCLICK, (event: MouseEvent) => {
 			if (
 				event.button !== 0 ||
@@ -797,7 +833,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			event.preventDefault();
 			event.stopPropagation();
 			if (this.beginRename(element)) {
-				this.onDidDoubleClickRename(element);
+				this.options.onDidDoubleClickRename(element);
 			}
 		}));
 		template.elementDisposables.add(autorun(reader => {
@@ -809,7 +845,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			}
 		}));
 
-		if (this.approvalModel) {
+		if (this.rowConfig.approvalModel) {
 			this.renderApprovalRow(element, template);
 		}
 	}
@@ -869,7 +905,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 				this.editingChat.set(undefined, undefined);
 				this.renameState = undefined;
 				if (restoreListFocus) {
-					this.onDidFinishRename();
+					this.options.onDidFinishRename();
 				}
 				const target = this.resolveRenameTarget(item);
 				if (title && target) {
@@ -886,13 +922,13 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 	}
 
 	private renderApprovalRow(element: ISessionChatItem, template: ISessionChatItemTemplate): void {
-		if (!this.approvalModel || !this.markdownRendererService) {
+		const approvalModel = this.rowConfig.approvalModel;
+		if (!approvalModel) {
 			return;
 		}
 
-		const approvalModel = this.approvalModel;
 		const chatResource = element.chat.resource;
-		bindApprovalRow(template, reader => approvalModel.getApproval(chatResource).read(reader), this.markdownRendererService, this.hoverService, true, this.approvalRowMaxLines,
+		bindApprovalRow(template, reader => approvalModel.getApproval(chatResource).read(reader), this.markdownRendererService, this.hoverService, true, this.rowConfig.approvalRowMaxLines,
 			approvalId => this._onDidApproveSession.fire({ session: element.session, approvalId }),
 			() => this._onDidChangeItemHeight.fire(element));
 	}
@@ -931,31 +967,22 @@ function approvalRowHeightFor(info: IAgentSessionApprovalInfo | undefined, maxLi
 	return info ? SessionItemRenderer.getApprovalRowHeight(info, maxLines) : 0;
 }
 
-interface ICompactInputNeededPresentationOptions {
-	readonly compact?: () => boolean;
-	readonly deriveStatusFromMainChat?: boolean;
-	readonly showMetadataWhileActive?: (session: ISession) => boolean;
-	readonly collapsedSessionIds?: IObservable<ReadonlySet<string>>;
-	readonly aggregateChatApprovals?: boolean;
-}
-
 function getCompactInputNeededMessage(
 	session: ISession,
 	reader: IReader | undefined,
-	options: ICompactInputNeededPresentationOptions,
-	approvalModel: AgentSessionApprovalModel | undefined,
+	rowConfig: ISessionRowConfig,
 ): ReturnType<typeof getSessionStatusMessage> {
-	if (!options.compact?.()) {
+	if (!rowConfig.compact()) {
 		return undefined;
 	}
 	const sessionStatus = getSessionRowStatus(
 		session,
 		reader,
-		!!options.deriveStatusFromMainChat,
-		options.collapsedSessionIds?.read(reader).has(session.sessionId) ?? true,
+		rowConfig.deriveStatusFromMainChat,
+		rowConfig.collapsedSessionIds?.read(reader).has(session.sessionId) ?? true,
 	);
-	const approval = approvalModel
-		? getSessionRowApproval(approvalModel, session, reader, options.aggregateChatApprovals ?? false)
+	const approval = rowConfig.approvalModel
+		? getSessionRowApproval(rowConfig.approvalModel, session, reader, rowConfig.aggregateChatApprovals)
 		: undefined;
 	return sessionStatus === SessionStatus.NeedsInput && !approval
 		? getSessionStatusMessage(sessionStatus, session.description.read(reader))
@@ -1291,6 +1318,34 @@ export interface ISessionCIFixModel {
 	fixCI(session: ISession): void;
 }
 
+export interface ISessionItemRendererOptions {
+	readonly slotPanes: IObservable<readonly ISessionGridPane[]>;
+	readonly getMultiSelectedSessions: (session: ISession) => ISession[];
+	readonly showHover: boolean;
+	readonly onDidChangeHoverVisibility?: (visible: boolean) => void;
+	readonly toolbarMenuId: MenuId | undefined;
+	readonly toolbarTelemetrySource: string;
+	readonly inlineRename: boolean;
+	readonly contextViewService?: IContextViewService;
+	readonly handleToolbarAction?: (action: IAction, session: ISession) => boolean | Promise<boolean>;
+	readonly onDidDoubleClickRename?: (session: ISession) => void;
+	readonly onDidFinishRename?: () => void;
+	readonly onDidRequestRename?: (session: ISession) => void;
+	readonly activeGuideSessionIds?: IObservable<ReadonlySet<string>>;
+	/** The chat the main window shows, whose row is the open one. */
+	readonly mainWindowShown?: IObservable<IShownChat | undefined>;
+	readonly getAdditionalContextKeys?: SessionContextKeyProvider;
+	readonly showMetadataSeparators?: boolean;
+	readonly onboardingTarget?: IObservable<ISessionOnboardingTarget | undefined>;
+	readonly getGroupConnectorPosition?: (session: ISession) => SessionGroupConnectorPosition | undefined;
+	readonly shouldShowComparisonAttemptStatus?: (session: ISession, reader: IReader) => boolean;
+	/** How many groups deep the custom group whose rows include the session's row is nested; the row steps in by that many levels. */
+	readonly getGroupDepth?: (session: ISession) => number;
+	readonly focusSession?: (session: ISession) => void;
+	/** Invoked after a session row renders so callers can track its live DOM container. */
+	readonly onDidRenderElement?: (session: ISession, container: HTMLElement, disposables: DisposableStore) => void;
+}
+
 export class SessionItemRenderer implements ITreeRenderer<SessionListItem, FuzzyScore, ISessionItemTemplate> {
 	static readonly TEMPLATE_ID = 'session-item';
 	readonly templateId = SessionItemRenderer.TEMPLATE_ID;
@@ -1320,56 +1375,25 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 	private renameState: (IInlineRenameValueState & { readonly session: ISession }) | undefined;
 
 	constructor(
-		private readonly options: {
-			grouping: () => SessionsGrouping; isPinned: (session: ISession) => boolean; isRenderedInCustomGroup?: (session: ISession) => boolean; getGroupConnectorPosition?: (session: ISession) => SessionGroupConnectorPosition | undefined; getComparisonAttemptLabel?: (session: ISession) => string | undefined; shouldShowComparisonAttemptStatus?: (session: ISession, reader: IReader) => boolean; slotPanes: IObservable<readonly ISessionGridPane[]>; getMultiSelectedSessions: (session: ISession) => ISession[]; showHover: boolean; onDidChangeHoverVisibility?: (visible: boolean) => void; useCompactQuickChatRows: boolean; compact: () => boolean; approvalRowMaxLines: number; aggregateChatApprovals: boolean; toolbarMenuId: MenuId | undefined; toolbarTelemetrySource: string; inlineRename: boolean; contextViewService?: IContextViewService; handleToolbarAction?: (action: IAction, session: ISession) => boolean | Promise<boolean>; onDidDoubleClickRename?: (session: ISession) => void; onDidFinishRename?: () => void; onDidRequestRename?: (session: ISession) => void; activeGuideSessionIds?: IObservable<ReadonlySet<string>>;
-			/** Whether status presentation derives from the main chat instead of the aggregate session. */
-			deriveStatusFromMainChat?: boolean;
-			/** The chat the main window shows, whose row is the open one. */
-			mainWindowShown?: IObservable<IShownChat | undefined>;
-			/** Sessions whose collapsed child rows should contribute active status to the parent row. */
-			collapsedSessionIds?: IObservable<ReadonlySet<string>>;
-			getAdditionalContextKeys?: SessionContextKeyProvider;
-			showMetadataWhileActive?: (session: ISession) => boolean;
-			showMetadataSeparators?: boolean;
-			getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
-			getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
-			onboardingTarget?: IObservable<ISessionOnboardingTarget | undefined>;
-			isRenderedInExternalSection?: (session: ISession) => boolean;
-			isWorkspaceScoped?: () => boolean;
-			/** How many groups deep the custom group whose rows include the session's row is nested; the row steps in by that many levels. */
-			getGroupDepth?: (session: ISession) => number;
-			/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
-			getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
-			externalApplicationBadgeMode?: IObservable<ExternalSessionApplicationBadgeMode>;
-			externalApplicationBadgeShowFrom?: IObservable<boolean>;
-			reportExternalApplicationBadgeModeExperimentTrigger?: () => void;
-			reportExternalApplicationBadgeShowFromExperimentTrigger?: () => void;
-			/** While searching, the field a session matched in that neither its row, through `shownTexts`, nor its section headers show. */
-			getSearchHint?: (session: ISession, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
-			scheduledSessionResources?: IObservable<ReadonlySet<string>>;
-			/** Scheduled messages keyed by their exact chat resource. */
-			scheduledRequests?: IObservable<ReadonlyMap<string, readonly IChatScheduledRequest[]>>;
-			focusSession?: (session: ISession) => void;
-		},
-		private readonly approvalModel: AgentSessionApprovalModel | undefined,
-		private readonly ciFixModel: ISessionCIFixModel | undefined,
-		private readonly instantiationService: IInstantiationService,
-		private readonly contextKeyService: IContextKeyService,
-		private readonly configurationService: IConfigurationService,
-		private readonly markdownRendererService: IMarkdownRendererService,
-		private readonly hoverService: IHoverService,
-		private readonly sessionsProvidersService: ISessionsProvidersService,
-		private readonly sessionsManagementService: ISessionsManagementService,
-		private readonly agentHostConnectionsService: IAgentHostConnectionsService,
-		private readonly openerService: IOpenerService,
-		private readonly labelService: ILabelService,
+		private readonly rowConfig: ISessionRowConfig,
+		private readonly options: ISessionItemRendererOptions,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
+		@IHoverService private readonly hoverService: IHoverService,
+		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@IAgentHostConnectionsService private readonly agentHostConnectionsService: IAgentHostConnectionsService,
+		@IOpenerService private readonly openerService: IOpenerService,
+		@ILabelService private readonly labelService: ILabelService,
 		// TEMPORARY — see the note on the `IAgentSessionsService` import above (#320480).
-		private readonly agentSessionsService: IAgentSessionsService,
-		private readonly _voicePlaybackService: IVoicePlaybackService,
-		private readonly sessionAgentMergeService: ISessionAgentMergeService,
-		notificationService: INotificationService,
+		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
+		@IVoicePlaybackService private readonly _voicePlaybackService: IVoicePlaybackService,
+		@ISessionAgentMergeService private readonly sessionAgentMergeService: ISessionAgentMergeService,
+		@INotificationService notificationService: INotificationService,
 	) {
-		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, options.scheduledRequests);
+		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, rowConfig.scheduledRequests);
 	}
 
 	renderTemplate(container: HTMLElement): ISessionItemTemplate {
@@ -1456,7 +1480,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		if (this.options.toolbarMenuId) {
 			const actionRunner = disposables.add(new SessionItemActionRunner(this.options.getMultiSelectedSessions, this.options.handleToolbarAction));
 			const actionViewItemProvider = createSessionActionViewItemProvider(scopedInstantiationService, this.configurationService);
-			const grouping = this.options.grouping;
+			const grouping = this.rowConfig.grouping;
 			const onboardingTarget = this.options.onboardingTarget;
 			titleToolbar = disposables.add(scopedInstantiationService.createInstance(MenuWorkbenchToolBar, titleToolbarContainer, this.options.toolbarMenuId, {
 				menuOptions: { shouldForwardArgs: true },
@@ -1500,6 +1524,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		}
 		template.container.closest('.monaco-list-row')?.classList.toggle('sessions-disclosure-row', node.collapsible);
 		this.renderSession(element, template, node.filterData && createMatches(node.filterData));
+		this.options.onDidRenderElement?.(element, template.container, template.elementDisposables);
 	}
 
 	renderTwistie(element: SessionListItem, twistieElement: HTMLElement): boolean {
@@ -1510,7 +1535,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 	private renderSession(element: ISession, template: ISessionItemTemplate, matches?: IMatch[]): void {
 		template.elementDisposables.clear();
-		const scheduledSessionResources = this.options.scheduledSessionResources;
+		const scheduledSessionResources = this.rowConfig.scheduledSessionResources;
 		this.scheduledIndicatorRenderer.render(reader => element.mainChat.read(reader).resource, template, () => this.options.focusSession?.(element),
 			scheduledSessionResources ? reader => scheduledSessionResources.read(reader).has(element.resource.toString()) : undefined);
 		const groupDepth = this.options.getGroupDepth?.(element) ?? 0;
@@ -1532,7 +1557,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}));
 		}
 		const groupConnectorPosition = this.options.getGroupConnectorPosition?.(element);
-		const comparisonAttemptLabel = this.options.getComparisonAttemptLabel?.(element);
+		const comparisonAttemptLabel = this.rowConfig.getComparisonAttemptLabel?.(element);
 		template.container.classList.toggle('session-comparison-attempt', comparisonAttemptLabel !== undefined);
 		if (groupConnectorPosition) {
 			template.container.dataset.sessionGroupConnector = groupConnectorPosition;
@@ -1576,10 +1601,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const hover = createSessionSummaryHover(
 					element,
 					// Observed Branch Changes are read from memory; reading unobserved ones would load the chat from its backend.
-					getSessionSummaryHoverData(element, this.sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(element, this.sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.options.compact(), rowObservesMainChatBranchChanges),
+					getSessionSummaryHoverData(element, this.sessionsProvidersService, this.openerService, this.labelService, getCreatorHoverData(element, this.sessionsManagementService, this.agentHostConnectionsService, this.openerService), this.rowConfig.compact(), rowObservesMainChatBranchChanges),
 					this.openerService,
 				);
-				const triage = this.options.getTriageDescription?.(element, undefined);
+				const triage = this.rowConfig.getTriageDescription?.(element, undefined);
 				if (triage && DOM.isHTMLElement(hover.content)) {
 					DOM.append(hover.content, $('div', undefined, triage));
 				}
@@ -1618,7 +1643,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		}
 
 		// Context keys
-		const isPinned = this.options.isPinned(element);
+		const isPinned = this.rowConfig.isPinned(element);
 		IsSessionPinnedContext.bindTo(template.contextKeyService).set(isPinned);
 		const getAdditionalContextKeys = this.options.getAdditionalContextKeys;
 		if (getAdditionalContextKeys) {
@@ -1650,7 +1675,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				});
 			}));
 		}
-		SessionItemInExternalSectionContext.bindTo(template.contextKeyService).set(this.options.isRenderedInExternalSection?.(element) ?? false);
+		SessionItemInExternalSectionContext.bindTo(template.contextKeyService).set(this.rowConfig.isRenderedInExternalSection?.(element) ?? false);
 		SessionItemIsCloudContext.bindTo(template.contextKeyService).set(element.environment === 'cloud');
 		const canImportContext = SessionItemCanImportContext.bindTo(template.contextKeyService);
 
@@ -1686,15 +1711,15 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// CSS spin animation.
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		template.elementDisposables.add(autorun(reader => {
-			const collapsed = this.options.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
 			const sessionStatus = getSessionRowStatus(
 				element,
 				reader,
-				!!this.options.deriveStatusFromMainChat,
+				this.rowConfig.deriveStatusFromMainChat,
 				collapsed && comparisonAttemptLabel === undefined,
 			);
 			template.statusContext.set(sessionStatus);
-			const isRead = getSessionRowIsRead(element, reader, !!this.options.deriveStatusFromMainChat);
+			const isRead = getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat);
 			template.isReadContext.set(element.mainChat.read(reader).isRead.read(reader));
 			const isArchived = element.isArchived.read(reader);
 			template.isArchivedContext.set(isArchived);
@@ -1711,7 +1736,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
 			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);
-			template.container.classList.toggle('quick-chat', isQuickChat && this.options.useCompactQuickChatRows);
+			template.container.classList.toggle('quick-chat', isQuickChat && this.rowConfig.useCompactQuickChatRows);
 			let showComparisonAttemptStatus = comparisonAttemptLabel !== undefined && (this.options.shouldShowComparisonAttemptStatus?.(element, reader) ?? true);
 			switch (sessionStatus) {
 				case SessionStatus.InProgress:
@@ -1745,21 +1770,21 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				template.externalApplicationBadge.classList.remove('visible');
 				return;
 			}
-			this.options.reportExternalApplicationBadgeModeExperimentTrigger?.();
-			const mode = this.options.externalApplicationBadgeMode?.read(reader) ?? ExternalSessionApplicationBadgeMode.Off;
+			this.rowConfig.reportExternalApplicationBadgeModeExperimentTrigger?.();
+			const mode = this.rowConfig.externalApplicationBadgeMode?.read(reader) ?? ExternalSessionApplicationBadgeMode.Off;
 			if (eligible && mode !== ExternalSessionApplicationBadgeMode.Off) {
-				this.options.reportExternalApplicationBadgeShowFromExperimentTrigger?.();
+				this.rowConfig.reportExternalApplicationBadgeShowFromExperimentTrigger?.();
 			}
 			// Rows without a details row (compact rows, compact quick-chat rows, comparison attempts) show the badge next to the title instead.
 			const hasDetailsRow = comparisonAttemptLabel === undefined
-				&& !((element.isQuickChat?.read(reader) ?? false) && this.options.useCompactQuickChatRows)
-				&& !this.options.compact();
+				&& !((element.isQuickChat?.read(reader) ?? false) && this.rowConfig.useCompactQuickChatRows)
+				&& !this.rowConfig.compact();
 			const showInTitle = mode === ExternalSessionApplicationBadgeMode.Title
 				|| (mode === ExternalSessionApplicationBadgeMode.Details && !hasDetailsRow);
 			template.externalApplicationBadge.classList.toggle('visible', showInTitle);
 			const badgeLabel = getExternalApplicationBadgeLabel(
 				element.application.read(reader).label,
-				this.options.externalApplicationBadgeShowFrom?.read(reader) ?? false,
+				this.rowConfig.externalApplicationBadgeShowFrom?.read(reader) ?? false,
 			);
 			template.externalApplicationBadgeLabel.textContent = badgeLabel;
 			if (showInTitle) {
@@ -1782,8 +1807,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			const sessionStatus = getSessionRowStatus(
 				element,
 				reader,
-				!!this.options.deriveStatusFromMainChat,
-				this.options.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true,
+				this.rowConfig.deriveStatusFromMainChat,
+				this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true,
 			);
 			const workspace = element.workspace.read(reader);
 			const description = element.description.read(reader);
@@ -1796,30 +1821,30 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			DOM.clearNode(template.compactHoverDescription);
 			DOM.clearNode(template.titleSearchHint);
 
-			const hasDetailsRow = comparisonAttemptLabel === undefined && !(isQuickChat && this.options.useCompactQuickChatRows) && !this.options.compact();
-			const workspaceBadgeLabel = getSessionRowLocationLabel(element, reader, this.options);
+			const hasDetailsRow = comparisonAttemptLabel === undefined && !(isQuickChat && this.rowConfig.useCompactQuickChatRows) && !this.rowConfig.compact();
+			const workspaceBadgeLabel = getSessionRowLocationLabel(element, reader, this.rowConfig);
 			// When the session is InProgress or NeedsInput, hide workspace/diff details in this row
-			const hideDetails = !this.options.showMetadataWhileActive?.(element) && (sessionStatus === SessionStatus.InProgress || sessionStatus === SessionStatus.NeedsInput);
+			const hideDetails = !this.rowConfig.showMetadataWhileActive?.(element) && (sessionStatus === SessionStatus.InProgress || sessionStatus === SessionStatus.NeedsInput);
 			const badgeLabel = isQuickChat
 				? localize('quickChatBadge', "No workspace")
 				: workspaceBadgeLabel;
 
 			// While searching, name the field the session matched in that its row and section headers don't show: in the
 			// details row, also while the session is active, or next to the title when the row has no details row.
-			const searchHint = this.options.getSearchHint?.(element, hasDetailsRow && !hideDetails && badgeLabel ? [badgeLabel] : []);
+			const searchHint = this.rowConfig.getSearchHint?.(element, hasDetailsRow && !hideDetails && badgeLabel ? [badgeLabel] : []);
 			template.titleSearchHint.classList.toggle('visible', !!searchHint && !hasDetailsRow);
 			if (searchHint && !hasDetailsRow) {
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
 			}
 
 			// Compact quick chats have no details row.
-			if (comparisonAttemptLabel !== undefined || (isQuickChat && this.options.useCompactQuickChatRows)) {
+			if (comparisonAttemptLabel !== undefined || (isQuickChat && this.rowConfig.useCompactQuickChatRows)) {
 				descriptionDisposable.clear();
 				timeDisposable.clear();
 				return;
 			}
 
-			if (this.options.compact()) {
+			if (this.rowConfig.compact()) {
 				descriptionDisposable.clear();
 				timeDisposable.clear();
 
@@ -1829,13 +1854,13 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				return;
 			}
 
-			const showsMainChatDiffStats = this.options.deriveStatusFromMainChat && (workspace?.folders.length ?? 0) > 1;
+			const showsMainChatDiffStats = this.rowConfig.deriveStatusFromMainChat && (workspace?.folders.length ?? 0) > 1;
 			rowObservesMainChatBranchChanges = !!showsMainChatDiffStats && isOpenChat(element, element.mainChat.read(reader), this.options.mainWindowShown, reader);
 			const diffStats = showsMainChatDiffStats
 				? getSessionListChatDiffStats(element, element.mainChat.read(reader), this.options.mainWindowShown, reader)
 				: getSessionDiffStats(element, reader);
 			const mainChat = element.mainChat.read(reader);
-			const timeDate = getSessionRowUpdatedAt(element, mainChat, reader, this.options.grouping(), this.options.showMetadataWhileActive?.(element));
+			const timeDate = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), this.rowConfig.showMetadataWhileActive?.(element));
 			const appendSeparator = () => {
 				if (this.options.showMetadataSeparators && template.detailsRow.childElementCount > 0) {
 					DOM.append(template.detailsRow, $('span.session-separator.has-separator', { 'aria-hidden': 'true' }));
@@ -1844,19 +1869,19 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 			if (
 				eligible &&
-				this.options.externalApplicationBadgeMode?.read(reader) === ExternalSessionApplicationBadgeMode.Details
+				this.rowConfig.externalApplicationBadgeMode?.read(reader) === ExternalSessionApplicationBadgeMode.Details
 			) {
 				const badgeEl = DOM.append(template.detailsRow, $('span.session-external-application-badge.session-external-application-badge-details'));
 				const badgeLabel = getExternalApplicationBadgeLabel(
 					element.application.read(reader).label,
-					this.options.externalApplicationBadgeShowFrom?.read(reader) ?? false,
+					this.rowConfig.externalApplicationBadgeShowFrom?.read(reader) ?? false,
 				);
 				DOM.append(badgeEl, $('span.session-external-application-badge-label', undefined, badgeLabel));
 				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(badgeEl, { content: badgeLabel }));
 			}
 
 			const statusMessage = getSessionStatusMessage(sessionStatus, description)
-				?? (sessionStatus === SessionStatus.Completed ? this.options.getCompletedStatusMessage?.(element, reader) : undefined);
+				?? (sessionStatus === SessionStatus.Completed ? this.rowConfig.getCompletedStatusMessage?.(element, reader) : undefined);
 			if (sessionStatus !== SessionStatus.InProgress || !hideDetails) {
 				appendSeparator();
 				let icon: ThemeIcon;
@@ -1876,7 +1901,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				badgeEl.textContent = badgeLabel;
 			}
 
-			const triage = this.options.getTriageDescription?.(element, reader);
+			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				appendSeparator();
 				const label = DOM.append(template.detailsRow, $('span.session-description', undefined, triage));
@@ -1927,25 +1952,25 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		}));
 
 		// Approval row — reactive
-		if (this.approvalModel) {
+		if (this.rowConfig.approvalModel) {
 			this.renderApprovalRow(element, template);
 		}
 		this.renderCompactInputNeededRow(element, template);
 
 		// Fix-CI row — reactive (only supplied by the blocked-sessions list)
-		if (this.ciFixModel) {
+		if (this.rowConfig.ciFixModel) {
 			this.renderCIRow(element, template);
 		}
 	}
 
 	private renderCompactInputNeededRow(element: ISession, template: ISessionItemTemplate): void {
 		const contentStore = template.elementDisposables.add(new DisposableStore());
-		let wasVisible = !!getCompactInputNeededMessage(element, undefined, this.options, this.approvalModel);
+		let wasVisible = !!getCompactInputNeededMessage(element, undefined, this.rowConfig);
 		template.inputNeededRow.classList.toggle('visible', wasVisible);
 
 		template.elementDisposables.add(autorun(reader => {
 			contentStore.clear();
-			const message = getCompactInputNeededMessage(element, reader, this.options, this.approvalModel);
+			const message = getCompactInputNeededMessage(element, reader, this.rowConfig);
 			const visible = !!message;
 			template.inputNeededRow.classList.toggle('visible', visible);
 			template.inputNeededLabel.textContent = '';
@@ -1973,23 +1998,22 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 	}
 
 	private renderApprovalRow(element: ISession, template: ISessionItemTemplate): void {
-		if (!this.approvalModel) {
+		const approvalModel = this.rowConfig.approvalModel;
+		if (!approvalModel) {
 			return;
 		}
 
-		const approvalModel = this.approvalModel;
-		const aggregate = this.options.aggregateChatApprovals;
-		bindApprovalRow(template, reader => getSessionRowApproval(approvalModel, element, reader, aggregate), this.markdownRendererService, this.hoverService, this.options.showHover, this.options.approvalRowMaxLines,
+		const aggregate = this.rowConfig.aggregateChatApprovals;
+		bindApprovalRow(template, reader => getSessionRowApproval(approvalModel, element, reader, aggregate), this.markdownRendererService, this.hoverService, this.options.showHover, this.rowConfig.approvalRowMaxLines,
 			approvalId => this._onDidApproveSession.fire({ session: element, approvalId }),
 			() => this._onDidChangeItemHeight.fire(element));
 	}
 
 	private renderCIRow(element: ISession, template: ISessionItemTemplate): void {
-		if (!this.ciFixModel) {
+		const ciFixModel = this.rowConfig.ciFixModel;
+		if (!ciFixModel) {
 			return;
 		}
-
-		const ciFixModel = this.ciFixModel;
 		const stateObs = ciFixModel.getCIFix(element);
 		let wasVisible = !!stateObs.get();
 		template.ciRow.classList.toggle('visible', wasVisible);
@@ -2679,7 +2703,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				}
 			}));
 		} else if (element.workspace) {
-			// A workspace row under the separate Workspaces header: the icon and color of its workspace file
+			// A workspace's section: the icon and color of its workspace file
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
@@ -3177,18 +3201,8 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 
 //#region Accessibility
 
-interface ISessionsAccessibilityProviderOptions extends ICompactInputNeededPresentationOptions {
-	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
-	readonly scheduledRequests?: IObservable<ReadonlyMap<string, readonly IChatScheduledRequest[]>>;
-	readonly grouping: () => SessionsGrouping;
-	readonly isWorkspaceScoped?: () => boolean;
-	readonly isPinned: (session: ISession) => boolean;
+export interface ISessionsAccessibilityProviderOptions {
 	readonly widgetAriaLabel?: string;
-	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
-	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
-	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
-	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
-	readonly includeQuickChatInAriaLabel?: boolean;
 	readonly customizationsCount?: IObservable<number>;
 	readonly customizationMigrationsAvailable?: IObservable<boolean>;
 	/** Describes why the Customizations entry shows a badge, if it does. */
@@ -3196,23 +3210,13 @@ interface ISessionsAccessibilityProviderOptions extends ICompactInputNeededPrese
 	readonly newSessionKeybindingAriaLabel?: IObservable<string | undefined>;
 	readonly showUnreadInCollapsedSections?: IObservable<boolean>;
 	readonly sessionsWithFailingCI?: IObservable<ReadonlySet<string>>;
-	/** Mirrors {@link SessionItemRenderer}'s option of the same name — see there for rationale. */
-	readonly deriveStatusFromMainChat?: boolean;
-	readonly collapsedSessionIds?: IObservable<ReadonlySet<string>>;
-	readonly approvalModel?: AgentSessionApprovalModel;
-	readonly externalApplicationBadgeMode?: IObservable<ExternalSessionApplicationBadgeMode>;
-	readonly reportExternalApplicationBadgeModeExperimentTrigger?: () => void;
-	readonly reportExternalApplicationBadgeShowFromExperimentTrigger?: () => void;
-	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
-	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** The harness label of a nested chat whose harness differs from its session's. */
 	readonly getChatHarnessLabel?: (session: ISession, chat: IChat, reader: IReader | undefined) => string | undefined;
-	/** While searching, the field a session or a standalone chat matched in that neither its row, through `shownTexts`, nor its section headers show. */
-	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 }
 
 export class SessionsAccessibilityProvider {
 	constructor(
+		private readonly rowConfig: ISessionRowConfig,
 		private readonly automationStatus?: IObservable<SessionStatus | undefined>,
 		private readonly options?: ISessionsAccessibilityProviderOptions,
 	) { }
@@ -3227,7 +3231,7 @@ export class SessionsAccessibilityProvider {
 		}
 		if (isSessionChatItem(element)) {
 			return derived(this, reader => {
-				const title = this.options?.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
+				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
 				const chatStatus = element.chat.status.read(reader);
 				const updatedAt = chatStatus === SessionStatus.InProgress ? undefined : element.chat.updatedAt.read(reader);
 				const status = getSessionConversationStatusAriaLabel(chatStatus);
@@ -3255,7 +3259,7 @@ export class SessionsAccessibilityProvider {
 				if (harnessLabel) {
 					label = localize('sessionChatItemHarnessAria', "{0}, uses harness {1}", label, harnessLabel);
 				}
-				if (this.options?.scheduledRequests?.read(reader).get(getComparisonKey(element.chat.resource))?.length) {
+				if (this.rowConfig.scheduledRequests?.read(reader).get(getComparisonKey(element.chat.resource))?.length) {
 					label = localize('scheduledSessionAria', "{0}, has scheduled messages", label);
 				}
 				const isArchived = element.chat.isArchived.read(reader);
@@ -3269,7 +3273,7 @@ export class SessionsAccessibilityProvider {
 					return stateLabel;
 				}
 				const standaloneLabel = localize('sessionChatItemStandaloneAria', "{0}, in session {1}", stateLabel, element.session.title.read(reader));
-				const searchHint = this.options?.getSearchHint?.(element, folderLabel ? [folderLabel] : []);
+				const searchHint = this.rowConfig.getSearchHint?.(element, folderLabel ? [folderLabel] : []);
 				return searchHint
 					? localize('sessionChatItemSearchHintAria', "{0}, matches {1}", standaloneLabel, getSearchHintAriaLabel(searchHint))
 					: standaloneLabel;
@@ -3366,72 +3370,70 @@ export class SessionsAccessibilityProvider {
 				: element.label;
 		}
 		return derived(this, reader => {
-			const title = this.options?.getComparisonAttemptLabel?.(element) ?? element.title.read(reader);
+			const title = this.rowConfig.getComparisonAttemptLabel?.(element) ?? element.title.read(reader);
 			const mainChat = element.mainChat.read(reader);
-			const showMetadataWhileActive = this.options?.showMetadataWhileActive?.(element);
-			const updatedAt = getSessionRowUpdatedAt(element, mainChat, reader, this.options?.grouping?.(), showMetadataWhileActive);
+			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
+			const updatedAt = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), showMetadataWhileActive);
 			let label: string;
-			if (this.options?.includeQuickChatInAriaLabel && element.isQuickChat?.read(reader)) {
+			if (!this.rowConfig.useCompactQuickChatRows && element.isQuickChat?.read(reader)) {
 				label = updatedAt ? localize('sessionItemQuickChatAria', "{0}, chat, updated {1}", title, fromNow(updatedAt, true)) : localize('sessionItemQuickChatWithoutTimeAria', "{0}, chat", title);
 			} else if (element.worktreePending?.read(reader)) {
 				label = updatedAt ? localize('sessionItemWorktreePendingAria', "{0}, creating worktree, updated {1}", title, fromNow(updatedAt, true)) : localize('sessionItemWorktreePendingWithoutTimeAria', "{0}, creating worktree", title);
 			} else {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
-			const collapsed = this.options?.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
-			if (this.options?.scheduledRequests
-				? this.options.scheduledRequests.read(reader).get(getComparisonKey(mainChat.resource))?.length
-				: this.options?.scheduledSessionResources?.read(reader).has(element.resource.toString())) {
+			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			if (this.rowConfig.scheduledRequests
+				? this.rowConfig.scheduledRequests.read(reader).get(getComparisonKey(mainChat.resource))?.length
+				: this.rowConfig.scheduledSessionResources?.read(reader).has(element.resource.toString())) {
 				label = localize('scheduledSessionAria', "{0}, has scheduled messages", label);
 			}
 			const status = getSessionRowStatus(
 				element,
 				reader,
-				!!this.options?.deriveStatusFromMainChat,
+				this.rowConfig.deriveStatusFromMainChat,
 				collapsed,
 			);
-			if (this.options?.deriveStatusFromMainChat) {
+			if (this.rowConfig.deriveStatusFromMainChat) {
 				label = localize('sessionItemStatusAria', "{0}, {1}", label, getSessionConversationStatusAriaLabel(status));
 			}
 			// History rows show their status next to the time, so their label reads it too.
 			const historyStatusMessage = (showMetadataWhileActive ? getSessionStatusMessage(status, element.description.read(reader)) : undefined)
-				?? (status === SessionStatus.Completed ? this.options?.getCompletedStatusMessage?.(element, reader) : undefined);
+				?? (status === SessionStatus.Completed ? this.rowConfig.getCompletedStatusMessage?.(element, reader) : undefined);
 			if (historyStatusMessage) {
 				label = localize('sessionItemHistoryStatusAria', "{0}, {1}", label, typeof historyStatusMessage === 'string' ? historyStatusMessage : renderAsPlaintext(historyStatusMessage, { omitMarkdownSyntax: true }));
 			}
-			const triage = this.options?.getTriageDescription?.(element, reader);
+			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				label = localize('sessionItemTriageAria', "{0}, {1}", label, triage);
 			}
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (eligible) {
-				this.options?.reportExternalApplicationBadgeModeExperimentTrigger?.();
+				this.rowConfig.reportExternalApplicationBadgeModeExperimentTrigger?.();
 			}
-			const badgeMode = this.options?.externalApplicationBadgeMode?.read(reader) ?? ExternalSessionApplicationBadgeMode.Off;
+			const badgeMode = this.rowConfig.externalApplicationBadgeMode?.read(reader) ?? ExternalSessionApplicationBadgeMode.Off;
 			if (eligible && badgeMode !== ExternalSessionApplicationBadgeMode.Off) {
-				this.options?.reportExternalApplicationBadgeShowFromExperimentTrigger?.();
+				this.rowConfig.reportExternalApplicationBadgeShowFromExperimentTrigger?.();
 				label = localize('sessionItemExternalAria', "{0}, created in {1}", label, element.application.read(reader).label);
 			}
 			if (hasMixedChatHarnesses(element, reader)) {
 				label = localize('sessionItemMixedHarnessesAria', "{0}, chats use different harnesses", label);
 			}
-			if (!element.isArchived.read(reader) && !getSessionRowIsRead(element, reader, !!this.options?.deriveStatusFromMainChat)) {
+			if (!element.isArchived.read(reader) && !getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat)) {
 				label = localize('sessionItemUnreadAria', "{0}, unread", label);
 			}
-			const inputNeededMessage = this.options
-				? getCompactInputNeededMessage(element, reader, this.options, this.options.approvalModel)
-				: undefined;
+			const inputNeededMessage = getCompactInputNeededMessage(element, reader, this.rowConfig);
 			if (inputNeededMessage) {
 				label = localize('sessionItemInputNeededMessageAria', "{0}, {1}", label, renderAsPlaintext(inputNeededMessage, { omitMarkdownSyntax: true }));
 			}
-			const locationLabel = this.options ? getSessionRowLocationLabel(element, reader, this.options) : undefined;
+			const locationLabel = getSessionRowLocationLabel(element, reader, this.rowConfig);
 			const labeledLocation = showMetadataWhileActive || (status !== SessionStatus.InProgress && status !== SessionStatus.NeedsInput)
 				? locationLabel
 				: undefined;
 			if (labeledLocation) {
 				label = localize('sessionItemWorkspaceAria', "{0}, in {1}", label, labeledLocation);
 			}
-			const searchHint = this.options?.getSearchHint?.(element, labeledLocation ? [labeledLocation] : []);
+			const searchHint = this.rowConfig.getSearchHint?.(element, labeledLocation ? [labeledLocation] : []);
 			if (searchHint) {
 				label = localize('sessionItemSearchHintAria', "{0}, matches {1}", label, getSearchHintAriaLabel(searchHint));
 			}

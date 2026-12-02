@@ -41,6 +41,7 @@ import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { isEqual, isEqualOrParent } from '../../../../../../base/common/resources.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { EditorWindowComposerFoldersService, IEditorWindowComposerFolderOptions, IEditorWindowComposerFoldersService } from '../../../browser/editorWindow/editorWindowComposerFolders.js';
 import { ChatViewId } from '../../../../chat/browser/chat.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
@@ -73,6 +74,7 @@ suite('Agents chat part actions', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		// A window about a workspace, outside the Agents mode, whose folders the composers' folder options govern; else one in the Agents mode, about all sessions
 		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ onDidChangeWorkspaceFolders: Event.None, getWorkspace: () => upcastPartial<IWorkspace>({ folders: window?.folder ? [upcastPartial<IWorkspaceFolder>({ uri: URI.file(window.folder) })] : [] }), onDidChangeWorkbenchScope: Event.None, getWorkbenchScope: () => window ? (window.scope ? URI.file(window.scope) : undefined) : URI.file('/work/repo'), onDidChangeWorkbenchMode: Event.None, getWorkbenchMode: () => window ? WorkbenchMode.Agents : WorkbenchMode.Editor }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ onDidChange: Event.None, windowFolders: window?.scope ? [URI.file(window.scope)] : [] }));
 		const composerFolders = instantiationService.createInstance(EditorWindowComposerFoldersService);
 		if (folderOptions) {
 			store.add(composerFolders.setComposerFolderOptions(() => folderOptions));

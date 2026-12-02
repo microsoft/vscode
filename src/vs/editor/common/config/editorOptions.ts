@@ -2470,7 +2470,7 @@ class EditorHover extends BaseEditorOption<EditorOption.hover, IEditorHoverOptio
 					markdownEnumDescriptions: [
 						nls.localize('hover.enabled.on', "Hover is enabled."),
 						nls.localize('hover.enabled.off', "Hover is disabled."),
-						nls.localize('hover.enabled.onKeyboardModifier', "Hover is shown when holding `{0}` or `Alt` (the opposite modifier of `#editor.multiCursorModifier#`)", platform.isMacintosh ? `Command` : `Control`)
+						nls.localize('hover.enabled.onKeyboardModifiers', "Hover is shown when holding `{0}` or `{1}` (the opposite modifier of `#editor.multiCursorModifier#`)", platform.isMacintosh ? `Command` : `Control`, platform.isMacintosh ? `Option` : `Alt`)
 					],
 					description: nls.localize('hover.enabled', "Controls whether the hover is shown."),
 					keywords: ['hint', 'info', 'tooltip']

@@ -156,10 +156,9 @@ const PING_INTERVAL_MS = 5_000;
 const relayChatPageTurns = 10;
 
 /**
- * Total inbound silence (ping interval + this) before a non-local connection
- * is declared dead and force-closed so the renderer's reconnect logic kicks
- * in. Reset on any inbound data. After a deferred close resumes, this
- * is also the full budget granted before the next liveness check.
+ * Total inbound silence (ping interval + this) before the watchdog force-closes
+ * a connection to trigger reconnect. Reset on any inbound data. After a deferred
+ * close resumes, this is also the full budget granted before the next liveness check.
  *
  * Matches {@link ProtocolConstants.TimeoutTime} from the regular remote
  * extension host stack.
@@ -654,7 +653,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			timeoutMs: LIVENESS_TIMEOUT_MS,
 			loadEstimator: options?.loadEstimator,
 			canCheck: () => this._canCheckLiveness(),
-			canTimeout: () => this._transport.clientConnectionKind !== AgentHostClientConnectionKind.Local,
+			canTimeout: () => this._transport.clientConnectionKind !== AgentHostClientConnectionKind.Local
+				&& this._transport.clientConnectionKind !== AgentHostClientConnectionKind.RemoteExtensionHost,
 			shouldDefer: () => (this._pendingReverseRequests.get(this._transport) ?? 0) > 0,
 			onPing: () => this._onPingTimer(),
 			onTimeout: silence => this._onLivenessTimeout(silence),

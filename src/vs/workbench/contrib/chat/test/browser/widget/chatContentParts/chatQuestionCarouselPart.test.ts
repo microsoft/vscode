@@ -250,7 +250,7 @@ suite('ChatQuestionCarouselPart', () => {
 		test('separates carousel message paragraphs without adding outer or nested paragraph margins', () => {
 			const container = mainWindow.document.createElement('div');
 			container.className = 'interactive-session';
-			container.style.setProperty('--vscode-spacing-size160', '16px');
+			container.style.setProperty('--vscode-spacing-size80', '8px');
 			mainWindow.document.body.appendChild(container);
 			store.add(toDisposable(() => container.remove()));
 			const carousel = createMockCarousel([{ id: 'q1', type: 'text', title: 'Question' }]);
@@ -266,13 +266,13 @@ suite('ChatQuestionCarouselPart', () => {
 				paragraphGap: paragraphs[1].getBoundingClientRect().top - paragraphs[0].getBoundingClientRect().bottom,
 			}, {
 				margins: [
-					{ top: '0px', bottom: '16px' },
-					{ top: '0px', bottom: '16px' },
+					{ top: '0px', bottom: '8px' },
+					{ top: '0px', bottom: '8px' },
 					{ top: '0px', bottom: '0px' },
 					{ top: '0px', bottom: '0px' },
 					{ top: '0px', bottom: '0px' },
 				],
-				paragraphGap: 16,
+				paragraphGap: 8,
 			});
 		});
 
@@ -2121,14 +2121,31 @@ suite('ChatQuestionCarouselPart', () => {
 
 
 
-		test('shows required indicator on required questions', () => {
-			const carousel = createMockCarousel([
+		test('renders tables in question text inside a horizontal scroll wrapper', () => {
+			createWidget(createMockCarousel([
+				{ id: 'q1', type: 'text', title: 'Pick one', detailedMessage: new MarkdownString('| Option | Cost |\n| --- | --- |\n| A | Low |\n\nAfter the table') }
+			]));
+
+			const message = widget.domNode.querySelector('.chat-question-detailed-message');
+			assert.deepStrictEqual({
+				wrappedTable: !!message?.querySelector('.rendered-markdown-table-scroll-wrapper table'),
+				paragraphs: message?.querySelectorAll('p').length,
+			}, { wrappedTable: true, paragraphs: 1 });
+		});
+
+		test('shows required indicator on required questions of MCP forms only', () => {
+			const mcpCarousel = createMockCarousel([
 				{ id: 'q1', type: 'text', title: 'Name', required: true }
 			]);
-			createWidget(carousel);
+			mcpCarousel.source = { type: 'mcp', label: 'server', serverLabel: undefined, instructions: undefined, collectionId: 'collection', definitionId: 'definition' };
+			createWidget(mcpCarousel);
+			assert.ok(widget.domNode.querySelector('.chat-question-title')?.textContent?.includes('*'), 'Required indicator (*) should be shown');
+			widget.dispose();
 
-			const title = widget.domNode.querySelector('.chat-question-title');
-			assert.ok(title?.textContent?.includes('*'), 'Required indicator (*) should be shown');
+			createWidget(createMockCarousel([
+				{ id: 'q1', type: 'text', title: 'Name', required: true }
+			]));
+			assert.ok(!widget.domNode.querySelector('.chat-question-title')?.textContent?.includes('*'), 'Agent questions should not show the indicator');
 		});
 
 		test('does not show required indicator on optional questions', () => {

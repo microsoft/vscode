@@ -16,7 +16,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import { ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { SessionWorkspaceRenamePlacementContribution } from '../../../browser/workspaceEditor/sessionWorkspaceRenamePlacement.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../common/sessionConfig.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 
 suite('SessionWorkspaceRenamePlacementContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
