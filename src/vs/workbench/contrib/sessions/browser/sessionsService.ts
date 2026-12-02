@@ -31,7 +31,7 @@ import { requestSessionWorkspaceTrust } from '../../../services/sessions/browser
 import { ClosedItemHistory } from './closedItemHistory.js';
 import { SessionNavigationIntent, SessionsNavigation } from './sessionNavigation.js';
 import { SessionsRecencyHistory } from '../../../services/sessions/browser/sessionsRecencyHistory.js';
-import { VisibleSessions } from '../../../services/sessions/browser/visibleSessions.js';
+import { IVisibleChatCloseOptions, VisibleSessions } from '../../../services/sessions/browser/visibleSessions.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ISessionsPartService, SessionGridRequest } from '../../../services/sessions/browser/sessionsPartService.js';
 import { IChatHostClosedChat, IChatHostOpener, IChatHostOpenerService } from '../../../services/sessions/browser/chatHostOpener.js';
@@ -114,6 +114,8 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	 * of the active session in the grid instead of replacing it in place.
 	 */
 	readonly toSide?: boolean;
+	/** A request for a new composer is an {@link IOpenNewComposerOptions}. */
+	readonly newComposer?: undefined;
 	/** Require the created draft to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
 	/**
@@ -121,6 +123,26 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	 * navigation and custom view are left alone; the result is the slot's draft.
 	 */
 	readonly draftSlot?: INewSessionDraftSlot;
+}
+
+/**
+ * A request of {@link ISessionsService.openNewSession} for a new composer, where the window has composers of its own, such
+ * as an editor window's chat part: aimed at exactly its folder, also none, rather than at the window's folder, with the
+ * agent, model, mode and Dev Container requirement asked for. It creates no draft, so the options of a draft, such as a
+ * draft slot of its own, cannot go with it. A window with one composer opens that one at the target.
+ */
+export interface IOpenNewComposerOptions {
+	readonly newComposer: true;
+	readonly folderUri?: URI;
+	readonly providerId?: string;
+	readonly sessionTypeId?: string;
+	readonly modelId?: string;
+	readonly modeId?: string;
+	/** Require the composer's drafts to start in a Dev Container rather than falling back to host execution. */
+	readonly requireDevContainer?: boolean;
+	/** Opens the composer to the side. */
+	readonly toSide?: boolean;
+	readonly draftSlot?: never;
 }
 
 /**
@@ -142,11 +164,11 @@ export interface IOpenNewSessionResult {
 }
 
 /** Options for {@link ISessionsService.closeChat}. */
-export interface ICloseChatOptions {
+export interface ICloseChatOptions extends IVisibleChatCloseOptions {
 	/**
 	 * Do not remember the chat as the most recently closed item. Used by batch
-	 * closes (e.g. "Close All Chats"), where remembering just the final chat of
-	 * the batch would make one arbitrary member of it reopenable.
+	 * closes (e.g. "Close All Chats" and "Close Others"), where remembering just
+	 * the final chat of the batch would make one arbitrary member of it reopenable.
 	 */
 	readonly skipHistory?: boolean;
 	/**
@@ -348,7 +370,8 @@ export interface ISessionsService extends ISessionGridPanes {
 
 	/**
 	 * Close a chat from the session view. The chat is hidden from the tab strip
-	 * and can be reopened from the session header's chats dropdown.
+	 * and can be reopened from the session header's chats dropdown. The main chat
+	 * only closes with {@link ICloseChatOptions.allowMainChat}.
 	 */
 	closeChat(session: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void>;
 
@@ -389,7 +412,7 @@ export interface ISessionsService extends ISessionGridPanes {
 	 *   that folder (via {@link ISessionsManagementService.createNewSession})
 	 *   and shows it as the active session, returning it as `result.session`.
 	 */
-	openNewSession(options?: IOpenNewSessionOptions, token?: CancellationToken): Promise<IOpenNewSessionResult>;
+	openNewSession(options?: IOpenNewSessionOptions | IOpenNewComposerOptions, token?: CancellationToken): Promise<IOpenNewSessionResult>;
 
 	/**
 	 * Open a new **quick chat**: create a concrete workspace-less draft session
@@ -930,6 +953,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 					const gridChat = this._gridChatFor(activeSession, chat);
 					this._visibility.openChat(activeSession, gridChat);
 					this._visibility.setActiveChat(activeSession, gridChat);
+					this._hideRestoredMainChat(activeSession, gridChat);
 				}
 			}));
 		}
@@ -940,6 +964,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// active chat so reopening the session restores its selected chat. The
 		// chat visibility is persisted deterministically in `closeChat`/`openChat`
 		// instead, so it never depends on chats being loaded or on autorun timing.
+		// The main chat also shows again by itself once it is the chat shown, such
+		// as when the last other chat is deleted, so that is persisted here too.
 		disposables.add(autorun(reader => {
 			const chat = paneChat.read(reader);
 			if (chat && chat.status.read(undefined) !== SessionStatus.Untitled) {
@@ -955,6 +981,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 					activeChatResource: chat.resource.toString(),
 					activeChatOrigin: chat.origin?.kind,
 				});
+				if (this.uriIdentityService.extUri.isEqual(chat.resource, activeSession.mainChat.read(undefined).resource)) {
+					this._setMainChatHidden(activeSession, false);
+				}
 			}
 		}));
 
@@ -1466,7 +1495,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		// Closing hides the chat from the tab strip; it stays reopenable from the
 		// session header's chats dropdown.
-		this._visibility.closeChat(session, chat);
+		this._visibility.closeChat(session, chat, options);
 		this._setChatVisibilityState(session, chat, false);
 		if (!options?.skipHistory) {
 			this._closedItems.recordClosedChat(session, chat.resource);
@@ -1572,10 +1601,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 * it survives switching the session out of the grid (which disposes its
 	 * slot state) and reloads. Done synchronously on the close/open action rather
 	 * than reactively from `closedChats`, which would depend on the session's
-	 * chats being loaded. The main chat can never be closed and is ignored.
+	 * chats being loaded. The main chat hides only when the view model agrees, so
+	 * it follows that instead, see {@link _syncMainChatVisibilityState}.
 	 */
 	private _setChatVisibilityState(session: ISession, chat: IChat, visible: boolean): void {
 		if (this.uriIdentityService.extUri.isEqual(chat.resource, session.mainChat.get().resource)) {
+			this._syncMainChatVisibilityState(session);
 			return;
 		}
 		const existing = this._sessionStates.get(session.resource);
@@ -1602,6 +1633,54 @@ export class SessionsService extends Disposable implements ISessionsService {
 			closedChatResources: closedChatResources.size ? [...closedChatResources] : undefined,
 			openedChatResources: openedChatResources.size ? [...openedChatResources] : undefined,
 		});
+		// Closing the last other chat falls back to the main chat, which shows as a tab again.
+		this._syncMainChatVisibilityState(session);
+	}
+
+	/**
+	 * Persist whether the main chat is hidden from the tab strip as the view model has it: it hides
+	 * only when asked to and another chat remains, and shows again once it is the chat shown.
+	 */
+	private _syncMainChatVisibilityState(session: ISession): void {
+		const { extUri } = this.uriIdentityService;
+		const mainResource = session.mainChat.get().resource;
+		const slot = this._slotPaneOf(session.sessionId);
+		// The closed chats the view model reports are those of the chats loaded so far.
+		if (slot && session.chats.get().some(chat => extUri.isEqual(chat.resource, mainResource))) {
+			this._setMainChatHidden(session, slot.tabs.closedChats.get().some(chat => extUri.isEqual(chat.resource, mainResource)));
+		}
+	}
+
+	private _setMainChatHidden(session: ISession, hidden: boolean): void {
+		const existing = this._sessionStates.get(session.resource);
+		const mainResource = session.mainChat.get().resource.toString();
+		const closedChatResources = new Set(existing?.closedChatResources);
+		if (closedChatResources.has(mainResource) === hidden) {
+			return;
+		}
+		if (hidden) {
+			closedChatResources.add(mainResource);
+		} else {
+			closedChatResources.delete(mainResource);
+		}
+		this._sessionStates.set(session.resource, {
+			...existing,
+			sessionResource: session.resource.toString(),
+			closedChatResources: closedChatResources.size ? [...closedChatResources] : undefined,
+		});
+	}
+
+	/**
+	 * The chat a session was left on can load after the session: until then its main chat shows, closed or not, as the only
+	 * chat there is. Once that chat shows, a main chat that was closed hides again, unless it was opened since.
+	 */
+	private _hideRestoredMainChat(session: ISession, shownChat: IChat): void {
+		const mainChat = session.mainChat.get();
+		if (this.uriIdentityService.extUri.isEqual(shownChat.resource, mainChat.resource)
+			|| !this._sessionStates.get(session.resource)?.closedChatResources?.includes(mainChat.resource.toString())) {
+			return;
+		}
+		this._visibility.closeChat(session, mainChat, { allowMainChat: true });
 	}
 
 	private _applyActiveChatSelection(session: ISession, options: IOpenSessionOptions | undefined): void {
@@ -1614,8 +1693,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		const mainChat = session.mainChat.get();
 		this._visibility.setActiveChat(session, mainChat);
+		// Selecting the main chat shows it as a tab again, also in a session that is not in the grid yet.
+		this._setMainChatHidden(session, false);
 		this._sessionStates.set(session.resource, {
-			...state,
+			...this._sessionStates.get(session.resource),
 			sessionResource: session.resource.toString(),
 			activeChatResource: mainChat.resource.toString(),
 			activeChatOrigin: mainChat.origin?.kind,
@@ -2141,8 +2222,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._activate(undefined);
 	}
 
-	openNewSession(options?: IOpenNewSessionOptions, token: CancellationToken = CancellationToken.None): Promise<IOpenNewSessionResult> {
-		return this._openNewSession(options, token, 'explicit');
+	openNewSession(options?: IOpenNewSessionOptions | IOpenNewComposerOptions, token: CancellationToken = CancellationToken.None): Promise<IOpenNewSessionResult> {
+		// The Agents window has one composer, which a request for a new one opens at its target
+		return this._openNewSession(options?.newComposer ? { ...options, newComposer: undefined } : options, token, 'explicit');
 	}
 
 	registerSavedDraftOpener(opener: (draftId: string, token: CancellationToken) => Promise<boolean>): IDisposable {
@@ -2441,11 +2523,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 	}
 
 	hideChatFromGrid(session: ISession, chat: URI): IDisposable {
-		const hold = this._visibility.hideChatFromGrid(session.sessionId, chat);
-		// The session leaves the grid too when that was the only chat it shows there. Subagent chats it does not show as
+		// The session leaves the grid too when that is the only chat it shows there. Subagent chats it does not show as
 		// tabs do not keep it there: they open on demand. Only its own slot leaves: its chats in panes of their own stay.
+		// Read before the hold: with the chat gone, a closed main chat shows again as the chat left, and would keep the session.
 		const slot = this._slotPaneOf(session.sessionId);
 		const onlyChat = !!slot && slot.tabs.visibleChatTabs.get().every(tab => this.uriIdentityService.extUri.isEqual(tab.resource, chat));
+		const hold = this._visibility.hideChatFromGrid(session.sessionId, chat);
 		if (onlyChat) {
 			this._cancelRestore();
 			this._startOpenSession();

@@ -7,7 +7,7 @@ import assert from 'assert';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { IAgentsModeService, IAgentsModeWillChangeEvent } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IHistoryService } from '../../../../../services/history/common/history.js';
 import { AgentsModeEditorHistoryContribution } from '../../../browser/editorWindow/agentsModeEditorHistory.js';
 
@@ -16,7 +16,7 @@ suite('AgentsModeEditorHistoryContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createContribution(isActive: boolean) {
-		const willChange = disposables.add(new Emitter<boolean>());
+		const willChange = disposables.add(new Emitter<IAgentsModeWillChangeEvent>());
 		const didChange = disposables.add(new Emitter<boolean>());
 		const calls: string[] = [];
 		const agentsModeService = new class extends mock<IAgentsModeService>() {
@@ -46,14 +46,14 @@ suite('AgentsModeEditorHistoryContribution', () => {
 	test('saves the history when the window enters Agents mode and restores it when it leaves, however it switches, and leaves it alone when a switch fails', () => {
 		const { willChange, didChange, record } = createContribution(false);
 		assert.deepStrictEqual({
-			enter: record(() => { willChange.fire(true); didChange.fire(true); }),
-			leave: record(() => { willChange.fire(false); didChange.fire(false); }),
+			enter: record(() => { willChange.fire({ active: true }); didChange.fire(true); }),
+			leave: record(() => { willChange.fire({ active: false }); didChange.fire(false); }),
 			// Entering fails after the window was about to enter: the history was not cleared, and the next entry keeps what it saved
-			failedEntry: record(() => willChange.fire(true)),
-			enterAgain: record(() => { willChange.fire(true); didChange.fire(true); }),
+			failedEntry: record(() => willChange.fire({ active: true })),
+			enterAgain: record(() => { willChange.fire({ active: true }); didChange.fire(true); }),
 			// Leaving fails before the window left: the history stays saved until it leaves, or starts outside the mode
-			failedLeave: record(() => willChange.fire(false)),
-			leaveAgain: record(() => { willChange.fire(false); didChange.fire(false); }),
+			failedLeave: record(() => willChange.fire({ active: false })),
+			leaveAgain: record(() => { willChange.fire({ active: false }); didChange.fire(false); }),
 		}, {
 			enter: ['save'],
 			leave: ['restore'],

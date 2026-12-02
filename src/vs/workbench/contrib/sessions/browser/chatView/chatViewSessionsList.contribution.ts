@@ -53,7 +53,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			tags: ['experimental'],
 			experiment: { mode: 'startup' },
-			agentsMode: { default: true },
 			markdownDescription: localize('chat.viewSessions.sessionsList.enabled', "Controls whether the Chat view of editor windows shows the sessions of the Agents window, with their chats, in place of its own chats. Local chats are not available while it is on."),
 		},
 	},
@@ -112,7 +111,7 @@ export class ChatViewSessionsGate extends Disposable implements IWorkbenchContri
 		this._register(userDataProfileService.onDidChangeCurrentProfile(e => previous = { ...previous, profile: e.profile.id }));
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			const current = userEnabled();
-			if (e.source === ConfigurationTarget.USER && current.profile === previous.profile && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled) && previous.enabled && !current.enabled && configurationService.getValue<boolean>(ChatConfiguration.ChatViewSessionsListEnabled) !== true) {
+			if (e.source === ConfigurationTarget.USER && current.profile === previous.profile && e.affectsConfiguration(ChatConfiguration.ChatViewSessionsListEnabled) && previous.enabled && !current.enabled && !enabled.get()) {
 				groupingState.leaveInbox();
 			}
 			previous = current;

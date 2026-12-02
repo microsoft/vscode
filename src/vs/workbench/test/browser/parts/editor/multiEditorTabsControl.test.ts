@@ -746,7 +746,7 @@ suite('MultiEditorTabsControl', () => {
 							connected, direction, wrapTabs, visible,
 							shown: !!add,
 							widthCurrent: Number.parseFloat(tabs.style.getPropertyValue('--last-tab-add-tab-width')) === (add?.offsetWidth ?? 0),
-							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (connected && !wrapTabs && visible),
+							clippingCurrent: Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).some(tab => !!tab.style.clipPath) === (!wrapTabs && visible),
 						});
 					}
 				}
@@ -2181,6 +2181,42 @@ suite('MultiEditorTabsControl', () => {
 			}
 		}
 		assert.deepStrictEqual(results, results.map(result => ({ ...result, addTabIsLastChild: true, closeFullyVisible: true, closeReceivesPointer: true, shoulderFullyVisible: true, noClipping: true, noMask: true })));
+	});
+
+	test('Pill tabs keep the revealed Close action clear of the sticky Add Tab and clip tabs scrolling beneath it', async () => {
+		const group = connectedGroup();
+		group.closest<HTMLElement>('.monaco-workbench')!.classList.remove('modern-ui-connected-editor-tabs');
+		control.dispose();
+		reset(container);
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, wrapTabs: false, tabSizing: 'fixed', tabSizingFixedMinWidth: 120, tabSizingFixedMaxWidth: 120, editorActionsLocation: 'hidden' };
+		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
+		control.updateOptions(oldOptions, partOptions);
+		const editors = openNamedEditors(['first.ts', 'second.ts', 'third.ts', 'last.ts']);
+		await layoutConnectedGroup(group, 240);
+		model.openEditor(editors[3], { active: true });
+		control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
+		control.layout({ container: new Dimension(240, 33), available: new Dimension(240, 300) }, { forceRevealActiveTab: true });
+		await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const add = container.querySelector<HTMLElement>('.tabs-bar-add-tab')!;
+		const close = container.querySelector<HTMLElement>('.tab.active .tab-actions .action-label')!;
+		const closeBounds = close.getBoundingClientRect();
+		const target = mainWindow.document.elementFromPoint(closeBounds.x + closeBounds.width / 2, closeBounds.y + closeBounds.height / 2);
+		const revealed = {
+			addPosition: mainWindow.getComputedStyle(add).position,
+			closeBeforeAdd: closeBounds.right <= add.getBoundingClientRect().left,
+			closeReceivesPointer: !!target && close.contains(target),
+		};
+		tabs.classList.add('scroll');
+		tabs.scrollLeft = 0;
+		tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
+		const addLeft = add.getBoundingClientRect().left;
+		const beneathAdd = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).filter(tab => tab.getBoundingClientRect().right > addLeft && tab.getBoundingClientRect().left < addLeft);
+		assert.deepStrictEqual({ revealed, scrolledBeneathAddClipped: beneathAdd.map(tab => !!tab.style.clipPath && mainWindow.getComputedStyle(tab).clipPath !== 'none') }, {
+			revealed: { addPosition: 'sticky', closeBeforeAdd: true, closeReceivesPointer: true },
+			scrolledBeneathAddClipped: [true],
+		});
 	});
 
 	test('reveals the left shoulder of non-first tabs and keeps the first tab flush', async () => {

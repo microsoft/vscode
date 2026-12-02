@@ -82,8 +82,11 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	readonly dockerCommands: string[][] = [];
 	/** The engine of each of {@link dockerCommands}. */
 	readonly dockerEngines: DevContainerEngine[] = [];
-	/** The engines' resolved executables. Without them, Docker resolves as on a host, and the test machine's WSLc is never used. */
-	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined;
+	/**
+	 * The engines' resolved executables: Docker by default, independent of the test machine, whose WSLc is never used.
+	 * Tests of resolving the Docker executable set this to `undefined` to resolve it as on a host.
+	 */
+	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined = { docker: 'docker' };
 	dockerEndpoint = 'unix:///var/run/docker.sock';
 	dockerContextExitCode = 0;
 	dockerContextError: Error | undefined;
@@ -157,7 +160,8 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	linkStateResult: { stdout: string; stderr?: string; code: number } = { stdout: '', code: 0 };
 	userCommandsExitCode = 0;
 	upExitCode = 0;
-	upErrorDescription = 'An error occurred setting up the container.';
+	upErrorDescription: string | undefined = 'An error occurred setting up the container.';
+	upErrorMessage: string | undefined = 'Command failed: docker run -e API_KEY=secret image';
 	userStateUpArgs: readonly string[] | undefined;
 	linkedBeforeLifecycle: boolean | undefined;
 	cacheSetupError: Error | undefined;
@@ -351,7 +355,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		}
 		if (this.upExitCode) {
 			return Promise.resolve({
-				stdout: `${JSON.stringify({ outcome: 'error', description: this.upErrorDescription, message: 'Command failed: docker run -e API_KEY=secret image' })}\n`,
+				stdout: `${JSON.stringify({ outcome: 'error', description: this.upErrorDescription, message: this.upErrorMessage })}\n`,
 				stderr: '[5 ms] Start: Run: docker run -e API_KEY=secret image\ndocker: Error response from daemon: invalid mount config.\n',
 				code: this.upExitCode,
 			});
@@ -568,6 +572,8 @@ suite('Dev Container Agent Host Main Service', () => {
 				}
 			}('', false, undefined, { PATH: dirname(process.execPath) }, false, [], new Set(), '/tmp', new NullLogService(), undefined, configurationService));
 			service.inheritedEnvironment = {};
+			// Resolves the Docker executable of the setting as on a host.
+			service.engineExecutables = undefined;
 
 			const available = await service.isDockerAvailable();
 			await service.runDocker(['inspect', 'container-id']);
@@ -791,7 +797,6 @@ suite('Dev Container Agent Host Main Service', () => {
 
 	test('connects to a folder container that must run only while the container of its configuration runs, without starting it', async () => {
 		const service = store.add(new TestDevContainerAgentHostMainService());
-		service.engineExecutables = { docker: 'docker' };
 		// The Dev Containers CLI labels a folder with its resolved path, on Windows with a lowercase drive letter.
 		const workspaceFolder = '/workspace';
 		const labelFolder = isWindows ? resolve(workspaceFolder).replace(/^[A-Z]:/, drive => drive.toLowerCase()) : workspaceFolder;
@@ -853,7 +858,6 @@ suite('Dev Container Agent Host Main Service', () => {
 			};
 		};
 		const listing = createService(true);
-		listing.engineExecutables = { docker: 'docker' };
 		// Dev Containers labels the containers of folders on Windows drives like those of Windows folders, unless set to run in WSL.
 		listing.folderContainers = [[windowsFolder, '/workspace/.devcontainer/devcontainer.json', 'running'], ['c:\\work', '/mnt/c/work/.devcontainer/devcontainer.json', 'running']];
 		const extensionLabels = wslIdLabels.join(' ');
@@ -1753,6 +1757,26 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
+	test('reports the error result of a failed CLI command instead of the raw result', async () => {
+		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void }[] = [
+			{ name: 'up', setup: service => { service.upExitCode = 1; service.upErrorDescription = 'postCreateCommand from devcontainer.json failed.'; service.upErrorMessage = 'Command failed: /bin/sh -c exit 7'; } },
+			{ name: 'userCommands', persistUserState: true, setup: service => { service.userCommandsExitCode = 1; } },
+			{ name: 'malformed', setup: service => { service.upExitCode = 1; service.upErrorDescription = undefined; service.upErrorMessage = undefined; } },
+		];
+		const results: Record<string, string> = {};
+		for (const { name, persistUserState, setup } of scenarios) {
+			const service = store.add(new TestDevContainerAgentHostMainService());
+			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: { scheme: 'file', path: '/workspace/.devcontainer/devcontainer.json' } }, mergedConfiguration: { mounts: [] } });
+			setup(service);
+			results[name] = await service.connect({ connectionId: name, workspaceFolder: '/workspace', name: 'Project', persistUserState }).then(() => 'connected', (error: Error) => error.message);
+		}
+		assert.deepStrictEqual(results, {
+			up: 'postCreateCommand from devcontainer.json failed. Command failed: /bin/sh -c exit 7',
+			userCommands: 'postCreateCommand from devcontainer.json failed. npm ERR! Your cache folder contains root-owned files: /home/node/.npm, run: sudo chown -R node /home/node/.npm',
+			malformed: 'Dev Container CLI returned an invalid result: {"outcome":"error"}',
+		});
+	});
+
 	test('links user state of a container with a state volume when the setting is off', async () => {
 		const stateMount = { Type: 'volume', Source: '/volumes/state', Destination: '/workspaces', Name: `vscode-state-project-${'0'.repeat(12)}` };
 		const scenarios: { name: string; setup: (service: TestDevContainerAgentHostMainService) => void }[] = [
@@ -1781,36 +1805,53 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
-	test('reports the stage of failed connections', async () => {
-		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void }[] = [
+	test('reports the stage and cause of failed connections', async () => {
+		const relayChildError = (error: Error): Promise<IDevContainerRelay> => {
+			const child = new NodeEventEmitter();
+			const connecting = waitForDevContainerRelayConnection(new NodeEventEmitter(), child, CancellationToken.None);
+			child.emit('error', error);
+			return connecting.then(() => { throw new Error('Unexpectedly connected'); });
+		};
+		const scenarios: { name: string; persistUserState?: boolean; setup: (service: TestDevContainerAgentHostMainService) => void | Promise<void> }[] = [
 			{ name: 'connected', setup: () => { } },
-			{ name: 'up', setup: service => service.upExitCode = 1 },
-			{ name: 'upWithState', persistUserState: true, setup: service => service.failDevContainerUp = true },
-			{ name: 'userCommands', persistUserState: true, setup: service => service.userCommandsExitCode = 1 },
-			{ name: 'agentHostStart', setup: service => service.unameM = 'sparc64' },
-			{ name: 'connect', setup: service => service.relayResult = Promise.reject(new Error('relay failed')) },
-			{ name: 'timeout', setup: service => service.relayResult = Promise.reject(new Error('Timed out waiting for Dev Container relay to connect after 30s')) },
+			{ name: 'up', setup: service => { service.upExitCode = 1; } },
+			{ name: 'upWithState', persistUserState: true, setup: service => { service.failDevContainerUp = true; } },
+			{ name: 'userCommands', persistUserState: true, setup: service => { service.userCommandsExitCode = 1; } },
+			{ name: 'agentHostStart', setup: service => { service.unameM = 'sparc64'; } },
+			{ name: 'connect', setup: service => { service.relayResult = Promise.reject(new Error('relay failed')); } },
+			{ name: 'relaySpawn', setup: service => { service.relayResult = relayChildError(Object.assign(new Error('spawn /usr/bin/node EAGAIN'), { code: 'EAGAIN', syscall: 'spawn /usr/bin/node' })); } },
+			{ name: 'relayError', setup: service => { service.relayResult = relayChildError(new Error('relay process failed')); } },
+			{ name: 'timeout', setup: service => { service.relayResult = Promise.reject(new Error('Timed out waiting for Dev Container relay to connect after 30s')); } },
+			{
+				name: 'stopped', setup: async service => {
+					await service.connect({ connectionId: 'initial', workspaceFolder: '/workspace', name: 'Project' });
+					await service.stopContainer('/workspace');
+				}
+			},
 		];
-		const results: Record<string, { stages: string[]; up: string[] }> = {};
+		const results: Record<string, { failures: string[]; up: string[] }> = {};
 		for (const { name, persistUserState, setup } of scenarios) {
 			const service = store.add(new TestDevContainerAgentHostMainService());
 			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: { scheme: 'file', path: '/workspace/.devcontainer/devcontainer.json' } }, mergedConfiguration: { mounts: [] } });
-			setup(service);
-			const stages: string[] = [];
+			await setup(service);
+			const failures: string[] = [];
 			const up: string[] = [];
-			store.add(service.onDidFailConnect(failure => stages.push(`${failure.connectionId}:${failure.stage}`)));
+			store.add(service.onDidFailConnect(failure => failures.push(`${failure.connectionId}:${failure.stage}:${failure.cause}`)));
 			store.add(service.onDidReportUserState(report => report.stage === 'up' && up.push(`${report.outcome}:${report.errorCause}`)));
 			await service.connect({ connectionId: name, workspaceFolder: '/workspace', name: 'Project', persistUserState }).catch(() => { });
-			results[name] = { stages, up };
+			results[name] = { failures, up };
 		}
 		assert.deepStrictEqual(results, {
-			connected: { stages: [], up: ['succeeded:undefined'] },
-			up: { stages: ['up:up'], up: ['failed:mount'] },
-			upWithState: { stages: ['upWithState:up'], up: ['failed:other'] },
-			userCommands: { stages: ['userCommands:userCommands'], up: ['succeeded:undefined'] },
-			agentHostStart: { stages: ['agentHostStart:agentHostStart'], up: ['succeeded:undefined'] },
-			connect: { stages: ['connect:connect'], up: ['succeeded:undefined'] },
-			timeout: { stages: ['timeout:timeout'], up: ['succeeded:undefined'] },
+			connected: { failures: [], up: ['succeeded:undefined'] },
+			up: { failures: ['up:up:mount'], up: ['failed:mount'] },
+			upWithState: { failures: ['upWithState:up:other'], up: ['failed:other'] },
+			userCommands: { failures: ['userCommands:userCommands:lifecycle'], up: ['succeeded:undefined'] },
+			agentHostStart: { failures: ['agentHostStart:agentHostStart:unsupportedPlatform'], up: ['succeeded:undefined'] },
+			connect: { failures: ['connect:connect:other'], up: ['succeeded:undefined'] },
+			relaySpawn: { failures: ['relaySpawn:connect:spawn'], up: ['succeeded:undefined'] },
+			relayError: { failures: ['relayError:connect:relayError'], up: ['succeeded:undefined'] },
+			timeout: { failures: ['timeout:timeout:timeout'], up: ['succeeded:undefined'] },
+			stopped: { failures: ['stopped:readConfig:stopped'], up: [] },
 		});
 	});
 
@@ -1906,10 +1947,10 @@ suite('Dev Container Agent Host Main Service', () => {
 		const service = store.add(new TestDevContainerAgentHostMainService());
 		service.endpoints = [{ ...service.endpoints[0], quality: 'stable' }];
 		service.startFailure = () => ({ code: 1, stderr: 'error: No space left on device\n' });
-		const stages: string[] = [];
-		store.add(service.onDidFailConnect(failure => stages.push(failure.stage)));
+		const failures: string[] = [];
+		store.add(service.onDidFailConnect(failure => failures.push(`${failure.stage}:${failure.cause}`)));
 		await assert.rejects(service.connect({ connectionId: 'failing', workspaceFolder: '/workspace', name: 'Project' }), /exit code 1\): error: No space left on device$/);
-		assert.deepStrictEqual({ stages, starts: service.separateExecs.length }, { stages: ['agentHostStart'], starts: 1 });
+		assert.deepStrictEqual({ failures, starts: service.separateExecs.length }, { failures: ['agentHostStart:agentHostExit'], starts: 1 });
 	});
 
 	test('adds the exact bind-mounted repository root to Git safe.directory only when host-owned', async () => {
@@ -2163,11 +2204,14 @@ suite('Dev Container Agent Host Main Service', () => {
 				return Promise.resolve({ stdout: found ? 'found\n' : '', stderr: '', code: 0 });
 			}
 		}());
-		service.engineExecutables = { docker: 'docker' };
 		const before = await service.getEngines('/workspace');
+		service.engineExecutables = { wslc: 'C:\\WSL\\wslc.exe' };
+		const wslcOnly = { workspace: await service.getEngines('/workspace'), otherWorkspace: await service.getEngines('/other-workspace') };
 		service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
 		assert.deepStrictEqual({
 			dockerOnly: before,
+			// Clients that do not create new WSLc containers keep using an existing one.
+			wslcOnly,
 			available: await service.getEngines(),
 			workspace: await service.getEngines('/workspace'),
 			stateOnlyWorkspace: await service.getEngines('/state-workspace'),
@@ -2177,6 +2221,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			sample: await service.getEngines({ sampleId: 'node' }),
 		}, {
 			dockerOnly: { available: ['docker'] },
+			wslcOnly: { workspace: { available: ['wslc'], existing: 'wslc' }, otherWorkspace: { available: ['wslc'] } },
 			available: { available: ['docker', 'wslc'] },
 			workspace: { available: ['docker', 'wslc'], existing: 'wslc' },
 			stateOnlyWorkspace: { available: ['docker', 'wslc'], existing: 'wslc' },

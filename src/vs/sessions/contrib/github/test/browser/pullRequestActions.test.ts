@@ -22,7 +22,7 @@ import { Menus, SessionActivityBarGroup } from '../../../../../workbench/contrib
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { sessionActivityBarChatActionContext, SessionHasPullRequestContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { IGitHubPullRequestRef, ISession, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
+import { IGitHubPullRequestRef, ISession, ISessionArtifact, ISessionWorkspace, SessionArtifactKind } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import '../../browser/pullRequestActions.js';
 import { createPullRequestChangesEditorInput } from '../../browser/pullRequestChangesMultiDiffSourceResolver.js';
@@ -311,6 +311,28 @@ suite('Pull Request Actions', () => {
 			openExternal: true,
 			allowContributedOpeners: true,
 		}]);
+	});
+
+	test('Open Pull Request opens a pull request recorded as an artifact of another repository', async () => {
+		const pullRequestUri = URI.parse('https://github.com/owner/dependency/pull/7');
+		const session = new class extends mock<ISession>() {
+			override readonly workspace = createSessionWithPullRequest(undefined).workspace;
+			override readonly artifacts = constObservable<readonly ISessionArtifact[]>([
+				{ id: 'dependency', kind: SessionArtifactKind.PullRequest, label: 'Dependency PR', isArtifact: true, isGitHub: true, link: pullRequestUri },
+			]);
+		};
+
+		const instantiationService = new TestInstantiationService();
+		const openerService = new TestOpenerService();
+		instantiationService.stub(IOpenerService, openerService);
+		instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+			readonly activeSession = constObservable(undefined);
+		});
+		stubSessionHostsFromSessionsService(instantiationService);
+
+		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('workbench.agentSessions.action.openPullRequest')!.handler(accessor, session));
+
+		assert.deepStrictEqual(openerService.opened.map(opened => opened.resource.toString()), [pullRequestUri.toString()]);
 	});
 
 	test('Open and Copy Pull Request actions support multiple selected sessions', async () => {

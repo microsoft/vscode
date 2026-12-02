@@ -21,6 +21,7 @@ import { isWeb } from '../../../../../base/common/platform.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { NullAgentsModeService } from '../../../../../workbench/services/agentsMode/common/agentsMode.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionAgentRef, ISessionFolder, ISessionGitRepository, ISessionWorkspace, ISessionWorkspaceConfig, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
@@ -31,7 +32,7 @@ import { IOpenNewSessionOptions, IOpenNewSessionResult, IOpenSessionOptions } fr
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IPickedSessionType, IPreferredSessionType } from '../../../../../workbench/contrib/sessions/browser/chat/sessionTypePicker.js';
-import { BackgroundSendStatus, composesForAllSessions, NewChatWidget, shouldShowNewSessionChatTip } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
+import { BackgroundSendStatus, composesForAllSessions, getNewWorktreeFolders, NewChatWidget, shouldShowNewSessionChatTip } from '../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
 import { INewSessionWorktreeSendChoiceProvider, NewSessionWorktreeSendChoiceService } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionWorktreeSendChoice.js';
 import { findOnboardingTarget } from '../../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { OnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/browser/onboardingService.js';
@@ -76,7 +77,7 @@ import { AgentCustomization } from '../../../../../platform/agentHost/common/sta
 import { INewSessionTargetLabels, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ComposerInputSnapshot } from '../../../../../workbench/contrib/sessions/common/newChatDraftState.js';
 import { IWorkspacePickerNoWorkspaceOption, WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
-import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
+import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { TOTAL_SESSIONS_KEY } from '../../../sessions/browser/sessionsLifecycleTracker.js';
 import { SharedChatInputComposer } from '../../../../../workbench/contrib/sessions/browser/chat/sharedChatInputComposer.js';
 import { ISessionComparisonAttemptConfiguration, IStartSessionComparisonOptions, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
@@ -2458,7 +2459,7 @@ suite('NewChatWidget', () => {
 			const harness: IRenderWorkspacePickerHarness = {
 				...createDefaultPresentationHarness(disposables, telemetryService, true),
 				_inEditorWindowHost: composer.inEditorWindow,
-				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, workbenchScope: scope.read(reader) })),
+				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, allowedFolders: undefined, workbenchScope: scope.read(reader) })),
 				_environment: observableValue('environment', undefined),
 				_environmentPicker: { isVisible: constObservable(false), render: () => assert.fail('No environment picker expected') },
 				agentHostFilterService: { selectedHost: { sessionCreationProviderId: 'creation' } },
@@ -2528,6 +2529,8 @@ suite('NewChatWidget', () => {
 		disposables.add(toDisposable(() => container.remove()));
 		const harnessLabels = ['Copilot', 'Claude'];
 		const workspaceTriggers: { readonly tooltip: string | undefined; readonly icon: string | undefined; readonly attachesContext: boolean | undefined }[] = [];
+		let selectedLocationDescription: string | undefined;
+		let getWorkspaceTooltip: (() => string | undefined) | undefined;
 		const pickerVisibility = disposables.add(new SessionInputPickerVisibility());
 		const workspaceVisibility: boolean[] = [];
 		const telemetryService = new TestExperimentTriggerTelemetryService();
@@ -2553,12 +2556,15 @@ suite('NewChatWidget', () => {
 			_workspacePicker: {
 				selectedFolderUri: undefined,
 				onDidChangeSelection: Event.None,
-				getSelectedLocationDescription: () => undefined,
+				getSelectedLocationDescription: () => selectedLocationDescription,
 				renderCategoryTriggers: (target, triggers) => {
 					workspaceVisibility.push(pickerVisibility.visibility.get().workspace);
 					const row = document.createElement('div');
 					target.appendChild(row);
 					for (const trigger of triggers) {
+						if (typeof trigger.tooltip === 'function') {
+							getWorkspaceTooltip = trigger.tooltip;
+						}
 						const item = document.createElement('a');
 						item.role = 'button';
 						item.tabIndex = 0;
@@ -2645,7 +2651,7 @@ suite('NewChatWidget', () => {
 				{ label: 'WorktreeBranch', className: 'new-chat-repository-controls-host' },
 				{ label: 'Copilot', className: 'sessions-chat-session-type-picker sessions-workspace-category-picker-slot' },
 			],
-			workspaceTriggers: [{ tooltip: 'Project for the agent to work on', icon: isWeb ? 'repo' : 'project', attachesContext: false }],
+			workspaceTriggers: [{ tooltip: 'Workspace for the agent to work on', icon: isWeb ? 'repo' : 'folder', attachesContext: false }],
 			workspaceVisibility: [false, true],
 			collapsed: { hidden: true, inert: true, expanded: 'false', label: 'Show Session Options', chevron: 'right' },
 			expanded: { hidden: false, inert: false, expanded: 'true', label: 'Hide Session Options', chevron: 'left' },
@@ -2653,6 +2659,17 @@ suite('NewChatWidget', () => {
 			controlsTarget: true,
 			sameDetails: true,
 		});
+
+		const tooltips = [undefined, 'Folder: local/vscode', 'Workspace Product: /work/app, /work/docs', undefined].map(description => {
+			selectedLocationDescription = description;
+			return getWorkspaceTooltip?.();
+		});
+		assert.deepStrictEqual(tooltips, [
+			'Workspace for the agent to work on',
+			'Folder: local/vscode',
+			'Workspace Product: /work/app, /work/docs',
+			'Workspace for the agent to work on',
+		]);
 
 		const workspace = container.querySelector<HTMLElement>('[role="button"]')!;
 		const focused: (string | null | undefined)[] = [];
@@ -3249,7 +3266,7 @@ suite('NewChatWidget', () => {
 			const scope = observableValue<URI | undefined>('scope', composer.workbenchScope);
 			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
 				_inEditorWindowHost: composer.inEditorWindow,
-				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, workbenchScope: scope.read(reader) })),
+				_composesForAllSessions: derived(reader => composesForAllSessions({ ...composer, allowedFolders: undefined, workbenchScope: scope.read(reader) })),
 				_environment: constObservable(undefined),
 				_isWorkspacePickerQuickChat: constObservable(false),
 				_session: constObservable(undefined),
@@ -3271,6 +3288,56 @@ suite('NewChatWidget', () => {
 			allSessionsChatView: [false, false, false],
 			agentsWindow: [!isWeb, !isWeb, !isWeb],
 		});
+	});
+
+	test('a chat-area composer follows its host\'s folders rather than the window\'s scope, which in Agents mode is the shown session\'s', () => {
+		const cases = {
+			// An empty window in Agents mode, scoped to the workspace of the session it shows
+			emptyWindowShowingSession: { allowedFolders: [], workbenchScope: URI.file('/shown') },
+			// A folder window in Agents mode showing all workspaces
+			folderWindowShowingAll: { allowedFolders: [], workbenchScope: undefined },
+			// A folder window in Agents mode showing only its own workspace, while it shows a quick chat: it offers Chat beside it
+			folderWindowShowingOwn: { allowedFolders: [URI.file('/own')], workbenchScope: undefined, offersQuickChat: true },
+			// A folder window in editor mode, which has no chat without a workspace
+			folderWindowInEditorMode: { allowedFolders: [URI.file('/own')], workbenchScope: URI.file('/own'), offersQuickChat: false },
+		};
+		const results = Object.fromEntries(Object.entries(cases).map(([name, { offersQuickChat, ...composer }]: [string, { allowedFolders: URI[]; workbenchScope: URI | undefined; offersQuickChat?: boolean }]) => {
+			const widget = Object.assign(Object.create(NewChatWidget.prototype), {
+				_inEditorWindowHost: true,
+				_draftHost: { offersQuickChat: constObservable(offersQuickChat ?? false) },
+				_composesForAllSessions: constObservable(composesForAllSessions({ inEditorWindow: true, inChatArea: true, ...composer })),
+				_environment: constObservable(undefined),
+				_isWorkspacePickerQuickChat: constObservable(false),
+				_session: constObservable(undefined),
+				sessionsProvidersService: { getProviders: () => [] },
+				sessionsManagementService: { isQuickChatTargetAvailable: () => true },
+			});
+			return [name, { composesForAllSessions: widget._composesForAllSessions.get(), offersChat: !!getNoWorkspaceOption.call(widget) }];
+		}));
+
+		assert.deepStrictEqual(results, {
+			emptyWindowShowingSession: { composesForAllSessions: true, offersChat: !isWeb },
+			folderWindowShowingAll: { composesForAllSessions: true, offersChat: !isWeb },
+			folderWindowShowingOwn: { composesForAllSessions: false, offersChat: !isWeb },
+			folderWindowInEditorMode: { composesForAllSessions: false, offersChat: false },
+		});
+	});
+
+	test('a chat-area composer offers New Worktree itself for its folders unless its host leaves it to the agent\'s isolation picker, as in the Agents mode', () => {
+		const offers = observableValue('offersNewWorktree', true);
+		const folders = getNewWorktreeFolders({}, { allowedFolders: constObservable([URI.file('/own')]), offersNewWorktree: offers });
+		const read = () => folders?.get().map(folder => folder.path);
+		const editorMode = read();
+		offers.set(false, undefined);
+		const agentsMode = read();
+
+		assert.deepStrictEqual({
+			editorMode,
+			agentsMode,
+			// A host that does not say keeps offering it, and a composer not restricted to folders has none
+			unsaid: getNewWorktreeFolders({}, { allowedFolders: constObservable([URI.file('/own')]) })?.get().map(folder => folder.path),
+			unrestricted: getNewWorktreeFolders({}, {}),
+		}, { editorMode: ['/own'], agentsMode: [], unsaid: ['/own'], unrestricted: undefined });
 	});
 
 	test('offers quick chat providers as a host submenu and forwards the selection', async () => {
@@ -6820,6 +6887,7 @@ suite('NewChatWidget', () => {
 					const harness: Record<string, unknown> = {
 						contextKeyService: { onDidChangeContext: Event.None, contextMatchesRules: () => options.chatEnabled ?? true },
 						configurationService,
+						agentsModeService: new NullAgentsModeService(),
 						_environmentWorkspaceChanged: observableSignal('changed'),
 						_session: constObservable(undefined),
 						_draftHost: { getFolderPresentation: (folder: URI) => folder.path === worktree.path ? { kind: 'worktree' } : undefined },
@@ -6915,6 +6983,7 @@ suite('NewChatWidget', () => {
 						},
 						contextKeyService: { contextMatchesRules: () => options.aiOn ?? true },
 						configurationService: new TestConfigurationService({ 'chat.editorWindow.enableWorktree': options.worktreeSupport ?? true }),
+						agentsModeService: new NullAgentsModeService(),
 						_getWorktreeSendChoiceControl: () => options.control === false ? undefined : control,
 						_isRecentChatInFolder: Reflect.get(NewChatWidget.prototype, '_isRecentChatInFolder'),
 						_warnNewWorktreeUnavailable: () => calls.push('warning'),
@@ -7675,12 +7744,18 @@ suite('NewChatWidget', () => {
 			test('a draft starts from the requested target, not from the main composer\'s last workspace', () => {
 				assert.deepStrictEqual({
 					folder: seedHarness({ folderUri: URI.file('/inherited'), providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' }),
+					workspaceFile: seedHarness({ folderUri: URI.file('/app'), workspaceConfig: { uri: URI.file('/agents.code-workspace'), name: 'Agents', folders: [URI.file('/app')] }, providerId: 'p', sessionTypeId: 't' }),
 					noWorkspace: seedHarness({ providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' }),
 					notHosted: seedHarness(undefined),
 				}, {
 					folder: [
 						{ select: '/inherited', options: { fireEvent: false, providerId: 'p', persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft } },
 						{ create: '/inherited', pick: { providerId: 'p', sessionTypeId: 't' } },
+					],
+					// A workspace file's default folder is selected as that workspace
+					workspaceFile: [
+						{ select: '/app', options: { fireEvent: false, providerId: 'p', persist: false, origin: WorkspaceSelectionOrigin.RestoredDraft, sessionWorkspaceUri: URI.file('/agents.code-workspace') } },
+						{ create: '/app', pick: { providerId: 'p', sessionTypeId: 't' } },
 					],
 					noWorkspace: [{ noWorkspace: { providerId: 'p', sessionTypeId: 't', modelId: 'available', modeId: 'ask' } }],
 					notHosted: [{ create: '/last', pick: undefined }],
@@ -8853,6 +8928,66 @@ suite('NewChatWidget', () => {
 			});
 		});
 	}
+
+	test('a selection expecting the workspace selection it read is applied only while it is still the one, and no newer one\'s session is being created, which it does not cancel', () => {
+		const creation = disposables.add(new MutableDisposable<IDisposable>());
+		const selected: string[] = [];
+		let selectionRevision = 1;
+		let selection: Pick<IWorkspaceSelectionSnapshot, 'folderUri' | 'state'> = { folderUri: URI.file('/before'), state: 'selected' };
+		const widget: NewChatWidget = Object.assign(Object.create(NewChatWidget.prototype), {
+			_newSessionCreation: creation,
+			_environment: constObservable(undefined),
+			uriIdentityService: { extUri },
+			// Each change of the selection, from any source, moves its revision
+			_workspacePicker: {
+				get selectionSnapshot() { return selection; },
+				get selectionRevision() { return selectionRevision; },
+				setSelectedWorkspace: (folderUri: URI) => {
+					selectionRevision++;
+					selected.push(folderUri.path);
+					selection = { state: 'selected', folderUri };
+				},
+			},
+		});
+		const newWorkspace = URI.file('/new-workspace');
+		const select = (expectedSelectionId: number) => widget.selectWorkspace(newWorkspace, { expectedSelectionId });
+		let cancelled = 0;
+		const startCreation = () => { creation.value = toDisposable(() => cancelled++); };
+		const results: Record<string, WorkspaceSelectionResult> = {};
+
+		// Another window hands its workspace over, whose session waits for trust
+		let read = widget.getWorkspaceSelectionId();
+		widget.selectWorkspace(URI.file('/handed-over'));
+		startCreation();
+		results.handOffPending = select(read);
+		creation.clear();
+		results.handOffDone = select(read);
+		// The user picks a folder (the picker's own selection), whose session waits
+		read = widget.getWorkspaceSelectionId();
+		selectionRevision++;
+		startCreation();
+		results.manualPending = select(read);
+		creation.clear();
+		// A draft is restored
+		read = widget.getWorkspaceSelectionId();
+		selectionRevision++;
+		results.restored = select(read);
+		// Nothing meanwhile, but a session of the current selection is still being created
+		read = widget.getWorkspaceSelectionId();
+		startCreation();
+		results.creating = select(read);
+		const keptCreation = !!creation.value;
+		creation.clear();
+		results.unchanged = select(read);
+
+		assert.deepStrictEqual({ results, keptCreation, creationsEnded: cancelled, selected }, {
+			results: { handOffPending: 'notReady', handOffDone: 'notReady', manualPending: 'notReady', restored: 'notReady', creating: 'notReady', unchanged: 'applied' },
+			keptCreation: true,
+			// The three creations end only as the test clears them, none by a selection
+			creationsEnded: 3,
+			selected: ['/handed-over', '/new-workspace'],
+		});
+	});
 
 	test('forwards Dev Container mode and selection origin while acknowledging only the resolved target folder', () => {
 		const folder = URI.file('/requested');

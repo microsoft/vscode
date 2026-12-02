@@ -52,15 +52,15 @@ export class TelemetryUserConfigImpl implements ITelemetryUserConfig {
 	public trackingId: string | undefined;
 	public organizationsList: string | undefined;
 	public enterpriseList: string | undefined;
-	public optedIn: boolean;
+	get optedIn(): boolean {
+		return this._tokenStore.copilotToken?.restrictedTelemetryEnabled === true;
+	}
 
 	constructor(
 		trackingId: string | undefined,
-		optedIn: boolean | undefined,
 		@ICopilotTokenStore private readonly _tokenStore: ICopilotTokenStore,
 	) {
 		this.trackingId = trackingId;
-		this.optedIn = optedIn ?? false;
 		this.updateFromToken(this._tokenStore.copilotToken);
 		this._tokenStore.onDidStoreUpdate(() => {
 			this.updateFromToken(this._tokenStore.copilotToken);
@@ -71,13 +71,11 @@ export class TelemetryUserConfigImpl implements ITelemetryUserConfig {
 		if (!token) {
 			return;
 		}
-		const enhancedTelemetry = token.getTokenValue('rt') === '1';
 		const trackingId = token.getTokenValue('tid');
 		if (trackingId !== undefined) {
 			this.trackingId = trackingId;
 			this.organizationsList = token.organizationList.toString();
 			this.enterpriseList = token.enterpriseList.toString();
-			this.optedIn = enhancedTelemetry;
 		}
 	}
 }
@@ -124,15 +122,9 @@ export interface ITelemetryService extends IExperimentationTelemetry, IDisposabl
 	 * Callers can skip expensive restricted payload preparation when this is `false`.
 	 */
 	readonly isRestrictedTelemetryActive?: boolean;
-	/**
-	 * Send restricted GitHub telemetry only for opted-in external users.
-	 * Microsoft and GitHub organization members are excluded.
-	 */
+	/** Send restricted GitHub telemetry only when Copilot user discovery enables collection. */
 	sendEnhancedGHTelemetryEvent(eventName: string, properties?: TelemetryEventProperties, measurements?: TelemetryEventMeasurements): void;
-	/**
-	 * Send restricted GitHub error telemetry only for opted-in external users.
-	 * Microsoft and GitHub organization members are excluded.
-	 */
+	/** Send restricted GitHub error telemetry only when Copilot user discovery enables collection. */
 	sendEnhancedGHTelemetryErrorEvent(eventName: string, properties?: TelemetryEventProperties, measurements?: TelemetryEventMeasurements): void;
 	sendTelemetryEvent(eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties, measurements?: TelemetryEventMeasurements): void;
 	sendTelemetryEvent<TTelemetryEvent extends ITelemetryEvent>(eventName: TTelemetryEvent['eventName'], destination: TelemetryDestination, properties?: TTelemetryEvent['properties'], measurements?: TTelemetryEvent['measurements']): void;

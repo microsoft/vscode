@@ -30,6 +30,7 @@ import { ChatEditorView } from '../../../../browser/chatEditor/chatEditor.js';
 import { ChatEditorContent } from '../../../../browser/chatEditor/chatEditorContent.js';
 import { ChatGroupView } from '../../../../browser/parts/chatGroupView.js';
 import { SessionsList } from '../../../../browser/views/sessionsList.js';
+import { SessionChatItemRenderer, SessionItemRenderer } from '../../../../browser/views/sessionsListRenderers.js';
 import { ISessionsViewLocator, SessionsView } from '../../../../browser/views/sessionsView.js';
 import { SessionArchiveNudge } from '../../../../browser/chat/sessionArchiveNudge.js';
 import { SessionChatInputToolbar } from '../../../../browser/chat/sessionChatInputToolbar.js';
@@ -52,6 +53,8 @@ import { INewSessionWorktreeSendChoiceService } from '../../../../browser/chat/n
 // What an editor window registers for its sessions: the shared editor-window services and the Agents view's
 import '../../../../browser/editorWindow/editorWindowSessions.contribution.js';
 import '../../browser/agentsViewProviders.contribution.js';
+import { IAutomationRunner } from '../../../../../chat/common/automations/automationRunner.js';
+import { IAutomationService } from '../../../../../chat/common/automations/automationService.js';
 
 /**
  * The services that an editor window provides without registering them here: those of the workbench's main service
@@ -85,16 +88,15 @@ const STUBBED_CORE_SERVICES = [
 ];
 
 /** The sessions services that an editor window registers, also those that their modules register in every window. */
-function editorWindowSessionsSingletons(): readonly IEditorWindowSessionsSingleton[] {
+function editorWindowSessionsSingletons(): readonly (IEditorWindowSessionsSingleton & { readonly staticArguments?: SyncDescriptor<unknown>['staticArguments'] })[] {
 	const registered = getSingletonServiceDescriptors();
-	const descriptorOf = (id: unknown) => registered.find(([candidate]) => candidate === id)?.[1];
 	return [
 		...getEditorWindowSessionsSingletons(),
 		// Registered by their modules, which the Agents window loads too
-		{ id: ISessionAttentionService, ctor: descriptorOf(ISessionAttentionService)!.ctor },
-		{ id: IDevContainerAgentHostService, ctor: descriptorOf(IDevContainerAgentHostService)!.ctor },
-		{ id: INewSessionWorktreeSendChoiceService, ctor: descriptorOf(INewSessionWorktreeSendChoiceService)!.ctor },
-		{ id: ISessionsViewLocator, ctor: descriptorOf(ISessionsViewLocator)!.ctor },
+		...[ISessionAttentionService, IDevContainerAgentHostService, INewSessionWorktreeSendChoiceService, ISessionsViewLocator, IAutomationService, IAutomationRunner].map(id => {
+			const { ctor, staticArguments } = registered.find(([candidate]) => candidate === id)![1];
+			return { id, ctor, staticArguments };
+		}),
 	];
 }
 
@@ -103,7 +105,7 @@ function editorWindowSessionsSingletons(): readonly IEditorWindowSessionsSinglet
  * their services are checked as they are created, not as the views that create them are.
  */
 const SESSIONS_UI = [
-	SessionsView, SessionsList, ChatView, ChatGroupView, ChatEditorView, ChatEditorContent, NewChatWidget, NewChatInSessionWidget, SharedChatInputComposer, AgentsChatViewHost, EditorWindowChatPartService,
+	SessionsView, SessionsList, SessionItemRenderer, SessionChatItemRenderer, ChatView, ChatGroupView, ChatEditorView, ChatEditorContent, NewChatWidget, NewChatInSessionWidget, SharedChatInputComposer, AgentsChatViewHost, EditorWindowChatPartService,
 	NewChatView, SessionChatInputToolbar, SessionInputBanners, SessionArchiveNudge, SessionStatusIcon, ResponseSelectionSideChatController,
 	SessionHeader, ChatCompositeBar, ChatHeader, ChatViewSessionActivityBar, RemoteHostUnavailableEmptyState, ChatReadOnlyBanner, SessionRemoteConnection,
 	SessionsListNotification, SessionsInboxScope, SessionStorageCleanupNotice, SessionsListFilters,
@@ -166,15 +168,15 @@ suite('Editor window sessions services', () => {
 		const singletons = editorWindowSessionsSingletons();
 		// Created as they are injected, not as they are first used, so that none is created after the test ends
 		const services = new ServiceCollection();
-		for (const { id, ctor } of singletons) {
-			services.set(id, new SyncDescriptor(ctor, [], false));
+		for (const { id, ctor, staticArguments } of singletons) {
+			services.set(id, new SyncDescriptor(ctor, staticArguments, false));
 		}
 		const instantiationService = disposables.add(new InstantiationService(services, true, base));
 
 		const failures: string[] = [];
-		for (const { id, ctor } of singletons) {
+		for (const { id, ctor, staticArguments } of singletons) {
 			try {
-				const instance = instantiationService.createInstance(ctor as new () => unknown);
+				const instance = instantiationService.createInstance(new SyncDescriptor(ctor, staticArguments));
 				if (isDisposable(instance)) {
 					instance.dispose();
 				}

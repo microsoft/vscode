@@ -24,7 +24,13 @@ export type SessionWorkspaceEditorTarget =
 	| { readonly kind: 'edit'; readonly workspace: IRecentSessionWorkspace }
 	| { readonly kind: 'new' }
 	| { readonly kind: 'group'; readonly group: ISessionGroup }
-	| { readonly kind: 'newGroup' };
+	| {
+		readonly kind: 'newGroup';
+		/** The sessions the new group holds once created, such as those it was created from. */
+		readonly sessionIds?: readonly string[];
+		/** The group the new group is nested in, or a top-level group when it is gone by then. */
+		readonly parentId?: string;
+	};
 
 /**
  * The input of the Workspace editor, which always opens in a modal that fits its content. Its name is the workspace's
@@ -90,6 +96,9 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 		this._target = { kind: 'group', group };
 		this.setName(group.name);
 	}
+
+	/** The group that the editor edits: the one it was opened on, or the one it created. */
+	get group(): ISessionGroup | undefined { return this._target.kind === 'group' ? this._target.group : undefined; }
 
 	/** Resolves once the editor closed and saved pending changes, with the workspace, or `undefined` if none was created. */
 	whenClosed(): Promise<IRecentSessionWorkspace | undefined> {

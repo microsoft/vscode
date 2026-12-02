@@ -102,13 +102,50 @@ suite('Agent Host Diff Worker', () => {
 		});
 	});
 
-	test('line counts retain whitespace-insensitive behavior', () => {
+	test('line counts include whitespace-only changes, as git counts them', () => {
 		assert.deepStrictEqual(computeDiffCounts('first  \n', 'first \n', 5000), {
-			added: 0,
-			removed: 0,
+			added: 1,
+			removed: 1,
 			changes: [{ startOffset: 6, endOffsetExclusive: 7, newText: '' }],
 			hitTimeout: false,
 		});
+	});
+
+	test('line counts include reindented lines, as git counts them', () => {
+		const original = 'run();\nstop();\n';
+		const modified = 'if (ready) {\n\trun();\n\tstop();\n}\n';
+		const result = computeDiffCounts(original, modified, 5000);
+		assert.deepStrictEqual({
+			added: result.added,
+			removed: result.removed,
+			applied: applyChanges(original, result.changes),
+		}, {
+			added: 4,
+			removed: 2,
+			applied: modified,
+		});
+	});
+
+	test('line counts give an empty text no lines and end the last line of the other text at its final line break', () => {
+		const cases: [original: string, modified: string, added: number, removed: number][] = [
+			['', 'one line\n', 1, 0],
+			['', 'one line', 1, 0],
+			['', 'first\r\nsecond\r\n', 2, 0],
+			['', '\n', 1, 0],
+			['one line\n', '', 0, 1],
+			['one line', '', 0, 1],
+			// Texts that both have content keep their line diff.
+			['one line\n', 'one line\nsecond line\n', 1, 0],
+			['first\nsecond\n', 'first\nchanged\n', 1, 1],
+		];
+
+		assert.deepStrictEqual(
+			cases.map(([original, modified]) => {
+				const result = computeDiffCounts(original, modified, 5000);
+				return [original, modified, result.added, result.removed, applyChanges(original, result.changes)];
+			}),
+			cases.map(([original, modified, added, removed]) => [original, modified, added, removed, modified]),
+		);
 	});
 
 	for (const eol of ['\n', '\r\n']) {
@@ -122,8 +159,8 @@ suite('Agent Host Diff Worker', () => {
 				changes: result.changes,
 				applied: applyChanges(original, result.changes),
 			}, {
-				added: 0,
-				removed: 0,
+				added: 2,
+				removed: 2,
 				changes: [
 					{ startOffset: 0, endOffsetExclusive: 0, newText: '\t' },
 					{ startOffset: original.indexOf('const last'), endOffsetExclusive: original.indexOf('const last'), newText: '\t' },
@@ -142,8 +179,8 @@ suite('Agent Host Diff Worker', () => {
 				changes: result.changes,
 				applied: applyChanges(original, result.changes),
 			}, {
-				added: 1,
-				removed: 1,
+				added: 2,
+				removed: 2,
 				changes: [
 					{ startOffset: 0, endOffsetExclusive: 0, newText: '\t' },
 					{ startOffset: original.indexOf('2'), endOffsetExclusive: original.indexOf('2') + 1, newText: '3' },

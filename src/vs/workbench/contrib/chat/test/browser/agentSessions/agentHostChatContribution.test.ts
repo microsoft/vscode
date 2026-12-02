@@ -1327,7 +1327,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		take: () => undefined,
 		rename: () => { },
 	} as Partial<IAgentHostImportConversationStore> as IAgentHostImportConversationStore);
-	const newSessionFolderService = disposables.add(new AgentHostNewSessionFolderService(chatService as Partial<IChatService> as IChatService, instantiationService.get(IWorkspaceContextService), { extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService));
+	const newSessionFolderService = disposables.add(new AgentHostNewSessionFolderService(chatService as Partial<IChatService> as IChatService, instantiationService.get(IWorkspaceContextService), { extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService, new NullAgentsModeService()));
 	instantiationService.stub(IAgentHostNewSessionFolderService, newSessionFolderService);
 	const customizationsByScope = new Map<string, { readonly customizations: IObservable<readonly ClientPluginCustomization[]>; readonly customAgents: IObservable<readonly AgentCustomization[]>; readonly tools: IObservable<readonly ToolDefinition[]>; readonly isResolved: IObservable<boolean>; readonly whenResolved: Promise<void> }>();
 	const scopeKey = (sessionType: string, roots: readonly URI[]) => `${sessionType}\n${roots.map(root => root.toString()).sort().join('\n')}`;
@@ -7797,7 +7797,7 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
-		test('a folder location switch keeps a session with multi-root metadata listed too, and Save Workspace As drops the sessions of the primary location of the folder', async () => {
+		test('a folder location switch keeps the sessions of the folder listed, not one of a workspace file that includes it, and Save Workspace As lists only the sessions of that workspace file', async () => {
 			const { instantiationService, agentHostService } = createTestServices(disposables);
 
 			const primary = URI.file('/workspace/root');
@@ -7841,8 +7841,10 @@ suite('AgentHostChatContribution', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual({ atCheckout, savedAsWorkspace: labels() }, {
-				atCheckout: ['In the checkout', 'In the folder', 'Multi-root in the folder'],
-				savedAsWorkspace: ['In the folder'],
+				// A single-folder window has no session of a workspace file, also one that includes its folder
+				atCheckout: ['In the checkout', 'In the folder'],
+				// A workspace window has only the sessions of its own workspace file, which none of these records
+				savedAsWorkspace: [],
 			});
 		});
 
@@ -7959,11 +7961,12 @@ suite('AgentHostChatContribution', () => {
 				noFoldersRemaining,
 				workspaceFileChanged: listController.items.map(item => item.label),
 			}, {
-				initial: ['Matching workspace', 'Metadata-less'],
+				// Only the sessions of the window's own workspace file, never one without a workspace file by its folders
+				initial: ['Matching workspace'],
 				foldersChanged: ['Matching workspace'],
 				oneFolderRemaining: ['Matching workspace'],
-				noFoldersRemaining: ['Matching workspace', 'Metadata-less'],
-				workspaceFileChanged: ['Different workspace', 'Metadata-less'],
+				noFoldersRemaining: ['Matching workspace'],
+				workspaceFileChanged: ['Different workspace'],
 			});
 		});
 
@@ -8004,7 +8007,7 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(listController.items.map(item => item.label), ['Multi-root session', 'Metadata-less session']);
 		});
 
-		test('multi-root session is shown in a single-folder window that is one of its roots', async () => {
+		test('multi-root session is not shown in a single-folder window that is one of its roots', async () => {
 			const { instantiationService, agentHostService } = createTestServices(disposables);
 
 			const folder = URI.file('/workspace/a');
@@ -8040,7 +8043,8 @@ suite('AgentHostChatContribution', () => {
 			const listController = createSessionListController(disposables, instantiationService, agentHostService);
 			await listController.refresh(CancellationToken.None);
 
-			assert.deepStrictEqual(listController.items.map(item => item.label), ['Contains folder']);
+			// A single-folder window has no session of a workspace file, also one whose folders include its folder
+			assert.deepStrictEqual(listController.items.map(item => item.label), []);
 		});
 
 		test('only legacy CLI worktree sessions are shown in a window opened on their repository folder', async () => {
@@ -8553,7 +8557,7 @@ suite('AgentHostChatContribution', () => {
 				onDidChangeWorkbenchState: Event.None,
 			};
 			instantiationService.stub(IWorkspaceContextService, workspace as IWorkspaceContextService);
-			const folders = disposables.add(new AgentHostNewSessionFolderService({ onDidDisposeSession: Event.None } as Partial<IChatService> as IChatService, workspace as IWorkspaceContextService, { extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService));
+			const folders = disposables.add(new AgentHostNewSessionFolderService({ onDidDisposeSession: Event.None } as Partial<IChatService> as IChatService, workspace as IWorkspaceContextService, { extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService, new NullAgentsModeService()));
 			instantiationService.stub(IAgentHostNewSessionFolderService, folders);
 			let rebind: 'moved' | 'failed' = 'moved';
 			instantiationService.stub(IAgentHostUntitledProvisionalSessionService, {
@@ -28084,6 +28088,50 @@ suite('AgentHostChatContribution', () => {
 				],
 			});
 		});
+
+		test('listens for server name changes only while a tool call waits for authentication', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			let listeners = 0;
+			const changed = disposables.add(new Emitter<void>({ onDidAddListener: () => listeners++, onWillRemoveListener: () => listeners-- }));
+			const customizationService = new NullAgentHostCustomizationService();
+			sinon.stub(customizationService, 'onDidChangeCustomizations').value(changed.event);
+			const getServers = sinon.stub(customizationService, 'getMcpServers').returns([]);
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { customizationServiceOverride: customizationService });
+			const { turnPromise, collected, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables);
+			const baseline = listeners;
+
+			fire({ type: ActionType.ChatToolCallStart, turnId, toolCallId: 'read', toolName: 'view', displayName: 'Read File' });
+			fire({ type: ActionType.ChatToolCallReady, turnId, toolCallId: 'read', invocationMessage: 'Reading file', confirmed: ToolCallConfirmationReason.NotNeeded });
+			fire({ type: ActionType.ChatToolCallComplete, turnId, toolCallId: 'read', result: { success: true, pastTenseMessage: 'Read file', content: [] } });
+			fire({ type: ActionType.ChatToolCallStart, turnId, toolCallId: 'search', toolName: 'search', displayName: 'Search', contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-1' } });
+			fire({ type: ActionType.ChatToolCallReady, turnId, toolCallId: 'search', invocationMessage: 'Searching', confirmed: ToolCallConfirmationReason.NotNeeded });
+			const running = listeners - baseline;
+			fire({
+				type: ActionType.ChatToolCallAuthRequired, turnId, toolCallId: 'search',
+				auth: { reason: McpAuthRequiredReason.Required, resource: { resource: 'https://mcp.example.com', resource_name: 'Example MCP', authorization_servers: [] } },
+			});
+			await timeout(10);
+			const waiting = listeners - baseline;
+			getServers.returns([upcastPartial<ReturnType<IAgentHostCustomizationService['getMcpServers']>[number]>({ id: '/mcp-1', name: 'Example MCP', displayName: 'Example' })]);
+			changed.fire();
+			const state = collected.flat().find((part): part is IChatToolInvocation => part.kind === 'toolInvocation' && part.toolCallId === 'search')?.state.get();
+			fire({ type: ActionType.ChatToolCallAuthResolved, turnId, toolCallId: 'search' });
+			const resolved = listeners - baseline;
+			fire({ type: ActionType.ChatToolCallComplete, turnId, toolCallId: 'search', result: { success: true, pastTenseMessage: 'Searched', content: [] } });
+			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
+			await turnPromise;
+
+			assert.deepStrictEqual({
+				running,
+				waiting,
+				serverName: state?.type === IChatToolInvocation.StateKind.WaitingForAuthentication ? state.server.name : undefined,
+				resolved,
+			}, {
+				running: 0,
+				waiting: 1,
+				serverName: 'Example (Connector)',
+				resolved: 0,
+			});
+		}));
 
 		test('surfaces an authentication prompt when MCP tool routing is disabled by default', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);

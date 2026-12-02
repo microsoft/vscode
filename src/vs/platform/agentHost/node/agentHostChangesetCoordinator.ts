@@ -34,6 +34,9 @@ export type IChangesetSessionMetadata = Record<string, string | undefined>;
 /** Restores the session containing a changeset owner and returns it, or `undefined` when its owner is unknown. */
 export type ChangesetOwnerRestorer = (ownerUri: string, sessionUri: string | undefined) => Promise<string | undefined>;
 
+/** Loads the turns of a changeset owner's chat, which a restored chat only loads on demand. */
+export type ChangesetOwnerTurnsResolver = (ownerUri: string) => Promise<void>;
+
 /**
  * Coordinator that encapsulates all `AgentService`-side orchestration of
  * the changeset feature. Sits between `AgentService` (which owns session
@@ -580,7 +583,7 @@ export class AgentHostChangesetCoordinator extends Disposable {
 	 *
 	 * Rejects unsupported changesets before restoring the owning session.
 	 */
-	async tryHandleSubscribe(resource: URI, restoreOwner: ChangesetOwnerRestorer): Promise<boolean> {
+	async tryHandleSubscribe(resource: URI, restoreOwner: ChangesetOwnerRestorer, resolveOwnerTurns: ChangesetOwnerTurnsResolver): Promise<boolean> {
 		const resourceStr = resource.toString();
 		const parsed = parseChangesetUri(resourceStr);
 		if (!parsed) {
@@ -598,7 +601,9 @@ export class AgentHostChangesetCoordinator extends Disposable {
 			// Compare-turns is computed once on subscribe. Both turns are
 			// typically historical so the snapshot doesn't need to track
 			// live edits; `onFirstSubscriber` / `onLastSubscriber` do not
-			// need to participate.
+			// need to participate. It reads the owner's turns, which a
+			// restored chat loads on demand.
+			await resolveOwnerTurns(parsed.ownerUri);
 			await this._changesets.computeCompareTurnsChangeset(parsed.ownerUri, parsed.originalTurnId, parsed.modifiedTurnId);
 		} else if ((parsed.kind === ChangesetKind.Session && isAhpChatChannel(parsed.ownerUri)) || parsed.kind === ChangesetKind.WorkingSet) {
 			// Chat-scoped Session Changes and Working Sets are not part of the

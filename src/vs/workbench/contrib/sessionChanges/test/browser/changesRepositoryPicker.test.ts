@@ -10,7 +10,7 @@ import { ExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IActionWidgetDropdownAction } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
@@ -25,18 +25,64 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { ISession, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
 import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
 import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../sessions/common/changesViewService.js';
-import { ChangesRepositoryPickerActionItem } from '../../browser/changesRepositoryPicker.js';
+import { ActiveEditorContext } from '../../../../common/contextkeys.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { TEXT_FILE_EDITOR_ID } from '../../../files/common/files.js';
+import { EmptyFileEditorInput } from '../../../sessions/browser/emptyFileEditorInput.js';
+import { Menus } from '../../../sessions/browser/menus.js';
+import { ActiveSessionContextKeys } from '../../../sessions/common/changes.js';
+import { DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../../sessions/common/contextkeys.js';
+import { ChangesRepositoryPickerAction, ChangesRepositoryPickerActionItem } from '../../browser/changesRepositoryPicker.js';
+import { VersionsPickerAction } from '../../browser/changesView.js';
+import { ChangesHasRepositoriesContext } from '../../browser/changesViewService.js';
+import { SessionChangesEditorInput } from '../../browser/sessionChangesEditorInput.js';
 
 suite('ChangesRepositoryPicker', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('checks only the picked repository of those whose roots differ only in case on a file system that compares paths by case', () => {
-		const repository = (path: string): IChangesRepository => {
-			const root = URI.file(path).with({ scheme: 'vscode-agent-host', authority: 'remote' });
-			return { root, folder: root, folders: [root], name: path.split('/').pop()!, description: undefined, kind: SessionRepositoryKind.Folder, gitRepository: undefined };
+	test('the Repository picker comes first in the Changes headers, before the changeset picker, and is not in the header of other sessions editors such as the Files', () => {
+		const context = disposables.add(new MockContextKeyService());
+		ChatContextKeys.enabled.bindTo(context).set(true);
+		ChangesHasRepositoriesContext.bindTo(context).set(true);
+		ActiveSessionContextKeys.HasGitRepository.bindTo(context).set(true);
+		DesktopLayoutContext.bindTo(context).set(true);
+		const activeEditor = ActiveEditorContext.bindTo(context);
+		const drawsHeader = SessionChangesEditorDrawsHeaderContext.bindTo(context);
+		const entries = [new ChangesRepositoryPickerAction(), new VersionsPickerAction()].flatMap(action => {
+			const menu = action.desc.menu;
+			return (Array.isArray(menu) ? menu : menu ? [menu] : []).map(item => ({ ...item, title: action.desc.id === VersionsPickerAction.ID ? 'changesets' : 'repositories' }));
+		});
+		const shown = (menu: MenuId, editor: string | undefined, drawn = false) => {
+			activeEditor.set(editor ?? null);
+			drawsHeader.set(drawn);
+			return entries
+				.filter(entry => entry.id === menu && (!entry.when || entry.when.evaluate({ getValue: key => context.getContextKeyValue(key) })))
+				.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+				.map(entry => entry.title);
 		};
-		const repositories = [repository('/work/Mono'), repository('/work/mono')];
+
+		assert.deepStrictEqual({
+			changesEditor: shown(Menus.SessionsEditorHeaderPrimary, SessionChangesEditorInput.EDITOR_ID),
+			changesEditorDrawingItsHeader: shown(Menus.SessionsEditorHeaderPrimary, undefined, true),
+			changesView: shown(MenuId.ChatEditingSessionChangesFileHeaderToolbar, undefined),
+			filesEditor: shown(Menus.SessionsEditorHeaderPrimary, TEXT_FILE_EDITOR_ID),
+			emptyFilesEditor: shown(Menus.SessionsEditorHeaderPrimary, EmptyFileEditorInput.EDITOR_ID),
+		}, {
+			changesEditor: ['repositories', 'changesets'],
+			changesEditorDrawingItsHeader: ['repositories', 'changesets'],
+			changesView: ['repositories', 'changesets'],
+			filesEditor: [],
+			emptyFilesEditor: [],
+		});
+	});
+
+	const repository = (path: string, isRepository = true): IChangesRepository => {
+		const root = URI.file(path).with({ scheme: 'vscode-agent-host', authority: 'remote' });
+		return { root, folder: root, folders: [root], name: path.split('/').pop()!, description: undefined, kind: isRepository ? SessionRepositoryKind.Folder : undefined, gitRepository: undefined };
+	};
+
+	function createPicker(repositories: readonly IChangesRepository[]) {
 		const selected = observableValue<IChangesRepository | undefined>('test.selected', undefined);
 		let shown: readonly IActionListItem<IActionWidgetDropdownAction>[] = [];
 
@@ -62,12 +108,26 @@ suite('ChangesRepositoryPicker', () => {
 		const action = new MenuItemAction({ id: 'test.repositoryPicker', title: 'Repository', icon: Codicon.repo }, undefined, undefined, undefined, undefined, contextKeyService, new class extends mock<ICommandService>() { }());
 		const item = disposables.add(instantiationService.createInstance(ChangesRepositoryPickerActionItem, action, scope));
 		item.render(document.createElement('div'));
-
-		const checkedRows = (repository: IChangesRepository) => {
-			selected.set(repository, undefined);
+		const show = () => {
 			item.show();
-			return shown.filter(row => row.item?.checked).map(row => row.label);
+			return shown;
+		};
+		return { selected, show };
+	}
+
+	test('checks only the picked repository of those whose roots differ only in case on a file system that compares paths by case', () => {
+		const repositories = [repository('/work/Mono'), repository('/work/mono')];
+		const { selected, show } = createPicker(repositories);
+
+		const checkedRows = (picked: IChangesRepository) => {
+			selected.set(picked, undefined);
+			return show().filter(row => row.item?.checked).map(row => row.label);
 		};
 		assert.deepStrictEqual({ upper: checkedRows(repositories[0]), lower: checkedRows(repositories[1]) }, { upper: ['Mono'], lower: ['mono'] });
+	});
+
+	test('does not offer a folder in no Git repository', () => {
+		const { show } = createPicker([repository('/work/api'), repository('/work/notes', false), repository('/work/web')]);
+		assert.deepStrictEqual(show().filter(row => row.item).map(row => row.label), ['All Repositories', 'api', 'web']);
 	});
 });

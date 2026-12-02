@@ -29,7 +29,8 @@ import { INotificationService, Severity } from '../../../../../platform/notifica
 import { IPolicyService, NullPolicyService } from '../../../../../platform/policy/common/policy.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, IWorkspaceFolder, WorkbenchState, Workspace } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceFoldersChangeEvent, IWorkspaceFolder, WorkbenchState, Workspace } from '../../../../../platform/workspace/common/workspace.js';
+import { AgentsWorkspaceContextService } from './agentsWorkspaceContextService.js';
 import { ApplicationConfiguration, DefaultConfiguration, FolderConfiguration, UserConfiguration, WorkspaceConfiguration } from '../configuration.js';
 import { APPLICATION_SCOPES, APPLY_ALL_PROFILES_SETTING, PROFILE_SCOPES, FOLDER_CONFIG_FOLDER_NAME, FOLDER_SETTINGS_PATH, IConfigurationCache, IWorkbenchConfigurationService, RestrictedSettings } from '../../common/configuration.js';
 import { Configuration } from '../../common/configurationModels.js';
@@ -48,9 +49,8 @@ import '../configurationService.js';
 export interface IAgentsConfigurationServiceOptions {
 	/**
 	 * Whether the service backs the Agents mode of an editor window
-	 * rather than the Agents window. In that mode the `agentsMode` overrides of a
-	 * setting (its default and whether it is read-only) apply instead of its
-	 * `agentsWindow` overrides, which are ignored.
+	 * rather than the Agents window. In that mode the `agentsWindow` overrides of a
+	 * setting (its default and whether it is read-only) are ignored.
 	 */
 	readonly agentsMode?: boolean;
 
@@ -72,18 +72,32 @@ class AgentsDefaultConfiguration extends DefaultConfiguration {
 	}
 
 	protected override getDefaultValue(_key: string, propertySchema: IRegisteredConfigurationPropertySchema): unknown {
-		if (propertySchema.defaultValueSource !== 'experiments') {
-			if (this.agentsMode) {
-				if (propertySchema.agentsMode?.default !== undefined) {
-					return deepClone(propertySchema.agentsMode.default);
-				}
-			} else if (propertySchema.agentsWindow) {
-				return deepClone(propertySchema.agentsWindow.default);
-			}
+		if (!this.agentsMode && propertySchema.agentsWindow && propertySchema.defaultValueSource !== 'experiments') {
+			return deepClone(propertySchema.agentsWindow.default);
 		}
 		return super.getDefaultValue(_key, propertySchema);
 	}
 
+}
+
+/** The settings of a folder about to be added, loaded apart from the configuration until the folder is. */
+interface IStagedFolderConfiguration {
+	readonly folder: IWorkspaceFolder;
+	readonly folderConfiguration: FolderConfiguration;
+	/** The settings as of the latest completed read. */
+	configurationModel: ConfigurationModel;
+	/** The read in flight, which also covers the changes made while it runs. Reads run one at a time, in order. */
+	reading: Promise<void> | undefined;
+	/** Whether the settings changed after the read in flight started, so that it reads them again. */
+	stale: boolean;
+}
+
+/** A folders change in flight, with what it is to fire once it commits. */
+interface IPendingFolderChange {
+	readonly previousData: IConfigurationData;
+	readonly previousWorkspace: Workspace;
+	readonly change: IConfigurationChange;
+	readonly staged?: readonly IStagedFolderConfiguration[];
 }
 
 export class AgentsConfigurationService extends Disposable implements IWorkbenchConfigurationService {
@@ -98,7 +112,9 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 	private readonly applicationSettingsResource: URI | undefined;
 	private readonly workspaceConfiguration: WorkspaceConfiguration;
 	private readonly cachedFolderConfigs = this._register(new DisposableMap<URI, FolderConfiguration>(new ResourceMap()));
-	private readonly pendingFolderChanges = new WeakMap<IWorkspaceFoldersChangeEvent, { readonly previousData: IConfigurationData; readonly previousWorkspace: Workspace; readonly change: IConfigurationChange }>();
+	private readonly pendingFolderChanges = new WeakMap<IWorkspaceFoldersChangeEvent, IPendingFolderChange>();
+	/** The folder settings staged for changes in flight, disposed with this service if their change never ends. */
+	private readonly stagedFolderConfigs = this._register(new DisposableMap<FolderConfiguration, FolderConfiguration>());
 	private readonly readOnlyKeys = new Set<string>();
 	private readonly agentsMode: boolean;
 
@@ -116,7 +132,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 
 	constructor(
 		userDataProfileService: IUserDataProfileService,
-		private readonly workspaceService: IWorkspaceContextService,
+		private readonly workspaceService: AgentsWorkspaceContextService,
 		private readonly uriIdentityService: IUriIdentityService,
 		private readonly fileService: IFileService,
 		policyService: IPolicyService,
@@ -161,6 +177,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		this._register(this.workspaceConfiguration.onDidUpdateConfiguration(() => this.onWorkspaceConfigurationChanged()));
 		this._register(this.workspaceService.onWillChangeWorkspaceFolders(e => e.join(this.loadAddedFolderConfigurations(e.changes))));
 		this._register(this.workspaceService.onDidChangeWorkspaceFolders(e => this.onWorkspaceFoldersChanged(e)));
+		this._register(this.workspaceService.onDidDropWorkspaceFoldersChange(e => this.onWorkspaceFoldersChangeDropped(e)));
 	}
 
 	async initialize(): Promise<void> {
@@ -258,7 +275,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		}
 
 		if (this.readOnlyKeys.has(key)) {
-			throw new Error(this.agentsMode ? `Unable to write ${key} because it is read-only in Agents mode.` : `Unable to write ${key} because it is read-only in the Agents window.`);
+			throw new Error(`Unable to write ${key} because it is read-only in the Agents window.`);
 		}
 
 		if (!targets.length) {
@@ -443,11 +460,11 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 	}
 
 	/**
-	 * Whether the user cannot change the setting of `schema`: it is read-only in Agents mode
-	 * (`agentsMode.readOnly`) or in the Agents window (`agentsWindow.readOnly`), whichever this backs.
+	 * Whether the user cannot change the setting of `schema`: it is read-only in the Agents window (`agentsWindow.readOnly`).
+	 * Nothing is read-only in Agents mode.
 	 */
 	private isReadOnly(schema: IRegisteredConfigurationPropertySchema | undefined): boolean {
-		return this.agentsMode ? !!schema?.agentsMode?.readOnly : !!schema?.agentsWindow?.readOnly;
+		return !this.agentsMode && !!schema?.agentsWindow?.readOnly;
 	}
 
 	private initReadOnlyKeys(): void {
@@ -536,8 +553,60 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		// The workspace is updated in place, so keep its folders from before the change.
 		const workspace = this.workspaceService.getWorkspace() as Workspace;
 		const previousWorkspace = new Workspace(workspace.id, [...workspace.folders], workspace.transient, workspace.configuration ?? null, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), workspace.name);
+		if (this.agentsMode) {
+			// In Agents mode the window mounts folders by itself, and such a change can be dropped before it commits: its
+			// settings stay out of the configuration until it does
+			const staged = await this.stageFolderConfigurations(changes.added);
+			this.pendingFolderChanges.set(changes, { previousData, previousWorkspace, change: { keys: [], overrides: [] }, staged });
+			return;
+		}
 		const change = await this.loadFolderConfigurations(changes.added);
 		this.pendingFolderChanges.set(changes, { previousData, previousWorkspace, change });
+	}
+
+	/** Loads the settings of `folders` apart from the configuration, watching them for changes until they are promoted. */
+	private async stageFolderConfigurations(folders: readonly IWorkspaceFolder[]): Promise<IStagedFolderConfiguration[]> {
+		return Promise.all(folders.map(async folder => {
+			const folderConfiguration = this.createFolderConfiguration(folder);
+			this.stagedFolderConfigs.set(folderConfiguration, folderConfiguration);
+			const staged: IStagedFolderConfiguration = { folder, folderConfiguration, configurationModel: ConfigurationModel.createEmptyModel(this.logService), reading: undefined, stale: false };
+			folderConfiguration.addRelated(folderConfiguration.onDidChange(() => this.readStagedFolderConfiguration(staged)));
+			await this.readStagedFolderConfiguration(staged);
+			return staged;
+		}));
+	}
+
+	/**
+	 * Reads the settings of a staged folder, also once it was promoted, one read at a time: a change during a read reads
+	 * them again, so that only the latest read counts. Settings read once the folder is in the workspace are published.
+	 */
+	private readStagedFolderConfiguration(staged: IStagedFolderConfiguration): Promise<void> {
+		if (staged.reading) {
+			staged.stale = true;
+			return staged.reading;
+		}
+		const reading = staged.reading = (async () => {
+			do {
+				staged.stale = false;
+				try {
+					staged.configurationModel = await staged.folderConfiguration.loadConfiguration();
+				} catch (error) {
+					onUnexpectedError(error);
+				}
+			} while (staged.stale);
+			staged.reading = undefined;
+			// Settings read after their folder left the workspace, or once this service is gone, are not the window's
+			if (!this._store.isDisposed && this.cachedFolderConfigs.get(staged.folder.uri) === staged.folderConfiguration) {
+				const previousData = this._configuration.toData();
+				const change = this._configuration.compareAndUpdateFolderConfiguration(staged.folder.uri, staged.configurationModel);
+				this.triggerConfigurationChange(change, previousData, ConfigurationTarget.WORKSPACE_FOLDER);
+			}
+		})();
+		return reading;
+	}
+
+	private createFolderConfiguration(folder: IWorkspaceFolder): FolderConfiguration {
+		return new FolderConfiguration(false, folder, FOLDER_CONFIG_FOLDER_NAME, WorkbenchState.WORKSPACE, true, this.fileService, this.uriIdentityService, this.logService, { needsCaching: () => false, read: async () => '', write: async () => { }, remove: async () => { } }, [...this.readOnlyKeys]);
 	}
 
 	private onWorkspaceFoldersChanged(e: IWorkspaceFoldersChangeEvent): void {
@@ -546,6 +615,18 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		const previousData = pending?.previousData ?? this._configuration.toData();
 		const keys: string[] = [...pending?.change.keys ?? []];
 		const overrides: [string, string[]][] = [...pending?.change.overrides ?? []];
+		// Promote the settings staged for the added folders, now that they are in the workspace
+		for (const { folder, folderConfiguration, configurationModel, reading } of pending?.staged ?? []) {
+			this.stagedFolderConfigs.deleteAndLeak(folderConfiguration);
+			this.cachedFolderConfigs.set(folder.uri, folderConfiguration);
+			if (reading) {
+				// The settings changed since they were read: the read in flight publishes them once it completes
+				continue;
+			}
+			const change = this._configuration.compareAndUpdateFolderConfiguration(folder.uri, configurationModel);
+			keys.push(...change.keys);
+			overrides.push(...change.overrides);
+		}
 		// Remove configurations for removed folders
 		for (const folder of e.removed) {
 			const change = this._configuration.compareAndDeleteFolderConfiguration(folder.uri);
@@ -558,10 +639,31 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		}
 	}
 
+	/**
+	 * Forgets the settings loaded for the folders of a change that was dropped, so they are neither visible nor
+	 * watched; nothing was fired for them.
+	 */
+	private onWorkspaceFoldersChangeDropped(e: IWorkspaceFoldersChangeEvent): void {
+		const pending = this.pendingFolderChanges.get(e);
+		this.pendingFolderChanges.delete(e);
+		if (pending?.staged) {
+			pending.staged.forEach(({ folderConfiguration }) => this.stagedFolderConfigs.deleteAndDispose(folderConfiguration));
+			return;
+		}
+		for (const folder of e.added) {
+			this._configuration.compareAndDeleteFolderConfiguration(folder.uri);
+			this.cachedFolderConfigs.deleteAndDispose(folder.uri);
+		}
+	}
+
 	private onWorkspaceFolderConfigurationChanged(folder: IWorkspaceFolder): void {
 		const folderConfiguration = this.cachedFolderConfigs.get(folder.uri);
 		if (folderConfiguration) {
 			folderConfiguration.loadConfiguration().then(configurationModel => {
+				// In Agents mode, settings read after their folder left the workspace, or once this service is gone, are not the window's
+				if (this.agentsMode && (this._store.isDisposed || this.cachedFolderConfigs.get(folder.uri) !== folderConfiguration)) {
+					return;
+				}
 				const previousData = this._configuration.toData();
 				const change = this._configuration.compareAndUpdateFolderConfiguration(folder.uri, configurationModel);
 				this.triggerConfigurationChange(change, previousData, ConfigurationTarget.WORKSPACE_FOLDER);
@@ -575,7 +677,7 @@ export class AgentsConfigurationService extends Disposable implements IWorkbench
 		for (const folder of folders) {
 			let folderConfiguration = this.cachedFolderConfigs.get(folder.uri);
 			if (!folderConfiguration) {
-				folderConfiguration = new FolderConfiguration(false, folder, FOLDER_CONFIG_FOLDER_NAME, WorkbenchState.WORKSPACE, true, this.fileService, this.uriIdentityService, this.logService, { needsCaching: () => false, read: async () => '', write: async () => { }, remove: async () => { } }, [...this.readOnlyKeys]);
+				folderConfiguration = this.createFolderConfiguration(folder);
 				folderConfiguration.addRelated(folderConfiguration.onDidChange(() => this.onWorkspaceFolderConfigurationChanged(folder)));
 				this.cachedFolderConfigs.set(folder.uri, folderConfiguration);
 			}

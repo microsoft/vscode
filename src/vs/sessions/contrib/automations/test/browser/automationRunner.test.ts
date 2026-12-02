@@ -16,7 +16,7 @@ import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/
 import { AutomationCatalogueState, AutomationMutationUncertainError, IAutomationService, IAutomationRunRequestResult } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider, ISessionsProviderAutomations } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { AutomationRunner } from '../../browser/automationRunner.js';
+import { AutomationRunner } from '../../../../../workbench/contrib/sessions/browser/automations/automationRunner.js';
 
 suite('AutomationRunner', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
