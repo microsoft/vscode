@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../../nls.js';
+import type { ComputerUseAvailabilityState } from '../../../../../platform/agentHost/common/computerUse.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IsWebContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { RemoteNameContext } from '../../../../common/contextkeys.js';
@@ -139,6 +140,8 @@ export namespace ChatContextKeys {
 	export const inQuickChat = new RawContextKey<boolean>('quickChatHasFocus', false, { type: 'boolean', description: localize('inQuickChat', "True when the quick chat UI has focus, false otherwise.") });
 	export const inAutomationsDialog = new RawContextKey<boolean>('inAutomationsDialog', false, { type: 'boolean', description: localize('inAutomationsDialog', "True when the chat input is within the automations dialog.") });
 	export const chatSessionType = new RawContextKey<string>('chatSessionType', '', { type: 'string', description: localize('chatSessionType', "The type of the current chat session.") });
+	/** What the local Agent Host publishes about Computer Use for its Copilot chats; empty when it publishes nothing, in remote windows, and on the web. */
+	export const computerUseAvailability = new RawContextKey<ComputerUseAvailabilityState | ''>('chatComputerUseAvailability', '', { type: 'string', description: localize('chatComputerUseAvailability', "Whether the local agent host's Copilot chats offer Computer Use, and whether it is on: 'off', 'on', 'blocked', 'notInstalled', or empty when they don't offer it.") });
 	export const hasFileAttachments = new RawContextKey<boolean>('chatHasFileAttachments', false, { type: 'boolean', description: localize('chatHasFileAttachments', "True when the chat has file attachments.") });
 	export const chatSessionIsEmpty = new RawContextKey<boolean>('chatSessionIsEmpty', true, { type: 'boolean', description: localize('chatSessionIsEmpty', "True when the current chat session has no requests.") });
 	export const hasPendingRequests = new RawContextKey<boolean>('chatHasPendingRequests', false, { type: 'boolean', description: localize('chatHasPendingRequests', "True when there are pending requests in the queue.") });
