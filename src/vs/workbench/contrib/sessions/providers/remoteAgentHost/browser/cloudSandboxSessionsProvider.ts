@@ -16,7 +16,7 @@ import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_SESSION_SCHEME, CloudSandbo
 import { StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { getGitHubRepositoryId } from '../../../../../../platform/github/common/githubUrls.js';
 import { GITHUB_REMOTE_FILE_SCHEME, type ISession } from '../../../../../services/sessions/common/session.js';
-import type { ISessionCreationTarget, ISessionDeletion } from '../../../common/sessionsProvider.js';
+import type { ISessionCreationTarget } from '../../../common/sessionsProvider.js';
 import type { AgentHostSessionAdapter } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { CLOUD_SANDBOX_CREATION_PROVIDER_ID, COPILOT_PROVIDER_ID } from '../../copilotChatSessions/common/copilotChatSessions.js';
 import { RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
@@ -413,7 +413,7 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		return this._provisionalSessions.has(resource.toString());
 	}
 
-	removeDeletedSession(rawId: string, deleted?: ISessionDeletion): void {
+	removeDeletedSession(rawId: string): void {
 		const cached = this.getCachedSession(rawId);
 		const key = cached ? this._sessionKeyFromChatId(cached.sessionId) : undefined;
 		const session = key ? this._removeCachedSession(key) : undefined;
@@ -422,9 +422,9 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		this._withheldSessions.delete(taskKey);
 		this._provisionalSessions.delete(taskKey);
 		this._pendingSessionTitles.delete(taskKey);
-		if (session || deleted) {
-			this._onDidChangeSessions.fire({ added: [], removed: session ? [session] : [], changed: [], ...(deleted ? { deleted: [deleted] } : {}) });
-			session?.dispose();
+		if (session) {
+			this._onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
+			session.dispose();
 		}
 	}
 

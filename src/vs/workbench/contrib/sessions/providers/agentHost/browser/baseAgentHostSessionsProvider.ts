@@ -166,12 +166,12 @@ function mergeSessionChangeEvents(events: readonly ISessionChangeEvent[]): ISess
 				(deletions ??= new Map()).set(deletion.sessionId, deletion);
 			}
 		}
-		for (const session of event.removed) {
-			changes.set(session.sessionId, { removed: session });
-		}
 		for (const session of event.added) {
 			deletions?.delete(session.sessionId);
 			changes.set(session.sessionId, { removed: changes.get(session.sessionId)?.removed, added: session });
+		}
+		for (const session of event.removed) {
+			changes.set(session.sessionId, { removed: session });
 		}
 		for (const session of event.changed) {
 			const change = changes.get(session.sessionId);
@@ -9148,40 +9148,45 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 	}
 
-	async deleteSession(sessionId: string): Promise<void> {
-		await this.deleteSessions([sessionId]);
+	async deleteSession(sessionId: string): Promise<readonly ISessionDeletion[] | void> {
+		return this.deleteSessions([sessionId]);
 	}
 
-	protected trackSessionDeletions(sessions: readonly AgentHostSessionAdapter[], store: DisposableStore): ReadonlyMap<AgentHostSessionAdapter, () => ISessionDeletion | undefined> {
-		const tracked = new Map<AgentHostSessionAdapter, () => ISessionDeletion | undefined>();
-		if (sessions.length === 0) {
-			return tracked;
-		}
-		const targets = new Map(sessions.map(session => [session.sessionId, { session, invalidated: false }]));
+	/** Returns the ids of `sessions` that were replaced by a different session with the same id while `store` is alive. */
+	private _trackReplacedSessions(sessions: readonly AgentHostSessionAdapter[], store: DisposableStore): ReadonlySet<string> {
+		const replaced = new Set<string>();
+		const targets = new Map(sessions.map(session => [session.sessionId, session]));
 		store.add(this._onDidChangeSessionsImmediately(event => {
 			for (const session of event.added) {
 				const target = targets.get(session.sessionId);
-				if (target && target.session !== session) {
-					target.invalidated = true;
+				if (target && target !== session) {
+					replaced.add(session.sessionId);
 				}
 			}
 		}));
-		for (const [sessionId, target] of targets) {
-			const chatResources = new ResourceSet();
-			store.add(autorun(reader => {
-				for (const chat of target.session.chats.read(reader)) {
-					chatResources.add(chat.resource);
-				}
-			}));
-			tracked.set(target.session, () => target.invalidated ? undefined : { sessionId, chatResources: [...chatResources] });
-		}
-		return tracked;
+		return replaced;
 	}
 
-	async deleteSessions(sessionIds: readonly string[]): Promise<void> {
+	/** Collects every chat resource `sessions` have while `store` is alive, so chats removed meanwhile are still known. */
+	private _trackChatResources(sessions: readonly AgentHostSessionAdapter[], store: DisposableStore): ReadonlyMap<AgentHostSessionAdapter, ResourceSet> {
+		const chatResources = new Map<AgentHostSessionAdapter, ResourceSet>();
+		for (const session of sessions) {
+			const resources = new ResourceSet();
+			chatResources.set(session, resources);
+			store.add(autorun(reader => {
+				for (const chat of session.chats.read(reader)) {
+					resources.add(chat.resource);
+				}
+			}));
+		}
+		return chatResources;
+	}
+
+	/** Resolves with the deletions the host confirmed, also announced as `deleted` in {@link onDidChangeSessions}. */
+	async deleteSessions(sessionIds: readonly string[]): Promise<readonly ISessionDeletion[] | void> {
 		const connection = this.connection;
 		if (!connection) {
-			return;
+			return [];
 		}
 		const targets: { rawId: string; cached: AgentHostSessionAdapter }[] = [];
 		for (const sessionId of sessionIds) {
@@ -9193,21 +9198,22 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		}
 		if (targets.length === 0) {
-			return;
+			return [];
 		}
 		const removed: AgentHostSessionAdapter[] = [];
-		const deleted: { rawId: string; cached: AgentHostSessionAdapter; getDeletion: () => ISessionDeletion | undefined }[] = [];
+		const deleted: { rawId: string; cached: AgentHostSessionAdapter }[] = [];
+		const deletedSessions: ISessionDeletion[] = [];
 		const deletionStore = new DisposableStore();
+		const replaced = this._trackReplacedSessions(targets.map(target => target.cached), deletionStore);
+		const chatResources = this._trackChatResources(targets.map(target => target.cached), deletionStore);
 		try {
-			const tracked = this.trackSessionDeletions(targets.map(target => target.cached), deletionStore);
 			for (const { rawId, cached } of targets) {
-				const getDeletion = tracked.get(cached)!;
 				await connection.disposeSession(cached.backendUri);
 				const current = this._sessionCache.get(rawId);
 				if (current && current !== cached) {
 					continue;
 				}
-				deleted.push({ rawId, cached, getDeletion });
+				deleted.push({ rawId, cached });
 				const removedSession = this._removeCachedSession(rawId, cached);
 				if (removedSession) {
 					removed.push(removedSession);
@@ -9215,24 +9221,15 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		} finally {
 			deletionStore.dispose();
-			const removedSessions = new Set(removed);
-			const added = new Set<AgentHostSessionAdapter>();
-			const deletedSessions: ISessionDeletion[] = [];
-			for (const { rawId, cached, getDeletion } of deleted) {
+			for (const { rawId, cached } of deleted) {
 				const current = this._sessionCache.get(rawId);
-				if (current && current !== cached) {
-					if (removedSessions.has(cached)) {
-						added.add(current);
-					}
+				if ((current && current !== cached) || replaced.has(cached.sessionId)) {
 					continue;
 				}
-				const deletion = getDeletion();
-				if (deletion) {
-					deletedSessions.push(deletion);
-				}
+				deletedSessions.push({ sessionId: cached.sessionId, chatResources: [...chatResources.get(cached) ?? []] });
 			}
 			if (removed.length > 0 || deletedSessions.length > 0) {
-				const event = { added: [...added], removed, changed: [], deleted: deletedSessions };
+				const event = { added: [], removed, changed: [], deleted: deletedSessions };
 				if (removed.length > 0) {
 					this._onDidChangeSessions.fire(event);
 				} else {
@@ -9244,6 +9241,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				cached.dispose();
 			}
 		}
+		return deletedSessions;
 	}
 
 	/** Whether a chat's folder is `folder`, by the folder it opened or the working directory it works in. */
