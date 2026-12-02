@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/chatViewPane.css';
-import { $, addDisposableListener, append, clearNode, EventHelper, EventType, getWindow, isAncestorOfActiveElement, setVisibility } from '../../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventHelper, EventType, getActiveElement, getWindow, isAncestor, isAncestorOfActiveElement, setVisibility } from '../../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js';
 import { IActionViewItem } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
@@ -18,7 +18,7 @@ import { Event } from '../../../../../../base/common/event.js';
 import { MutableDisposable, toDisposable, DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { LRUCache } from '../../../../../../base/common/map.js';
 import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
-import { autorun, derived, IObservable, IReader, observableFromEvent, observableValue, runOnChange } from '../../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableFromEvent, observableSignal, observableValue, runOnChange } from '../../../../../../base/common/observable.js';
 import { getComparisonKey, isEqual } from '../../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../../base/common/scrollable.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -72,7 +72,7 @@ import { AgentSessionsViewerOrientation, AgentSessionsViewerPosition } from '../
 import { IChatViewSessionsListControl } from './chatViewSessionsList.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { CHAT_WIDGET_VIEW_STATE_CACHE_LIMIT, ChatViewId, IChatWidgetService, IChatWidgetViewModelChangeEvent, IChatWidgetViewState, setModelPreservingInputTypedWhileLoading } from '../../chat.js';
-import { IChatViewHostNewChatOptions, IChatViewHostService, IChatViewHostShownSession, IChatViewNewChatTarget } from '../../chatViewHost.js';
+import { IChatViewHostNewChatOptions, IChatViewHostService, IChatViewHostShownSession, IChatViewNewChatComposer, ChatViewNewChatComposerDescriptor, IChatViewNewChatTarget } from '../../chatViewHost.js';
 import { IActivityService, ProgressBadge } from '../../../../../services/activity/common/activity.js';
 import { DeferredPromise, disposableTimeout, raceCancellation, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { AgentSessionsFilter, AgentSessionsGrouping } from '../../agentSessions/agentSessionsFilter.js';
@@ -894,7 +894,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 	 * session that a sessions list starts. Returns whether it took New Chat: without `ownChat`, it leaves New Chat to the chat
 	 * widget it acts on.
 	 */
-	async newChat(_target?: IChatViewNewChatTarget, options?: IChatViewHostNewChatOptions): Promise<boolean> {
+	async newChat(target?: IChatViewNewChatTarget, options?: IChatViewHostNewChatOptions): Promise<boolean> {
 		if (!options?.ownChat) {
 			return false;
 		}
@@ -903,6 +903,15 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this.loadSessionCts.value?.cancel();
 		this._applyModelCts.value?.cancel();
 		const transition = this.loadSessionCts.value = new CancellationTokenSource();
+		// A new chat aimed somewhere aims the composer that shows for it there, or the next one, such as the one that replaces a
+		// composer whose session is loading: that one shows its session rather than an input
+		if (target) {
+			if (this._newChatComposerView && this._newChatComposerView.composer !== this._startedNewChatComposer) {
+				this._newChatComposerView.composer.aim(target);
+			} else {
+				this._newChatComposerTarget = target;
+			}
+		}
 		// Its own new chat, rather than the chat widget that New Chat acts on, such as one that has focus elsewhere
 		this.updateViewState();
 		await this.showModel(transition.token);
@@ -913,7 +922,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this.loadSessionCts.value?.cancel();
 		this._applyModelCts.value?.cancel();
 		if (!options.preserveFocus) {
-			this._widget?.focusInput();
+			this.focusInput();
 		}
 		return true;
 	}
@@ -1252,6 +1261,19 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	private titleControl: ChatViewTitleControl | undefined;
 
+	/** The composer that shows in place of the chat widget while it shows a new chat (see {@link createNewChatComposer}). */
+	private readonly _newChatComposer = this._register(new MutableDisposable<DisposableStore>());
+	/** The composer, in the container that the view created it in. */
+	private _newChatComposerView: { readonly composer: IChatViewNewChatComposer; readonly element: HTMLElement } | undefined;
+	/** The composer whose session the view loads, until it retires ({@link showComposerSession}). */
+	private _startedNewChatComposer: IChatViewNewChatComposer | undefined;
+	/** Fires as a composer retires, so that another shows in its place while a new chat shows. */
+	private readonly _newChatComposerRetired = observableSignal(this);
+	/** Whether {@link _newChatComposerView} shows in place of the chat widget. */
+	private readonly _showsNewChatComposer = observableValue(this, false);
+	/** What the next composer aims at, such as the folder of a new session that a sessions list starts. */
+	private _newChatComposerTarget: IChatViewNewChatTarget | undefined;
+
 	private createChatControl(parent: HTMLElement): ChatWidget {
 		const chatControlsContainer = append(parent, $('.chat-controls-container'));
 
@@ -1319,9 +1341,109 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this._widgetCreated.complete(widget);
 		this._register(scopedInstantiationService.createInstance(AgentHostSessionInputPills, this._widget, 'auto'));
 
+		this.createNewChatComposer(chatControlsContainer, widget);
 		this.trackWidgetVisibility();
 
 		return this._widget;
+	}
+
+	/**
+	 * While a feature provides one ({@link IChatViewHostService.newChatComposer}), its composer shows in place of the chat
+	 * widget while the widget shows a new chat, and the chat of the session the composer starts then shows in the widget. A
+	 * composer stays, with what was typed in it, while another chat shows, until it starts a session or its feature goes.
+	 */
+	private createNewChatComposer(container: HTMLElement, widget: ChatWidget): void {
+		const showsNewChat = observableFromEvent(this, Event.any(widget.onDidChangeEmptyState, widget.onDidChangeViewModel), () => {
+			const resource = widget.viewModel?.sessionResource;
+			return !!resource && isUntitledChatSession(resource) && widget.isEmpty();
+		});
+		let composerDescriptor: ChatViewNewChatComposerDescriptor | undefined;
+		// Whether the composer hid the chat widget: the widget is only touched while a composer shows, or to show it again
+		let hidesWidget = false;
+		this._register(autorun(reader => {
+			const descriptor = this.chatViewHostService.newChatComposer.read(reader);
+			this._newChatComposerRetired.read(reader);
+			if (descriptor !== composerDescriptor) {
+				composerDescriptor = descriptor;
+				this.disposeNewChatComposer();
+			}
+			const shows = !!descriptor && showsNewChat.read(reader) && !this.chatViewHostService.sessionsOnly.read(reader) && !this.welcomeController?.isShowingWelcome.read(reader);
+			if (shows && descriptor && !this._newChatComposerView) {
+				this.createNewChatComposerView(descriptor, container);
+			}
+			const view = this._newChatComposerView;
+			const moveFocus = shows && !this._showsNewChatComposer.read(undefined) && isAncestorOfActiveElement(widget.domNode);
+			if (view) {
+				setVisibility(shows, view.element);
+				view.composer.setVisible(shows && this.isBodyVisible());
+			}
+			const hideWidget = shows && !!view;
+			if (hideWidget !== hidesWidget) {
+				hidesWidget = hideWidget;
+				setVisibility(!hideWidget, widget.domNode);
+			}
+			this._showsNewChatComposer.set(shows && !!view, undefined);
+			if (shows) {
+				this.relayout();
+			}
+			if (moveFocus) {
+				view?.composer.focus();
+			}
+		}));
+		this._register(this.onDidChangeBodyVisibility(visible => this._newChatComposerView?.composer.setVisible(visible && this._showsNewChatComposer.get())));
+	}
+
+	private createNewChatComposerView(descriptor: ChatViewNewChatComposerDescriptor, container: HTMLElement): void {
+		const store = new DisposableStore();
+		const element = append(container, $('.chat-view-new-chat-composer'));
+		store.add(toDisposable(() => element.remove()));
+		const composer = store.add<IChatViewNewChatComposer>(this.instantiationService.createInstance(descriptor.ctor, ...descriptor.staticArguments, element, this._newChatComposerTarget));
+		this._newChatComposerTarget = undefined;
+		store.add(composer.onDidStart(resource => void this.showComposerSession(composer, resource).catch(onUnexpectedError)));
+		this._newChatComposerView = { composer, element };
+		this._newChatComposer.value = store;
+	}
+
+	private disposeNewChatComposer(): void {
+		this._newChatComposerView = undefined;
+		this._newChatComposer.clear();
+	}
+
+	/**
+	 * Shows the chat of the session that `composer` started in the chat widget, and retires the composer, which shows that
+	 * session rather than an input from then on: another composer shows in its place while a new chat shows, such as one
+	 * that shows as the chat fails to load, or as New Chat supersedes its load.
+	 */
+	private async showComposerSession(composer: IChatViewNewChatComposer, resource: URI): Promise<void> {
+		const view = this._newChatComposerView;
+		const focused = view?.composer === composer && isAncestorOfActiveElement(view.element);
+		let shown: IChatModel | undefined;
+		this._startedNewChatComposer = composer;
+		try {
+			shown = await this.loadSession(resource);
+		} finally {
+			if (this._startedNewChatComposer === composer) {
+				this._startedNewChatComposer = undefined;
+			}
+			if (this._newChatComposerView?.composer === composer) {
+				this.disposeNewChatComposer();
+				this._newChatComposerRetired.trigger(undefined);
+			}
+		}
+		if (!shown || !isEqual(shown.sessionResource, resource)) {
+			return;
+		}
+		composer.didShowStartedChat(resource);
+		// Focus follows into the chat unless the user moved it elsewhere while it loaded
+		if (focused && this.isFocusInViewOrNowhere()) {
+			this._widget.focusInput();
+		}
+	}
+
+	/** Whether nothing has focus, or what has focus is in the view. */
+	private isFocusInViewOrNowhere(): boolean {
+		const active = getActiveElement();
+		return !active || active === active.ownerDocument.body || isAncestor(active, this.element);
 	}
 
 	/** Updates the chat widget's visibility as the view's body shows or hides, and as its welcome does. */
@@ -1336,7 +1458,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 	 * followed where the sessions show, which lays out the view once the widget's visibility follows.
 	 */
 	private updateWidgetVisibility(reader?: IReader): void {
-		this._widget.setVisible(this.isBodyVisible() && !this.welcomeController?.isShowingWelcome.read(reader) && !this.chatViewHostService.sessionsOnly.get());
+		this._widget.setVisible(this.isBodyVisible() && !this.welcomeController?.isShowingWelcome.read(reader) && !this.chatViewHostService.sessionsOnly.get() && !this._showsNewChatComposer.read(reader));
 	}
 
 	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
@@ -2028,6 +2150,10 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			this.sessionsControl?.focus();
 			return;
 		}
+		if (this._showsNewChatComposer.get()) {
+			this._newChatComposerView?.composer.focus();
+			return;
+		}
 		this._widget.focusInput();
 	}
 
@@ -2047,7 +2173,7 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	private relayout(): void {
 		// Showing only its sessions, the view lays them out though its chat widget is hidden
-		if (!this._widget || !(this.chatViewHostService.sessionsOnly.get() ? this.isBodyVisible() : this._widget.visible)) {
+		if (!this._widget || !(this.chatViewHostService.sessionsOnly.get() ? this.isBodyVisible() : this._widget.visible || this._showsNewChatComposer.get())) {
 			return;
 		}
 
@@ -2112,6 +2238,9 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 			this._widget.layout(remainingHeight - heightReduction, remainingWidth - widthReduction);
 		} else {
 			layoutChatWidgetForInputHeight(this._widget, inputMaxHeight, remainingHeight - heightReduction, remainingWidth - widthReduction);
+		}
+		if (this._showsNewChatComposer.get()) {
+			this._newChatComposerView?.composer.layout(remainingWidth - widthReduction, Math.max(0, remainingHeight - heightReduction));
 		}
 
 		// Remember last dimensions per orientation

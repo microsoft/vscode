@@ -25,7 +25,7 @@ import { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
 import { IChatWidget, IChatWidgetService } from '../../chat.js';
 import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/chatContextKeys.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
-import { EditorWindowWorktreeSupportEnabled } from '../agentsModeActions.js';
+import { AgentsModeActive, EditorWindowWorktreeSupportEnabled } from '../agentsModeActions.js';
 import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { AgentHostWorktreeFolderChoices } from './agentHostWorktreeFolderChoices.js';
 import { AGENT_HOST_WORKTREE_SEND_CHOICE_TARGET_ID, IAgentHostWorktreeSendChoiceService } from './agentHostWorktreeSendChoice.js';
@@ -95,10 +95,12 @@ export function markWorktreeSendChoiceTarget(element: HTMLElement, sendChoice: I
 
 /**
  * Where the chat input offers worktrees, by the folder chip or the New Worktree checkbox: a local agent host chat in a
- * window with a single local folder of its own, also in Agents mode, while worktree support is on.
+ * window with a single local folder of its own, while worktree support is on. Not in Agents mode, where new sessions are
+ * composed with the agent's own isolation picker, as in the Agents window.
  */
 export const agentHostWorktreeChoicesWhen = ContextKeyExpr.and(
 	ChatContextKeys.enabled,
+	AgentsModeActive.negate(),
 	ChatContextKeyExprs.isAgentHostSession,
 	// Of the local agent host only: a remote agent host's session works where its own host says
 	ContextKeyExpr.regex(ChatContextKeys.chatSessionType.key, /^agent-host-/),

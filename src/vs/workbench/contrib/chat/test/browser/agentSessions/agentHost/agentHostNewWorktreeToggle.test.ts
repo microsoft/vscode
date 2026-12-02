@@ -17,13 +17,15 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
-import { ChatAgentHostNewWorktreeSelected, ChatAgentHostNewWorktreeToggleVisible, createNewWorktreeCheckboxViewItem, ToggleAgentHostNewWorktreeAction } from '../../../../browser/agentSessions/agentHost/agentHostNewWorktreeToggle.js';
+import { agentHostWorktreeChoicesWhen, ChatAgentHostNewWorktreeSelected, ChatAgentHostNewWorktreeToggleVisible, createNewWorktreeCheckboxViewItem, ToggleAgentHostNewWorktreeAction } from '../../../../browser/agentSessions/agentHost/agentHostNewWorktreeToggle.js';
 import { AGENT_HOST_WORKTREE_SEND_CHOICE_TARGET_ID, IAgentHostWorktreeSendChoiceService } from '../../../../browser/agentSessions/agentHost/agentHostWorktreeSendChoice.js';
 import { resolveOnboardingTarget } from '../../../../../onboarding/browser/spotlight/onboardingTarget.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
+import { AgentsModeActive } from '../../../../browser/agentSessions/agentsModeActions.js';
+import { WindowHasLocalFolderContext } from '../../../../browser/agentSessions/agentHost/agentHostWindowFolder.js';
 import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { asCssVariableName, getSizeRegistry, sizeValueToCss } from '../../../../../../../platform/theme/common/sizeUtils.js';
@@ -32,6 +34,23 @@ import { TestColorTheme } from '../../../../../../../platform/theme/test/common/
 import '../../../../browser/widget/media/chat.css';
 
 suite('Agent host New Worktree checkbox', () => {
+
+	test('the chat input offers worktrees with its folder chip or checkbox outside Agents mode only, where the agent\'s isolation picker offers them as in the Agents window', () => {
+		const offers = (agentsMode: boolean) => {
+			const values: Record<string, unknown> = {
+				[ChatContextKeys.enabled.key]: true,
+				[ChatContextKeys.chatIsAgentHostSession.key]: true,
+				[ChatContextKeys.chatSessionType.key]: 'agent-host-copilot',
+				[`config.${ChatConfiguration.EditorWindowEnableWorktree}`]: true,
+				[WindowHasLocalFolderContext.key]: true,
+				remoteName: '',
+				[AgentsModeActive.key]: agentsMode,
+			};
+			return !!agentHostWorktreeChoicesWhen?.evaluate({ getValue: <T>(key: string) => values[key] as T });
+		};
+
+		assert.deepStrictEqual({ editorMode: offers(false), agentsMode: offers(true) }, { editorMode: true, agentsMode: false });
+	});
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('renders in the chat input toolbar as a checkbox with its name, checked as the session is to work in a new worktree, toggled by click and keyboard, disabled once the session started', async () => {

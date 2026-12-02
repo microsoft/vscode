@@ -475,10 +475,25 @@ suite('Chat window composer', () => {
 		});
 	});
 
+	test('composers of different surfaces store theirs apart, such as those of the chat area and of the Chat view, so neither overwrites the other\'s', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService, storageService } = createServices(store);
+		const chatArea = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
+		const chatView = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, 'test.chatView.composers'));
+		store.add(chatArea.create(URI.parse('vscode-agents-composer:/area'), {}, async () => { }));
+		store.add(chatView.create(URI.parse('vscode-agents-composer:/view'), {}, async () => { }));
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+		const reloadedArea = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
+		const reloadedView = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, 'test.chatView.composers'));
+		const stored = (composers: ChatWindowComposers) => ['area', 'view'].filter(name => composers.hasStored(URI.parse(`vscode-agents-composer:/${name}`)));
+
+		assert.deepStrictEqual({ chatArea: stored(reloadedArea), chatView: stored(reloadedView) }, { chatArea: ['area'], chatView: ['view'] });
+	});
+
 	test('a composer of a window with folders creates sessions only in them and in the folder it aims at; one of a window without folders anywhere', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const windowFolders = observableValue<readonly URI[]>('windowFolders', [URI.file('/repo')]);
 		const allowed = (target: string | undefined) => {
 			const composer = store.add(composers.create(URI.parse(`vscode-agents-composer:/${target ?? 'none'}`), { target: target ? { folderUri: URI.file(target) } : undefined, allowedFolders: windowFolders }, async () => { }));
@@ -499,7 +514,7 @@ suite('Chat window composer', () => {
 	test('an explicit New Worktree request is not taken for the remembered preference that otherwise matches it', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/preference'), { target: { folderUri: URI.file('/repo'), placement: 'worktree', placementIsPreference: true } }, async () => { }));
 		const retargets: (boolean | undefined)[] = [];
 		store.add(composer.onDidRetarget(target => retargets.push(target.placementIsPreference)));
@@ -513,7 +528,7 @@ suite('Chat window composer', () => {
 	test('a composer that aims at the folder its host aimed it at follows its host to another folder, such as where the window\'s folder moved; not once the user picked another folder, nor from a folder it does not aim at', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/retarget'), { target: { folderUri: URI.file('/repo'), providerId: 'provider' } }, async () => { }));
 		const retargets: string[] = [];
 		store.add(composer.onDidRetarget(target => retargets.push(`${target.folderUri?.path} ${target.providerId}`)));
@@ -535,7 +550,7 @@ suite('Chat window composer', () => {
 	test('a composer announces the targets the user picked, not the ones its host or restoration set', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/picks'), { target: { folderUri: URI.file('/repo'), providerId: 'provider' } }, async () => { }));
 		const picked: string[] = [];
 		store.add(composer.onDidPickTarget(target => picked.push(`${target.folderUri?.path} ${target.modelId}`)));
@@ -549,7 +564,7 @@ suite('Chat window composer', () => {
 	test('a requested target that differs only by the case of a remote folder retargets the composer: its folders are told apart as their provider does', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const upper = URI.parse('vscode-agent-host://host/home/Repo');
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/case'), { target: { folderUri: upper, providerId: 'provider', sessionTypeId: 'type' } }, async () => { }));
 		const retargets: string[] = [];
@@ -566,7 +581,7 @@ suite('Chat window composer', () => {
 		const { instantiationService } = createServices(store);
 		// As a case-insensitive file system tells its folders apart
 		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase }));
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/windows'), { target: { folderUri: URI.from({ scheme: 'file', path: '/c:/Users/me/Repo' }), providerId: 'provider' } }, async () => { }));
 		const retargets: string[] = [];
 		store.add(composer.onDidRetarget(target => retargets.push(target.folderUri!.path)));
@@ -602,7 +617,7 @@ suite('Chat window composer', () => {
 	test('a composer that follows its host to a folder outside the window\'s folders offers that folder, so its picker shows where its draft is', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/allowed'), { target: { folderUri: URI.file('/repo') }, allowedFolders: constObservable([URI.file('/repo')]) }, async () => { }));
 		const allowed = () => composer.allowedFolders?.get().map(folder => folder.path);
 
@@ -615,7 +630,7 @@ suite('Chat window composer', () => {
 	test('a composer retargeted between two folders outside the window\'s folders keeps the new folder: an observer of its allowed folders, as its picker, sees it only once the picker shows it', () => {
 		const store = disposables.add(new DisposableStore());
 		const { instantiationService } = createServices(store);
-		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const composers = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const composer = store.add(composers.create(URI.parse('vscode-agents-composer:/between'), { target: { folderUri: URI.file('/repo.worktrees/a') }, allowedFolders: constObservable([URI.file('/repo')]) }, async () => { }));
 		// The picker: shows what onDidRetarget aims it at, and falls back to an allowed folder when what it shows is no longer allowed
 		let shown = '/repo.worktrees/a';
@@ -695,7 +710,7 @@ suite('Chat window composer', () => {
 		const reference = { id: 'a', range: new Range(1, 1, 1, 21), data: file.value, isFile: true, isAttachmentReference: true };
 
 		const waitForSession = async (resource: URI) => resource.toString() === started.resource.toString() ? started : undefined;
-		const composers = instantiationService.createInstance(ChatWindowComposers, waitForSession);
+		const composers = instantiationService.createInstance(ChatWindowComposers, waitForSession, CHAT_WINDOW_COMPOSERS_STORAGE_KEY);
 		const typed = composers.create(resource('typed'), { target: { folderUri: URI.file('/repo'), providerId: 'provider', sessionTypeId: 'type', modelId: 'model', requireDevContainer: true }, groupId: 'group' }, open);
 		typed.input.set({ inputText: '#attachment:index.ts fix it', attachments: [file], references: [reference] });
 		const sending = composers.create(resource('sending'), {}, open);
@@ -711,7 +726,7 @@ suite('Chat window composer', () => {
 		composers.dispose();
 		[typed, sending, sent].forEach(composer => composer.dispose());
 
-		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, waitForSession));
+		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, waitForSession, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const stored = ['typed', 'sending', 'sent', 'discarded'].map(name => reloaded.hasStored(resource(name)));
 		const restoredTyped = await reloaded.restore(resource('typed'), open);
 		const restoredSending = await reloaded.restore(resource('sending'), open);
@@ -741,7 +756,7 @@ suite('Chat window composer', () => {
 		const { instantiationService, storageService } = createServices(store);
 		const resource = (name: string) => URI.parse(`vscode-agents-composer:/${name}`);
 		const open = async () => { };
-		const composers = instantiationService.createInstance(ChatWindowComposers, async () => undefined);
+		const composers = instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY);
 		const hostAimed = composers.create(resource('host'), { target: { folderUri: URI.file('/repo') } }, open);
 		const userPicked = composers.create(resource('user'), { target: { folderUri: URI.file('/repo') } }, open);
 		userPicked.setRequestedTarget({ folderUri: URI.file('/repo.worktrees/c') }, 'user');
@@ -751,7 +766,7 @@ suite('Chat window composer', () => {
 		composers.dispose();
 		[hostAimed, userPicked].forEach(composer => composer.dispose());
 
-		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const follows = async (name: string, from: string) => {
 			const restored = await reloaded.restore(resource(name), open);
 			const composer = restored?.kind === 'composer' ? store.add(restored.composer) : undefined;
@@ -766,13 +781,13 @@ suite('Chat window composer', () => {
 		const { instantiationService, storageService } = createServices(store);
 		const resource = (name: string) => URI.parse(`vscode-agents-composer:/${name}`);
 		const open = async () => { };
-		const composers = instantiationService.createInstance(ChatWindowComposers, async () => undefined);
+		const composers = instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY);
 		const all = ['claimed', 'unclaimed', 'open'].map(name => composers.create(resource(name), {}, open));
 		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
 		composers.dispose();
 		all.forEach(composer => composer.dispose());
 
-		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const open2 = store.add(reloaded.create(resource('opened'), {}, open));
 		reloaded.didFinishRestore([resource('claimed')]);
 		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
@@ -793,14 +808,14 @@ suite('Chat window composer', () => {
 			const raw = storageService.get(CHAT_WINDOW_COMPOSERS_STORAGE_KEY, StorageScope.WORKSPACE);
 			return raw ? (parse(raw) as { input: { inputText: string } }[]).map(entry => entry.input.inputText) : [];
 		};
-		const composers = instantiationService.createInstance(ChatWindowComposers, async () => undefined);
+		const composers = instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY);
 		const original = composers.create(resource, {}, open);
 		original.input.set({ inputText: 'unsent', attachments: [] });
 		save();
 		composers.dispose();
 		original.dispose();
 
-		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined));
+		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, async () => undefined, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const first = await reloaded.restore(resource, open);
 		const whileRestored = { again: await reloaded.restore(resource, open), stored: reloaded.hasStored(resource) };
 		// Its window fails to open: the composer goes with it.
@@ -838,7 +853,7 @@ suite('Chat window composer', () => {
 			waits.push(session.path);
 			return session.path === '/late' ? late.p : never.p;
 		};
-		const composers = instantiationService.createInstance(ChatWindowComposers, waitForSession);
+		const composers = instantiationService.createInstance(ChatWindowComposers, waitForSession, CHAT_WINDOW_COMPOSERS_STORAGE_KEY);
 		const originals: IDisposable[] = [];
 		for (const [name, session] of [['late', 'test:/late'], ['unknown', 'test:/unknown'], ['unaccepted', undefined]] as const) {
 			const composer = composers.create(resource(name), {}, open);
@@ -852,7 +867,7 @@ suite('Chat window composer', () => {
 		composers.dispose();
 		originals.forEach(composer => composer.dispose());
 
-		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, waitForSession));
+		const reloaded = store.add(instantiationService.createInstance(ChatWindowComposers, waitForSession, CHAT_WINDOW_COMPOSERS_STORAGE_KEY));
 		const restoring = ['late', 'unknown'].map(name => reloaded.restore(resource(name), open));
 		const unaccepted = await reloaded.restore(resource('unaccepted'), open);
 		late.complete(started);

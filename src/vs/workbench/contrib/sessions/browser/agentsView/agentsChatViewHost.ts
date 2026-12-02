@@ -35,30 +35,30 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 const WAIT_TIMEOUT = 5_000;
 
 /**
- * The composer target of a new chat aimed at `target`, or `false` for one that cannot be: a new worktree without a folder.
- * Without a folder, the composer works in the window's.
- */
-function toComposerTarget(target: IChatViewNewChatTarget): INewSessionTarget | false {
-	if (target.placement === 'worktree' && !target.folder) {
-		return false;
-	}
-	return {
-		folderUri: target.folder,
-		providerId: target.providerId,
-		sessionTypeId: target.sessionType,
-		modelId: target.modelId,
-		modeId: target.modeId,
-		requireDevContainer: target.requireDevContainer,
-		...(target.placement === 'worktree' ? { placement: 'worktree' } : {}),
-	};
-}
-
-/**
  * The host of the Chat view's chats in an editor window whose chat part replaces the Chat view: it shows in the chat part
  * the window's active chat, a new-session composer, or the chat of a session. It shows the chats of sessions only: it
  * leaves local chat and the chats of other kinds to the Chat view (see {@link canShow}).
  */
 export class AgentsChatViewHost implements IChatViewHost {
+
+	/**
+	 * The composer target of a new chat aimed at `target`, or `false` for one that cannot be: a new worktree without a folder.
+	 * Without a folder, the composer works in the window's.
+	 */
+	static toComposerTarget(target: IChatViewNewChatTarget): INewSessionTarget | false {
+		if (target.placement === 'worktree' && !target.folder) {
+			return false;
+		}
+		return {
+			folderUri: target.folder,
+			providerId: target.providerId,
+			sessionTypeId: target.sessionType,
+			modelId: target.modelId,
+			modeId: target.modeId,
+			requireDevContainer: target.requireDevContainer,
+			...(target.placement === 'worktree' ? { placement: 'worktree' } : {}),
+		};
+	}
 
 	constructor(
 		/** Whether New Chat of the Chat view opens a composer here; otherwise the Chat view keeps it (see {@link newChat}). */
@@ -120,7 +120,7 @@ export class AgentsChatViewHost implements IChatViewHost {
 		if (!this._ownsNewChat.get() || !this._available) {
 			return false;
 		}
-		const aimed = target ? toComposerTarget(target) : this._composerTarget();
+		const aimed = target ? AgentsChatViewHost.toComposerTarget(target) : this._composerTarget();
 		if (aimed === false) {
 			return false;
 		}
@@ -190,7 +190,7 @@ export class AgentsChatViewHost implements IChatViewHost {
 			this._notificationService.info(localize('agentsChatViewHost.localChatUnavailable', "Local chat sessions are not available while chats open in the chat area."));
 			throw new CancellationError();
 		}
-		const aimed = options.target && toComposerTarget(options.target);
+		const aimed = options.target && AgentsChatViewHost.toComposerTarget(options.target);
 		if (aimed === false) {
 			this._notificationService.error(localize('agentsChatViewHost.invalidTarget', "A new worktree needs a folder, and a chat without a workspace cannot have one."));
 			throw new CancellationError();
