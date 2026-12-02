@@ -11,7 +11,7 @@ import { IDefaultAccount, IEntitlementsData } from '../../../../../../base/commo
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -1345,6 +1345,31 @@ suite('Editor cloud sandbox discovery', () => {
 		}, {
 			connectedAddress: address, network: [], created: 0,
 			connected: [{ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name }],
+		});
+	});
+
+	test('maps task and runtime chats to their sandbox environment as tasks come and go', async () => {
+		const h = createHarness(store, { chatVisible: false });
+		const runtimeResource = URI.from({ scheme: sessionType, path: `/${discovered.sessionId}` });
+		const unknownTask = cloudSandboxTaskResource('unknown-task');
+		const lookup = () => [resource, runtimeResource, unknownTask].map(candidate => h.contribution.getChatEnvironmentId(candidate, undefined));
+		const taskEnvironment = derived(reader => h.contribution.getChatEnvironmentId(resource, reader));
+		const observed: (string | undefined)[] = [];
+		store.add(autorun(reader => { observed.push(taskEnvironment.read(reader)); }));
+
+		const before = lookup();
+		await h.setChatVisible(true);
+		await h.contribution.connect({ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name });
+		const listed = lookup();
+		h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [discovered.taskId] };
+		await h.refresh();
+		const removed = lookup();
+
+		assert.deepStrictEqual({ before, listed, removed, observed }, {
+			before: [undefined, undefined, undefined],
+			listed: [discovered.environmentId, discovered.environmentId, undefined],
+			removed: [undefined, discovered.environmentId, undefined],
+			observed: [undefined, discovered.environmentId, undefined],
 		});
 	});
 

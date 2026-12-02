@@ -162,11 +162,19 @@ function fixture(store: DisposableStore, action: ArtifactAction = codeAction, st
 		return handle;
 	};
 	const deletedSessions = store.add(new Emitter<string>());
+	const archivedSessions = new Set<string>();
+	const archivedChanges = store.add(new Emitter<{ session: string; archived: boolean }>());
+	const sessionLeases: string[] = [];
 	const runtime: IArtifactRuntime = {
 		authority: { id: 'test-authority', targetHost: 'test-host', location: 'host' },
 		available, enabled,
 		isOwner: () => !store.isDisposed,
-		acquireSession: async () => ({ object: session, dispose() { } }),
+		acquireSession: async id => {
+			sessionLeases.push(id);
+			return { object: session, dispose: () => { sessionLeases.splice(sessionLeases.indexOf(id), 1); } };
+		},
+		isSessionArchived: async id => archivedSessions.has(id),
+		onDidChangeSessionArchived: archivedChanges.event,
 		onDidDeleteSession: deletedSessions.event,
 		authorize: async () => ({ kind: 'allowed' }),
 		postNotice: async notice => { notices.push(notice); },
@@ -191,6 +199,16 @@ function fixture(store: DisposableStore, action: ArtifactAction = codeAction, st
 		setCanonicalKey: (key: string) => { canonicalKey = key; },
 		setAuthenticationRequired: (required: boolean) => { authenticationRequired = required; changed.fire(); },
 		deleteSession: (id: string) => deletedSessions.fire(id),
+		sessionLeases: () => [...sessionLeases].sort(),
+		markArchived: (id: string) => archivedSessions.add(id),
+		setArchived: (id: string, archived: boolean) => {
+			if (archived) {
+				archivedSessions.add(id);
+			} else {
+				archivedSessions.delete(id);
+			}
+			archivedChanges.fire({ session: id, archived });
+		},
 		onAuthentication: (hook: (token: CancellationToken) => Promise<void>) => { authenticationHook = hook; },
 	};
 }
@@ -258,6 +276,33 @@ suite('Artifact Integrations', () => {
 		}, {
 			initiallyDisabled: { resources: 0, disposedResources: 0 }, resumed: true, active: false,
 			counts: { resources: 1, disposedResources: 1 }, unchanged: true,
+		});
+	}));
+
+	test('restores automation only in sessions that are not archived, and archiving releases a session until it is unarchived', () => run(async store => {
+		const firstStore = store.add(new DisposableStore());
+		const first = fixture(firstStore);
+		for (const session of ['active', 'archived']) {
+			const reference = firstStore.add(await first.service.acquireArtifact(session, artifact.id));
+			await reference.object.configure('test', 0, { automatic: true });
+		}
+		await first.service.whenIdle();
+		firstStore.dispose();
+		await first.service.whenIdle();
+		const f = fixture(store, codeAction, first.storage);
+		f.markArchived('archived');
+		const observe = () => ({ leases: f.sessionLeases(), automating: f.bindings.filter(binding => binding.automation).map(binding => binding.context.session) });
+		await f.service.initialize();
+		const restored = observe();
+		f.setArchived('active', true);
+		await timeout(0);
+		const archived = observe();
+		f.setArchived('archived', false);
+		await timeout(0);
+		assert.deepStrictEqual({ restored, archived, unarchived: observe() }, {
+			restored: { leases: ['active'], automating: ['active'] },
+			archived: { leases: [], automating: [] },
+			unarchived: { leases: ['archived'], automating: ['archived'] },
 		});
 	}));
 
@@ -1812,6 +1857,68 @@ suite('Artifact Integrations', () => {
 		f.session.set({ ...f.session.get(), artifacts: [{ ...artifact, origin: { chat: 'replacement-chat' } }] }, undefined);
 		const reopened = store.add(await f.service.acquireArtifact('session', artifact.id));
 		assert.deepStrictEqual(reopened.object.snapshot.get().artifact.origin, artifact.origin);
+	}));
+
+	test('a binding stored without an origin captures the first origin when reopened, unless its account changed', () => run(async store => {
+		const f = fixture(store, codeAction, new MemoryStorage(), { ...artifact, origin: undefined });
+		const first = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await first.object.configure('test', 0, { automatic: false });
+		first.dispose();
+		await f.service.whenIdle();
+		const storedOrigin = () => f.service.ledger.state.get().bindings[0].artifact.origin;
+		f.session.set({ ...f.session.get(), artifacts: [artifact] }, undefined);
+		f.setCredentialScope('account-b');
+		const otherAccount = store.add(await f.service.acquireArtifact('session', artifact.id));
+		const afterOtherAccount = storedOrigin();
+		otherAccount.dispose();
+		await f.service.whenIdle();
+		f.setCredentialScope('account-a');
+		const reopened = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await f.service.whenIdle();
+		const adopted = { snapshot: reopened.object.snapshot.get().artifact.origin, binding: f.bindings.at(-1)?.context.artifact.origin, stored: storedOrigin() };
+		reopened.dispose();
+		await f.service.whenIdle();
+		f.session.set({ ...f.session.get(), artifacts: [{ ...artifact, origin: { chat: 'replacement-chat' } }] }, undefined);
+		const replaced = store.add(await f.service.acquireArtifact('session', artifact.id));
+		assert.deepStrictEqual({ afterOtherAccount, adopted, kept: replaced.object.snapshot.get().artifact.origin }, {
+			afterOtherAccount: undefined,
+			adopted: { snapshot: artifact.origin, binding: artifact.origin, stored: artifact.origin },
+			kept: artifact.origin,
+		});
+	}));
+
+	test('an acquired artifact that gains its first origin is bound again once its runs settle, and keeps that origin', () => run(async store => {
+		const started = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const action: ArtifactAction = {
+			...codeAction,
+			prepare: async () => ({ kind: 'ready', value: { run: async () => { void started.complete(); await release.p; return { kind: 'completed', summary: 'Done' }; } } }),
+		};
+		const f = fixture(store, action, new MemoryStorage(), { ...artifact, origin: undefined });
+		const reference = store.add(await f.service.acquireArtifact('session', artifact.id));
+		await reference.object.invoke('test', 'act', 'chat', 'request');
+		await started.p;
+		f.session.set({ ...f.session.get(), artifacts: [artifact] }, undefined);
+		await timeout(0);
+		const whileRunning = f.bindings.map(binding => binding.context.artifact.origin);
+		await release.complete();
+		await waitForState(reference.object.snapshot, snapshot => !!snapshot.artifact.origin && snapshot.contributions[0]?.view.availability.kind === 'available');
+		f.session.set({ ...f.session.get(), artifacts: [{ ...artifact, origin: { chat: 'replacement-chat' } }] }, undefined);
+		await timeout(0);
+		await f.service.whenIdle();
+		assert.deepStrictEqual({
+			whileRunning,
+			runs: reference.object.snapshot.get().runs.map(run => run.state),
+			bindings: f.bindings.map(binding => binding.context.artifact.origin),
+			snapshot: reference.object.snapshot.get().artifact.origin,
+			stored: f.service.ledger.state.get().bindings[0].artifact.origin,
+		}, {
+			whileRunning: [undefined],
+			runs: ['completed'],
+			bindings: [undefined, artifact.origin],
+			snapshot: artifact.origin,
+			stored: artifact.origin,
+		});
 	}));
 
 	test('history is paged independently of the bounded live snapshot', () => run(async store => {

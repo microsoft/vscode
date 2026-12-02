@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { LanguageModelToolApprovalClassification, LanguageModelToolInvokedClassification, LanguageModelToolInvokedEvent } from '../../telemetry/common/languageModelToolTelemetry.js';
-import { ITelemetryService, normalizeModelRouterTelemetryId } from '../../telemetry/common/telemetry.js';
+import { ITelemetryService, normalizeModelRouterTelemetryId, TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import { TelemetryTrustedValue } from '../../telemetry/common/telemetryUtils.js';
 import { hash } from '../../../base/common/hash.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
@@ -27,13 +27,20 @@ import { getAgentHostChatId, isSubagentSession, type ISessionWithDefaultChat } f
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../common/otel/agentHostOTelService.js';
 import type { ToolInvokedResult } from './agentHostToolCallTracker.js';
 import type { AutomaticTitleGenerationStrategy } from './agentHostSessionTitleController.js';
-import { multiplexProperties, type IAgentHostRestrictedTelemetry, type IAgentHostRestrictedTelemetryContext } from './agentHostRestrictedTelemetry.js';
+import { multiplexProperties, type IAgentHostRestrictedTelemetry, type IAgentHostRestrictedTelemetryContext, type TelemetryMeasurements, type TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostClientType } from '../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, type AgentHostPrewarmSkipReason, type CodexModelProvider, type AgentHostProviderSendStage, type AgentHostTurnFailureStage, type AgentHostTurnSendStage, type IAgentHostClientTelemetryContext, type IAgentProviderTurnTelemetryContext, type ICodexAccountTelemetryContext } from '../common/agentHostTelemetry.js';
 import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
 import { toCopilotTelemetryData } from './shared/copilotSkuTelemetry.js';
 import { getCodexAccountTelemetryData, type CodexAccountTelemetryClassification } from './codex/codexAccountTelemetry.js';
+import { MCP_ROUTING_PROXY_NAME_PREFIX } from './copilot/copilotMcpToolRoutingCache.js';
 import { groupAgentHostProviderTimings, sanitizeAgentHostProviderTiming, type AgentHostProviderTimingMeasurement, type AgentHostProviderTimingMeasurements, type IAgentHostProviderTiming } from '../common/agentHostProviderTiming.js';
+
+function toTelemetryToolId(toolId: string): string {
+	return toolId.startsWith(MCP_ROUTING_PROXY_NAME_PREFIX) ? `${MCP_ROUTING_PROXY_NAME_PREFIX}redacted` : toolId;
+}
+
+type ScopedChatTelemetry = () => Promise<IAgentHostRestrictedTelemetryContext | undefined>;
 
 /* __GDPR__
 	"copilot-chat/conversation.messageText": {
@@ -1859,6 +1866,13 @@ export function formatModelMessageTextForTelemetry(content: string, wireReasonin
 export class AgentHostTelemetryReporter {
 
 	declare readonly _serviceBrand: undefined;
+	private _scopedChatTelemetry?: ScopedChatTelemetry;
+
+	static forScopedChat(telemetryService: ITelemetryService, resolveContext: ScopedChatTelemetry): AgentHostTelemetryReporter {
+		const reporter = new AgentHostTelemetryReporter(telemetryService);
+		reporter._scopedChatTelemetry = resolveContext;
+		return reporter;
+	}
 
 	constructor(
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
@@ -1869,6 +1883,26 @@ export class AgentHostTelemetryReporter {
 	private get _restricted(): IAgentHostRestrictedTelemetry | undefined {
 		const ts = this._telemetryService as Partial<IAgentHostRestrictedTelemetry>;
 		return typeof ts.sendEnhancedGHTelemetryEvent === 'function' ? ts as IAgentHostRestrictedTelemetry : undefined;
+	}
+
+	private async _sendRestrictedChatEvent(sender: IAgentHostRestrictedTelemetry, eventName: string, properties: TelemetryProps, measurements?: TelemetryMeasurements, internalEventName?: string): Promise<void> {
+		if (this._scopedChatTelemetry) {
+			if (this._telemetryService.telemetryLevel < TelemetryLevel.USAGE) {
+				return;
+			}
+			const context = await this._scopedChatTelemetry();
+			if (context?.restrictedTelemetryEnabled) {
+				sender.sendEnhancedGHTelemetryEventForContext(context, eventName, properties, measurements);
+			}
+			if (internalEventName && context?.isInternal) {
+				sender.sendInternalMSFTTelemetryEventForContext(context, internalEventName, properties, measurements);
+			}
+		} else {
+			sender.sendEnhancedGHTelemetryEvent(eventName, properties, measurements);
+			if (internalEventName) {
+				sender.sendInternalMSFTTelemetryEvent(internalEventName, properties, measurements);
+			}
+		}
 	}
 
 	private _copilotTelemetryContext(provider: string): IAgentHostCopilotSkuTelemetry {
@@ -2000,7 +2034,7 @@ export class AgentHostTelemetryReporter {
 		if (!restricted || !clientRequestId || tools.length === 0) {
 			return;
 		}
-		restricted.sendEnhancedGHTelemetryEvent('request.options.tools', await multiplexProperties({
+		await this._sendRestrictedChatEvent(restricted, 'request.options.tools', await multiplexProperties({
 			headerRequestId: clientRequestId,
 			...(sdkSessionId ? { sdkSessionId } : {}),
 			conversationId: AgentSession.id(session),
@@ -2038,8 +2072,7 @@ export class AgentHostTelemetryReporter {
 			messageText: content,
 		});
 		const measurements = { messageCharLen: content.length };
-		restricted.sendEnhancedGHTelemetryEvent('conversation.messageText', properties, measurements);
-		restricted.sendInternalMSFTTelemetryEvent('conversation.messageText', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'conversation.messageText', properties, measurements, 'conversation.messageText');
 	}
 
 	/**
@@ -2058,7 +2091,7 @@ export class AgentHostTelemetryReporter {
 	 */
 	async modelMessageText(session: string, chat: string, clientType: AgentHostClientType, content: string, turnIndex: number, clientRequestId: string | undefined, sdkSessionId?: string, reasoningText?: string): Promise<void> {
 		const restricted = this._restricted;
-		if (!restricted || restricted.isRestrictedTelemetryActive === false || (!content && !reasoningText)) {
+		if (!restricted || (!this._scopedChatTelemetry && restricted.isRestrictedTelemetryActive === false) || (!content && !reasoningText)) {
 			return;
 		}
 		await Promise.resolve();
@@ -2074,8 +2107,7 @@ export class AgentHostTelemetryReporter {
 			messageText,
 		});
 		const measurements = { messageCharLen: content.length };
-		restricted.sendEnhancedGHTelemetryEvent('conversation.messageText', properties, measurements);
-		restricted.sendInternalMSFTTelemetryEvent('conversation.messageText', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'conversation.messageText', properties, measurements, 'conversation.messageText');
 	}
 
 	/**
@@ -2088,7 +2120,12 @@ export class AgentHostTelemetryReporter {
 		const session = report.owner;
 		const conversationId = AgentSession.id(session);
 		const chatSessionId = getTelemetryChatSessionId(report.chat);
-		const toolCounts = JSON.stringify(report.toolCounts);
+		const normalizedCounts = new Map<string, number>();
+		for (const [toolId, count] of Object.entries(report.toolCounts)) {
+			const normalizedId = toTelemetryToolId(toolId);
+			normalizedCounts.set(normalizedId, (normalizedCounts.get(normalizedId) ?? 0) + count);
+		}
+		const toolCounts = JSON.stringify(Object.fromEntries(normalizedCounts));
 		this._telemetryService.publicLog2<IAgentHostToolCallDetailsEvent, IAgentHostToolCallDetailsClassification>('toolCallDetails', {
 			...toInitiatorTelemetry(report.clientContext),
 			...toCopilotTelemetryData(report.telemetryContext),
@@ -2125,7 +2162,7 @@ export class AgentHostTelemetryReporter {
 			responseType: report.responseType,
 			...(report.model ? { model: report.model } : {}),
 			toolCounts,
-			availableTools: JSON.stringify(report.availableTools),
+			availableTools: JSON.stringify(report.availableTools.map(toTelemetryToolId)),
 		});
 		const measurements = {
 			numRequests: report.numRequests,
@@ -2137,8 +2174,7 @@ export class AgentHostTelemetryReporter {
 			parallelToolCallRounds: report.parallelToolCallRounds,
 			parallelToolCallsTotal: report.parallelToolCallsTotal,
 		};
-		restricted.sendEnhancedGHTelemetryEvent('toolCallDetailsExternal', properties, measurements);
-		restricted.sendInternalMSFTTelemetryEvent('toolCallDetailsInternal', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'toolCallDetailsExternal', properties, measurements, 'toolCallDetailsInternal');
 	}
 
 	/** Emits the workbench-compatible tool-approval telemetry from the agent host on the standard telemetry channel. */
@@ -2153,7 +2189,7 @@ export class AgentHostTelemetryReporter {
 			isSubagentSession: isSubagentSession(session),
 			chatSessionId: agentSessionId,
 			requestId: report.turnId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			confirmKind: report.confirmKind,
@@ -2170,7 +2206,7 @@ export class AgentHostTelemetryReporter {
 	}
 
 	/** Emits the extension's restricted `automode.routerDecisionRestricted` event from authoritative SDK fields. */
-	autoModeRouterDecision(report: IAgentHostAutoModeRouterDecisionReport): void {
+	async autoModeRouterDecision(report: IAgentHostAutoModeRouterDecisionReport): Promise<void> {
 		const restricted = this._restricted;
 		if (!restricted) {
 			return;
@@ -2208,7 +2244,7 @@ export class AgentHostTelemetryReporter {
 			...(categoryScores.needs_reasoning !== undefined ? { scoreNeedsReasoning: categoryScores.needs_reasoning } : {}),
 			...(categoryScores.no_reasoning !== undefined ? { scoreNoReasoning: categoryScores.no_reasoning } : {}),
 		};
-		restricted.sendEnhancedGHTelemetryEvent('automode.routerDecisionRestricted', properties, measurements);
+		await this._sendRestrictedChatEvent(restricted, 'automode.routerDecisionRestricted', properties, measurements);
 	}
 
 	/**
@@ -2223,7 +2259,7 @@ export class AgentHostTelemetryReporter {
 	 *
 	 * @param report The invoked skill's metadata (from the SDK `skill.invoked` payload).
 	 */
-	skillContentRead(report: IAgentHostSkillContentReadReport): void {
+	async skillContentRead(report: IAgentHostSkillContentReadReport): Promise<void> {
 		const restricted = this._restricted;
 		if (!restricted || !report.name) {
 			return;
@@ -2250,8 +2286,7 @@ export class AgentHostTelemetryReporter {
 			skillStorage,
 			skillContentHash: contentHash,
 		});
-		restricted.sendEnhancedGHTelemetryEvent('skillContentRead', plaintextProps);
-		restricted.sendInternalMSFTTelemetryEvent('skillContentRead', plaintextProps);
+		await this._sendRestrictedChatEvent(restricted, 'skillContentRead', plaintextProps, undefined, 'skillContentRead');
 	}
 
 	/**
@@ -2512,7 +2547,7 @@ export class AgentHostTelemetryReporter {
 			} : {}),
 			initiatorClientConnectionState: report.initiatorClientConnectionState,
 			blockedOn: report.blockedOn,
-			toolId: report.toolId,
+			toolId: report.toolId === undefined ? undefined : toTelemetryToolId(report.toolId),
 			toolSourceKind: report.toolSourceKind,
 			inFlightToolCallCount: report.inFlightToolCallCount,
 			quietTimeMs: report.quietTimeMs,
@@ -2613,7 +2648,7 @@ export class AgentHostTelemetryReporter {
 			...toCopilotTelemetryData(report.telemetryContext),
 			result: report.result,
 			chatSessionId: session,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
@@ -2632,7 +2667,7 @@ export class AgentHostTelemetryReporter {
 			chatSessionId: getTelemetryChatSessionId(report.session),
 			isSubagentSession: isSubagent,
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			...(report.mcpSourceKind ? { mcpSourceKind: report.mcpSourceKind } : {}),
@@ -2680,7 +2715,7 @@ export class AgentHostTelemetryReporter {
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
 			blockerKind: report.blockerKind,
 			toolCallId: report.toolCallId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolSourceKind: report.toolSourceKind,
 			executorClientConnectionState: report.executorClientConnectionState,
 			stalledTimeMs: report.stalledTimeMs,
@@ -2699,7 +2734,7 @@ export class AgentHostTelemetryReporter {
 			...toSubagentKindTelemetry(isSubagent, report.subagentKind),
 			blockerKind: report.blockerKind,
 			toolCallId: report.toolCallId,
-			toolId: report.toolId,
+			toolId: toTelemetryToolId(report.toolId),
 			toolSourceKind: report.toolSourceKind,
 			executorClientConnectionState: report.executorClientConnectionState,
 			result: report.result,

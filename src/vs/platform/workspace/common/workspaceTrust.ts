@@ -20,7 +20,19 @@ export interface WorkspaceTrustRequestButton {
 
 export interface ResourceTrustRequestOptions {
 	readonly uri: URI;
+	/**
+	 * All the resources to trust together, `uri` among them. Those not yet trusted are asked for in one request and
+	 * trusted or not together.
+	 */
+	readonly uris?: readonly URI[];
+	/**
+	 * The saved workspace file the resources are in. As an editor window trusts a workspace, it is trusted together
+	 * with them, but it is not one of them: a request shows it as the workspace, not as a folder.
+	 */
+	readonly workspaceFile?: URI;
 	readonly message?: string;
+	/** The message for when several of {@link uris} are asked for, as those already trusted are not. */
+	readonly pluralMessage?: string;
 	/** Label of the remote agent environment hosting the resource, when it is not on this computer. */
 	readonly remoteHostLabel?: string;
 }
@@ -36,6 +48,20 @@ export interface IWorkspaceTrustEnablementService {
 	readonly _serviceBrand: undefined;
 
 	isWorkspaceTrustEnabled(): boolean;
+}
+
+export interface IWorkspaceTrustAuthorityMapping {
+	readonly scheme: string;
+	readonly authority: string;
+	readonly targetScheme: string;
+	readonly targetAuthority: string;
+	/**
+	 * Additional authorities under {@link targetScheme} that identify the same remote
+	 * host (for example a Dev Tunnel's `<tunnelId>.<clusterId>` alongside its label,
+	 * or an SSH authority with/without explicit default port 22). Checked when reading
+	 * or revoking trust; newly granted trust is persisted under {@link targetAuthority}.
+	 */
+	readonly alternateTargetAuthorities?: readonly string[];
 }
 
 export const IWorkspaceTrustManagementService = createDecorator<IWorkspaceTrustManagementService>('workspaceTrustManagementService');
@@ -69,6 +95,13 @@ export interface IWorkspaceTrustManagementService {
 
 	/** Automatically trusts an exact scheme and authority for the registration's lifetime, without persisting user trust. */
 	registerTrustedAuthority(scheme: string, authority: string): IDisposable;
+
+	/**
+	 * Shares Workspace Trust between an exact `(scheme, authority)` and `(targetScheme, targetAuthority)`
+	 * (plus any {@link IWorkspaceTrustAuthorityMapping.alternateTargetAuthorities}) for the registration's lifetime.
+	 * Legacy trust persisted directly under `(scheme, authority)` stays honored and is cleared on revocation.
+	 */
+	registerTrustAuthorityMapping(mapping: IWorkspaceTrustAuthorityMapping): IDisposable;
 
 	getTrustedUris(): URI[];
 	/** Preserves unchanged approvals; rejects if a newly resolved source's provider changes before persistence. */

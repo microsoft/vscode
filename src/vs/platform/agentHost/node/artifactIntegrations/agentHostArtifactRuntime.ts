@@ -22,20 +22,35 @@ import { ArtifactChatAction, ArtifactChatEvent, ArtifactProtocolChatAccess } fro
 import { AgentHostArtifactIntegrationsConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { readSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { IArtifactIntegrationNoticeChanges, readArtifactIntegrationNotice, readArtifactIntegrationNoticeChanges, toArtifactIntegrationNoticeMeta } from '../../common/meta/agentHostArtifactIntegrationMeta.js';
-import { isSessionStatusArchived, ResponsePartKind } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, isSessionStatusArchived, ResponsePartKind } from '../../common/state/sessionState.js';
+import { ActionType } from '../../common/state/sessionActions.js';
 import type { SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { AgentHostStateManager } from '../agentHostStateManager.js';
 
 export const IAgentHostArtifactEventService = createDecorator<AgentHostArtifactEventService>('agentHostArtifactEventService');
 
+/** The entries one agent request recorded, promoted or found already recorded in a chat, once the change is persisted. */
+export interface IAgentHostRecordedArtifacts {
+	readonly session: string;
+	readonly chat: string;
+	readonly turnId: string | undefined;
+	readonly artifactIds: readonly string[];
+}
+
 export class AgentHostArtifactEventService extends Disposable {
 	declare readonly _serviceBrand: undefined;
 	private readonly emitter = this._register(new Emitter<ArtifactChatEvent>());
 	readonly onDidChange = this.emitter.event;
+	private readonly recordings = this._register(new Emitter<IAgentHostRecordedArtifacts>());
+	readonly onDidRecordArtifacts = this.recordings.event;
 
 	accept(event: ArtifactChatEvent): void {
 		this.emitter.fire(event);
+	}
+
+	acceptRecordedArtifacts(recorded: IAgentHostRecordedArtifacts): void {
+		this.recordings.fire(recorded);
 	}
 }
 
@@ -83,6 +98,8 @@ export interface IAgentHostArtifactCallbacks {
 	postNotice(chat: string, part: ArtifactChatNotice, merge: (previous: SystemNotificationResponsePart, next: ArtifactChatNotice) => ArtifactChatNotice | undefined): void;
 	/** Fires when a session's data is permanently deleted, as opposed to the session being unloaded. */
 	readonly onDidDeleteSession?: Event<string>;
+	/** Whether a session is archived, read without restoring it. */
+	isSessionArchived?(session: URI): Promise<boolean>;
 }
 
 export class AgentHostArtifactRuntime extends Disposable {
@@ -150,6 +167,13 @@ export class AgentHostArtifactRuntime extends Disposable {
 				return stateManager.rootState.agents.find(agent => agent.provider === provider)?.displayName;
 			},
 			onDidDeleteSession: callbacks.onDidDeleteSession,
+			isSessionArchived: callbacks.isSessionArchived && (session => callbacks.isSessionArchived!(URI.parse(session, true))),
+			// Archiving or unarchiving a session that is not loaded also emits its action.
+			onDidChangeSessionArchived: (listener, thisArgs, disposables) => stateManager.onDidEmitEnvelope(({ channel, action, rejectionReason }) => {
+				if (!rejectionReason && action.type === ActionType.SessionIsArchivedChanged && !isAhpChatChannel(channel)) {
+					listener.call(thisArgs, { session: channel, archived: action.isArchived });
+				}
+			}, null, disposables),
 			acquireSession: async session => {
 				const reference = await this.acquire(session, callbacks, (): ArtifactSessionState => {
 					const state = stateManager.getSessionState(session);
