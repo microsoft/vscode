@@ -16,7 +16,7 @@ import { InMemoryStorageService } from '../../../../../../platform/storage/commo
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatInteractivity, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsService.js';
-import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, WINDOW_CHATS_SHOW_MORE_ID, getScopeToggleLabel, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
+import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
 import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
@@ -734,50 +734,24 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('lists only the window\'s own chats without a workspace, capped, with a row to show all windows\' chats and back', () => {
+	test('lists only the window\'s own chats without a workspace, capped, and all chats without window chats', () => {
 		const own = ['o1', 'o2', 'o3', 'o4'].map((id, i) => createSession(id, { quickChat: true, updatedAt: NOW - 1_000 * (i + 1) }));
 		const others = ['x1', 'x2'].map(id => createSession(id, { quickChat: true, updatedAt: NOW - 500 }));
 		const repo = createSession('r1', { workspaceLabel: 'Repo', updatedAt: NOW - 100 });
 		const ownIds = new Set(own.map(session => session.sessionId));
-		const isOwn = (session: ISession) => ownIds.has(session.sessionId);
-		const describe = (result: ReturnType<typeof buildSessionsListModel>) => describeNodes(result.children).map(node => {
-			const n = node as { section?: string; children?: unknown[]; showMore?: string; mode?: string; remaining?: number };
-			if (n.showMore) {
-				return { showMore: n.mode, remaining: n.remaining };
-			}
-			return n;
-		});
-		const toggleLabel = (result: ReturnType<typeof buildSessionsListModel>) => {
-			const chats = result.children.find(node => isSessionSection(node.element) && node.element.id === QUICK_CHATS_SECTION_ID);
-			const toggle = [...(chats?.children ?? [])].map(node => node.element).find(element => isSessionShowMore(element) && element.stateId === WINDOW_CHATS_SHOW_MORE_ID);
-			return toggle && isSessionShowMore(toggle) ? getScopeToggleLabel(toggle) : undefined;
-		};
 		const input = (windowChats: ISessionsListModelInput['windowChats'], sessions: readonly ISession[] = [...own, ...others, repo]) => createInput({ sessions, sessionGroupLimit: 3, windowChats, someProviderSupportsQuickChats: true });
 
-		const ownOnly = buildSessionsListModel(input({ showingAll: false, isOwn }));
-		const all = buildSessionsListModel(input({ showingAll: true, isOwn }));
-		const noOwn = buildSessionsListModel(input({ showingAll: false, isOwn: () => false }, [...others]));
-		const unchanged = buildSessionsListModel(input(undefined));
-
 		assert.deepStrictEqual({
-			ownOnly: describe(ownOnly), ownOnlyToggle: toggleLabel(ownOnly),
-			all: describe(all), allToggle: toggleLabel(all),
-			noOwn: describe(noOwn), noOwnToggle: toggleLabel(noOwn),
-			unchanged: describe(unchanged),
+			ownOnly: describeNodes(buildSessionsListModel(input({ isOwn: session => ownIds.has(session.sessionId) })).children),
+			noOwn: describeNodes(buildSessionsListModel(input({ isOwn: () => false }, [...others])).children),
+			all: describeNodes(buildSessionsListModel(input(undefined)).children),
 		}, {
 			ownOnly: [
-				{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }, { session: 'o2' }, { session: 'o3' }, { showMore: 'sessions', mode: 'more', remaining: 1 }, { showMore: 'folders', mode: 'more', remaining: 2 }] },
+				{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }, { session: 'o2' }, { session: 'o3' }, { showMore: 'sessions', mode: 'more', remaining: 1 }] },
 				{ section: 'workspace:Repo', children: [{ session: 'r1' }] },
 			],
-			ownOnlyToggle: 'Show All Chats',
+			noOwn: [],
 			all: [
-				{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'x1' }, { session: 'x2' }, { session: 'o1' }, { showMore: 'sessions', mode: 'more', remaining: 3 }, { showMore: 'folders', mode: 'less', remaining: 2 }] },
-				{ section: 'workspace:Repo', children: [{ session: 'r1' }] },
-			],
-			allToggle: 'Show Only This Window\'s Chats',
-			noOwn: [{ section: QUICK_CHATS_SECTION_ID, children: [{ placeholder: QUICK_CHATS_SECTION_ID }, { showMore: 'folders', mode: 'more', remaining: 2 }] }],
-			noOwnToggle: 'Show All Chats',
-			unchanged: [
 				{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'x1' }, { session: 'x2' }, { session: 'o1' }, { showMore: 'sessions', mode: 'more', remaining: 3 }] },
 				{ section: 'workspace:Repo', children: [{ session: 'r1' }] },
 			],
@@ -798,11 +772,11 @@ suite('Sessions - SessionsListModel', () => {
 			someProviderSupportsQuickChats: true,
 			appliesScopeBarPick: true,
 			matchesInboxScope: session => filters.matchesInboxScope(session),
-			windowChats: { showingAll: false, isOwn: session => session.sessionId === 'o1' },
+			windowChats: { isOwn: session => session.sessionId === 'o1' },
 		}));
 
 		assert.deepStrictEqual(describeNodes(result.children), [
-			{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }, { showMore: 'folders', mode: 'more', remaining: 1 }] },
+			{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }] },
 			{ section: 'workspace:App', children: [{ session: 'a1' }] },
 		]);
 	});

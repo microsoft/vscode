@@ -802,7 +802,6 @@ export class SessionsView extends ViewPane {
 			otherWorkspaces,
 			toggleOtherWorkspaces: () => this.toggleShowAllWorkspaces(),
 			windowChats: this.windowChats.state,
-			toggleWindowChats: () => this.windowChats.setShowingAll(!this.windowChats.state.get()?.showingAll),
 			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,

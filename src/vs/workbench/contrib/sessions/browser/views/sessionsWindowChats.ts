@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { derived, IObservable, ISettableObservable, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { derived, IObservable, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { isEmptyWorkspaceIdentifier } from '../../../../../platform/workspace/common/workspace.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
@@ -13,42 +14,33 @@ import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 /** The resources of the sessions a window started, the latest last; stored with the window. */
 const STARTED_STORAGE_KEY = 'sessions.windowStartedSessions';
-const SHOW_ALL_STORAGE_KEY = 'sessions.windowShowAllChats';
 /** How many sessions a window remembers. */
 const MAX_STARTED = 500;
 
-/** What the sessions list shows of the chats without a workspace in a window that has chats of its own: see {@link SessionsWindowChats}. */
+/** Which chats without a workspace a window's sessions list shows: see {@link SessionsWindowChats}. */
 export interface IWindowChatsState {
-	/** Whether the list shows the chats of all windows, rather than those the window started. */
-	readonly showingAll: boolean;
 	/** Whether the window started `session`. */
 	readonly isOwn: (session: ISession) => boolean;
 }
 
 /**
- * What the sessions list of an editor window in Agents mode shows of the chats without a workspace: by default only those
- * the window started, which {@link SessionsWindowChatsContribution} remembers with the window across reloads, or those of
- * all windows. Both are remembered per window.
+ * Which chats without a workspace the sessions list of a folder or workspace window in Agents mode shows: only those the
+ * window started, which {@link SessionsWindowChatsContribution} remembers with the window across reloads.
  */
 export class SessionsWindowChats extends Disposable {
 
-	private readonly _showingAll: ISettableObservable<boolean>;
-
 	/**
-	 * In an editor window in Agents mode, what its sessions list shows of the chats without a workspace; `undefined`
-	 * elsewhere, such as outside the mode or in the Agents window, which list all chats.
+	 * In a folder or workspace window in Agents mode, which chats without a workspace its sessions list shows; `undefined`
+	 * elsewhere, such as in an empty window, outside the mode or in the Agents window, which list all chats.
 	 */
 	readonly state: IObservable<IWindowChatsState | undefined>;
 
 	constructor(
-		@IStorageService private readonly storageService: IStorageService,
+		@IStorageService storageService: IStorageService,
 		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
 		super();
 		const storageListener = this._register(new DisposableStore());
-		this._showingAll = observableValue(this, storageService.getBoolean(SHOW_ALL_STORAGE_KEY, StorageScope.WORKSPACE, false));
-		this._register(storageService.onDidChangeValue(StorageScope.WORKSPACE, SHOW_ALL_STORAGE_KEY, storageListener)(() =>
-			this._showingAll.set(storageService.getBoolean(SHOW_ALL_STORAGE_KEY, StorageScope.WORKSPACE, false), undefined)));
 		const startedChanged = observableSignalFromEvent(this, storageService.onDidChangeValue(StorageScope.WORKSPACE, STARTED_STORAGE_KEY, storageListener));
 		const started = derived(this, reader => {
 			startedChanged.read(reader);
@@ -57,11 +49,11 @@ export class SessionsWindowChats extends Disposable {
 		const agentsModeChanged = observableSignalFromEvent(this, agentsModeService.onDidChange);
 		this.state = derived(this, reader => {
 			agentsModeChanged.read(reader);
-			if (!agentsModeService.isActive) {
+			if (!SessionsWindowChats.listsOwnChats(agentsModeService)) {
 				return undefined;
 			}
 			const own = started.read(reader);
-			return { showingAll: this._showingAll.read(reader), isOwn: session => own.has(session.resource.toString()) };
+			return { isOwn: session => own.has(session.resource.toString()) };
 		});
 	}
 
@@ -75,16 +67,15 @@ export class SessionsWindowChats extends Disposable {
 		}
 	}
 
-	/** Switches the window's list between the chats of all windows and those the window started; remembered with the window. */
-	setShowingAll(showingAll: boolean): void {
-		this.storageService.store(SHOW_ALL_STORAGE_KEY, showingAll, StorageScope.WORKSPACE, StorageTarget.MACHINE);
-		this._showingAll.set(showingAll, undefined);
+	/** Whether the window lists only its own chats without a workspace: a folder or workspace window in Agents mode. */
+	static listsOwnChats(agentsModeService: IAgentsModeService): boolean {
+		return agentsModeService.isActive && !isEmptyWorkspaceIdentifier(agentsModeService.getWindowWorkspace());
 	}
 }
 
 /**
- * Remembers with the window the sessions an editor window starts in Agents mode, also while it shows no sessions list:
- * what {@link SessionsWindowChats} reads.
+ * Remembers with the window the sessions a folder or workspace window starts in Agents mode, also while it shows no
+ * sessions list: what {@link SessionsWindowChats} reads. An empty window lists all chats, so it remembers none.
  */
 export class SessionsWindowChatsContribution extends Disposable implements IWorkbenchContribution {
 
@@ -97,7 +88,7 @@ export class SessionsWindowChatsContribution extends Disposable implements IWork
 	) {
 		super();
 		this._register(sessionsManagementService.onDidStartSession(session => {
-			if (agentsModeService.isActive) {
+			if (SessionsWindowChats.listsOwnChats(agentsModeService)) {
 				const key = session.resource.toString();
 				this.updateStarted(keys => [...keys.filter(k => k !== key), key]);
 			}

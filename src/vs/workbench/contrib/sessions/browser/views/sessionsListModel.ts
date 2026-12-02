@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
-import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, WINDOW_CHATS_SHOW_MORE_ID, ISessionShowMore, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
+import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
 import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
@@ -239,11 +239,8 @@ export interface ISessionsListModelInput {
 	readonly ignoreEnvironmentExclusions: boolean;
 	readonly hasQuickChatsSection: boolean;
 	readonly otherWorkspaces?: { readonly showingAll: boolean; readonly count: number; readonly label: string };
-	/**
-	 * While set, the list shows of the chats without a workspace only those the window started, unless it shows all
-	 * windows' chats; outside Inbox, the Chats section, or the end of the list where it has none, has a row to switch.
-	 */
-	readonly windowChats?: { readonly showingAll: boolean; readonly isOwn: (session: ISession) => boolean };
+	/** While set, the list shows of the chats without a workspace only those the window started, outside Inbox. */
+	readonly windowChats?: { readonly isOwn: (session: ISession) => boolean };
 	readonly listsQuickChats: boolean;
 	readonly quickChatsInTimeGrouping: boolean;
 	readonly offersWorktreeFilter: boolean;
@@ -372,7 +369,7 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 	} = input;
 
 	// The active and onboarding sessions stay visible, also chats of other windows
-	const ownChatsOnly = !!windowChats && !windowChats.showingAll && grouping !== SessionsGrouping.Inbox;
+	const ownChatsOnly = !!windowChats && grouping !== SessionsGrouping.Inbox;
 	const isRevealed = (session: ISession) => session.sessionId === activeSession?.sessionId || session.sessionId === onboardingSession?.sessionId;
 	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session))
 		&& !(ownChatsOnly && isQuickChatSession(session) && !windowChats.isOwn(session) && !isRevealed(session));
@@ -439,8 +436,6 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		appliesScopeBarPick,
 		hasQuickChatsSection,
 		otherWorkspaces,
-		windowChats,
-		listsQuickChats,
 		excludeArchived,
 		archivedSessionsAvailable,
 		archivedSectionLabel,
@@ -493,17 +488,6 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 	const inbox = grouping === SessionsGrouping.Inbox;
 	const quickChatsInTimeGrouping = input.quickChatsInTimeGrouping && hasQuickChatsSection;
-	// A row that switches the list between the window's own workspace or chats and those of all; `less` while it shows all
-	const createScopeToggleRow = (stateId: typeof OTHER_WORKSPACES_SHOW_MORE_ID | typeof WINDOW_CHATS_SHOW_MORE_ID, showingAll: boolean, count: number, sectionLabel = ''): ISessionShowMore => {
-		return { showMore: true, kind: 'folders', mode: showingAll ? 'less' : 'more', sectionId: stateId, stateId, sectionLabel, remainingCount: count };
-	};
-	// Switches the chats without a workspace between the window's own and all windows': offered while other windows have some
-	const otherWindowChatCount = windowChats && listsQuickChats && !inbox
-		? sessions.filter(session => isQuickChatSession(session) && !windowChats.isOwn(session) && isSessionInScope(session) && !(excludeArchived && session.isArchived.get())).length
-		: 0;
-	const windowChatsToggle = windowChats && (windowChats.showingAll || otherWindowChatCount > 0) && !inbox
-		? createScopeToggleRow(WINDOW_CHATS_SHOW_MORE_ID, windowChats.showingAll, otherWindowChatCount)
-		: undefined;
 	const renderValidUntil = computeRenderValidUntil(sessions, now);
 
 	const nextNestedSessionResources = new Set(
@@ -853,9 +837,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const hasInboxSessions = inbox && sections.some(section => section.id === SessionInboxSection.ReadyForYou && section.sessions.length > 0);
 	const inboxBecamePopulated = hasInboxSessions && !previousSnapshot.hadInboxSessions;
 
-	const listsChatsSection = groupingHasQuickChatsSection(grouping, quickChatsInTimeGrouping, hasQuickChatsSection);
-	// The Chats section of a window that lists only its own chats offers the others, also while it has none
-	if ((showEmptyDefaultGroups || windowChatsToggle) && listsChatsSection && someProviderSupportsQuickChats && !sections.some(s => s.id === QUICK_CHATS_SECTION_ID)) {
+	if (showEmptyDefaultGroups && groupingHasQuickChatsSection(grouping, quickChatsInTimeGrouping, hasQuickChatsSection) && someProviderSupportsQuickChats && !sections.some(s => s.id === QUICK_CHATS_SECTION_ID)) {
 		sections.push({ id: QUICK_CHATS_SECTION_ID, label: localize('chatsSection', "Chats"), sessions: [] });
 	}
 
@@ -1012,9 +994,6 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 		if (section.id === QUICK_CHATS_SECTION_ID && section.sessions.length === 0) {
 			sectionChildren = [{ element: { placeholder: true as const, sectionId: section.id, label: localize('noChats', "No chats") } }];
-		}
-		if (section.id === QUICK_CHATS_SECTION_ID && windowChatsToggle) {
-			sectionChildren = [...sectionChildren, { element: windowChatsToggle }];
 		}
 		// A workspace without sessions says so, as a custom group does, also one that lists by label
 		if ((section.workspace || grouping === SessionsGrouping.Workspace && getSessionSectionType(section.id) === 'workspace') && section.sessions.length === 0) {
@@ -1353,11 +1332,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 
 	// Switches between the window's own workspace and all workspaces, at the end of the list.
 	if (!inbox && otherWorkspaces && (otherWorkspaces.showingAll || otherWorkspaces.count > 0)) {
-		children.push({ element: createScopeToggleRow(OTHER_WORKSPACES_SHOW_MORE_ID, otherWorkspaces.showingAll, otherWorkspaces.count, otherWorkspaces.label) });
-	}
-	// Where the chats are listed by time, without a Chats section, the switch of the window's chats ends the list
-	if (windowChatsToggle && !sections.some(section => section.id === QUICK_CHATS_SECTION_ID)) {
-		children.push({ element: windowChatsToggle });
+		children.push({ element: { showMore: true as const, kind: 'folders' as const, mode: otherWorkspaces.showingAll ? 'less' as const : 'more' as const, sectionId: OTHER_WORKSPACES_SHOW_MORE_ID, stateId: OTHER_WORKSPACES_SHOW_MORE_ID, sectionLabel: otherWorkspaces.label, remainingCount: otherWorkspaces.count } });
 	}
 
 	// Attach comparisons to their originating sessions when applicable.

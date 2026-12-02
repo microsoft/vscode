@@ -8,6 +8,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IAnyWorkspaceIdentifier } from '../../../../../../platform/workspace/common/workspace.js';
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
 import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ISession } from '../../../../../services/sessions/common/session.js';
@@ -21,7 +22,10 @@ suite('SessionsWindowChats', () => {
 
 	const session = (id: string) => upcastPartial<ISession>({ sessionId: id, resource: URI.parse(`session://test/${id}`) });
 
-	function create(storage: TestStorageService, active = true) {
+	const folderWindow: IAnyWorkspaceIdentifier = { id: 'folder', uri: URI.file('/work/app') };
+	const emptyWindow: IAnyWorkspaceIdentifier = { id: 'empty-window' };
+
+	function create(storage: TestStorageService, windowWorkspace: IAnyWorkspaceIdentifier = folderWindow, active = true) {
 		const onDidStartSession = disposables.add(new Emitter<ISession>());
 		const onDidReplaceSession = disposables.add(new Emitter<ISessionReplacedEvent>());
 		const onDidDeleteSession = disposables.add(new Emitter<ISession>());
@@ -29,6 +33,7 @@ suite('SessionsWindowChats', () => {
 		const agentsMode = new class extends mock<IAgentsModeService>() {
 			override isActive = active;
 			override readonly onDidChange = onDidChange.event;
+			override getWindowWorkspace() { return this.isActive ? windowWorkspace : undefined; }
 		}();
 		const management = new class extends mock<ISessionsManagementService>() {
 			override readonly onDidStartSession = onDidStartSession.event;
@@ -43,7 +48,7 @@ suite('SessionsWindowChats', () => {
 		return { chats, own, setActive, start: (id: string) => onDidStartSession.fire(session(id)), replace: (from: string, to: string) => onDidReplaceSession.fire({ from: session(from), to: session(to) }), remove: (id: string) => onDidDeleteSession.fire(session(id)) };
 	}
 
-	test('remembers the sessions the window starts in Agents mode, across a reload, and whether it shows all windows\' chats', () => {
+	test('remembers the sessions a folder window starts in Agents mode, across a reload; an empty window lists all chats', () => {
 		const storage = disposables.add(new TestStorageService());
 		const window = create(storage);
 
@@ -52,23 +57,28 @@ suite('SessionsWindowChats', () => {
 		window.replace('draft', 'b');
 		window.start('c');
 		window.remove('c');
-		window.chats.setShowingAll(true);
 		const own = window.own('a', 'b', 'c', 'draft', 'other');
 		const reloaded = create(storage);
 
 		window.setActive(false);
 		window.start('outside');
 
+		const emptyStorage = disposables.add(new TestStorageService());
+		const empty = create(emptyStorage, emptyWindow);
+		empty.start('e');
+
 		assert.deepStrictEqual({
 			own,
 			reloaded: reloaded.own('a', 'b', 'c', 'draft', 'outside'),
-			reloadedShowingAll: reloaded.chats.state.get()?.showingAll,
 			outsideMode: window.chats.state.get(),
+			emptyWindow: empty.chats.state.get(),
+			emptyWindowRecorded: SessionsWindowChats.readStarted(emptyStorage),
 		}, {
 			own: ['a', 'b'],
 			reloaded: ['a', 'b'],
-			reloadedShowingAll: true,
 			outsideMode: undefined,
+			emptyWindow: undefined,
+			emptyWindowRecorded: [],
 		});
 	});
 });
