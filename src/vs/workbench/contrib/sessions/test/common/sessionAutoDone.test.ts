@@ -39,7 +39,7 @@ suite('Session Auto Done', () => {
 			restoredThenChanged: evaluate({ minutesAgo: 5 * day }, { restoredAt: now - 6 * day * 60_000 }),
 		}, {
 			mergedWhilePinned: 'prMerged',
-			openPullRequest: 'not: pull request #2 is open',
+			openPullRequest: 'not: its pull request is open',
 			quickChatReadADayAgo: 'quickChatRead',
 			idleThreeDays: 'idle',
 			idleTwoDays: 'not: yet',
@@ -61,7 +61,7 @@ suite('Session Auto Done', () => {
 		}, {
 			answerRead: 'answerRead',
 			manual: 'not: yet',
-			mergeNotClose: 'not: pull request #3 closed without merging',
+			mergeNotClose: 'not: its pull request closed without merging',
 			mergeWithoutPullRequest: 'not: it has no pull request yet',
 		});
 	});
