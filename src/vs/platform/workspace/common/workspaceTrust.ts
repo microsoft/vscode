@@ -50,6 +50,20 @@ export interface IWorkspaceTrustEnablementService {
 	isWorkspaceTrustEnabled(): boolean;
 }
 
+export interface IWorkspaceTrustAuthorityMapping {
+	readonly scheme: string;
+	readonly authority: string;
+	readonly targetScheme: string;
+	readonly targetAuthority: string;
+	/**
+	 * Additional authorities under {@link targetScheme} that identify the same remote
+	 * host (for example a Dev Tunnel's `<tunnelId>.<clusterId>` alongside its label,
+	 * or an SSH authority with/without explicit default port 22). Checked when reading
+	 * or revoking trust; newly granted trust is persisted under {@link targetAuthority}.
+	 */
+	readonly alternateTargetAuthorities?: readonly string[];
+}
+
 export const IWorkspaceTrustManagementService = createDecorator<IWorkspaceTrustManagementService>('workspaceTrustManagementService');
 
 export interface IWorkspaceTrustManagementService {
@@ -81,6 +95,13 @@ export interface IWorkspaceTrustManagementService {
 
 	/** Automatically trusts an exact scheme and authority for the registration's lifetime, without persisting user trust. */
 	registerTrustedAuthority(scheme: string, authority: string): IDisposable;
+
+	/**
+	 * Shares Workspace Trust between an exact `(scheme, authority)` and `(targetScheme, targetAuthority)`
+	 * (plus any {@link IWorkspaceTrustAuthorityMapping.alternateTargetAuthorities}) for the registration's lifetime.
+	 * Legacy trust persisted directly under `(scheme, authority)` stays honored and is cleared on revocation.
+	 */
+	registerTrustAuthorityMapping(mapping: IWorkspaceTrustAuthorityMapping): IDisposable;
 
 	getTrustedUris(): URI[];
 	/** Preserves unchanged approvals; rejects if a newly resolved source's provider changes before persistence. */

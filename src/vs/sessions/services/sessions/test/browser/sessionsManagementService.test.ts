@@ -63,7 +63,7 @@ import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, ty
 import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IOpenSessionOptions, ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IOpenNewSessionOptions, IOpenSessionOptions, ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionGridState } from '../../../../../workbench/browser/parts/sessions/sessionGridState.js';
@@ -6400,6 +6400,47 @@ suite('SessionsManagementService', () => {
 			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
 			oneFolder: { requests: [{ uris: ['/alpha'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
 			declined: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: true, created: false },
+		});
+	});
+
+	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const savedFile = URI.file('/ab.code-workspace');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const run = async (trustedUris: readonly URI[], options: Partial<IOpenNewSessionOptions>) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const trustedSet = new Set(trustedUris.map(uri => uri.toString()));
+			const trustManagement = new class extends TestWorkspaceTrustManagementService {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedSet.has(uri.toString()) }; }
+			};
+			let prompts = 0;
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust() { prompts++; return true; }
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, trustManagement, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, promptForTrust: false, ...options });
+			return { prompts, trustDeclined: result.trustDeclined, trustRequired: result.trustRequired, created: !!result.session };
+		};
+
+		assert.deepStrictEqual({
+			untrustedFolder: await run([], {}),
+			partiallyTrustedFolders: await run([alpha], { folders: [alpha, beta] }),
+			untrustedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			fullyTrusted: await run([alpha, beta, savedFile], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+		}, {
+			untrustedFolder: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			partiallyTrustedFolders: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			fullyTrusted: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
 		});
 	});
 

@@ -381,6 +381,11 @@ export interface IRemoteAgentHostConnectionFactory {
 	readonly kind: RemoteAgentHostEntryType;
 	/** Entries owned by this factory. */
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	/**
+	 * All entries known to this factory, including disconnected or auto-connect-suppressed
+	 * hosts omitted from {@link entries}. Defaults to {@link entries} when omitted.
+	 */
+	readonly knownEntries?: IObservable<readonly IRemoteAgentHostEntry[]>;
 	/** Effective initiation mode staged by the factory for the next dial, before createConnection consumes it. */
 	getPendingConnectionInitiation?(entry: IRemoteAgentHostEntry): boolean | undefined;
 	/** Captured once per dial so callbacks from a replaced entry cannot observe its replacement. */

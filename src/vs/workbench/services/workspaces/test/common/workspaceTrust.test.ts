@@ -28,7 +28,7 @@ import { IWorkbenchEnvironmentService } from '../../../environment/common/enviro
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
 import { WorkspaceTrustEnablementService, WorkspaceTrustManagementService, WorkspaceTrustRequestService, WORKSPACE_TRUST_STORAGE_KEY } from '../../common/workspaceTrust.js';
-import { AGENT_HOST_SCHEME, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, toAgentHostContentUri, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { TestContextService, TestStorageService, TestWorkspaceTrustEnablementService } from '../../../../test/common/workbenchTestServices.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Mutable } from '../../../../../base/common/types.js';
@@ -1589,6 +1589,99 @@ suite('Workspace Trust', () => {
 				forced: false,
 				canSetTrust: true,
 				savedUris: [],
+			});
+		});
+
+		test('authority mapping shares trust between vscode-remote and agent host folders, including parents, alternates, and legacy entries', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('empty-workspace'));
+			const remoteParent = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev' });
+			const tunnelAltFolder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+id123.usw2', path: '/work/app' });
+			const legacyAgentHost = toAgentHostUri(URI.file('/legacy/repo'), 'ssh__mybox').with({ query: null });
+			const trustInfo: IWorkspaceTrustInfo = {
+				uriTrustInfo: [
+					{ uri: remoteParent, trusted: true },
+					{ uri: tunnelAltFolder, trusted: true },
+					{ uri: legacyAgentHost, trusted: true },
+				],
+			};
+			storageService.store(WORKSPACE_TRUST_STORAGE_KEY, JSON.stringify(trustInfo), StorageScope.APPLICATION_SHARED, StorageTarget.MACHINE);
+			const testObject = await initializeTestObject();
+
+			const sshMapping = store.add(testObject.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__mybox',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'ssh-remote+mybox',
+			}));
+			store.add(testObject.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__id123',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+my-laptop',
+				alternateTargetAuthorities: ['tunnel+id123.usw2'],
+			}));
+
+			const sshChild = toAgentHostUri(URI.file('/home/dev/project'), 'ssh__mybox');
+			const sshUntrusted = toAgentHostUri(URI.file('/other/project'), 'ssh__mybox');
+			const sshOtherHost = toAgentHostUri(URI.file('/home/dev/project'), 'ssh__otherbox');
+			const sshNonFile = toAgentHostUri(URI.from({ scheme: 'git-blob', path: '/home/dev/project' }), 'ssh__mybox');
+			const sshContentRef = toAgentHostContentUri(URI.file('/home/dev/project'), 'ssh__mybox');
+			const tunnelChild = toAgentHostUri(URI.file('/work/app/sub'), 'tunnel__id123');
+			const legacyChild = toAgentHostUri(URI.file('/legacy/repo/src'), 'ssh__mybox');
+
+			const beforeGrant = {
+				sshChild: (await testObject.getUriTrustInfo(sshChild)).trusted,
+				sshUntrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				sshOtherHost: (await testObject.getUriTrustInfo(sshOtherHost)).trusted,
+				sshNonFile: (await testObject.getUriTrustInfo(sshNonFile)).trusted,
+				sshContentRef: (await testObject.getUriTrustInfo(sshContentRef)).trusted,
+				tunnelChild: (await testObject.getUriTrustInfo(tunnelChild)).trusted,
+				legacyChild: (await testObject.getUriTrustInfo(legacyChild)).trusted,
+			};
+
+			// Granting trust on an agent-host folder persists the canonical vscode-remote URI so Editor windows inherit it.
+			await testObject.setUrisTrust([sshUntrusted], true);
+			const remoteOfNewlyTrusted = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/other/project' });
+			const afterGrant = {
+				agentHostTrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				editorRemoteTrusted: (await testObject.getUriTrustInfo(remoteOfNewlyTrusted)).trusted,
+				persistedCanonical: testObject.getTrustedUris().some(uri => uri.toString() === remoteOfNewlyTrusted.toString()),
+			};
+
+			// Revoking clears both canonical vscode-remote and legacy vscode-agent-host entries.
+			await testObject.setUrisTrust([legacyAgentHost, sshUntrusted], false);
+			const afterRevoke = {
+				legacyTrusted: (await testObject.getUriTrustInfo(legacyChild)).trusted,
+				revokedTrusted: (await testObject.getUriTrustInfo(sshUntrusted)).trusted,
+				remoteRevokedTrusted: (await testObject.getUriTrustInfo(remoteOfNewlyTrusted)).trusted,
+			};
+
+			// Disposing the mapping stops inheriting remote trust for that host.
+			sshMapping.dispose();
+			const afterDispose = (await testObject.getUriTrustInfo(sshChild)).trusted;
+
+			assert.deepStrictEqual({ beforeGrant, afterGrant, afterRevoke, afterDispose }, {
+				beforeGrant: {
+					sshChild: true,
+					sshUntrusted: false,
+					sshOtherHost: false,
+					sshNonFile: false,
+					sshContentRef: false,
+					tunnelChild: true,
+					legacyChild: true,
+				},
+				afterGrant: {
+					agentHostTrusted: true,
+					editorRemoteTrusted: true,
+					persistedCanonical: true,
+				},
+				afterRevoke: {
+					legacyTrusted: false,
+					revokedTrusted: false,
+					remoteRevokedTrusted: false,
+				},
+				afterDispose: false,
 			});
 		});
 
