@@ -384,7 +384,9 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 
 	private onDidChangeAgents(): void {
 		if (this.chatAgentService.getDefaultAgent(ChatAgentLocation.Chat)) {
-			if (!this._widget?.viewModel && !this.restoringSession) {
+			// A chat that loads, such as one that another window opens here as this window starts, supersedes restoring the chat
+			// the view showed last: its widget shows no chat while it waits for the chat's provider, whose agents change meanwhile
+			if (!this._widget?.viewModel && !this.restoringSession && this._loadingSessionCount === 0) {
 				this._applyModelCts.value?.cancel();
 				const cts = this._applyModelCts.value = new CancellationTokenSource();
 				this.restoringSession =

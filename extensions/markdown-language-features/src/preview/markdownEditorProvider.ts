@@ -737,7 +737,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				signal.throwIfAborted();
 				const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
 				signal.throwIfAborted();
-				if (message.href.includes('#')) {
+				if (!message.openToSide && message.href.includes('#')) {
 					const range = getInDocumentLinkTargetRange(document, target, sync.text);
 					const version = sync.version;
 					if (range && version) {
@@ -745,7 +745,8 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 						return;
 					}
 				}
-				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target);
+				const viewColumn = message.openToSide ? vscode.ViewColumn.Beside : undefined;
+				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn);
 			},
 			addComment: comments.addComment,
 			deleteComment: comments.deleteComment,

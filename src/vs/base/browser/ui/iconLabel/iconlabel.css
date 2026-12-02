@@ -55,6 +55,16 @@
 	animation: none;
 }
 
+/* The in-progress icon spins as the pixel spinner in place of its glyph, which shows standing still while motion is reduced. */
+.monaco-icon-label > .monaco-icon-label-iconpath.codicon-session-in-progress.codicon-modifier-spin::before,
+.monaco-reduce-motion .monaco-icon-label > .monaco-icon-label-iconpath > .monaco-pixel-spinner {
+	display: none;
+}
+
+.monaco-reduce-motion .monaco-icon-label > .monaco-icon-label-iconpath.codicon-session-in-progress.codicon-modifier-spin::before {
+	display: inline;
+}
+
 .monaco-icon-label-container.disabled {
 	color: var(--vscode-disabledForeground);
 }

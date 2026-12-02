@@ -286,7 +286,7 @@ export class FileEditTracker extends Disposable {
 		try {
 			const counts = await this._diffComputeService.computeDiffCounts(beforeText, afterText);
 			addedLines = counts.added;
-			removedLines = isCreate ? 0 : counts.removed;
+			removedLines = counts.removed;
 			changes = counts.changes;
 			diffHitTimeout = counts.hitTimeout ?? false;
 			if (!diffHitTimeout) {

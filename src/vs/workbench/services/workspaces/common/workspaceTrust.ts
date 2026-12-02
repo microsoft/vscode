@@ -21,7 +21,6 @@ import { ISingleFolderWorkspaceIdentifier, isSavedWorkspace, isSingleFolderWorks
 import { WorkspaceTrustRequestOptions, IWorkspaceTrustManagementService, IWorkspaceTrustInfo, IWorkspaceTrustUriInfo, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, WorkspaceTrustUriResponse, IWorkspaceTrustEnablementService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { Memento } from '../../../common/memento.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { isEqualAuthority } from '../../../../base/common/resources.js';
 import { isWeb } from '../../../../base/common/platform.js';
@@ -147,7 +146,6 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		@IFileService private readonly fileService: IFileService,
 		@ICanonicalUriService private readonly canonicalUriService: ICanonicalUriService,
 		@ILogService private readonly logService: ILogService,
-		@IAgentsModeService private readonly agentsModeService: IAgentsModeService
 	) {
 		super();
 
@@ -221,8 +219,8 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		}));
 		this._register(this.workspaceService.onDidChangeWorkspaceFolders(async () => await this.updateWorkspaceTrust()));
 		this._register(this.workspaceService.onDidChangeWorkbenchState(async () => await this.updateWorkspaceTrust()));
-		// Switching between Agents mode and the window's own workspace can keep the folders and the state, but not the workspace file
-		this._register(this.workspaceService.onDidChangeWorkbenchMode(async () => await this.updateWorkspaceTrust()));
+		// A window can show another workspace file with the same folders, which changes only the workspace's name
+		this._register(this.workspaceService.onDidChangeWorkspaceName(async () => await this.updateWorkspaceTrust()));
 		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION_SHARED, this.storageKey, this._store)(async () => {
 			/* This will only execute if storage was changed by a user action in a separate window */
 			if (JSON.stringify(this._trustStateInfo) !== JSON.stringify(this.loadTrustInfo())) {
@@ -400,21 +398,25 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 
 		// Empty workspace - use memento, open ediors, or user setting
 		if (this.isEmptyWorkspace()) {
-			// Use memento if present
-			if (this._storedTrustState.isEmptyWorkspaceTrusted !== undefined) {
-				return this._storedTrustState.isEmptyWorkspaceTrusted;
-			}
-
-			// Startup files
-			if (this._canonicalStartupFiles.length) {
-				return this.getUrisTrust(this._canonicalStartupFiles);
-			}
-
-			// User setting
-			return !!this.configurationService.getValue(WORKSPACE_TRUST_EMPTY_WINDOW);
+			return this.calculateEmptyWorkspaceTrust();
 		}
 
 		return this.getUrisTrust(this.getWorkspaceUris());
+	}
+
+	private calculateEmptyWorkspaceTrust(): boolean {
+		// Use memento if present
+		if (this._storedTrustState.isEmptyWorkspaceTrusted !== undefined) {
+			return this._storedTrustState.isEmptyWorkspaceTrusted;
+		}
+
+		// Startup files
+		if (this._canonicalStartupFiles.length) {
+			return this.getUrisTrust(this._canonicalStartupFiles);
+		}
+
+		// User setting
+		return !!this.configurationService.getValue(WORKSPACE_TRUST_EMPTY_WINDOW);
 	}
 
 	private updateWorkspaceTrust(trusted?: boolean): Promise<void> {
@@ -546,9 +548,8 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 
 		const workspace = this.workspaceService.getWorkspace();
 		if (workspace) {
-			// A workspace without folders is trusted like an empty window when it has no workspace file of its own: a temporary
-			// workspace, or an editor window in Agents mode, whose workspace file is the Agents window's
-			return (isTemporaryWorkspace(workspace) || !workspace.configuration || this.agentsModeService.isActive) && workspace.folders.length === 0;
+			// A workspace without folders is trusted like an empty window when it has no workspace file of its own
+			return (isTemporaryWorkspace(workspace) || !workspace.configuration) && workspace.folders.length === 0;
 		}
 
 		return false;
@@ -609,6 +610,17 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 
 	set acceptsOutOfWorkspaceFiles(value: boolean) {
 		this._storedTrustState.acceptsOutOfWorkspaceFiles = value;
+	}
+
+	/**
+	 * Whether a window without folders is trusted, as this window is while it shows no folders: by the trust remembered
+	 * for the window, else its startup files, else the setting for empty windows.
+	 */
+	isEmptyWorkspaceTrusted(): boolean {
+		if (!this.workspaceTrustEnablementService.isWorkspaceTrustEnabled()) {
+			return true;
+		}
+		return this.calculateEmptyWorkspaceTrust();
 	}
 
 	isWorkspaceTrusted(): boolean {

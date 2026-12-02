@@ -12,6 +12,7 @@ import { FileEditKind, type ISessionFileDiff } from '../../common/state/sessionS
 import { encodeString, TestDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { computeSessionDiffs, computeTurnDiffs, computeTurnsDiffs, computeUnionedDiffs, computeWorkingSetDiffs } from '../../node/sessionDiffAggregator.js';
 import { parseSessionDbUri } from '../../common/sessionDbUri.js';
+import { InProcessDiffComputeService } from './inProcessDiffComputeService.js';
 
 const TEST_SESSION_URI = 'session://test-session';
 
@@ -149,8 +150,7 @@ suite('computeSessionDiffs', () => {
 			beforeContent: encodeString('bye'),
 		});
 
-		// A line diff against empty content counts its single empty line, as the real diff service does.
-		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new TestDiffComputeService({ added: 1, removed: 1, changes: [] }));
+		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new InProcessDiffComputeService());
 
 		assert.deepStrictEqual(result.map(diff => [getDiffUri(diff)?.split('/').at(-1), diff.diff]).sort(), [
 			['created.txt', { added: 1, removed: 0 }],
@@ -780,6 +780,31 @@ suite('computeTurnDiffs', () => {
 			result.map(simplify).sort((x, y) => (x.uri ?? '').localeCompare(y.uri ?? '')),
 			[simpleDiff('/repo/a/x.txt', 1, 0), simpleDiff('/repo/b/y.txt', 1, 0)],
 		);
+	});
+
+	test('counts the lines of a turn as git does, in the turn, the session and the Working Set', async () => {
+		const db = new TestSessionDatabase();
+		db.addEdit({
+			turnId: 't1', toolCallId: 'tc1', filePath: '/repo/math.js', kind: FileEditKind.Edit,
+			addedLines: undefined, removedLines: undefined,
+			beforeContent: encodeString('function add(a, b) {\n\treturn a + b;\n}\n'),
+			afterContent: encodeString('function add(a, b) {\n\treturn a + b;\n}\n\nfunction multiply(a, b) {\n\treturn a * b;\n}\n'),
+		});
+		db.addEdit({
+			turnId: 't1', toolCallId: 'tc2', filePath: '/repo/notes.md', kind: FileEditKind.Create,
+			addedLines: undefined, removedLines: undefined,
+			afterContent: encodeString('multiply returns the product of two numbers.\n'),
+		});
+		// The real diff worker, since a fake one cannot show how lines are counted.
+		const diffService = new InProcessDiffComputeService();
+		const sorted = (diffs: readonly ISessionFileDiff[]) => diffs.map(simplify).sort((x, y) => (x.uri ?? '').localeCompare(y.uri ?? ''));
+
+		const expected = [simpleDiff('/repo/math.js', 4, 0), simpleDiff('/repo/notes.md', 1, 0)];
+		assert.deepStrictEqual({
+			turn: sorted(await computeTurnDiffs(TEST_SESSION_URI, db, diffService, 't1')),
+			session: sorted(await computeSessionDiffs(TEST_SESSION_URI, db, diffService)),
+			workingSet: sorted(await computeWorkingSetDiffs([{ sessionUri: TEST_SESSION_URI, db }], diffService)),
+		}, { turn: expected, session: expected, workingSet: expected });
 	});
 
 	// ---- Folder-scope filtering --------------------------------------------
