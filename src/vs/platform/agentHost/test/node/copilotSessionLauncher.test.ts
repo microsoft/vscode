@@ -4849,20 +4849,6 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
-	test('configures the stability-ordered system prompt feature flag', async () => {
-		const store = disposables.add(new DisposableStore());
-		const disabled = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-5' });
-		const enabled = await buildResumeConfig(createLauncher(store, { [CopilotCliConfigKey.StabilityOrderedPrompt]: true }), { id: 'gpt-5' });
-
-		assert.deepStrictEqual({
-			disabled: disabled.experiments?.flags,
-			enabled: enabled.experiments?.flags,
-		}, {
-			disabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
-			enabled: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, STABILITY_ORDERED_SYSTEM_PROMPT_V2: true },
-		});
-	});
-
 	test('offers run_program only when client-side programmatic tool calling is opted in', async () => {
 		const store = disposables.add(new DisposableStore());
 		const launch = async (values: Record<string, unknown>) => {
