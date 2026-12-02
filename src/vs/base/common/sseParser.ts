@@ -207,7 +207,6 @@ export class SSEParser {
 		if (this.dataBuffer === '') {
 			this.dataBuffer = '';
 			this.eventTypeBuffer = '';
-			this.currentEventId = undefined;
 			return;
 		}
 

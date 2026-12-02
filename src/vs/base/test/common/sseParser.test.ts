@@ -171,6 +171,15 @@ suite('SSEParser', () => {
 		assert.strictEqual(parser.getLastEventId(), '');
 	});
 
+	test('preserves pending id from an id-only block for the next data event', () => {
+		parser.feed(toUint8Array('id: 42\ndata: first\n\nid\n\ndata: second\n\n'));
+
+		assert.strictEqual(receivedEvents.length, 2);
+		assert.strictEqual(receivedEvents[0].id, '42');
+		assert.strictEqual(receivedEvents[1].id, '');
+		assert.strictEqual(parser.getLastEventId(), '');
+	});
+
 	test('supports chunked data', () => {
 		parser.feed(toUint8Array('event: cus'));
 		parser.feed(toUint8Array('tom\nda'));
