@@ -9,7 +9,8 @@ import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.j
 import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
-import { CLOUD_SANDBOX_TASK_SCHEME, CloudSandboxOpenOnWebAndMobileSettingId, cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, getCloudSandboxTaskId } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, getCloudSandboxTaskId } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { Action2, ISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -34,7 +35,7 @@ export const OPEN_SESSION_ON_WEB_COMMAND_ID = 'sessions.openOnWeb';
 export const OPEN_SESSION_ON_MOBILE_COMMAND_ID = 'sessions.openOnMobile';
 const CLOUD_SESSION_READY_NOTIFICATION_ID = 'cloudSession.openOnWebAndMobile';
 
-const OpenOnEnabledContext = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.has(`config.${CloudSandboxOpenOnWebAndMobileSettingId}`));
+const OpenOnEnabledContext = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.has(`config.${AgentHostOpenOnWebAndMobileSettingId}`));
 
 /** A session that can be continued on the web and in GitHub Mobile. */
 export interface IOpenOnTarget {
@@ -202,10 +203,10 @@ class CloudSessionReadyNotificationContribution extends Disposable implements IW
 		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
-		notificationService.setNotification(createCloudSessionReadyNotification(() => configurationService.getValue<boolean>(CloudSandboxOpenOnWebAndMobileSettingId) === true));
+		notificationService.setNotification(createCloudSessionReadyNotification(() => configurationService.getValue<boolean>(AgentHostOpenOnWebAndMobileSettingId) === true));
 		this._register(toDisposable(() => notificationService.deleteNotification(CLOUD_SESSION_READY_NOTIFICATION_ID)));
 		this._register(configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(CloudSandboxOpenOnWebAndMobileSettingId)) {
+			if (e.affectsConfiguration(AgentHostOpenOnWebAndMobileSettingId)) {
 				notificationService.refresh();
 			}
 		}));

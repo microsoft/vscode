@@ -5,7 +5,8 @@
 
 import { localize } from '../../../../../nls.js';
 import { PolicyCategory } from '../../../../../base/common/policy.js';
-import { CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, CloudSandboxOpenOnWebAndMobileSettingId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxSessionFeedEnabledSettingId, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxDraftPreparationService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { CloudSandboxAutoConnectOnOpenSettingId, CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxSessionFeedEnabledSettingId, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxDraftPreparationService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId, WorkspaceRemoteAgentHostsSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
@@ -173,9 +174,9 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 		},
-		[CloudSandboxOpenOnWebAndMobileSettingId]: {
+		[AgentHostOpenOnWebAndMobileSettingId]: {
 			type: 'boolean',
-			description: localize('chat.agentHost.cloudSandbox.openOnWebAndMobile.enabled', "Offer to continue a cloud session on the web or in GitHub Mobile: from the session's context and More Actions menus, and from a note in its chat once the session is ready."),
+			description: localize('chat.agentHost.openOnWebAndMobile.enabled', "Offer to continue an agent session on the web or in GitHub Mobile, from the session's context and More Actions menus and from a note in its chat once the session is ready. Currently available for cloud sessions."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],

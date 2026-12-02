@@ -29,7 +29,8 @@ import { IConfirmation, IConfirmationResult, IDialogService } from '../../../../
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { CloudSandboxOpenOnWebAndMobileSettingId, cloudSandboxTaskResource, cloudSandboxTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { cloudSandboxTaskResource, cloudSandboxTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { OPEN_SESSION_ON_WEB_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -583,7 +584,7 @@ suite('Sessions list context menus', () => {
 		const harness = createListHarness(disposables, [session]);
 		const { instantiationService, store } = harness;
 		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
-		await configurationService.setUserConfiguration(CloudSandboxOpenOnWebAndMobileSettingId, true);
+		await configurationService.setUserConfiguration(AgentHostOpenOnWebAndMobileSettingId, true);
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 		IsSessionsWindowContext.bindTo(contextKeyService).set(true);

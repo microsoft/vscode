@@ -38,9 +38,6 @@ export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSand
  */
 export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudSandbox.portForwarding.enabled';
 
-/** Configuration key offering to open a cloud sandbox session on the web and in GitHub Mobile. */
-export const CloudSandboxOpenOnWebAndMobileSettingId = 'chat.agentHost.cloudSandbox.openOnWebAndMobile.enabled';
-
 /**
  * Whether cloud sandbox sessions can be created or connected to. A sandbox is reached over the
  * remote-agent-host relay, so it needs that setting too.

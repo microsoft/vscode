@@ -32,7 +32,7 @@ suite('Open on', () => {
 		const items = MenuRegistry.getMenuItems(Menus.SessionOpenOn).filter(isIMenuItem)
 			.map(item => `${typeof item.command.title === 'string' ? item.command.title : item.command.title.value} ${item.group} ${item.order} ${item.when?.serialize()}`);
 
-		const enabled = 'chatIsEnabled && config.chat.agentHost.cloudSandbox.openOnWebAndMobile.enabled';
+		const enabled = 'chatIsEnabled && config.chat.agentHost.openOnWebAndMobile.enabled';
 		assert.deepStrictEqual({ placements, items }, {
 			placements: [
 				`SessionItemContextMenu navigation 2 ${enabled} && sessionHasWebUrl`,
