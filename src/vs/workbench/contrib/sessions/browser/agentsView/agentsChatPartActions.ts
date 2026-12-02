@@ -26,7 +26,7 @@ import { SessionIsArchivedContext, SessionIsCreatedContext, SessionItemIsMultiSe
 import { SessionItemContextMenuId } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions } from '../views/sessionsListActions.js';
 import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
-import { EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../common/contextkeys.js';
+import { EditorAreaFocusContext, IsSessionsWindowContext, WorkbenchModeContext } from '../../../../common/contextkeys.js';
 import { NEW_QUICK_CHAT_COMMAND_ID, QuickChatEnabledContext } from '../chat/newQuickChatAction.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
@@ -238,7 +238,7 @@ export function registerAgentsViewNewSessionActions(): IDisposable {
 		id: NEW_QUICK_CHAT_COMMAND_ID,
 		weight: KeybindingWeight.WorkbenchContrib,
 		primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
-		when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext.negate(), EditorAreaFocusContext.negate()),
+		when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext.negate(), WorkbenchModeContext.isEqualTo('agents'), EditorAreaFocusContext.negate()),
 	}));
 
 	// A new session in the folder or worktree of a session

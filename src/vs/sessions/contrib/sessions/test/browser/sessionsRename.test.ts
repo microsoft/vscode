@@ -30,6 +30,7 @@ import { IAction, Separator } from '../../../../../base/common/actions.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -836,7 +837,7 @@ suite('Sessions rename', () => {
 			const menus = (separateNavigation: boolean, editorAvailable = true) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
-				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
 					key.bindTo(contextKeyService).set(true);
 				}
 				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
@@ -880,7 +881,7 @@ suite('Sessions rename', () => {
 			const headerMenu = (editorAvailable: boolean, sectionId: string) => {
 				const harness = createListHarness(disposables, [createTestSession('Session').session]);
 				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
-				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY]) {
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
 					key.bindTo(contextKeyService).set(true);
 				}
 				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);

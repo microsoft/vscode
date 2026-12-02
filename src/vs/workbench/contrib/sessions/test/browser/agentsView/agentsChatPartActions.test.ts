@@ -159,6 +159,7 @@ suite('Agents chat part actions', () => {
 			[IsSessionsWindowContext.key]: sessionsWindow, [ChatContextKeys.enabled.key]: true, [AGENT_HOST_ENABLED_CONTEXT_KEY.key]: true,
 			[SessionWorkspaceEditorAvailableContext.key]: true, [SessionWorkspacesEnabledContext.key]: true, [SessionsViewGroupingContext.key]: SessionsGrouping.Workspace,
 			view: ChatViewId, [ChatContextKeys.chatViewSessionsList.key]: true, [ChatContextKeys.agentSessionsViewerVisible.key]: true, [SessionSectionTypeContext.key]: 'quickchats',
+			[WorkbenchModeContext.key]: sessionsWindow ? undefined : 'agents',
 		});
 		const editorWindow = window(false);
 		const matches = (when: ContextKeyExpression | undefined, context: Record<string, unknown>) => !when || when.evaluate({ getValue: <T>(key: string) => context[key] as T });
@@ -172,6 +173,9 @@ suite('Agents chat part actions', () => {
 		assert.deepStrictEqual({
 			newMenu: shown(Menus.SidebarSessionsNew),
 			chatsHeader: shown(SessionSectionToolbarMenuId).filter(item => item.endsWith(NEW_QUICK_CHAT_COMMAND_ID)),
+			// Outside Agents mode, where an editor window's composers have no chat without a workspace, it offers none
+			editorModeQuickChat: MenuRegistry.getMenuItems(Menus.SidebarSessionsNew).filter(item => isIMenuItem(item) && item.command.id === NEW_QUICK_CHAT_COMMAND_ID && matches(item.when, { ...editorWindow, [WorkbenchModeContext.key]: 'editor' })).length
+				+ keybindings({ ...editorWindow, [WorkbenchModeContext.key]: 'editor' }).length,
 			chatViewTitle: shown(MenuId.ViewTitle).filter(item => item.includes(Menus.SidebarSessionsNew.id)),
 			// New Quick Chat's, as the Agents window's; none for New Session in Folder..., where Cmd+O opens files
 			editorWindowKeybindings: keybindings(editorWindow),
@@ -189,6 +193,7 @@ suite('Agents chat part actions', () => {
 				`3_group ${NEW_SESSION_GROUP_COMMAND_ID}`,
 			],
 			chatsHeader: [`navigation ${NEW_QUICK_CHAT_COMMAND_ID}`],
+			editorModeQuickChat: 0,
 			chatViewTitle: [`navigation submenu ${Menus.SidebarSessionsNew.id}`],
 			editorWindowKeybindings: [NEW_QUICK_CHAT_COMMAND_ID],
 			// A new composer aimed at Chat, also in place of a composer that shows, as the Agents window's Chats + does
