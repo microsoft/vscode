@@ -10,6 +10,7 @@ The runtime owns the schema and rule grammar, restrictive composition across sou
 
 - Managed `deny`/`ask`/`allow` are runtime policy. AHP `{ allow, deny }` holds client tool-name preferences, not the managed DSL. VS Code transports managed rules opaquely and never parses or matches them.
 - `managedApprovalRequired` forbids reusable grants and host auto-approval shortcuts. Explicit managed `ask` rules require one-time human approval, including in Assisted mode. Default approval requests remain eligible for the judge; never reuse verdicts cached per tool call.
+- In Default mode, the Copilot runtime can delegate a shell request whose remaining work it classified as read-only. The Agent Host uses that classification as a fallback after its shell rules, not as permission to override asks, denials, sandbox escalation, or other confirmation requirements.
 - Authorization never widens sandbox access. Validate grammar through the real SDK boundary.
 
 ## Harness eligibility
