@@ -2313,6 +2313,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		let rendererRootInvocationOrdinal: number | undefined;
 		let trustInteractionRequired = false;
 		const preparingStatus = new MutableDisposable();
+		const loadedChat = new MutableDisposable<IReference<IAgentSubscription<ChatState>>>();
 		let failureStage: AgentHostInvocationFailureStage = 'resolveSession';
 		try {
 			this._logService.info(`[AgentHost] _invokeAgent called for resource: ${request.sessionResource.toString()}`);
@@ -2364,7 +2365,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 
 			const selectedModel = existingState && request.userSelectedModelId === undefined
-				? await this._getFollowUpByokModel(request, existingState, cancellationToken)
+				? await this._getFollowUpByokModel(request, existingState, loadedChat, cancellationToken)
 				: this._createModelSelection(request.userSelectedModelId, request.modelConfiguration);
 			if (this._isInvocationAbandoned(cancellationToken)) {
 				return {};
@@ -2424,6 +2425,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				const chatURI = this._resolveChatUriFromState(request.sessionResource, existingState);
 				this._setChatURI(request.sessionResource, chatURI);
 				const chatSub = this._ensureChatSubscription(sessionKey, chatURI);
+				loadedChat.clear();
 				this._activeSessions.get(request.sessionResource)?.setStateSubscriptions(sessionSub, chatSub);
 				this._ensurePendingMessageSubscription(request.sessionResource, resolvedSession);
 				this._ensureDraftSyncSubscription(request.sessionResource, resolvedSession, chatURI);
@@ -2507,6 +2509,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			// await above (state read, create/subscribe, turn handling) rejects —
 			// so a stale status can never fire after the invocation has ended.
 			preparingStatus.dispose();
+			loadedChat.dispose();
 			const timing = firstResponse.finish({
 				requestId: request.requestId, provider: this._config.provider, connectionKind, agentSessionId: sessionId, chatId,
 				sessionTurnKind, invocationKind, outcome: cancellationToken.isCancellationRequested ? 'cancelled' : outcome,
@@ -3948,64 +3951,34 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}
 		// Commit the checkpoint's undo/redo branch before sending against the host's history.
-		const chatModel = this._chatService.getSession(request.sessionResource);
 		const chatSubscription = this._ensureChatSubscription(session.toString(), chatURI);
-		const protocolState = chatSubscription.verifiedValue;
-		if (chatModel && protocolState && !(protocolState instanceof Error) && protocolState.turns.length) {
-			const requests = chatModel.getRequests();
-			const requestIndex = requests.findIndex(i => i.id === request.requestId);
-			const previousRequestIds = new Set(requests.slice(0, Math.max(0, requestIndex)).map(request => request.id));
-			// Failed, unsent requests have no host turn and must not hide a truncation that still needs committing.
-			const seenAtIndex = protocolState.turns.findLastIndex(turn => previousRequestIds.has(turn.id));
-			if (seenAtIndex < protocolState.turns.length - 1) {
-				let keepTurnId = protocolState.turns[seenAtIndex]?.id;
-				if (seenAtIndex < 0) {
-					const controller = chatModel.editingSession;
-					const firstDisabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get()[0]?.requestId : undefined;
-					const boundary = protocolState.turns.findIndex(turn => turn.id === firstDisabled);
-					if (boundary > 0) {
-						keepTurnId = protocolState.turns[boundary - 1].id;
-					} else if (protocolState.turnsNextCursor !== undefined) {
-						// No predecessor in a partial view does not mean "erase the whole chat".
-						if (boundary !== 0 || !this._config.connection.fetchTurns) {
-							throw new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
-						}
-						await this._config.connection.fetchTurns(URI.parse(chatURI), protocolState.turnsNextCursor);
-						if (this._isInvocationAbandoned(cancellationToken)) {
-							return;
-						}
-						const refreshed = chatSubscription.verifiedValue;
-						const index = refreshed?.turns.findIndex(turn => turn.id === firstDisabled) ?? -1;
-						if (!refreshed || index <= 0 || refreshed.turns.length !== index + protocolState.turns.length ||
-							!protocolState.turns.every((turn, i) => refreshed.turns[index + i].id === turn.id) ||
-							controller?.requestDisablement.get()[0]?.requestId !== firstDisabled) {
-							throw new Error(localize('agentHost.checkpointHistoryChanged', "The chat history changed before the checkpoint could be restored. Reopen the chat and try again."));
-						}
-						keepTurnId = refreshed.turns[index - 1].id;
-					}
+		const lastTurn = chatSubscription.verifiedValue?.turns.at(-1);
+		const retainedTurn = await this._getLastRetainedTurn(request, chatURI, chatSubscription, cancellationToken);
+		if (this._isInvocationAbandoned(cancellationToken)) {
+			return;
+		}
+		if (retainedTurn?.id !== lastTurn?.id) {
+			const truncateAction: ChatTruncatedAction = {
+				type: ActionType.ChatTruncated,
+				...(retainedTurn ? { turnId: retainedTurn.id } : {}),
+			};
+			this._steeringMessageHandoffs.get(turnChannel)?.clear();
+			const store = new DisposableStore();
+			const source = store.add(new CancellationTokenSource(cancellationToken));
+			store.add(this._lifetime.token.onCancellationRequested(() => source.cancel()));
+			try {
+				// Optimistic state is not a barrier: the host may still be rewriting persisted history.
+				const acknowledgement = await this._config.connection.dispatchConfirmed(
+					turnChannel, chatSubscription, truncateAction, source.token,
+				);
+				if (acknowledgement.rejectionReason) {
+					throw new Error(localize('agentHost.truncationRejected', "Chat history could not be restored: {0}", acknowledgement.rejectionReason));
 				}
-				const truncateAction: ChatTruncatedAction = {
-					type: ActionType.ChatTruncated,
-					...(keepTurnId !== undefined ? { turnId: keepTurnId } : {}),
-				};
-				this._steeringMessageHandoffs.get(turnChannel)?.clear();
-				const store = new DisposableStore();
-				const source = store.add(new CancellationTokenSource(cancellationToken));
-				store.add(this._lifetime.token.onCancellationRequested(() => source.cancel()));
-				try {
-					// Optimistic state is not a barrier: the host may still be rewriting persisted history.
-					const acknowledgement = await this._config.connection.dispatchConfirmed(
-						turnChannel, chatSubscription, truncateAction, source.token,
-					);
-					if (acknowledgement.rejectionReason) {
-						throw new Error(localize('agentHost.truncationRejected', "Chat history could not be restored: {0}", acknowledgement.rejectionReason));
-					}
-				} finally {
-					store.dispose();
-				}
-				if (this._isInvocationAbandoned(cancellationToken)) {
-					return;
-				}
+			} finally {
+				store.dispose();
+			}
+			if (this._isInvocationAbandoned(cancellationToken)) {
+				return;
 			}
 		}
 		this._clientDispatchedTurnIds.add(turnId);
@@ -4122,6 +4095,56 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				finish();
 			}
 		});
+	}
+
+	/**
+	 * The last host turn kept when `request` is sent. An edited request or a restored checkpoint discards the turns after it.
+	 * A resumed request continues the last turn, so it keeps them all.
+	 */
+	private async _getLastRetainedTurn(
+		request: IChatAgentRequest,
+		chatURI: string,
+		chatSubscription: IAgentSubscription<ChatState>,
+		cancellationToken: CancellationToken,
+	): Promise<Turn | undefined> {
+		const chatModel = this._chatService.getSession(request.sessionResource);
+		const protocolState = chatSubscription.verifiedValue;
+		if (!chatModel || !protocolState?.turns.length || request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
+			return protocolState?.turns.at(-1);
+		}
+		const requests = chatModel.getRequests();
+		const requestIndex = requests.findIndex(i => i.id === request.requestId);
+		const previousRequestIds = new Set(requests.slice(0, Math.max(0, requestIndex)).map(request => request.id));
+		// Failed, unsent requests have no host turn and must not hide a truncation that still needs committing.
+		const lastSeenTurn = protocolState.turns.findLast(turn => previousRequestIds.has(turn.id));
+		if (lastSeenTurn) {
+			return lastSeenTurn;
+		}
+		const controller = chatModel.editingSession;
+		const firstDisabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get()[0]?.requestId : undefined;
+		const boundary = protocolState.turns.findIndex(turn => turn.id === firstDisabled);
+		if (boundary > 0) {
+			return protocolState.turns[boundary - 1];
+		}
+		if (protocolState.turnsNextCursor === undefined) {
+			return undefined;
+		}
+		// No predecessor in a partial view does not mean "erase the whole chat".
+		if (boundary !== 0 || !this._config.connection.fetchTurns) {
+			throw new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
+		}
+		await this._config.connection.fetchTurns(URI.parse(chatURI), protocolState.turnsNextCursor);
+		if (this._isInvocationAbandoned(cancellationToken)) {
+			return undefined;
+		}
+		const refreshed = chatSubscription.verifiedValue;
+		const index = refreshed?.turns.findIndex(turn => turn.id === firstDisabled) ?? -1;
+		if (!refreshed || index <= 0 || refreshed.turns.length !== index + protocolState.turns.length ||
+			!protocolState.turns.every((turn, i) => refreshed.turns[index + i].id === turn.id) ||
+			controller?.requestDisablement.get()[0]?.requestId !== firstDisabled) {
+			throw new Error(localize('agentHost.checkpointHistoryChanged', "The chat history changed before the checkpoint could be restored. Reopen the chat and try again."));
+		}
+		return refreshed.turns[index - 1];
 	}
 
 	private async _handleResumedTurn(
@@ -7387,8 +7410,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 	}
 
-	/** The picker can omit a stand-in on a follow-up. Reuse only the same chat's confirmed BYOK route. */
-	private async _getFollowUpByokModel(request: IChatAgentRequest, state: SessionState, token: CancellationToken): Promise<ModelSelection | undefined> {
+	/**
+	 * The picker can omit a stand-in on a follow-up. Reuse only the same chat's confirmed BYOK route.
+	 * @param loadedChat Receives the reference to a chat that had to be loaded. The caller holds it until the turn setup takes its own.
+	 */
+	private async _getFollowUpByokModel(request: IChatAgentRequest, state: SessionState, loadedChat: MutableDisposable<IReference<IAgentSubscription<ChatState>>>, token: CancellationToken): Promise<ModelSelection | undefined> {
 		const root = this._getRootState();
 		const agent = root?.agents.find(candidate => candidate.provider === this._config.provider);
 		if (!agent?.protectedResources?.length || !agent.models.length) {
@@ -7401,26 +7427,17 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const resource = URI.parse(chatURI);
-		let chat = this._config.connection.getSubscriptionUnmanaged(StateComponents.Chat, resource)?.verifiedValue;
-		if (!chat) {
-			const ref = this._config.connection.getSubscription(StateComponents.Chat, resource, 'AgentHostSessionHandler');
-			try {
-				await this._whenSubscriptionHydrated(ref.object, token);
-				chat = ref.object.verifiedValue;
-			} finally {
-				ref.dispose();
-			}
+		let chat = this._config.connection.getSubscriptionUnmanaged(StateComponents.Chat, resource);
+		if (!chat?.verifiedValue) {
+			loadedChat.value = this._config.connection.getSubscription(StateComponents.Chat, resource, 'AgentHostSessionHandler');
+			chat = loadedChat.value.object;
+			await this._whenSubscriptionHydrated(chat, token);
 		}
-		const last = chat?.turns.at(-1);
-		if (!last || chat?.activeTurn || (last.state !== TurnState.Complete && last.state !== TurnState.Cancelled)) {
+		if (chat.verifiedValue?.activeTurn) {
 			return undefined;
 		}
-		// An edited request can truncate the host transcript before this turn.
-		const requests = this._chatService.getSession(request.sessionResource)?.getRequests();
-		if (requests && !requests.slice(0, Math.max(0, requests.findIndex(r => r.id === request.requestId))).some(r => r.id === last.id)) {
-			return undefined;
-		}
-		return getAvailableByokSelection(agent, last.message.model, root?.modelSources);
+		const retainedTurn = await this._getLastRetainedTurn(request, chatURI, chat, token);
+		return getAvailableByokSelection(agent, retainedTurn?.message.model, root?.modelSources);
 	}
 
 	private async _ensureRequiredAuthentication(model: ModelSelection | undefined): Promise<ProtectedResourceMetadata[]> {
