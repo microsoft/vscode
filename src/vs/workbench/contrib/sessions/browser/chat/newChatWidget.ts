@@ -698,7 +698,10 @@ export class NewChatWidget extends Disposable {
 			sendRequest: async ({ query, attachments, background, userInteraction }) => this._send(query, attachments, background, userInteraction),
 			inputSnapshot: this._draftHost?.input,
 			// The composer of its pane's draft is gone once the draft is sent; a send that didn't start goes to the composer that shows now.
-			restoreUnsentInput: this._detached ? undefined : input => !!this.newSessionComposerService.activeComposer.get()?.restoreUnsentInput?.(input),
+			restoreUnsentInput: this._detached ? undefined : input => {
+				const composer = this.newSessionComposerService.activeComposer.get();
+				return !composer?.restoreUnsentInput ? 'gone' : composer.restoreUnsentInput(input) ? 'restored' : 'busy';
+			},
 			getSavedDraftId: () => this._savedDraftComposer && this.sessionDraftsService.getDraftRevision(this._savedDraftComposer) ? this._savedDraftComposer.id : undefined,
 			onDidChangeDraft: this._savedDraftComposer ? input => this._savedDraftComposer!.updateInput(input) : undefined,
 			onWillSendDraft: input => {
@@ -3696,6 +3699,11 @@ export class NewChatWidget extends Disposable {
 			}
 			if (!isCancellationError(e) && !(e instanceof WorkspaceNotTrustedError)) {
 				this.logService.error('Failed to send request:', e);
+				// Once the composer is gone, such as after the user left a session that was starting, the composer reports the
+				// failure as it gives the prompt back, offering it when it cannot.
+				if (this._store.isDisposed && !this._detached && !isErrorWithActions(e)) {
+					throw e;
+				}
 				this.notificationService.error(isErrorWithActions(e) ? e : localize('newSession.sendFailed', "Failed to start session: {0}", toErrorMessage(e)));
 			}
 			return false;

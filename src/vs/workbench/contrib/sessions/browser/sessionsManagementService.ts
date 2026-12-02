@@ -157,6 +157,11 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	private readonly _slots = new Set<NewSessionDraftSlot>([this._defaultSlot]);
 	/** Owners of drafts and of accepted requests, by session id. */
 	private readonly _ownership = new Map<string, INewSessionOwnership>();
+	/**
+	 * The drafts whose first request is prepared in the foreground, by session id, and whether their slot let go of them
+	 * meanwhile ({@link _releasePreparingDraft}).
+	 */
+	private readonly _preparingNewSessionRequests = new Map<string, { released: boolean }>();
 
 	private readonly _onDidAcceptNewSessionRequest = this._register(new Emitter<INewSessionRequestAcceptedEvent>());
 	readonly onDidAcceptNewSessionRequest: Event<INewSessionRequestAcceptedEvent> = this._onDidAcceptNewSessionRequest.event;
@@ -597,11 +602,36 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		if (session && session.sessionId !== current.sessionId) {
 			return;
 		}
+		const released = this._releasePreparingDraft(slot, current);
 		slot.newSession.set(undefined, undefined);
+		if (released) {
+			return;
+		}
 		this._getProvider(current)?.deleteNewSession(current.sessionId);
 		// The owner stays known while listeners handle the discard.
 		this._onDidDiscardNewSession.fire(current);
 		this._deleteOwnership(current.sessionId, 'draft', slot);
+	}
+
+	/**
+	 * Lets `slot` go of `draft` while the draft's first request is prepared in the foreground, such as when the slot gets
+	 * another draft, discards its draft or is disposed: the request owns the draft already, as a request of the slot
+	 * accepted in the background, and goes on. Only the request then deletes the draft, when it does not start it.
+	 * Returns whether the draft is such a draft.
+	 */
+	private _releasePreparingDraft(slot: NewSessionDraftSlot, draft: ISession): boolean {
+		const preparing = this._preparingNewSessionRequests.get(draft.sessionId);
+		if (!preparing) {
+			return false;
+		}
+		preparing.released = true;
+		const ownership = this._ownership.get(draft.sessionId);
+		if (ownership?.state === 'draft' && ownership.owner === slot) {
+			ownership.state = 'dispatched';
+			ownership.retry = false;
+			this._onDidAcceptNewSessionRequest.fire({ session: draft, owner: slot, background: true });
+		}
+		return true;
 	}
 
 	createNewSessionSlot(options?: ICreateNewSessionSlotOptions): INewSessionDraftSlot & IDisposable {
@@ -629,7 +659,10 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		this._slots.delete(slot);
 	}
 
-	/** Makes `session` the draft of `slot`, replacing (and deleting) the slot's previous draft. */
+	/**
+	 * Makes `session` the draft of `slot`, replacing (and deleting) the slot's previous draft, unless that draft's first
+	 * request is being prepared, which goes on ({@link _releasePreparingDraft}).
+	 */
 	private _setSlotDraft(slot: NewSessionDraftSlot, session: ISession): void {
 		const previousNewSession = slot.newSession.get();
 		this._ownership.set(session.sessionId, { owner: slot, session, state: 'draft', retry: false, removed: false });
@@ -637,7 +670,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		// dispose the one this composer just replaced. Use its own provider
 		// because switching workspace can switch providers. Done after a
 		// successful create so a throw leaves the previous one intact.
-		if (previousNewSession && previousNewSession.sessionId !== session.sessionId) {
+		if (previousNewSession && previousNewSession.sessionId !== session.sessionId && !this._releasePreparingDraft(slot, previousNewSession)) {
 			this._getProvider(previousNewSession)?.deleteNewSession(previousNewSession.sessionId);
 			// Terminal ownership must move before the replacement is published:
 			// publishing eagerly ensures a terminal for the new draft.
@@ -1011,11 +1044,25 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		let ownership: INewSessionOwnership | undefined;
 		let started: ISession | undefined;
 		let error: unknown;
+		// While its request is prepared, the draft stays its slot's, which shows the preparation; its slot can let go of it meanwhile.
+		const preparing = isNewSessionRequest ? { released: false } : undefined;
+		const draft = session;
+		if (preparing) {
+			this._preparingNewSessionRequests.set(draft.sessionId, preparing);
+		}
 		try {
-			requestActivity.value = provider.startNewSessionRequest?.(session.sessionId);
-			const newSessionConfig = provider.getNewSessionConfig ? await provider.getNewSessionConfig(session.sessionId) : undefined;
-			const draft = session;
-			({ provider, session } = await this._prepareNewSessionForSend(provider, session, requestActivity, true, options.query));
+			let newSessionConfig: ISendRequestSentEvent['newSessionConfig'];
+			try {
+				requestActivity.value = provider.startNewSessionRequest?.(session.sessionId);
+				newSessionConfig = provider.getNewSessionConfig ? await provider.getNewSessionConfig(session.sessionId) : undefined;
+				({ provider, session } = await this._prepareNewSessionForSend(provider, session, requestActivity, true, options.query));
+			} finally {
+				this._preparingNewSessionRequests.delete(draft.sessionId);
+				if (preparing?.released) {
+					// Accepted as its slot let go of the draft; the ownership followed the draft's replacement.
+					ownership = this._ownership.get(session.sessionId);
+				}
+			}
 			if (session !== draft) {
 				inFlightRequest.value = this.trackInFlightNewSessionRequest(session, options);
 			}
@@ -1023,8 +1070,11 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			// The session is graduating into the list (being sent),
 			// so the provider keeps owning it — just drop the pointer, do not delete.
 			// Clearing the new session recomputes the isNewChatSession context key
-			// via the view service's active-session autorun.
-			ownership = this._acceptNewSessionRequest(draft, session, false);
+			// via the view service's active-session autorun. A request whose slot let go of
+			// its draft leaves the slot's draft alone.
+			if (!preparing?.released) {
+				ownership = this._acceptNewSessionRequest(draft, session, false);
+			}
 
 			// Foreground send: notify listeners that a send is starting. Listeners
 			// (e.g., telemetry) can use this to prewarm caches whose result is
@@ -1052,12 +1102,16 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			this._onDidSendRequest.fire({ session: updatedSession, chat, isNewSession: true, isNewChat: true, newSessionConfig, options });
 		} catch (e) {
 			error = e;
+			if (preparing?.released) {
+				// No slot takes back a draft it let go of: like a background request, the request deletes its session.
+				provider.deleteNewSession(session.sessionId);
+			}
 			throw e;
 		} finally {
 			requestActivity.dispose();
 			inFlightRequest.dispose();
 			if (ownership) {
-				this._endNewSessionRequest(ownership, false, started, error);
+				this._endNewSessionRequest(ownership, !!preparing?.released, started, error);
 			}
 		}
 	}
@@ -1202,7 +1256,9 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 			await prepared.discard?.();
 			throw new Error(`Sessions provider '${preparedSession.providerId}' not found after preparing the new session`);
 		}
-		if (replaceCurrentDraft && draftSlot.newSession.get()?.sessionId !== originalSession.sessionId) {
+		// The request goes on for a draft its slot let go of; otherwise only while its slot still holds the draft.
+		const released = this._preparingNewSessionRequests.get(originalSession.sessionId)?.released;
+		if (replaceCurrentDraft && !released && draftSlot.newSession.get()?.sessionId !== originalSession.sessionId) {
 			if (prepared.discard) {
 				await prepared.discard();
 			} else {

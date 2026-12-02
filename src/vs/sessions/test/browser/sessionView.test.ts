@@ -922,6 +922,30 @@ suite('Sessions - Session View', () => {
 		});
 	});
 
+	test('a composer kept while a draft\'s first request is prepared stays with it: another draft in the pane gets a composer of its own', () => {
+		const store = disposables.add(new DisposableStore());
+		const { instantiationService, chatViews } = createSessionViewTestServices(store);
+		stubSessionsHostLayout(instantiationService);
+		const preparing = createTestActiveSession('preparing', false, {
+			isNewSessionRequestInProgress: constObservable(true),
+			preparationProgress: constObservable({ message: 'Starting Dev Container', cancel: () => { } }),
+		});
+		const view = store.add(instantiationService.createInstance(SessionView, undefined));
+
+		view.openPane(testPaneOf(preparing), {});
+		view.openPane(testPaneOf(createTestActiveSession('next', false)), {});
+		view.openPane(testPaneOf(createTestActiveSession('other', false)), {});
+
+		assert.deepStrictEqual({
+			views: chatViews.map(chatView => ({ kind: chatView.kind, disposed: chatView.disposed })),
+			shown: chatViews.findIndex(chatView => view.element.contains(chatView.element)),
+		}, {
+			// The composer of the preparing draft and its preparation view go with it; the next drafts share a composer of their own.
+			views: [{ kind: 'newSession', disposed: true }, { kind: 'chat', disposed: true }, { kind: 'newSession', disposed: false }],
+			shown: 2,
+		});
+	});
+
 	test('shows the session activity bar in the new-session view and beside existing chats while the session is active', () => {
 		const store = disposables.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, store);
