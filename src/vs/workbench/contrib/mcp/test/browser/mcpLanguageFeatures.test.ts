@@ -102,7 +102,6 @@ suite('MCP Language Features', () => {
 			lenses: [
 				{ line: 3, title: '$(debug-start) Start', tooltip: undefined, args: ['copilot.null.local', { autoTrustChanges: true }] },
 				{ line: 3, title: 'More...', tooltip: undefined, args: ['copilot.null.local'] },
-				{ line: 11, title: 'Set Client Secret', tooltip: undefined, args: ['client', 'https://example.com/mcp', 'remote'] },
 			],
 			markers: [],
 		});
@@ -114,19 +113,22 @@ suite('MCP Language Features', () => {
 			id, name: 'local', sourceUri, enabled: true, status: McpServerStatus.Ready, state: { kind: McpServerStatus.Ready },
 			setEnabled() { }, start: async () => { }, stop: async () => { },
 		});
-		const { provide } = setup({
-			copilotGlobalResource: configUri,
-			agentHostSession,
-			agentHostServers: [server('plugin/local', URI.file('/plugins/p/.mcp.json')), server('user/local', configUri)],
-		});
+		const collection = { id: 'copilot.null', discoverySource: ExternalDiscoverySource.Copilot, presentation: { origin: configUri } } as Partial<McpCollectionDefinition> as McpCollectionDefinition;
+		const pluginServer = server('plugin/local', URI.file('/plugins/p/.mcp.json'));
+		const provideFor = (agentHostServers: AgentHostMcpServer[]) => setup({ collections: [collection], agentHostSession, agentHostServers }).provide();
 
 		const tooltip = 'Applies to the session "Fix the build"';
-		assert.deepStrictEqual(await provide(), [
-			{ line: 3, title: '$(check) Running', tooltip, args: [agentHostSession, 'user/local'] },
-			{ line: 3, title: 'Stop', tooltip, args: [{ agentHostSession, serverId: 'user/local' }] },
-			{ line: 3, title: 'More...', tooltip, args: [agentHostSession, 'user/local'] },
-			{ line: 11, title: 'Set Client Secret', tooltip: undefined, args: ['client', 'https://example.com/mcp', 'remote'] },
-		]);
+		assert.deepStrictEqual({
+			fromThisFile: await provideFor([pluginServer, server('user/local', configUri)]),
+			onlyFromOtherSource: await provideFor([pluginServer]),
+		}, {
+			fromThisFile: [
+				{ line: 3, title: '$(check) Running', tooltip, args: [agentHostSession, 'user/local'] },
+				{ line: 3, title: 'Stop', tooltip, args: [{ agentHostSession, serverId: 'user/local' }] },
+				{ line: 3, title: 'More...', tooltip, args: [agentHostSession, 'user/local'] },
+			],
+			onlyFromOtherSource: [],
+		});
 	});
 
 	test('ignores other files with the same name', async () => {

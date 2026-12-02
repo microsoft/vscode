@@ -260,9 +260,10 @@ export class McpLanguageFeatures extends Disposable implements IWorkbenchContrib
 				}
 
 				// Prefer the server the host reports from this file, since names can repeat across configuration sources.
+				// The Copilot configuration is read by the host itself, so require a source match for it.
 				const name = node.children[0].value as string;
 				const server = mcpServers.find(s => s.name === name && isEqual(s.sourceUri, model.uri))
-					?? (collection ? mcpServers.find(s => s.name === name) : undefined);
+					?? (collection && !inConfig.expandsEnvironmentVariables ? mcpServers.find(s => s.name === name) : undefined);
 				if (!server) {
 					continue;
 				}
@@ -453,14 +454,15 @@ export class McpLanguageFeatures extends Disposable implements IWorkbenchContrib
 		// sequential awaits for each server (which would slow CodeLens on larger mcp.json files).
 		type SecretCandidate = { clientId: string; mcpServerUrl: string; serverName: string; clientIdOffset: number };
 		const candidates: SecretCandidate[] = [];
-		for (const node of serversNode.children || []) {
+		// Secrets stored in VS Code are not used by the agent host.
+		const secretServers = agentHostSession || inConfig.expandsEnvironmentVariables ? [] : serversNode.children || [];
+		for (const node of secretServers) {
 			if (node.type !== 'property' || node.children?.[0]?.type !== 'string' || !node.children[1]) {
 				continue;
 			}
 			const serverName = node.children[0].value as string;
 			const serverValue = node.children[1];
-			const clientIdNode = findNodeAtLocation(serverValue, ['oauth', 'clientId'])
-				?? (inConfig.serversKey === 'mcpServers' ? findNodeAtLocation(serverValue, ['oauthClientId']) : undefined);
+			const clientIdNode = findNodeAtLocation(serverValue, ['oauth', 'clientId']);
 			if (clientIdNode && clientIdNode.type === 'string') {
 				const clientId = clientIdNode.value as string;
 				if (clientId) {
