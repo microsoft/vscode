@@ -19,7 +19,7 @@ export type { ISessionSandboxPolicy } from '../common/meta/agentSandboxPolicyMet
 export function getRootSandboxConfig(configuration: IAgentConfigurationService): ISandboxConfigValue | undefined {
 	return resolveRootSandboxConfig(
 		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxDefaults)
-			?? configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox) ?? defaultAgentHostSandbox,
+		?? configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox) ?? defaultAgentHostSandbox,
 		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile),
 	);
 }

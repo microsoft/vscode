@@ -13,12 +13,11 @@ import { ActionWidgetService, IActionWidgetService } from '../../../../../../pla
 import { MenuItemAction } from '../../../../../../platform/actions/common/actions.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { IAgentConnection, IAgentHostNetworkDiagnosticsInfo, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ComponentToState, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { RootState, SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IConfigurationService, ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -89,9 +88,12 @@ async function render(context: ComponentFixtureContext, mode: string, permission
 	}({
 		[ChatConfiguration.ExperimentalModePermissionsPicker]: combined,
 		[ChatConfiguration.GlobalAutoApprove]: false,
-		[AgentSandboxSettingId.AgentSandboxEnabled]: sandboxed ? 'on' : 'off',
 	});
 	disposableStore.add(configuration.onDidChangeConfigurationEmitter);
+	const root: RootState = {
+		agents: [],
+		config: { schema: { type: 'object', properties: {} }, values: { sandboxDefaults: { enabled: sandboxed ? 'on' : 'off' } } },
+	};
 	const config: ResolveSessionConfigResult = {
 		schema: {
 			type: 'object',
@@ -123,6 +125,8 @@ async function render(context: ComponentFixtureContext, mode: string, permission
 	const provider = new class extends mock<IAgentHostSessionsProvider>() {
 		override readonly id = 'local-agent-host';
 		override readonly onDidChangeSessionConfig = configChanged.event;
+		override readonly onDidChangeRootConfig = Event.None;
+		override getRootConfig() { return root.config; }
 		override getSessionConfig() { return config; }
 		override getCreateSessionConfig() { return newChat ? { ...config.values } : undefined; }
 		override isSessionConfigResolving() { return constObservable(false); }
@@ -204,6 +208,7 @@ async function render(context: ComponentFixtureContext, mode: string, permission
 			[StateComponents.Session]: { value: state, verifiedValue: state, onDidChange: changed.event, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
 		};
 		const hostService = new class extends mock<IAgentHostService>() {
+			override readonly rootState = { value: root, verifiedValue: root, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None };
 			override readonly onAgentHostStart = Event.None;
 			override readonly onAgentHostExit = Event.None;
 			override readonly onDidNotification = Event.None;

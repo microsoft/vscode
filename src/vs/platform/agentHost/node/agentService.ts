@@ -11773,8 +11773,8 @@ export class AgentService extends Disposable implements IAgentService {
 		// A new (or just-materialized) chat can have an explicit request before the runtime reports its first state.
 		this._sessionStateStore.update(session, 'configValues', previous => JSON.stringify(initial && previous === undefined && appliedSandboxEnabled === undefined
 			? omitTransientSessionConfigValues(values) : getPersistedSessionConfigValues(values, appliedSandboxEnabled, previous)), SessionStateMirrorFlush.Immediate).catch(err => {
-			this._logService.warn(`[AgentService] Failed to persist configValues for ${session.toString()}: ${toErrorMessage(err)}`);
-		});
+				this._logService.warn(`[AgentService] Failed to persist configValues for ${session.toString()}: ${toErrorMessage(err)}`);
+			});
 	}
 
 	private _persistAnnotations(envelope: ActionEnvelope): void {
