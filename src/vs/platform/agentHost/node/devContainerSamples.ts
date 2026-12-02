@@ -8,6 +8,7 @@ import { readFile, rename, rm, writeFile } from 'fs/promises';
 import { isCancellationError } from '../../../base/common/errors.js';
 import { ParseError, parse } from '../../../base/common/json.js';
 import { join } from '../../../base/common/path.js';
+import { vLiteral, vObj, vOptionalProp, vString } from '../../../base/common/validation.js';
 import { localize } from '../../../nls.js';
 import { DevContainerSample, getDevContainerSampleFolder, getDevContainerSampleUrl, IDevContainerRepository } from '../common/devContainerSamples.js';
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
@@ -57,6 +58,11 @@ function getExtensionRepositoryUrl(sample: DevContainerSample): string {
 	return `https://github.com/Microsoft/${getDevContainerSampleFolder(sample)}`;
 }
 
+/** The label of the volumes that a sample is cloned into, by this host or the Dev Containers extension. */
+export function getDevContainerSampleVolumeLabel(sample: DevContainerSample): string {
+	return `vsch.local.repository=${getExtensionRepositoryUrl(sample)}`;
+}
+
 export function getDevContainerSampleLabels(repository: IDevContainerRepository): readonly string[] {
 	return [
 		`vsch.local.repository=${repository.repositoryPath}`,
@@ -101,6 +107,50 @@ export function checked(result: ICommandResult, operation: string): string {
 		throw new Error(localize('devContainerSample.commandFailed', "{0} failed (exit {1}): {2}", operation, result.code, result.stderr || result.stdout));
 	}
 	return result.stdout;
+}
+
+const devContainerErrorResultValidator = vObj({
+	outcome: vLiteral('error'),
+	description: vOptionalProp(vString()),
+	message: vOptionalProp(vString()),
+});
+
+/** The error result a failed Dev Container CLI command wrote to stdout. */
+export function parseDevContainerErrorResult(stdout: string): { readonly description?: string; readonly message?: string } | undefined {
+	for (const line of stdout.trim().split('\n').reverse()) {
+		try {
+			const { content, error } = devContainerErrorResultValidator.validate(JSON.parse(line));
+			if (!error) {
+				return content;
+			}
+		} catch {
+			// Continue scanning earlier output lines.
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Describes a failed Dev Container CLI command with its error result, e.g., which lifecycle command failed and its
+ * command line, for the user. The command's log, which the Dev Container output shows, is too long for that.
+ */
+export function getDevContainerCliErrorResultMessage(stdout: string): string | undefined {
+	const result = parseDevContainerErrorResult(stdout);
+	const description = result?.description?.trim();
+	const message = result?.message?.trim();
+	if (description && message && message !== description) {
+		return localize({ key: 'devContainerSample.cliErrorResult', comment: ['{0} is the Dev Container CLI\'s description of a failure, e.g., "postCreateCommand from devcontainer.json failed.", and {1} its error message, e.g., "Command failed: /bin/sh -c exit 7".'] }, "{0} {1}", description, message);
+	}
+	return description || message || undefined;
+}
+
+/** Like {@link checked}, but reports a failed Dev Container CLI command's error result instead of its log. */
+export function checkedDevContainer(result: ICommandResult, operation: string): string {
+	const message = result.code !== 0 ? getDevContainerCliErrorResultMessage(result.stdout) : undefined;
+	if (message) {
+		throw new Error(message);
+	}
+	return checked(result, operation);
 }
 
 export async function prepareDevContainerSample(sample: DevContainerSample, cacheDirectory: string, commands: ISampleCommands, sandboxEnabled = false, persistUserState = false): Promise<IPreparedDevContainerSample> {
@@ -182,7 +232,7 @@ export async function prepareDevContainerSample(sample: DevContainerSample, cach
 	if (isRecord(result) && typeof result.containerId === 'string' && result.containerId) {
 		commands.onContainerStarted(result.containerId);
 	}
-	checked(up, 'devcontainer up');
+	checkedDevContainer(up, 'devcontainer up');
 	if (errors.length || !isRecord(result) || result.outcome !== 'success' || typeof result.containerId !== 'string' || !result.containerId || typeof result.remoteUser !== 'string' || !result.remoteUser || result.remoteWorkspaceFolder !== workspace) {
 		throw new Error(localize('devContainerSample.invalidUpResult', "The Dev Container CLI returned an invalid sample container."));
 	}
@@ -215,7 +265,7 @@ fi`;
 	await writeAtomic(sourcePath, JSON.stringify({ commit: source.commit, content: actualContent }));
 	// Link once the checkout's configuration is in the override, so its remoteEnv selects the home folder.
 	await commands.linkUserState?.(result.containerId, result.remoteUser, cliArgs, actualConfig, keepExistingFolders);
-	const lifecycleOutput = checked(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
+	const lifecycleOutput = checkedDevContainer(await commands.devcontainer(['run-user-commands', '--log-level', 'debug', ...cliArgs, '--container-id', result.containerId]), 'devcontainer run-user-commands');
 	const lifecycleResult: unknown = JSON.parse(lifecycleOutput.trim().split(/\r?\n/).at(-1)!);
 	if (!isRecord(lifecycleResult) || lifecycleResult.outcome !== 'success') {
 		throw new Error(localize('devContainerSample.lifecycleFailed', "The sample's Dev Container lifecycle commands failed: {0}", lifecycleOutput));

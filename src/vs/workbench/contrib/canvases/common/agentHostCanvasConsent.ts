@@ -19,8 +19,9 @@ const CANVAS_OPEN_PROGRESS_DELAY_MS = 500;
 
 /** A canvas did not open because the user did not allow its extension to load. */
 export class CanvasExtensionConsentDeniedError extends Error {
-	constructor(readonly consent: IAgentExtensionConsentRequest, readonly retryable: boolean) {
-		super(getDeniedMessage(consent, retryable));
+	/** @param keptForSession Whether the decline lasts for the rest of the session, so only a new session asks again. */
+	constructor(readonly consent: IAgentExtensionConsentRequest, readonly retryable: boolean, readonly keptForSession = false) {
+		super(getDeniedMessage(consent, retryable, keptForSession));
 		this.name = 'CanvasExtensionConsentDeniedError';
 	}
 }
@@ -50,7 +51,7 @@ export async function openCanvasWithExtensionConsent(dialogService: IDialogServi
 		result = await open({ kind: 'consent', consentId: result.consent.id, optionId });
 	}
 	if (result.kind === 'consentDenied') {
-		throw new CanvasExtensionConsentDeniedError(result.consent, result.retryable);
+		throw new CanvasExtensionConsentDeniedError(result.consent, result.retryable, result.keptForSession);
 	}
 	if (result.kind === 'failed') {
 		throw new CanvasOpenFailedError(result.failure);
@@ -84,7 +85,12 @@ export function notifyCanvasOpenFailure(notificationService: INotificationServic
 		return;
 	}
 	if (error instanceof CanvasExtensionConsentDeniedError) {
-		notifyWithRetry(notificationService, Severity.Warning, error.message, label, open, { retryDeniedConsent: true });
+		if (error.keptForSession) {
+			// Trying again cannot help until a new session.
+			notificationService.notify({ severity: Severity.Warning, message: error.message });
+		} else {
+			notifyWithRetry(notificationService, Severity.Warning, error.message, label, open, { retryDeniedConsent: true });
+		}
 	} else if (error instanceof CanvasOpenFailedError) {
 		if (error.retryable) {
 			notifyWithRetry(notificationService, Severity.Warning, getFailureMessage(error.failure, label), label, open, undefined);
@@ -121,8 +127,6 @@ function notifyWithRetry(notificationService: INotificationService, severity: Se
 }
 
 async function askForExtensionConsent(dialogService: IDialogService, consent: IAgentExtensionConsentRequest): Promise<AgentExtensionConsentOption> {
-	const environment = consent.kind === 'environment';
-	const items = consent.items.join(', ');
 	const buttons: IPromptButton<AgentExtensionConsentOption>[] = [
 		{ label: localize({ key: 'canvasExtensionConsent.allow', comment: ['&& denotes a mnemonic'] }, "&&Allow"), run: () => AgentExtensionConsentOption.Allow },
 	];
@@ -134,19 +138,45 @@ async function askForExtensionConsent(dialogService: IDialogService, consent: IA
 	}
 	const { result } = await dialogService.prompt<AgentExtensionConsentOption>({
 		type: Severity.Warning,
-		message: environment
-			? localize('canvasExtensionConsent.environment.message', "Allow extension '{0}' to read sensitive environment variables?", consent.displayName)
-			: localize('canvasExtensionConsent.capabilities.message', "Allow extension '{0}' to load with extra permissions?", consent.displayName),
-		detail: environment
-			? localize('canvasExtensionConsent.environment.detail', "'{0}' requested: {1}\n\nTheir values may be credentials. Once allowed, the extension can send them anywhere or pass them to processes it starts. If you don't allow access, the extension won't load.", consent.extensionName, items)
-			: localize('canvasExtensionConsent.capabilities.detail', "'{0}' requested these permissions: {1}\n\nIf you don't allow them, the extension won't load.", consent.extensionName, items),
+		...getConsentQuestion(consent),
 		buttons,
 		cancelButton: { label: localize('canvasExtensionConsent.notNow', "Not Now"), run: () => AgentExtensionConsentOption.NotNow },
 	});
 	return result ?? AgentExtensionConsentOption.NotNow;
 }
 
-function getDeniedMessage(consent: IAgentExtensionConsentRequest, retryable: boolean): string {
+function getConsentQuestion(consent: IAgentExtensionConsentRequest): { readonly message: string; readonly detail: string } {
+	const items = consent.items.join(', ');
+	switch (consent.kind) {
+		case 'environment': return {
+			message: localize('canvasExtensionConsent.environment.message', "Allow extension '{0}' to read sensitive environment variables?", consent.displayName),
+			detail: localize('canvasExtensionConsent.environment.detail', "'{0}' requested: {1}\n\nTheir values may be credentials. Once allowed, the extension can send them anywhere or pass them to processes it starts. If you don't allow access, the extension won't load.", consent.extensionName, items),
+		};
+		case 'launch': return {
+			message: localize('canvasExtensionConsent.launch.message', "Allow extension '{0}' to start?", consent.displayName),
+			detail: localize('canvasExtensionConsent.launch.detail', "The code of '{0}' runs with access to this session.\n\nIf you don't allow it, the extension won't load.", consent.extensionName),
+		};
+		case 'capabilities': return {
+			message: localize('canvasExtensionConsent.capabilities.message', "Allow extension '{0}' to load with extra permissions?", consent.displayName),
+			detail: localize('canvasExtensionConsent.capabilities.detail', "'{0}' requested these permissions: {1}\n\nIf you don't allow them, the extension won't load.", consent.extensionName, items),
+		};
+	}
+}
+
+function getDeniedMessage(consent: IAgentExtensionConsentRequest, retryable: boolean, keptForSession: boolean): string {
+	if (consent.kind === 'launch') {
+		if (keptForSession) {
+			return localize('canvasExtensionConsent.launch.kept', "The canvas did not open because extension '{0}' was not allowed to start. You will be asked again in a new session.", consent.displayName);
+		}
+		return retryable
+			? localize('canvasExtensionConsent.launch.denied', "The canvas did not open because extension '{0}' was not allowed to start.", consent.displayName)
+			: localize('canvasExtensionConsent.launch.never', "The canvas did not open because you chose to never allow extension '{0}' to start. To be asked again, remove it from Extension Permission Approvals in the host settings, then select Try Again.", consent.displayName);
+	}
+	if (keptForSession) {
+		return consent.kind === 'environment'
+			? localize('canvasExtensionConsent.environment.kept', "The canvas did not open because extension '{0}' was not allowed to read sensitive environment variables. You will be asked again in a new session.", consent.displayName)
+			: localize('canvasExtensionConsent.capabilities.kept', "The canvas did not open because extension '{0}' was not allowed to load with the permissions it requested. You will be asked again in a new session.", consent.displayName);
+	}
 	if (consent.kind === 'environment') {
 		return retryable
 			? localize('canvasExtensionConsent.environment.denied', "The canvas did not open because extension '{0}' was not allowed to read sensitive environment variables.", consent.displayName)

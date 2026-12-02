@@ -6,6 +6,9 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
+import { IPixelRatioMonitor, PixelRatio } from '../../../../../base/browser/pixelRatio.js';
+import { EventType as TouchEventType, GestureEvent } from '../../../../../base/browser/touch.js';
+import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { ITreeContextMenuEvent, ITreeElement, ITreeFilter } from '../../../../../base/browser/ui/tree/tree.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
@@ -135,8 +138,16 @@ export class UserToggleResizeState {
 	}
 }
 
+/**
+ * The scroll position, in whole pixels, that puts a target back where it was.
+ *
+ * The list truncates a scroll position, and the two tops can differ by slightly less than a whole
+ * number of pixels: layout places the distance the list moves its rows onto device pixels on a grid
+ * of its own, so taking that distance off a measured top leaves a remainder. Rounding keeps a
+ * position that comes out just short of a pixel from losing it.
+ */
 export function getAnchoredScrollTop(scrollTop: number, currentTargetTop: number, anchorTargetTop: number): number {
-	return scrollTop + currentTargetTop - anchorTargetTop;
+	return Math.round(scrollTop + currentTargetTop - anchorTargetTop);
 }
 
 /**
@@ -155,6 +166,19 @@ export function computeScrollDownState(isScrolledToBottom: boolean, scrollLock: 
 		showButton: !isScrolledToBottom,
 		atBottom: isScrolledToBottom || scrollLock,
 	};
+}
+
+/**
+ * The offset, in CSS pixels, that puts rows scrolled by `scrollTop` on whole device pixels.
+ *
+ * A scroll position is a whole number of CSS pixels, which is not a whole number of device pixels at a
+ * fractional device pixel ratio. The scrolled rows and the content in them are each snapped to device
+ * pixels on their own, so content that holds its place while the list scrolls under it, like progress
+ * at the bottom of a growing response, is painted a pixel higher or lower from one scroll position to
+ * the next.
+ */
+export function getScrollDevicePixelAlignment(scrollTop: number, pixelRatio: number): number {
+	return scrollTop - Math.round(scrollTop * pixelRatio) / pixelRatio;
 }
 
 export function isChatBackgroundContextMenuTarget(target: Element | undefined): boolean {
@@ -330,6 +354,9 @@ export interface IChatListWidgetOptions {
 
 	/** Tab index applied to the transcript tree root. */
 	readonly tabIndex?: 0 | -1;
+
+	/** The device pixel ratio the list is shown at. Defaults to that of the window of the list. */
+	readonly pixelRatio?: IPixelRatioMonitor;
 }
 
 interface IChatListRenderedState {
@@ -405,6 +432,8 @@ export class ChatListWidget extends Disposable {
 	private readonly _renderer: ChatListItemRenderer;
 
 	private _viewModel: IChatViewModel | undefined;
+	private readonly _historyNavigationFrame = this._register(new MutableDisposable());
+	private _loadingHistoryFor: IChatViewModel | undefined;
 	private _visible = true;
 	private _lastItem: ChatTreeItem | undefined;
 	/** What the last full {@link refresh} rendered, so response-only updates can skip diffing the whole transcript. */
@@ -421,6 +450,9 @@ export class ChatListWidget extends Disposable {
 	private readonly _scrollDownButton: Button;
 	private readonly _workingProgressContainer: HTMLElement | undefined;
 	private readonly _stickyProgressLayout = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _pixelRatio: IPixelRatioMonitor;
+	/** How far the rows are moved to be on whole device pixels, see {@link getScrollDevicePixelAlignment}. */
+	private _scrollAlignment = 0;
 	private readonly _lastItemIdContextKey: IContextKey<string[]>;
 
 	private readonly _location: ChatAgentLocation | undefined;
@@ -757,6 +789,9 @@ export class ChatListWidget extends Disposable {
 
 		// Wire up tree events
 
+		this._pixelRatio = options.pixelRatio ?? PixelRatio.getInstance(dom.getWindow(this._container));
+		this._register(this._pixelRatio.onDidChange(() => this.updateScrollAlignment()));
+
 		// Handle content height changes (fires high-level event, internal scroll handling)
 		this._register(this._tree.onDidChangeContentHeight(() => {
 			this.updateStickyProgress();
@@ -800,10 +835,33 @@ export class ChatListWidget extends Disposable {
 				this.trackUserToggleResize(element, e.target);
 			}
 		}));
-		this._register(dom.addDisposableListener(this._container, dom.EventType.WHEEL, () => this.cancelUserToggleScrollRestoration()));
-		this._register(dom.addDisposableListener(this._container, dom.EventType.POINTER_DOWN, () => this.cancelUserToggleScrollRestoration()));
+		this._register(dom.addDisposableListener(this._tree.getHTMLElement(), dom.EventType.WHEEL, e => {
+			this.cancelUserToggleScrollRestoration();
+			if (e.deltaY < 0 && !e.ctrlKey && !e.shiftKey) {
+				this.scheduleOlderHistory();
+			}
+		}, { capture: true, passive: true }));
+		this._register(dom.addDisposableListener(this._tree.getHTMLElement(), TouchEventType.Change, e => {
+			if ((e as GestureEvent).translationY > 0) {
+				this.scheduleOlderHistory();
+			}
+		}, true));
+		this._register(dom.addDisposableListener(this._container, dom.EventType.POINTER_DOWN, e => {
+			this.cancelUserToggleScrollRestoration();
+			if (dom.isHTMLElement(e.target) && e.target.closest('.scrollbar.vertical')) {
+				this.scheduleOlderHistory(this.scrollTop);
+			}
+		}, true));
+		this._register(dom.addDisposableListener(this._container, dom.EventType.POINTER_MOVE, e => {
+			if (e.buttons === 1 && e.movementY < 0 && dom.isHTMLElement(e.target) && e.target.closest('.scrollbar.vertical')) {
+				this.scheduleOlderHistory();
+			}
+		}, true));
 		this._register(dom.addDisposableListener(this._container, dom.EventType.KEY_DOWN, e => {
 			const keyCode = new StandardKeyboardEvent(e).keyCode;
+			if (e.target === this._tree.getHTMLElement() && (keyCode === KeyCode.UpArrow || keyCode === KeyCode.PageUp || keyCode === KeyCode.Home)) {
+				this.scheduleOlderHistory();
+			}
 			if (keyCode === KeyCode.UpArrow
 				|| keyCode === KeyCode.DownArrow
 				|| keyCode === KeyCode.PageUp
@@ -921,10 +979,38 @@ export class ChatListWidget extends Disposable {
 		button.style.display = showButton ? 'flex' : 'none';
 		this._container.classList.toggle('chat-list-at-bottom', atBottom);
 		this._container.classList.toggle('chat-list-scrolled-to-bottom', isScrolledToBottom);
+		this.updateScrollAlignment();
 		// Scrolling cannot move the progress row; layout and its resize observer reposition a shown button.
 		if (showButton !== wasShown) {
 			this._scrollDownButtonPositionScheduler.schedule();
 		}
+	}
+
+	/**
+	 * Keeps the rows on whole device pixels while the list is scrolled to the bottom, where progress
+	 * holds its place as the response grows above it. The stylesheet moves the rows by the alignment,
+	 * and the progress back by as much.
+	 */
+	private updateScrollAlignment(): void {
+		const alignment = this.isScrolledToBottom ? getScrollDevicePixelAlignment(this._tree.scrollTop, this._pixelRatio.value) : 0;
+		if (alignment === this._scrollAlignment) {
+			return;
+		}
+		this._scrollAlignment = alignment;
+		if (alignment) {
+			this._tree.getHTMLElement().style.setProperty('--chat-list-scroll-alignment', `${alignment}px`);
+		} else {
+			this._tree.getHTMLElement().style.removeProperty('--chat-list-scroll-alignment');
+		}
+		this._renderer.setWorkingProgressScrollAlignment(alignment);
+	}
+
+	/**
+	 * The top of content in the rows at the scroll position alone, without the alignment of the rows to
+	 * device pixels. Scroll positions are computed from it, and are whole CSS pixels.
+	 */
+	private getScrolledTop(element: HTMLElement): number {
+		return element.getBoundingClientRect().top - this._scrollAlignment;
 	}
 
 	private updateStickyProgress(): void {
@@ -1042,6 +1128,8 @@ export class ChatListWidget extends Disposable {
 	setViewModel(viewModel: IChatViewModel | undefined): void {
 		if (this._viewModel !== viewModel) {
 			this.clearScrollHeightReservation();
+			this._historyNavigationFrame.clear();
+			this._loadingHistoryFor = undefined;
 		}
 		this._viewModel = viewModel;
 		this._renderedState = undefined;
@@ -1080,8 +1168,10 @@ export class ChatListWidget extends Disposable {
 
 		const editing = this._viewModel.editing;
 		const diffIds = new Map<ChatTreeItem, string>();
+		const previousFirst = this._renderedState?.items[0];
+		const anchor = previousFirst && items[0] !== previousFirst && items.includes(previousFirst) ? this.getScrollAnchor() : undefined;
 
-		this._withPersistedAutoScroll(() => {
+		const updateTree = () => {
 			this._tree.setChildren(null, treeItems, {
 				diffDepth: 1,
 				diffIdentityProvider: {
@@ -1095,7 +1185,13 @@ export class ChatListWidget extends Disposable {
 					},
 				}
 			});
-		});
+		};
+		if (anchor) {
+			updateTree();
+			this.revealScrollAnchor(anchor);
+		} else {
+			this._withPersistedAutoScroll(updateTree);
+		}
 
 		this._renderedState = {
 			viewModel: this._viewModel,
@@ -1291,6 +1387,37 @@ export class ChatListWidget extends Disposable {
 	delegateScrollFromMouseWheelEvent(event: IMouseWheelEvent): void {
 		this.cancelUserToggleScrollRestoration();
 		this._tree.delegateScrollFromMouseWheelEvent(event);
+		if (event.deltaY < 0 && !event.ctrlKey && !event.shiftKey) {
+			this.scheduleOlderHistory();
+		}
+	}
+
+	private scheduleOlderHistory(beforeScrollbarClick?: number): void {
+		const viewModel = this._viewModel;
+		if (!viewModel?.model.loadOlderHistory || !this._visible || this._historyNavigationFrame.value || this._loadingHistoryFor === viewModel) {
+			return;
+		}
+		// Check after native list navigation, including gestures at the edge that emit no scroll event.
+		this._historyNavigationFrame.value = dom.scheduleAtNextAnimationFrame(dom.getWindow(this._container), async () => {
+			this._historyNavigationFrame.clear();
+			if (!this._visible || this._viewModel !== viewModel || this.scrollTop > this.renderHeight / 2
+				|| (beforeScrollbarClick !== undefined && this.scrollTop >= beforeScrollbarClick)) {
+				return;
+			}
+			this._loadingHistoryFor = viewModel;
+			try {
+				await viewModel.model.loadOlderHistory?.();
+			} catch (error) {
+				if (this._viewModel === viewModel && !this._store.isDisposed) {
+					this.logService.warn('Failed to load older chat history', error);
+					status(localize('chat.olderHistoryFailed', "Could not load earlier messages. Navigate up to retry."));
+				}
+			} finally {
+				if (this._loadingHistoryFor === viewModel) {
+					this._loadingHistoryFor = undefined;
+				}
+			}
+		});
 	}
 
 	/**
@@ -1343,7 +1470,7 @@ export class ChatListWidget extends Disposable {
 		const viewportTop = sticky?.height ? Math.max(viewport.top, sticky.bottom + CHAT_COLLAPSE_ANCHOR_PADDING) : viewport.top;
 		const bounds = target.getBoundingClientRect();
 		if (bounds.top < viewport.bottom && bounds.bottom > viewportTop) {
-			const maximumScrollHeight = this._tree.scrollTop + bounds.top - viewportTop + this._tree.renderHeight;
+			const maximumScrollHeight = this._tree.scrollTop + this.getScrolledTop(target) - viewportTop + this._tree.renderHeight;
 			this._scrollHeightReservation = { response, height: Math.min(this._tree.scrollHeight, maximumScrollHeight) };
 			this._pendingScrollHeightRelease.clear();
 		}
@@ -1391,10 +1518,10 @@ export class ChatListWidget extends Disposable {
 		if (this._scrollHeightReservation?.response === element) {
 			this._pendingScrollHeightRelease.clear();
 		}
-		const anchorTargetTop = this.isScrolledToBottom ? target.getBoundingClientRect().top : undefined;
+		const anchorTargetTop = this.isScrolledToBottom ? this.getScrolledTop(target) : undefined;
 		const restoreScrollPosition = anchorTargetTop === undefined ? undefined : () => {
 			if (target.isConnected) {
-				this._tree.scrollTop = getAnchoredScrollTop(this._tree.scrollTop, target.getBoundingClientRect().top, anchorTargetTop);
+				this._tree.scrollTop = getAnchoredScrollTop(this._tree.scrollTop, this.getScrolledTop(target), anchorTargetTop);
 			}
 		};
 		const tracker: UserToggleResizeTracker = new UserToggleResizeTracker(target, restoreScrollPosition, () => {

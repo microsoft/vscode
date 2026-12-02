@@ -126,16 +126,26 @@ suite('ChatMarkdownRenderer', () => {
 	});
 
 	test('a link clicked in the chat output is a user gesture, which lets a chat window open it in itself', async () => {
-		const opened: { target: string; fromUserGesture: boolean | undefined }[] = [];
-		instantiationService.stub(IOpenerService, { open: async (target: URI | string, options?: { fromUserGesture?: boolean }) => { opened.push({ target: target.toString(), fromUserGesture: options?.fromUserGesture }); return true; } });
+		const opened: { target: string; fromUserGesture: boolean | undefined; openToSide: boolean | undefined }[] = [];
+		instantiationService.stub(IOpenerService, {
+			open: async (target: URI | string, options?: { fromUserGesture?: boolean; openToSide?: boolean }) => {
+				opened.push({ target: target.toString(), fromUserGesture: options?.fromUserGesture, openToSide: options?.openToSide });
+				return true;
+			}
+		});
 		instantiationService.stub(IMarkdownRendererService, instantiationService.createInstance(MarkdownRendererService));
 		const renderer = instantiationService.createInstance(ChatContentMarkdownRenderer);
 		const result = store.add(renderer.render(new MarkdownString('[chat](file:///workspace/session-1)')));
+		const anchor = result.element.querySelector<HTMLAnchorElement>('a[data-href]')!;
 
-		result.element.querySelector<HTMLAnchorElement>('a[data-href]')!.click();
+		anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+		anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, altKey: true }));
 		await timeout(0);
 
-		assert.deepStrictEqual(opened, [{ target: 'file:///workspace/session-1', fromUserGesture: true }]);
+		assert.deepStrictEqual(opened, [
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: undefined },
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: true },
+		]);
 	});
 
 	test('workspace edits render canonical file links without trusting imported content', () => {

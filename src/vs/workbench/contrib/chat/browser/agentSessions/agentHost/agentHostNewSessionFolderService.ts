@@ -14,6 +14,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { RootState, type ISessionFolderPickerDecision } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 
 export const IAgentHostNewSessionFolderService = createDecorator<IAgentHostNewSessionFolderService>('agentHostNewSessionFolderService');
 
@@ -148,12 +149,16 @@ export function computeDesiredWorkingDirectories(
 	workspaceFolders: readonly URI[],
 	extUri: IExtUri = extUriBiasedIgnorePathCase,
 ): readonly URI[] {
+	// Set lookups avoid quadratic scans on this hot path in large multi-root workspaces.
+	const toKey = (uri: URI) => extUri.getComparisonKey(uri);
+	const workspaceFolderSet = new ResourceSet(workspaceFolders, toKey);
 	const desired: URI[] = [primary];
+	const included = new ResourceSet([primary], toKey);
 	const addIfWorkspaceSecondary = (candidate: URI) => {
-		const alreadyIncluded = desired.some(existing => extUri.isEqual(existing, candidate));
-		if (alreadyIncluded || !workspaceFolders.some(folder => extUri.isEqual(folder, candidate))) {
+		if (included.has(candidate) || !workspaceFolderSet.has(candidate)) {
 			return;
 		}
+		included.add(candidate);
 		desired.push(candidate);
 	};
 
@@ -269,6 +274,7 @@ export class AgentHostNewSessionFolderService extends Disposable implements IAge
 		@IChatService chatService: IChatService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 
@@ -363,6 +369,11 @@ export class AgentHostNewSessionFolderService extends Disposable implements IAge
 		// checks agree on case-sensitive remotes.
 		const explicit = this._folders.get(sessionResource);
 		if (explicit && folders.some(folder => this._uriIdentityService.extUri.isEqual(folder.uri, explicit))) {
+			return explicit;
+		}
+		// In Agents mode the window shows the session's folders, not its own: a new session can still be made to work in the
+		// window's own folder, which the window then shows
+		if (explicit && this._agentsModeService.isActive && this._agentsModeService.windowFolders.some(folder => this._uriIdentityService.extUri.isEqual(folder, explicit))) {
 			return explicit;
 		}
 		return this.getDefaultFolder() ?? folders[0]?.uri;
