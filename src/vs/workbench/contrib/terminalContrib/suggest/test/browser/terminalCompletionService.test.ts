@@ -204,10 +204,12 @@ suite('TerminalCompletionService', () => {
 			}));
 			store.add(terminalCompletionService.registerTerminalCompletionProvider('test', 'list', {
 				id: 'list',
-				provideCompletions: async () => ({ items: [
-					{ label: { label: 'bad\x1bname' }, provider: 'list', replacementRange: undefined },
-					{ label: 'also-safe', provider: 'list', replacementRange: undefined }
-				] })
+				provideCompletions: async () => ({
+					items: [
+						{ label: { label: 'bad\x1bname' }, provider: 'list', replacementRange: undefined },
+						{ label: 'also-safe', provider: 'list', replacementRange: undefined }
+					]
+				})
 			}));
 			const result = await terminalCompletionService.provideCompletions('', 0, true, PosixShellType.Bash, capabilities, CancellationToken.None);
 			assert.deepStrictEqual(result?.map(item => item.label), ['safe', 'also-safe']);
