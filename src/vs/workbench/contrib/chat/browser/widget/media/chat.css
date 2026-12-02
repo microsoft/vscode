@@ -99,6 +99,25 @@
 	background-color: var(--vscode-chat-list-background);
 }
 
+/* How far the list moves its rows to put them on whole device pixels. It is not inherited, so that
+	changing it restyles the rows container and not every row in it. */
+@property --chat-list-scroll-alignment {
+	syntax: '<length>';
+	initial-value: 0px;
+	inherits: false;
+}
+
+.interactive-list > .monaco-list > .monaco-scrollable-element {
+	--chat-list-scroll-alignment: inherit;
+}
+
+.interactive-list > .monaco-list > .monaco-scrollable-element > .monaco-list-rows {
+	--chat-list-scroll-alignment: inherit;
+	/* Layout truncates a length to 1/64 of a device pixel. Computed to be a whole number of those, the
+		alignment can come out just short and lose the last one, so it is scaled up a little. */
+	margin-top: calc(var(--chat-list-scroll-alignment) * 1.001);
+}
+
 .interactive-list > .chat-scroll-down {
 	padding: 4px;
 }
@@ -747,12 +766,13 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
-.interactive-item-container .value .rendered-markdown .rendered-markdown-table-scroll-wrapper {
+/* Markdown tables look the same in the transcript and in question cards. */
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown .rendered-markdown-table-scroll-wrapper {
 	width: 100%;
 	margin-bottom: 16px;
 }
 
-.interactive-item-container .value .rendered-markdown table {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table {
 	text-align: left;
 	border-radius: var(--vscode-cornerRadius-medium);
 	overflow: hidden;
@@ -761,25 +781,25 @@
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 }
 
-.interactive-item-container .value .rendered-markdown table td,
-.interactive-item-container .value .rendered-markdown table th {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table td,
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th {
 	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 	border-top: none;
 	border-left: none;
 	padding: 4px 6px;
 }
 
-.interactive-item-container .value .rendered-markdown table th {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th {
 	white-space: normal;
 	overflow-wrap: break-word;
 }
 
-.interactive-item-container .value .rendered-markdown table td:last-child,
-.interactive-item-container .value .rendered-markdown table th:last-child {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table td:last-child,
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table th:last-child {
 	border-right: none;
 }
 
-.interactive-item-container .value .rendered-markdown table tbody tr:last-child td {
+:is(.interactive-item-container .value, .chat-question-carousel-container) .rendered-markdown table tbody tr:last-child td {
 	border-bottom: none;
 }
 
@@ -4604,7 +4624,7 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 
 	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value .rendered-markdown .chat-request-text,
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > p:first-child {
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6):first-child {
 		/* Clamp request text to 2 lines — only in sticky scroll */
 		display: -webkit-box;
 		line-clamp: 2;
@@ -4613,15 +4633,40 @@ have to be updated for changes to the rules above, or to support more deeply nes
 		overflow: hidden;
 	}
 
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > p:first-child ~ * {
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child ~ * {
 		display: none;
 	}
 
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > p:first-child {
+	/* A code block or a table is cut off at the height of 2 lines instead. A line clamp counts the lines of table cells in WebKit, which would cut a table off inside its header row. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child:not(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) {
+		max-height: 2lh;
+		overflow: hidden;
+	}
+
+	/* Inside a list or a quote, the clamp skips a code block or a table and would show it in full. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child :is([data-code], .rendered-markdown-table-scroll-wrapper) {
+		display: none;
+	}
+
+	/* The clamped block ends with its last line, without the space below it or below the last blocks inside it. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :first-child,
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child :is(p, ul, ol, blockquote):last-child {
 		margin-block-end: 0;
 	}
 
-	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > p:first-child::after {
+	/* List items are spaced by their top margin alone. WebKit lays the clamped block out as a flexbox, where the margins of adjacent items add up instead of collapsing. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol, blockquote):first-child li {
+		margin-block-end: 0;
+	}
+
+	/* A list starts with the margin of its first item, so it ends with the same space, which the clamp cuts off. */
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown > :is(ul, ol):first-child {
+		padding-block-end: var(--vscode-spacing-size40);
+	}
+
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > :is(p, h1, h2, h3, h4, h5, h6):first-child::after,
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > :is(ul, ol):first-child > li:last-child::after,
+	.monaco-tree-sticky-row .interactive-item-container.interactive-request .value > .chat-markdown-part.rendered-markdown.chat-request-has-more > blockquote:first-child > :last-child::after {
 		content: '\2026';
 	}
 

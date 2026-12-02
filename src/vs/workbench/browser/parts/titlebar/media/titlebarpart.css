@@ -214,6 +214,11 @@
 	gap: 4px;
 }
 
+/* A session's workspace title: a workspace icon without a color of its own is drawn in the command center's foreground, as its name is */
+.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .search-label.session-workspace-title .agent-sessions-titlebar-workspace-icon.codicon {
+	color: inherit;
+}
+
 .monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-group {
 	display: flex;
 	align-items: center;
