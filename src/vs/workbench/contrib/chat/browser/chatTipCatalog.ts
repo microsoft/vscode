@@ -9,7 +9,8 @@ import { ContextKeyExpr, ContextKeyExpression } from '../../../../platform/conte
 import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { MenuRegistry } from '../../../../platform/actions/common/actions.js';
-import { ChatConfiguration, ChatModeKind, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../common/constants.js';
+import { AgentsWindowOpenSource } from '../../../../platform/window/common/window.js';
+import { ChatConfiguration, ChatModeKind, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, TURN_ON_COMPUTER_USE_COMMAND_ID } from '../common/constants.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { localChatSessionType } from '../common/chatSessionsService.js';
@@ -19,6 +20,7 @@ import { ChatInputCanScheduleContext, SessionIsCreatedContext } from '../../sess
 import { SEND_IN_BACKGROUND_COMMAND_ID } from '../../sessions/common/sessionCommands.js';
 import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../sessions/common/sessionConfig.js';
 import { ChatAutomationsEnabledContext } from '../common/automations/automationsEnabled.js';
+import { COPILOT_CLI_LOCAL_AH_SCHEME } from './copilotCliEventsUri.js';
 import {
 	GENERATE_AGENT_COMMAND_ID,
 	GENERATE_AGENT_INSTRUCTIONS_COMMAND_ID,
@@ -38,6 +40,10 @@ export const enum ChatTipTier {
  */
 export const enum ChatTipExperiment {
 	OpenAgentsWindowTip = 'openagentswindowtip',
+	/**
+	 * Selects the copy of `tip.computerUse`: `plain`, and any other value shows the technical copy.
+	 */
+	ComputerUseTipCopy = 'chatComputerUseTipCopy',
 }
 
 /**
@@ -49,7 +55,8 @@ export interface ITipBuildContext {
 	 */
 	readonly keybindingService: IKeybindingService;
 	/**
-	 * Experimental tip message overrides keyed by treatment name (see {@link ChatTipExperiment}).
+	 * Treatment values keyed by treatment name (see {@link ChatTipExperiment}): a message template for
+	 * {@link ChatTipExperiment.OpenAgentsWindowTip}, or the copy variant of a tip's {@link ITipDefinition.copyTreatment}.
 	 * Builders should fall back to their default localized strings when a treatment is not set.
 	 */
 	readonly experimentalTipMessages: ReadonlyMap<string, string>;
@@ -113,8 +120,26 @@ export interface ITipDefinition extends ITipExclusionConfig {
 	buildMessage(ctx: ITipBuildContext): MarkdownString;
 	/**
 	 * When clause expression that determines if this tip is eligible to be shown.
+	 * A `config.*` key here gates a rollout without an experiment trigger. Put the setting of an A/B experiment in
+	 * {@link experimentSetting} instead, so that every arm logs the trigger.
 	 */
 	readonly when?: ContextKeyExpression;
+	/**
+	 * A boolean experiment-controlled setting that makes this tip part of an A/B experiment. Everything else about the
+	 * tip, `when` and exclusions included, must be the same in every arm, so don't exclude it on its own link command.
+	 *
+	 * The tip then enters only through the welcome pick, never through navigation or replacement. When the pick lands on
+	 * it, ignoring the setting and the tip's own dismissal, the setting's experiment trigger is logged, unless the user
+	 * configured the setting. The tip shows only while the setting is `true` and the user hasn't dismissed it; otherwise
+	 * the pick is made again without it.
+	 */
+	readonly experimentSetting?: string;
+	/**
+	 * The treatment that selects this tip's copy, passed to {@link buildMessage} in
+	 * {@link ITipBuildContext.experimentalTipMessages}. The tip is not eligible until the treatment's first read finished,
+	 * in every arm, so that it is never picked, and its experiment trigger never logged, before its copy is known.
+	 */
+	readonly copyTreatment?: ChatTipExperiment;
 	/**
 	 * Command IDs that must be registered for this tip to be eligible.
 	 */
@@ -495,17 +520,50 @@ export const TIP_CATALOG: readonly ITipDefinition[] = [
 		excludeWhenToolsInvoked: ['listDebugEvents'],
 	},
 	{
+		id: 'tip.computerUse',
+		tier: ChatTipTier.Qol,
+		experimentSetting: ChatConfiguration.ComputerUseTipEnabled,
+		copyTreatment: ChatTipExperiment.ComputerUseTipCopy,
+		buildMessage(ctx) {
+			switch (ctx.experimentalTipMessages.get(ChatTipExperiment.ComputerUseTipCopy)) {
+				case 'plain':
+					return new MarkdownString(
+						localize(
+							'tip.computerUse.plain',
+							"[Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can use other apps like you do: take screenshots, click, and type.",
+							TURN_ON_COMPUTER_USE_COMMAND_ID
+						)
+					);
+				default:
+					return new MarkdownString(
+						localize(
+							'tip.computerUse',
+							"Working with an app that has no CLI or API? [Turn on Computer Use](command:{0} \"Turn On Computer Use\") so Copilot can click and type in it.",
+							TURN_ON_COMPUTER_USE_COMMAND_ID
+						)
+					);
+			}
+		},
+		// Only the local Agent Host publishes `off`, and only on macOS and Windows, which have a build of the plugin.
+		when: ContextKeyExpr.and(
+			ChatContextKeys.enabled,
+			ChatContextKeys.chatSessionType.isEqualTo(COPILOT_CLI_LOCAL_AH_SCHEME),
+			ChatContextKeys.computerUseAvailability.isEqualTo('off'),
+		),
+	},
+	{
 		id: 'tip.agentsWindow',
 		tier: ChatTipTier.Qol,
 		buildMessage(ctx) {
+			const commandTarget = `${OPEN_AGENTS_WINDOW_COMMAND_ID}?${encodeURIComponent(JSON.stringify([{ source: AgentsWindowOpenSource.ChatTip }]))}`;
 			const defaultMessage = localize(
 				'tip.agentsWindow',
 				"Work across multiple projects at once in the [Agents window](command:{0} \"Open Agents Window\").",
-				OPEN_AGENTS_WINDOW_COMMAND_ID
+				commandTarget
 			);
 			const experimentalTemplate = ctx.experimentalTipMessages.get(ChatTipExperiment.OpenAgentsWindowTip);
 			const message = experimentalTemplate
-				? experimentalTemplate.replace(/\{0\}/g, OPEN_AGENTS_WINDOW_COMMAND_ID)
+				? experimentalTemplate.replace(/\{0\}/g, commandTarget)
 				: defaultMessage;
 			return new MarkdownString(message);
 		},

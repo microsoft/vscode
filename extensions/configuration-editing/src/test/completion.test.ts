@@ -235,6 +235,35 @@ suite('Completions in settings.json', () => {
 			await testCompletion(testFile, 'jsonc', content, expected);
 		}
 	});
+	test('workbench.editor.customLabels.patterns', async () => {
+		{
+			const content = [
+				'{',
+				'  "workbench.editor.customLabels.patterns": {',
+				'    "**/index.ts": "${|"',
+				'  }',
+				'}',
+			].join('\n');
+			const resultText = [
+				'{',
+				'  "workbench.editor.customLabels.patterns": {',
+				'    "**/index.ts": "${dirname}"',
+				'  }',
+				'}',
+			].join('\n');
+			const expected = { label: '${dirname}', resultText };
+			await testCompletion(testFile, 'jsonc', content, expected);
+		}
+		{
+			const content = [
+				'{',
+				'  "workbench.editor.customLabels.patterns": |',
+				'}',
+			].join('\n');
+			const expected = { label: '"${dirname}"', notAvailable: true };
+			await testCompletion(testFile, 'jsonc', content, expected);
+		}
+	});
 	test('files.defaultLanguage', async () => {
 		{
 			const content = [

@@ -2184,6 +2184,41 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
+	test('checks whether WSLc works after a WSLc connection fails for an unknown reason', async () => {
+		const sessionNotFound = 'Session not found: \'wslc-cli-user\'\r\nError code: WSLC_E_SESSION_NOT_FOUND\r\nIf this error was unexpected, please consider searching for existing issues or filing a new issue at https://github.com/microsoft/WSL/issues.\r\n';
+		const run = async (engine: DevContainerEngine, check: { stdout: string; stderr: string; code: number }) => {
+			const checks: string[] = [];
+			const service = store.add(new class extends TestDevContainerAgentHostMainService {
+				protected override _runDocker(args: readonly string[], token?: CancellationToken, engine: DevContainerEngine = 'docker') {
+					if (args[0] === 'ps' && args[1] === '--quiet') {
+						checks.push(`${engine} ${args.join(' ')}`);
+						return Promise.resolve(check);
+					}
+					return super._runDocker(args, token, engine);
+				}
+			}());
+			service.engineExecutables = { docker: 'docker', wslc: 'C:\\WSL\\wslc.exe' };
+			service.failDevContainerUp = true;
+			const failures: string[] = [];
+			const output: string[] = [];
+			store.add(service.onDidFailConnect(failure => failures.push(`${failure.stage}:${failure.cause}:${failure.engineErrorCode}`)));
+			store.add(service.onDidOutput(event => event.data.startsWith('WSL containers') && output.push(event.data)));
+			await assert.rejects(service.connect({ connectionId: engine, workspaceFolder: '/workspace', name: 'Project', engine }), /devcontainer up failed/);
+			return { checks, failures, output };
+		};
+		assert.deepStrictEqual({
+			notWorking: await run('wslc', { stdout: '', stderr: sessionNotFound, code: 1 }),
+			withoutCode: await run('wslc', { stdout: '', stderr: 'Catastrophic failure\r\n', code: 1 }),
+			working: await run('wslc', { stdout: '', stderr: '', code: 0 }),
+			docker: await run('docker', { stdout: '', stderr: '', code: 0 }),
+		}, {
+			notWorking: { checks: ['wslc ps --quiet'], failures: ['up:daemon:WSLC_E_SESSION_NOT_FOUND'], output: [`WSL containers (wslc) are not working (exit 1): ${sessionNotFound.trim()}\n`] },
+			withoutCode: { checks: ['wslc ps --quiet'], failures: ['up:daemon:unknown'], output: ['WSL containers (wslc) are not working (exit 1): Catastrophic failure\n'] },
+			working: { checks: ['wslc ps --quiet'], failures: ['up:other:undefined'], output: [] },
+			docker: { checks: [], failures: ['up:other:undefined'], output: [] },
+		});
+	});
+
 	test('reports the engine that has a source\'s container, so that its connections keep using it', async () => {
 		// Labels of the configuration that `up --workspace-folder` selects when there is no `.devcontainer` folder.
 		const idLabels = (folder: string, configFile = join(folder, '.devcontainer.json')) => getDefaultDevContainerIdLabels(process.platform, folder, configFile);

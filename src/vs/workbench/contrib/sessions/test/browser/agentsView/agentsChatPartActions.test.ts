@@ -16,6 +16,7 @@ import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_I
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { ISession, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
@@ -34,7 +35,7 @@ import { InAgentsChatPartContext } from '../../../browser/agentsView/agentsChatP
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { Menus } from '../../../browser/menus.js';
-import { SessionIsCreatedContext, SessionSupportsRenameContext } from '../../../common/contextkeys.js';
+import { SessionIsCreatedContext, SessionSupportsRenameContext, SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
 import { INewSessionTarget } from '../../../browser/parts/chatView.js';
 import { ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionItemContextMenuId, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionSectionToolbarMenuId, SessionSectionTypeContext } from '../../../browser/views/sessionsListCommon.js';
 import { WorkbenchModeContext } from '../../../../../common/contextkeys.js';
@@ -99,6 +100,10 @@ suite('Agents chat part actions', () => {
 				return (environment ? upcastPartial<ISessionsProvider>({ id: providerId, environment: { id: environment, label: environment } }) : undefined) as T | undefined;
 			},
 		}));
+		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
+			enabled: constObservable(true),
+			getWorkspace: uri => userWorkspaces.find(workspace => isEqual(workspace.uri, uri)),
+		}));
 		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => Disposable.None }));
 		const presenterService = store.add(instantiationService.createInstance(EditorWindowSessionsPresenterService));
 		if (chatPart) {
@@ -120,6 +125,9 @@ suite('Agents chat part actions', () => {
 			return opened.map(({ target, newComposer }) => ({ folder: target?.folderUri?.path, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, noWorkspace: !!target && !target.folderUri, newComposer }));
 		});
 	}
+
+	/** The user's workspaces, as the workspaces service knows them. */
+	const userWorkspaces: readonly IRecentSessionWorkspace[] = [{ uri: URI.file('/work/Hello.code-workspace'), name: 'Hello', folders: [URI.file('/work/hello'), URI.file('/work/world')], owned: true }];
 
 	const menuWhen = (menu: Parameters<typeof MenuRegistry.getMenuItems>[0], commandId: string) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).find(item => item.command.id === commandId)?.when?.serialize();
 
@@ -169,19 +177,19 @@ suite('Agents chat part actions', () => {
 
 	test('a section of the sessions list has the Agents window\'s New Session in the Agents mode, which starts in the first folder of its workspace with its agent', async () => {
 		store.add(registerSessionsListActions());
-		const shows = (menu: MenuId, type: string, mode: string, aiEnabled: boolean, nonCloudRepository: boolean) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_FOR_WORKSPACE_ACTION_ID && !!item.when?.evaluate({
-			getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: aiEnabled, [SessionSectionHasNonCloudRepositoryContext.key]: nonCloudRepository, [SessionSectionHasSessionsContext.key]: true, [SessionSectionTypeContext.key]: type, [WorkbenchModeContext.key]: mode })[key] as T,
+		const shows = (menu: MenuId, type: string, mode: string, aiEnabled: boolean, nonCloudRepository: boolean, hasSessions: boolean, workspacesEnabled: boolean) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).some(item => item.command.id === NEW_SESSION_FOR_WORKSPACE_ACTION_ID && !!item.when?.evaluate({
+			getValue: <T>(key: string) => ({ [ChatContextKeys.enabled.key]: aiEnabled, [SessionSectionHasNonCloudRepositoryContext.key]: nonCloudRepository, [SessionSectionHasSessionsContext.key]: hasSessions, [SessionWorkspacesEnabledContext.key]: workspacesEnabled, [SessionSectionTypeContext.key]: type, [WorkbenchModeContext.key]: mode })[key] as T,
 		}));
 		const sectionTypes = ['workspace', 'repository', 'environment', 'inbox', 'working', 'archived'];
 		// The section types each menu shows it for, the section's toolbar and its context menu apart
-		const shownIn = (mode: string, aiEnabled = true, nonCloudRepository = true) => ({
-			toolbar: sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode, aiEnabled, nonCloudRepository)),
-			contextMenu: sectionTypes.filter(type => shows(Menus.SessionSectionContext, type, mode, aiEnabled, nonCloudRepository)),
+		const shownIn = (mode: string, aiEnabled = true, nonCloudRepository = true, hasSessions = true, workspacesEnabled = false) => ({
+			toolbar: sectionTypes.filter(type => shows(SessionSectionToolbarMenuId, type, mode, aiEnabled, nonCloudRepository, hasSessions, workspacesEnabled)),
+			contextMenu: sectionTypes.filter(type => shows(Menus.SessionSectionContext, type, mode, aiEnabled, nonCloudRepository, hasSessions, workspacesEnabled)),
 		});
 		const folder = createSession('folder', '/work/app', '/work/app.worktrees/feature', 1);
 		// A session of a .code-workspace with two folders
 		const multiRoot = createSession('multiRoot', '/work/hello', '/work/hello', 1);
-		const codeWorkspace: ISession = { ...multiRoot, workspace: constObservable<ISessionWorkspace>({ ...multiRoot.workspace.get()!, uri: URI.file('/work/Hello.code-workspace'), folders: [URI.file('/work/hello'), URI.file('/work/world')].map(root => ({ root, workingDirectory: root, name: root.path, description: undefined, gitRepository: undefined })) }) };
+		const codeWorkspace: ISession = { ...multiRoot, workspace: constObservable<ISessionWorkspace>({ ...multiRoot.workspace.get()!, uri: URI.file('/work/Hello.code-workspace'), folders: [URI.file('/work/hello'), URI.file('/work/world')].map(root => ({ root, workingDirectory: root, name: root.path, description: undefined, gitRepository: undefined })), workspaceConfig: { uri: userWorkspaces[0].uri, name: 'Hello', folders: userWorkspaces[0].folders } }) };
 		const section = (session: ISession) => upcastPartial<ISessionSection>({ id: session.sessionId, label: session.sessionId, sessions: [session] });
 
 		assert.deepStrictEqual({
@@ -189,16 +197,24 @@ suite('Agents chat part actions', () => {
 			agentsModeCloudRepository: shownIn('agents', true, false),
 			// With AI features disabled, an editor window has no chat to start a session in
 			agentsModeAIDisabled: shownIn('agents', false),
+			// A workspace the user listed starts a session in itself without any, while workspaces are enabled
+			agentsModeWithoutSessions: shownIn('agents', true, false, false, true),
+			agentsModeWithoutSessionsWorkspacesDisabled: shownIn('agents', true, false, false, false),
 			editorMode: shownIn('editor'),
 			folder: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(folder)),
 			codeWorkspace: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, section(codeWorkspace)),
+			// A workspace without sessions starts in its default folder, as a composer of an editor window starts in one folder
+			emptyWorkspace: await run(NEW_SESSION_FOR_WORKSPACE_ACTION_ID, upcastPartial<ISessionSection>({ id: 'workspace:Hello', label: 'Hello', sessions: [], listedWorkspaces: [userWorkspaces[0].uri] })),
 		}, {
 			agentsMode: { toolbar: ['workspace', 'repository', 'environment'], contextMenu: ['workspace', 'repository', 'environment'] },
 			agentsModeCloudRepository: { toolbar: ['workspace', 'repository', 'environment'], contextMenu: ['workspace', 'repository', 'environment'] },
 			agentsModeAIDisabled: { toolbar: [], contextMenu: [] },
+			agentsModeWithoutSessions: { toolbar: ['workspace'], contextMenu: ['workspace'] },
+			agentsModeWithoutSessionsWorkspacesDisabled: { toolbar: [], contextMenu: [] },
 			editorMode: { toolbar: [], contextMenu: [] },
 			folder: [{ folder: '/work/app', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
 			codeWorkspace: [{ folder: '/work/hello', providerId: 'local-agent-host', sessionTypeId: 'copilotcli', noWorkspace: false, newComposer: true }],
+			emptyWorkspace: [{ folder: '/work/hello', providerId: undefined, sessionTypeId: undefined, noWorkspace: false, newComposer: true }],
 		});
 	});
 
