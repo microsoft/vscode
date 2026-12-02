@@ -8,7 +8,7 @@ import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { ISessionSearchHint } from './sessionsListSearch.js';
 import { CANVASES_SECTION_ID, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, IsSessionPinnedContext, SessionItemStatusContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionItemCanImportContext, SessionSectionTypeContext, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, ISessionSection, ISessionGroupItem, ISessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, getOtherWorkspacesShowMoreLabel, ISessionPlaceholder, ISessionChatItem, SessionGroupConnectorPosition, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession } from './sessionsListHelpers.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession, isLabelSection } from './sessionsListHelpers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
@@ -23,7 +23,7 @@ import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/fi
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
-import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
@@ -50,8 +50,10 @@ import { chartsOrange } from '../../../../../platform/theme/common/colors/charts
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
 import { listActiveSelectionBackground, listFocusBackground, listHoverBackground, listInactiveFocusBackground, listInactiveSelectionBackground } from '../../../../../platform/theme/common/colors/listColors.js';
 import { isHighContrast } from '../../../../../platform/theme/common/theme.js';
-import { IThemeService, Themable } from '../../../../../platform/theme/common/themeService.js';
+import { IColorTheme, IThemeService, Themable } from '../../../../../platform/theme/common/themeService.js';
 import { agentsBackground } from '../../common/theme.js';
+import { SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
+import { editorBackground } from '../../../../../platform/theme/common/colors/editorColors.js';
 import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
@@ -74,13 +76,14 @@ import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionGroup, ISessionGroupAppearance } from '../sessionGroupsService.js';
+import { ISessionLabel } from '../sessionLabelsService.js';
 import { IInputOptions, InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IOnboardingFocusTarget, markOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
 // =============================================================================
 // TEMPORARY (tracked by https://github.com/microsoft/vscode/issues/320480)
 // -----------------------------------------------------------------------------
 // `IAgentSessionsService` is a Copilot-provider internal and must normally only
-// be consumed by the Copilot chat sessions provider — the rest of the Agents
+// be consumed by the Copilot chat sessions provider â€” the rest of the Agents
 // window stays provider-agnostic (see SESSIONS.md). This single, deliberate
 // exception lets the sessions list trigger lazy resolution of expensive session
 // properties (e.g. changes) for rows that scroll into view, until Don
@@ -234,7 +237,9 @@ function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
 				? Codicon.folder
 				: sectionId.startsWith(REPOSITORY_SECTION_PREFIX)
 					? Codicon.repo
-					: undefined;
+					: isLabelSection(sectionId)
+						? Codicon.tag
+						: undefined;
 	}
 }
 
@@ -292,6 +297,16 @@ function renderSearchHint(container: HTMLElement, hint: ISessionSearchHint, stor
 	store.add(new HighlightedLabel(DOM.append(container, $('span.session-search-hint-label')))).set(hint.text, [...hint.matches]);
 }
 
+/**
+ * Renders a label of a session's row: a tag in the label's color, where that color is readable on the list, and its name.
+ */
+function renderSessionLabelBadge(container: HTMLElement, label: ISessionLabel, theme: IColorTheme): void {
+	const badge = DOM.append(container, $('span.session-label-badge'));
+	const icon = DOM.append(DOM.append(badge, $('span.session-details-icon', { 'aria-hidden': 'true' })), $(`span${ThemeIcon.asCSSSelector(Codicon.tag)}`));
+	icon.style.color = getSessionWorkspaceCssColor(label.color, theme, [[SIDE_BAR_BACKGROUND], [editorBackground]], 'none') ?? '';
+	DOM.append(badge, $('span.session-label-badge-name', undefined, label.name));
+}
+
 export const INSET_ROW_GAP = 2;
 
 /**
@@ -327,6 +342,8 @@ export interface ISessionRowConfig {
 	readonly isWorkspaceScoped?: () => boolean;
 	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
 	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	/** Whether a session's row lists under the node of its workspace in a section of Group by Label, which names the workspace. */
+	readonly isRenderedUnderWorkspaceNode?: (session: ISession) => boolean;
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
@@ -339,6 +356,8 @@ export interface ISessionRowConfig {
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
+	/** The labels a session's row shows, primary first. */
+	readonly getLabels?: (session: ISession, reader: IReader | undefined) => readonly ISessionLabel[];
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
 	/** Scheduled messages keyed by their exact chat resource. */
 	readonly scheduledRequests?: IObservable<ReadonlyMap<string, readonly IChatScheduledRequest[]>>;
@@ -365,7 +384,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 	private static readonly ITEM_HEIGHT_COMPACT = 28;
 	private static readonly ITEM_HEIGHT_COMPARISON_ATTEMPT = 28;
 	private static readonly INPUT_NEEDED_ROW_HEIGHT = 32;
-	/** Quick-chat rows are single-line — see the `.session-item.quick-chat` rules in `sessionsList.css`. */
+	/** Quick-chat rows are single-line â€” see the `.session-item.quick-chat` rules in `sessionsList.css`. */
 	private static readonly ITEM_HEIGHT_QUICK_CHAT = 28;
 	private static readonly CHAT_ITEM_HEIGHT_PHONE = 44;
 	private static readonly CHAT_FOLDER_ROW_HEIGHT = 16;
@@ -673,7 +692,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			telemetrySource: 'sessionsList.chatRow',
 		}));
 
-		// Approval row — mirrors the session row's approval prompt but scoped to
+		// Approval row â€” mirrors the session row's approval prompt but scoped to
 		// this specific chat (see the "Approval Row Content" region above).
 		const approvalRow = DOM.append(container, $('.session-approval-row'));
 		const approvalLabel = DOM.append(approvalRow, $('span.session-approval-label'));
@@ -959,7 +978,7 @@ interface IApprovalRowElements {
 /**
  * The vertical space a pending approval contributes to its row, or `0` when
  * there is none. Tracked by the approval renderers so a row's virtualized
- * height is refreshed whenever it changes — including when one approval is
+ * height is refreshed whenever it changes â€” including when one approval is
  * replaced directly by another with a different line count (not just when an
  * approval appears or clears).
  */
@@ -1043,7 +1062,7 @@ function renderApprovalRowContent(
 		title: localize('allowActionOnce', "Allow once"),
 		// All simultaneously visible "Allow" buttons share the same visible label
 		// and tooltip, so give each an explicit accessible name that names the
-		// command/action it approves — otherwise screen-reader users can't tell
+		// command/action it approves â€” otherwise screen-reader users can't tell
 		// which chat's action a button belongs to. Keep the "once" scope so the
 		// one-time nature of the permission is still conveyed.
 		ariaLabel: executionTargetDescription
@@ -1257,6 +1276,8 @@ export interface ISessionItemTemplate {
 	readonly externalApplicationBadgeLabel: HTMLElement;
 	/** While searching, the search hint of a row without a details row. */
 	readonly titleSearchHint: HTMLElement;
+	/** The labels of a row without a details row, such as a compact chat's, next to its title. */
+	readonly titleLabels: HTMLElement;
 	readonly titleInputContainer: HTMLElement;
 	readonly compactHoverDescription: HTMLElement;
 	readonly titleToolbar: MenuWorkbenchToolBar | undefined;
@@ -1387,14 +1408,19 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		@IAgentHostConnectionsService private readonly agentHostConnectionsService: IAgentHostConnectionsService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@ILabelService private readonly labelService: ILabelService,
-		// TEMPORARY — see the note on the `IAgentSessionsService` import above (#320480).
+		// TEMPORARY â€” see the note on the `IAgentSessionsService` import above (#320480).
 		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
 		@IVoicePlaybackService private readonly _voicePlaybackService: IVoicePlaybackService,
 		@ISessionAgentMergeService private readonly sessionAgentMergeService: ISessionAgentMergeService,
 		@INotificationService notificationService: INotificationService,
+		@IThemeService themeService: IThemeService,
 	) {
 		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, rowConfig.scheduledRequests);
+		this.colorTheme = observableFromEvent(this, themeService.onDidColorThemeChange, () => themeService.getColorTheme());
 	}
+
+	/** The theme, which decides whether a custom label color is readable. */
+	private readonly colorTheme: IObservable<IColorTheme>;
 
 	renderTemplate(container: HTMLElement): ISessionItemTemplate {
 		const disposables = new DisposableStore();
@@ -1422,6 +1448,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		}));
 		// The row's ARIA label names the search hint.
 		const titleSearchHint = DOM.append(titleRow, $('span.session-search-hint.session-search-hint-title', { 'aria-hidden': 'true' }));
+		// The row's ARIA label names the labels.
+		const titleLabels = DOM.append(titleRow, $('span.session-title-labels', { 'aria-hidden': 'true' }));
 		const titleInputContainer = DOM.append(titleRow, $('.session-title-input.session-inline-rename-input'));
 		for (const eventType of ['pointerdown', 'pointerup', 'click', 'dblclick'] as const) {
 			disposables.add(DOM.addDisposableListener(titleInputContainer, eventType, e => e.stopPropagation()));
@@ -1455,7 +1483,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		inputNeededRow.setAttribute('aria-hidden', 'true');
 		const inputNeededLabel = DOM.append(inputNeededRow, $('span.session-input-needed-label'));
 
-		// Fix-CI row — shown only in the blocked-sessions list for sessions whose
+		// Fix-CI row â€” shown only in the blocked-sessions list for sessions whose
 		// pull request has failing CI checks. Styled like the chat input's CI banner.
 		const ciRow = DOM.append(mainCol, $('.session-ci-row'));
 		const ciLabel = DOM.append(ciRow, $('span.session-ci-label'));
@@ -1514,7 +1542,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}));
 		}
 
-		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
+		return { container, statusIcon, title, titleRow, titleContainer, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleLabels, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionItemTemplate): void {
@@ -1590,7 +1618,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// properties (e.g. changes) for rows that scroll into view, so providers
 		// that populate them on demand deliver fresh data by the time the row
 		// renders. This reaches into a Copilot-provider internal and must be
-		// moved into the provider — see the note on the import above.
+		// moved into the provider â€” see the note on the import above.
 		this.agentSessionsService.model.observeSession(element.resource);
 
 		// Set by the details row while it shows, and so observes, the open main chat's Branch Changes.
@@ -1679,7 +1707,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		SessionItemIsCloudContext.bindTo(template.contextKeyService).set(element.environment === 'cloud');
 		const canImportContext = SessionItemCanImportContext.bindTo(template.contextKeyService);
 
-		// Pinned & archived styling — reactive
+		// Pinned & archived styling â€” reactive
 		template.elementDisposables.add(autorun(reader => {
 			const isArchived = element.isArchived.read(reader);
 			template.container.classList.toggle('archived', isArchived);
@@ -1687,7 +1715,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.container.classList.toggle('pinned', isPinned && !isArchived);
 		}));
 
-		// Hierarchy indent/connector guides — shown for this session while it (or
+		// Hierarchy indent/connector guides â€” shown for this session while it (or
 		// one of its chat children) is selected or focused. While the pointer is
 		// over the Sessions pane, CSS shows every hierarchy's guides.
 		template.elementDisposables.add(autorun(reader => {
@@ -1695,16 +1723,16 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.container.classList.toggle('session-hierarchy-guides-visible', showGuides);
 		}));
 
-		// Sticky styling — reactive on the sticky observable of the session's slot
+		// Sticky styling â€” reactive on the sticky observable of the session's slot
 		template.elementDisposables.add(autorun(reader => {
 			const pane = this.options.slotPanes.read(reader).find(candidate => candidate.session.read(reader)?.sessionId === element.sessionId);
 			const isSticky = pane ? pane.sticky.read(reader) : false;
 			template.container.classList.toggle('sticky', isSticky);
 		}));
 
-		// Icon — reactive based on status, read state, PR, and motion preference.
+		// Icon â€” reactive based on status, read state, PR, and motion preference.
 		// The current icon CSS selector is stored on the template (not a local
-		// variable) so it survives across renderSession calls — the tree re-renders
+		// variable) so it survives across renderSession calls â€” the tree re-renders
 		// all visible rows on every splice, which clears elementDisposables and
 		// recreates the autorun. Without template-level tracking, the selector
 		// resets to undefined and the DOM is rebuilt every time, restarting the
@@ -1759,7 +1787,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.comparisonAttemptStatus.classList.toggle('visible', showComparisonAttemptStatus);
 		}));
 
-		// Title — reactive
+		// Title â€” reactive
 		template.elementDisposables.add(autorun(reader => {
 			const titleText = comparisonAttemptLabel ?? element.title.read(reader);
 			template.title.set(titleText, matches);
@@ -1800,7 +1828,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}
 		}));
 
-		// Details row — reactive: badge · diff stats · time · status description
+		// Details row â€” reactive: badge Â· diff stats Â· time Â· status description
 		const timeDisposable = template.elementDisposables.add(new MutableDisposable());
 		const descriptionDisposable = template.elementDisposables.add(new MutableDisposable());
 		template.elementDisposables.add(autorun(reader => {
@@ -1820,6 +1848,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			DOM.clearNode(template.detailsRow);
 			DOM.clearNode(template.compactHoverDescription);
 			DOM.clearNode(template.titleSearchHint);
+			DOM.clearNode(template.titleLabels);
 
 			const hasDetailsRow = comparisonAttemptLabel === undefined && !(isQuickChat && this.rowConfig.useCompactQuickChatRows) && !this.rowConfig.compact();
 			const workspaceBadgeLabel = getSessionRowLocationLabel(element, reader, this.rowConfig);
@@ -1835,6 +1864,16 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.titleSearchHint.classList.toggle('visible', !!searchHint && !hasDetailsRow);
 			if (searchHint && !hasDetailsRow) {
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
+			}
+
+			// A row without a details row, such as a compact chat's, shows its labels next to its title.
+			const titleLabels = hasDetailsRow ? [] : this.rowConfig.getLabels?.(element, reader) ?? [];
+			template.titleLabels.classList.toggle('visible', titleLabels.length > 0);
+			if (titleLabels.length > 0) {
+				const theme = this.colorTheme.read(reader);
+				for (const label of titleLabels) {
+					renderSessionLabelBadge(template.titleLabels, label, theme);
+				}
 			}
 
 			// Compact quick chats have no details row.
@@ -1901,6 +1940,15 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				badgeEl.textContent = badgeLabel;
 			}
 
+			const labels = this.rowConfig.getLabels?.(element, reader) ?? [];
+			if (labels.length > 0) {
+				appendSeparator();
+				const theme = this.colorTheme.read(reader);
+				for (const label of labels) {
+					renderSessionLabelBadge(template.detailsRow, label, theme);
+				}
+			}
+
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				appendSeparator();
@@ -1951,13 +1999,13 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}
 		}));
 
-		// Approval row — reactive
+		// Approval row â€” reactive
 		if (this.rowConfig.approvalModel) {
 			this.renderApprovalRow(element, template);
 		}
 		this.renderCompactInputNeededRow(element, template);
 
-		// Fix-CI row — reactive (only supplied by the blocked-sessions list)
+		// Fix-CI row â€” reactive (only supplied by the blocked-sessions list)
 		if (this.rowConfig.ciFixModel) {
 			this.renderCIRow(element, template);
 		}
@@ -2169,13 +2217,14 @@ interface ISessionRowLocationOptions {
 	readonly isPinned: (session: ISession) => boolean;
 	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
 	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	readonly isRenderedUnderWorkspaceNode?: (session: ISession) => boolean;
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 }
 
 /**
  * The badge saying where a session row's session works. A row under a workspace or
- * repository section header omits the workspace that the header already names; in a
+ * repository section header, or a workspace's node, omits the workspace that the header already names; in a
  * repository section, it names the environment instead.
  */
 function getSessionRowLocationLabel(session: ISession, reader: IReader, options: ISessionRowLocationOptions): string | undefined {
@@ -2186,6 +2235,9 @@ function getSessionRowLocationLabel(session: ISession, reader: IReader, options:
 	}
 	const grouping = options.grouping();
 	if (grouping === SessionsGrouping.Inbox && options.isWorkspaceScoped?.()) {
+		return undefined;
+	}
+	if (grouping === SessionsGrouping.Label && options.isRenderedUnderWorkspaceNode?.(session)) {
 		return undefined;
 	}
 	const inWorkspaceOrRepositorySection = (grouping === SessionsGrouping.Workspace || grouping === SessionsGrouping.Repository)
@@ -2377,6 +2429,8 @@ interface ISessionSectionTemplate extends ISessionHeaderTemplate {
 	readonly label: HTMLElement;
 	/** Secondary text after the label, such as the chat that owns a pinned canvas. */
 	readonly description: HTMLElement;
+	/** The labels of a workspace's section. */
+	readonly labels: HTMLElement;
 	readonly count: HTMLElement;
 	readonly countLabel: HTMLElement;
 	readonly keybindingHint: HTMLElement;
@@ -2478,6 +2532,8 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		private readonly isSpacedHeader: (section: ISessionSection) => boolean = () => false,
 		/** Whether the header is a muted label with a compact twistie, such as the top-level headers with groups and workspaces separate. */
 		private readonly isMutedHeader: (section: ISessionSection) => boolean = () => false,
+		/** The labels a section's header shows, such as a workspace's, with the theme that decides whether their colors are readable. */
+		private readonly getSectionLabels: (section: ISessionSection, reader: IReader) => { readonly labels: readonly ISessionLabel[]; readonly theme: IColorTheme } | undefined = () => undefined,
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionSectionTemplate {
@@ -2497,6 +2553,8 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		const labelContainer = DOM.append(container, $('span.session-section-label-container'));
 		const label = DOM.append(labelContainer, $('span.session-section-label'));
 		const description = DOM.append(labelContainer, $('span.session-section-description'));
+		// The header's ARIA label names the labels.
+		const labels = DOM.append(labelContainer, $('span.session-section-labels', { 'aria-hidden': 'true' }));
 		const count = DOM.append(container, $('span.session-section-count'));
 		const countLabel = DOM.append(count, $('span.session-section-count-label'));
 		const keybindingHint = DOM.append(container, $('span.session-section-keybinding'));
@@ -2578,7 +2636,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 			{ menuOptions: { shouldForwardArgs: true }, telemetrySource: 'sessionsList.pinnedCanvas' },
 		));
 
-		return { container, icon, collapsed: observableValue(this, false), label, description, count, countLabel, keybindingHint, keybindingLabel, toolbarContainer, toolbar, chevron, contextKeyService, elementDisposables, disposables, getPinnedCanvasToolbar };
+		return { container, icon, collapsed: observableValue(this, false), label, description, labels, count, countLabel, keybindingHint, keybindingLabel, toolbarContainer, toolbar, chevron, contextKeyService, elementDisposables, disposables, getPinnedCanvasToolbar };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionSectionTemplate): void {
@@ -2731,6 +2789,8 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				this.headerStatusTrigger,
 				this.instantiationService,
 				element.id === CUSTOMIZATIONS_SECTION_ID ? this.customizationsIcon : undefined,
+				// A label's section takes its color, a theme color or a custom one, as a custom group does
+				element.sessionLabel?.color,
 			);
 		}
 
@@ -2746,6 +2806,16 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		if (element.pinnedCanvas) {
 			this.renderPinnedCanvas(element.pinnedCanvas, template);
 		}
+
+		template.elementDisposables.add(autorun(reader => {
+			DOM.clearNode(template.labels);
+			const sectionLabels = this.getSectionLabels(element, reader);
+			if (sectionLabels) {
+				for (const label of sectionLabels.labels) {
+					renderSessionLabelBadge(template.labels, label, sectionLabels.theme);
+				}
+			}
+		}));
 
 		// Set context key for section type so toolbar actions can use when clauses
 		const sectionType = getSessionSectionType(element.id);
@@ -3212,6 +3282,8 @@ export interface ISessionsAccessibilityProviderOptions {
 	readonly sessionsWithFailingCI?: IObservable<ReadonlySet<string>>;
 	/** The harness label of a nested chat whose harness differs from its session's. */
 	readonly getChatHarnessLabel?: (session: ISession, chat: IChat, reader: IReader | undefined) => string | undefined;
+	/** The labels of a section's header, such as a workspace's. */
+	readonly getSectionLabels?: (section: ISessionSection, reader: IReader | undefined) => readonly ISessionLabel[];
 }
 
 export class SessionsAccessibilityProvider {
@@ -3335,7 +3407,7 @@ export class SessionsAccessibilityProvider {
 			if (isShortcutSection(element.id) || element.id === CANVASES_SECTION_ID) {
 				return element.label;
 			}
-			return this.getSectionAriaLabel(element.label, element.summarySessions ?? element.sessions);
+			return this.getSectionAriaLabel(element.label, element.summarySessions ?? element.sessions, element);
 		}
 		if (isSessionShowMore(element)) {
 			if (element.stateId === OTHER_WORKSPACES_SHOW_MORE_ID) {
@@ -3407,6 +3479,13 @@ export class SessionsAccessibilityProvider {
 			if (triage) {
 				label = localize('sessionItemTriageAria', "{0}, {1}", label, triage);
 			}
+			const labels = this.rowConfig.getLabels?.(element, reader) ?? [];
+			if (labels.length > 0) {
+				const names = labels.map(sessionLabel => sessionLabel.name).join(', ');
+				label = labels.length === 1
+					? localize('sessionItemLabelAria', "{0}, label {1}", label, names)
+					: localize('sessionItemLabelsAria', "{0}, labels {1}", label, names);
+			}
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (eligible) {
 				this.rowConfig.reportExternalApplicationBadgeModeExperimentTrigger?.();
@@ -3441,18 +3520,23 @@ export class SessionsAccessibilityProvider {
 		});
 	}
 
-	private getSectionAriaLabel(label: string, sessions: readonly ISession[]): IObservable<string> {
+	private getSectionAriaLabel(label: string, sessions: readonly ISession[], section?: ISessionSection): IObservable<string> {
 		return derived(this, reader => {
+			const sectionLabels = section ? this.options?.getSectionLabels?.(section, reader) ?? [] : [];
+			const names = sectionLabels.map(sectionLabel => sectionLabel.name).join(', ');
+			const labeled = sectionLabels.length === 0 ? label
+				: sectionLabels.length === 1 ? localize('sessionSectionLabelAria', "{0}, label {1}", label, names)
+					: localize('sessionSectionLabelsAria', "{0}, labels {1}", label, names);
 			const status = this.options?.showUnreadInCollapsedSections?.read(reader) ? getSessionHeaderStatus(sessions, reader, this.options.sessionsWithFailingCI?.read(reader)) : undefined;
 			switch (status) {
 				case SessionHeaderStatus.NeedsInput:
-					return localize('sessionSectionNeedsInputAria', "{0}, {1}, session needs attention", label, sessions.length);
+					return localize('sessionSectionNeedsInputAria', "{0}, {1}, session needs attention", labeled, sessions.length);
 				case SessionHeaderStatus.FailingCI:
-					return localize('sessionSectionFailingCIAria', "{0}, {1}, session has failing CI checks", label, sessions.length);
+					return localize('sessionSectionFailingCIAria', "{0}, {1}, session has failing CI checks", labeled, sessions.length);
 				case SessionHeaderStatus.Unread:
-					return localize('sessionSectionUnreadAria', "{0}, {1}, contains unread sessions", label, sessions.length);
+					return localize('sessionSectionUnreadAria', "{0}, {1}, contains unread sessions", labeled, sessions.length);
 				default:
-					return localize('sessionSectionAria', "{0}, {1}", label, sessions.length);
+					return localize('sessionSectionAria', "{0}, {1}", labeled, sessions.length);
 			}
 		});
 	}

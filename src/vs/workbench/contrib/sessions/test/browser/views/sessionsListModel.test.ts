@@ -171,6 +171,7 @@ suite('Sessions - SessionsListModel', () => {
 			getWorkspaceLabel: uri => uri.path.split('/').at(-1) ?? uri.toString(),
 			environments: [],
 			getProviderEnvironmentId: () => undefined,
+			getPrimaryLabel: () => undefined,
 			inboxAttention: new Map(),
 			getInboxState: () => undefined,
 			inboxPriorityOrder: InboxPriorityOrder.HeadStart,
@@ -262,6 +263,43 @@ suite('Sessions - SessionsListModel', () => {
 			topLevelOrder: ['group:grp1', 'recent', 'older'],
 			groupDepth: 0,
 			validUntilIsRecentThreshold: true,
+		});
+	});
+
+	test('builds Label grouping by primary label: custom groups first, then labels by name and the sessions without one, below pins and above archived', () => {
+		const alpha = { id: 'alpha', name: 'Alpha' };
+		const zeta = { id: 'zeta', name: 'Zeta' };
+		const labels = new Map([['a1', [alpha, zeta]], ['a2', [alpha]], ['z1', [zeta, alpha]], ['g1', [alpha]], ['p1', [alpha]], ['ar', [alpha]]]);
+		const sessions = [
+			createSession('a1', { updatedAt: NOW - 1_000 }),
+			createSession('a2', { updatedAt: NOW - 2_000 }),
+			createSession('z1', { updatedAt: NOW - 3_000 }),
+			createSession('n1', { updatedAt: NOW - 4_000 }),
+			createSession('q1', { quickChat: true, updatedAt: NOW - 5_000 }),
+			createSession('g1'),
+			createSession('p1'),
+			createSession('ar', { archived: true }),
+		];
+
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Label,
+			sessions,
+			excludeArchived: false,
+			isSessionPinned: session => session.sessionId === 'p1',
+			groups: createGroups([{ id: 'grp1', name: 'Focus', createdAt: NOW }], new Map([['g1', 'grp1']])),
+			getPrimaryLabel: session => labels.get(session.sessionId)?.[0],
+		}));
+
+		assert.deepStrictEqual({ tree: describeNodes(result.children), topLevelOrder: result.snapshot.topLevelOrder }, {
+			tree: [
+				{ section: 'pinned', children: [{ session: 'p1' }] },
+				{ group: 'grp1', depth: 0, children: [{ session: 'g1' }] },
+				{ section: 'label:alpha', children: [{ session: 'a1' }, { session: 'a2' }] },
+				{ section: 'label:zeta', children: [{ session: 'z1' }] },
+				{ section: 'nolabel', children: [{ session: 'n1' }, { session: 'q1' }] },
+				{ section: 'archived', children: [{ session: 'ar' }] },
+			],
+			topLevelOrder: ['group:grp1'],
 		});
 	});
 

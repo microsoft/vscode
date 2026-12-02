@@ -27,6 +27,7 @@ import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessio
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { ISessionAttentionService } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { IDeletedSessionGroups, ISessionGroup, ISessionGroupAppearance, ISessionGroupPlacement, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionLabelsService } from '../../../../../workbench/contrib/sessions/browser/sessionLabelsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry, SessionSortMode } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
@@ -581,6 +582,12 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		override reorder(visibleOrder: readonly string[], draggedId: string, targetId: string, position: 'before' | 'after', promoteId?: string): void {
 			sectionReorders.push({ visibleOrder: [...visibleOrder], draggedId, targetId, position, promoteId });
 		}
+	});
+	instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+		override readonly onDidChange = Event.None;
+		override getLabels() { return []; }
+		override getSessionLabels() { return []; }
+		override getWorkspaceLabels() { return []; }
 	});
 	instantiationService.stub(IAgentHostFilterService, new class extends mock<IAgentHostFilterService>() {
 		override readonly onDidChange = Event.None;

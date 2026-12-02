@@ -16,6 +16,7 @@ import { IChatHostOpenerService, ChatHostOpenerService } from '../../../../workb
 import { ISessionsListModelService, SessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsListUndoService, SessionsListUndoService } from '../../../../workbench/contrib/sessions/browser/sessionsListUndoService.js';
 import { ISessionGroupsService, SessionGroupsService } from '../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionLabelsService, SessionLabelsService } from '../../../../workbench/contrib/sessions/browser/sessionLabelsService.js';
 import { ISessionComparisonService } from '../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { SessionComparisonService } from '../../../../workbench/contrib/sessions/browser/sessionComparisonService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
@@ -48,6 +49,7 @@ registerSingleton(ISessionHostService, SessionHostService, InstantiationType.Del
 registerSingleton(IFocusedSessionHostService, FocusedSessionHostService, InstantiationType.Delayed);
 registerSingleton(ISessionSectionOrderService, SessionSectionOrderService, InstantiationType.Delayed);
 registerSingleton(ISessionGroupsService, SessionGroupsService, InstantiationType.Delayed);
+registerSingleton(ISessionLabelsService, SessionLabelsService, InstantiationType.Delayed);
 registerSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);
 registerSingleton(ISessionWorkspacesService, SessionWorkspacesService, InstantiationType.Delayed);

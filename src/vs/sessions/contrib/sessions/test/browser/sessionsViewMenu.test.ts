@@ -786,7 +786,7 @@ suite('Sessions - View Menu', () => {
 		assert.strictEqual(await isSeparateGroupsAndWorkspacesOffered('insider'), true);
 	});
 
-	test('the Grouping menu offers the groupings of its view: Time and Environment in the editor window, and also Workspace while it is about all sessions', () => {
+	test('the Grouping menu offers the groupings of its view: Time, Environment and Label in the editor window, and also Workspace while it is about all sessions', () => {
 		const { snapshot, contextKeyService } = createMenu();
 		const sessionsWindow = IsSessionsWindowContext.bindTo(contextKeyService);
 		const workbenchMode = WorkbenchModeContext.bindTo(contextKeyService);
@@ -802,10 +802,10 @@ suite('Sessions - View Menu', () => {
 			sessionsWindowOffering: offered(true, EDITOR_WINDOW_SESSIONS_GROUPINGS.offered),
 			allSessions: offered(false, AGENTS_MODE_SESSIONS_GROUPINGS.offered),
 		}, {
-			agentsWindow: ['Time', 'Workspace', 'Repository', 'Environment'],
-			editorWindow: ['Time', 'Environment'],
-			sessionsWindowOffering: ['Time', 'Environment'],
-			allSessions: ['Time', 'Workspace', 'Environment'],
+			agentsWindow: ['Time', 'Workspace', 'Repository', 'Environment', 'Label'],
+			editorWindow: ['Time', 'Environment', 'Label'],
+			sessionsWindowOffering: ['Time', 'Environment', 'Label'],
+			allSessions: ['Time', 'Workspace', 'Environment', 'Label'],
 		});
 	});
 
@@ -1988,6 +1988,7 @@ suite('Sessions - View Menu', () => {
 				{ title: 'Workspace', group: '1_group', checked: false },
 				{ title: 'Repository', group: '1_group', checked: false },
 				{ title: 'Environment', group: '1_group', checked: true },
+				{ title: 'Label', group: '1_group', checked: false },
 			],
 			environmentShow: [
 				{ title: 'Recent', group: '1_show', checked: false },
@@ -2005,6 +2006,7 @@ suite('Sessions - View Menu', () => {
 				{ title: 'Workspace', group: '1_group', checked: false },
 				{ title: 'Repository', group: '1_group', checked: false },
 				{ title: 'Environment', group: '1_group', checked: false },
+				{ title: 'Label', group: '1_group', checked: false },
 			],
 			show: [
 				{ title: 'Recent', group: '1_show', checked: false },

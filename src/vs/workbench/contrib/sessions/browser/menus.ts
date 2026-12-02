@@ -37,6 +37,8 @@ export const Menus = {
 	SessionsViewSource: new MenuId('SessionsViewSource'),
 	SessionsViewHarness: new MenuId('SessionsViewHarness'),
 	SessionsViewWorktree: new MenuId('SessionsViewWorktree'),
+	/** The Labels filter of the Sessions view, a submenu of {@link SessionsViewFilter}. */
+	SessionsViewLabel: new MenuId('SessionsViewLabel'),
 	SessionsViewExternalFilter: new MenuId('SessionsViewExternalFilter'),
 	/** When automation sessions also appear in the Sessions list, a submenu of {@link SessionsViewShow}. */
 	SessionsViewAutomations: new MenuId('SessionsViewAutomations'),

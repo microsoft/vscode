@@ -8,7 +8,7 @@ import { Disposable, MutableDisposable } from '../../../../../base/common/lifecy
 import { autorun, derived, IObservable, IReader, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { basename, getComparisonKey, IExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { isObject } from '../../../../../base/common/types.js';
+import { isObject, isStringArray } from '../../../../../base/common/types.js';
 import { localize } from '../../../../../nls.js';
 import { getSessionWorktreeFolder, getWorktreeFilterKey, getWorktreeFilterOptions, getWorktreeSessionToOpen, ISessionWorktreeFolder, IWorktreeFilterSession, WorktreeLastSessions } from '../../../chat/common/sessionWorktreeFolders.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -96,6 +96,9 @@ function isInboxScope(value: unknown): value is IInboxScope {
 export function sessionFilterKey(filter: SessionFilter): string {
 	return JSON.stringify(filter.kind === 'application' ? [filter.kind, filter.environment, filter.id] : [filter.kind, filter.id]);
 }
+
+/** The option of the Labels filter for the sessions without a label; label ids are uuids, so no label has it. */
+export const NO_LABEL_FILTER_ID = '$none';
 
 /**
  * The action id of a filter option, which is also the name of its context key. It names built-in harnesses,
@@ -312,6 +315,8 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	/** Stored per window, so that each window keeps its own workspace and environment pick. */
 	private static readonly INBOX_SCOPE_STORAGE_KEY = 'sessionsListControl.inboxScope';
 	private static readonly WORKTREE_STORAGE_KEY = 'sessionsListControl.worktree';
+	/** The labels whose sessions alone show. */
+	private static readonly LABELS_STORAGE_KEY = 'sessionsListControl.labelFilter';
 	/** Retired: a filter that listed every automation run, now the `always` value of {@link SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING}. */
 	private static readonly RETIRED_SHOW_AUTOMATION_RUNS_KEY = 'showAutomationRuns';
 	/** The setting's value when moving the retired filter to it last failed; a different value later is the user's choice. */
@@ -321,6 +326,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	private readonly showAutomationRunsMigration = this._register(new MutableDisposable());
 	private _inboxScope: IInboxScope = {};
 	private _worktree: string | undefined;
+	private readonly _labels: Set<string>;
 	get inboxScope(): IInboxScope { return this._inboxScope; }
 	get hasInboxScope(): boolean { return this._inboxScope.workspace !== undefined || this._inboxScope.environment !== undefined; }
 	get hasInboxWorkspaceScope(): boolean { return !!this._inboxScope.workspace && this._inboxScope.workspace !== 'none'; }
@@ -336,6 +342,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		super();
 		this.excluded = this.readExcluded(logService);
 		this._worktree = storageService.get(SessionsListFilters.WORKTREE_STORAGE_KEY, StorageScope.PROFILE) || undefined;
+		this._labels = new Set(this.readLabels());
 		this._inboxScope = this.readInboxScope(logService);
 		// Earlier builds stored the pick for the whole profile: drop it rather than seed every window with one window's pick
 		storageService.remove(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.PROFILE);
@@ -369,6 +376,19 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return new Map();
 	}
 
+	private readLabels(): string[] {
+		const raw = this.storageService.get(SessionsListFilters.LABELS_STORAGE_KEY, StorageScope.PROFILE);
+		if (raw === undefined) {
+			return [];
+		}
+		try {
+			const labels: unknown = JSON.parse(raw);
+			return isStringArray(labels) ? labels : [];
+		} catch {
+			return [];
+		}
+	}
+
 	/**
 	 * Reads the remembered filters again, such as from the profile the window switches to, without storing anything: what the
 	 * list remembered in the previous profile stays there. A {@link setInboxScopeFixed fixed} inbox scope stays.
@@ -380,6 +400,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 			this.excluded.set(key, value);
 		}
 		this._worktree = this.storageService.get(SessionsListFilters.WORKTREE_STORAGE_KEY, StorageScope.PROFILE) || undefined;
+		this._labels.clear();
+		for (const label of this.readLabels()) {
+			this._labels.add(label);
+		}
 		if (!this.inboxScopeFixed) {
 			this._inboxScope = this.readInboxScope(this.logService);
 		}
@@ -526,6 +550,44 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		this.save();
 	}
 
+	/**
+	 * The labels whose sessions alone show: those selected of `available`, the ids of the labels that exist, and
+	 * {@link NO_LABEL_FILTER_ID}, so that a label deleted since does not narrow the list. All sessions show where empty.
+	 */
+	getSelectedLabels(available: ReadonlySet<string>): ReadonlySet<string> {
+		return new Set([...this._labels].filter(labelId => labelId === NO_LABEL_FILTER_ID || available.has(labelId)));
+	}
+
+	/** Shows the sessions of the label `labelId` (or of {@link NO_LABEL_FILTER_ID}) too, or no longer. */
+	setLabelSelected(labelId: string, selected: boolean): void {
+		if (selected) {
+			this._labels.add(labelId);
+		} else {
+			this._labels.delete(labelId);
+		}
+		this.save();
+	}
+
+	/** Shows the sessions of every label, and without one. */
+	clearSelectedLabels(): void {
+		if (this._labels.size > 0) {
+			this._labels.clear();
+			this.save();
+		}
+	}
+
+	/**
+	 * Whether a session with the labels `labelIds` shows: any of them is selected, or it has none while
+	 * {@link NO_LABEL_FILTER_ID} is. `available` are the ids of the labels that exist ({@link getSelectedLabels}).
+	 */
+	matchesLabels(labelIds: readonly string[], available: ReadonlySet<string>): boolean {
+		const selected = this.getSelectedLabels(available);
+		if (selected.size === 0) {
+			return true;
+		}
+		return labelIds.length === 0 ? selected.has(NO_LABEL_FILTER_ID) : labelIds.some(labelId => selected.has(labelId));
+	}
+
 	isScheduledOnly(): boolean {
 		return this.excluded.get(SessionsListFilters.SCHEDULED_ONLY_KEY) ?? false;
 	}
@@ -637,6 +699,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		const inboxScopeFixed = this.inboxScopeFixed;
 		const storedInboxScope = this.storageService.get(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.WORKSPACE);
 		const worktree = this._worktree;
+		const labels = [...this._labels];
 		return () => {
 			if (this.inboxScopeFixed) {
 				this.storeInboxScope(storedInboxScope);
@@ -648,6 +711,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 				this._inboxScope = inboxScope;
 			}
 			this._worktree = worktree;
+			this._labels.clear();
+			for (const label of labels) {
+				this._labels.add(label);
+			}
 			this.excluded.clear();
 			for (const [key, value] of excluded) {
 				this.excluded.set(key, value);
@@ -690,6 +757,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 			this.storeInboxScope(undefined);
 		}
 		this._worktree = undefined;
+		this._labels.clear();
 		this.save();
 	}
 
@@ -702,6 +770,11 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 			this.storageService.remove(SessionsListFilters.WORKTREE_STORAGE_KEY, StorageScope.PROFILE);
 		} else {
 			this.storageService.store(SessionsListFilters.WORKTREE_STORAGE_KEY, this._worktree, StorageScope.PROFILE, StorageTarget.USER);
+		}
+		if (this._labels.size === 0) {
+			this.storageService.remove(SessionsListFilters.LABELS_STORAGE_KEY, StorageScope.PROFILE);
+		} else {
+			this.storageService.store(SessionsListFilters.LABELS_STORAGE_KEY, JSON.stringify([...this._labels]), StorageScope.PROFILE, StorageTarget.USER);
 		}
 		if (this.excluded.size === 0) {
 			this.storageService.remove(SessionsListFilters.STORAGE_KEY, StorageScope.PROFILE);

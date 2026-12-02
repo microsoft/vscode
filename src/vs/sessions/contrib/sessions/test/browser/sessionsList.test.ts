@@ -97,6 +97,7 @@ import { ICustomViewService, type ICustomViewDescriptor } from '../../../../../w
 import { IPinnedCanvas, IPinnedCanvasService, PINNED_CANVAS_PAGE_ID, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext, PinnedCanvasState } from '../../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionGroup, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionLabelsService } from '../../../../../workbench/contrib/sessions/browser/sessionLabelsService.js';
 import { ISessionSectionOrderService, SessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, GITHUB_REMOTE_FILE_SCHEME, ChatOriginKind, IChat, ISession, ISessionArtifact, ISessionChangeset, ISessionChangesSummary, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionArtifactKind, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
@@ -289,6 +290,108 @@ suite('Sessions - SessionsList', () => {
 		groupChanges.fire({ groupsChanged: true, membershipChanged: new Set() });
 
 		assert.deepStrictEqual({ afterOtherWindow, afterOwn: retainCalls }, { afterOtherWindow: 0, afterOwn: 1 });
+	});
+
+	test('shows the labels of a session in its details row, also under the header of its label, and of a compact chat, which has none, next to its title', () => {
+		const session = createTestSession('Session', { workspaceLabel: 'vscode' }).session;
+		const chat = createTestSession('Hello World', { isQuickChat: true }).session;
+		const label = { id: 'private', name: 'Private', color: '#e5484d' };
+		const render = (grouping: SessionsGrouping) => {
+			const harness = createListHarness(disposables, [session, chat], instantiationService => {
+				instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+					override readonly onDidChange = Event.None;
+					override getLabels() { return [label]; }
+					override getSessionLabels() { return [label]; }
+					override getWorkspaceLabels() { return []; }
+				});
+			});
+			const container = harness.createContainer(400, 400);
+			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => grouping, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+			}));
+			list.layout(400, 400);
+			const labelsOf = (title: string) => {
+				const row = [...container.querySelectorAll<HTMLElement>('.session-item')].find(candidate => candidate.querySelector('.session-title')?.textContent === title);
+				return {
+					details: [...row?.querySelectorAll('.session-details-row .session-label-badge') ?? []].map(badge => badge.textContent),
+					title: [...row?.querySelectorAll('.session-title-labels.visible .session-label-badge') ?? []].map(badge => badge.textContent),
+				};
+			};
+			return { session: labelsOf('Session'), chat: labelsOf('Hello World') };
+		};
+
+		const expected = {
+			session: { details: ['Private'], title: [] },
+			chat: { details: [], title: ['Private'] },
+		};
+		assert.deepStrictEqual({ time: render(SessionsGrouping.Date), label: render(SessionsGrouping.Label) }, { time: expected, label: expected });
+	});
+
+	test('a session has the labels of its workspace after its own: the label filter shows all sessions of a labelled workspace, Group by Label lists those without a label of their own under its node, and its header shows them', () => {
+		const team = { id: 'team', name: 'Team', color: '#e5484d' };
+		const docs = { id: 'docs', name: 'Docs' };
+		const sessions = [
+			createFolderSession('first', 'repo', 'file:///work/repo', new Date(4000)),
+			createFolderSession('second', 'repo', 'file:///work/repo', new Date(3000)),
+			createFolderSession('other', 'other', 'file:///work/other', new Date(2000)),
+			createFolderSession('documented', 'other', 'file:///work/other', new Date(1000)),
+		];
+		const render = (grouping: SessionsGrouping, filter?: string) => {
+			const harness = createListHarness(disposables, sessions, instantiationService => {
+				instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+					override readonly onDidChange = Event.None;
+					override getLabels() { return [docs, team]; }
+					override getSessionLabels(sessionId: string) { return sessionId === 'second' || sessionId === 'documented' ? [docs] : []; }
+					override getWorkspaceLabels(workspaceKey: string) { return URI.parse(workspaceKey).path === '/work/repo' ? [team] : []; }
+				});
+			});
+			const container = harness.createContainer(400, 700);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => grouping, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+			}));
+			list.layout(700, 400);
+			if (filter) {
+				list.filters.setLabelSelected(filter, true);
+			}
+			const describe = (node: SessionsListSnapshotNode): string => node.type === 'session' ? node.session.title.get() : `${node.label} (${node.children.map(describe).join(', ')})`;
+			const depth = (element: HTMLElement) => element.style.getPropertyValue('--session-group-depth') || '0';
+			const headers = Object.fromEntries([...container.querySelectorAll<HTMLElement>('.session-section')].map(header => [
+				header.querySelector('.session-section-label')?.textContent,
+				{ depth: depth(header), labels: [...header.querySelectorAll('.session-section-labels .session-label-badge')].map(badge => badge.textContent) },
+			]));
+			const rows = Object.fromEntries([...container.querySelectorAll<HTMLElement>('.session-item')].map(row => [
+				row.querySelector('.session-title')?.textContent,
+				{ depth: depth(row), workspace: row.querySelector('.session-details-row .session-badge')?.textContent },
+			]));
+			return { placements: list.getTreeSnapshot().map(describe), headers, rows };
+		};
+
+		const label = render(SessionsGrouping.Label);
+		const workspace = render(SessionsGrouping.Workspace);
+		assert.deepStrictEqual({
+			workspace: { placements: workspace.placements, headers: workspace.headers },
+			filtered: render(SessionsGrouping.Workspace, team.id).placements,
+			label: { ...label, rows: { first: label.rows.first, second: label.rows.second } },
+		}, {
+			workspace: {
+				placements: ['other (other, documented)', 'repo (first, second)'],
+				headers: { other: { depth: '0', labels: [] }, repo: { depth: '0', labels: ['Team'] } },
+			},
+			filtered: ['repo (first, second)'],
+			label: {
+				placements: ['Docs (second, documented)', 'Team (repo (first))', 'No Label (other)'],
+				headers: {
+					Docs: { depth: '0', labels: [] },
+					Team: { depth: '0', labels: [] },
+					repo: { depth: '1', labels: ['Team'] },
+					'No Label': { depth: '0', labels: [] },
+				},
+				rows: {
+					first: { depth: '1', workspace: undefined },
+					second: { depth: '0', workspace: 'repo' },
+				},
+			},
+		});
 	});
 
 	/** A session of the folder `root`, labelled `label`. */

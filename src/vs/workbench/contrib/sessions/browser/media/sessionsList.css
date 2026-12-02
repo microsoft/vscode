@@ -199,6 +199,24 @@
 	}
 }
 
+/* The labels of a workspace's header, after its name, as the labels of a session's row. */
+.session-section-labels {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	margin-left: var(--vscode-spacing-size60);
+	font-size: var(--vscode-fontSize-label2);
+	font-weight: var(--vscode-fontWeight-regular);
+	color: var(--vscode-descriptionForeground);
+
+	&:empty {
+		display: none;
+	}
+}
+
 /* A pinned canvas row names its owning chat after the canvas title, demoted to secondary text. */
 .session-section.session-section-pinned-canvas {
 	.session-section-label-container {
@@ -413,7 +431,8 @@
 	}
 
 	.monaco-list-row.selected .session-details-row,
-	.monaco-list-row.selected .session-search-hint-title {
+	.monaco-list-row.selected .session-search-hint-title,
+	.monaco-list-row.selected .session-title-labels {
 		color: unset;
 	}
 
@@ -448,7 +467,8 @@
 	}
 
 	.monaco-list:not(:focus) .monaco-list-row.selected .session-details-row,
-	.monaco-list:not(:focus) .monaco-list-row.selected .session-search-hint-title {
+	.monaco-list:not(:focus) .monaco-list-row.selected .session-search-hint-title,
+	.monaco-list:not(:focus) .monaco-list-row.selected .session-title-labels {
 		color: var(--vscode-descriptionForeground);
 	}
 
@@ -1128,6 +1148,49 @@
 	display: none;
 	flex-shrink: 1;
 	/* Match the title row's line height so showing the hint never grows the row. */
+	height: 1lh;
+	max-width: 40%;
+	margin-left: var(--vscode-spacing-size60);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2);
+
+	&.visible {
+		display: flex;
+	}
+}
+
+/* A label of a session, in its details row or, without one, next to its title: a tag in the label's color and its name. */
+.session-label-badge {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	min-width: 0;
+	white-space: nowrap;
+
+	.session-details-icon {
+		display: flex;
+		align-items: center;
+
+		> .codicon {
+			font-size: var(--vscode-codiconFontSize-compact, 12px);
+		}
+	}
+
+	.session-label-badge-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+}
+
+/* Rows without a details row, such as compact chats, show their labels next to the title, like the search hint. */
+.session-title-labels {
+	display: none;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	flex-shrink: 1;
+	min-width: 0;
+	overflow: hidden;
+	/* Match the title row's line height so showing the labels never grows the row. */
 	height: 1lh;
 	max-width: 40%;
 	margin-left: var(--vscode-spacing-size60);

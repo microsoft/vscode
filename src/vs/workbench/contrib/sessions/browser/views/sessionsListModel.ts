@@ -5,7 +5,7 @@
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
 import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement, getLabelSectionId, isLabelSection, NO_LABEL_SECTION_ID, ISessionLabelWorkspace, isLabelWorkspaceSection } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -17,6 +17,7 @@ import { localize } from '../../../../../nls.js';
 import { IChat, ISession, ISessionEnvironment, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionSectionOrderService } from '../../../../services/sessions/browser/sessionSectionOrderService.js';
 import { ISessionGroup, SessionGroupTree, getSessionGroupIdOfSection, getSessionGroupSectionId } from '../sessionGroupsService.js';
+import { ISessionLabel } from '../sessionLabelsService.js';
 import { SessionSortEntry, SessionSortMode } from '../sessionsListModelService.js';
 import { getSessionComparisonHarnessLabel, ISessionComparison, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
 import { IInboxSessionAttention, InboxNotificationPriority } from '../../common/sessionAttentionService.js';
@@ -289,6 +290,10 @@ export interface ISessionsListModelInput {
 	readonly getWorkspaceLabel: (workspace: URI) => string;
 	readonly environments: readonly ISessionEnvironment[];
 	readonly getProviderEnvironmentId: (providerId: string) => string | undefined;
+	/** The label that places a session under Group by Label. */
+	readonly getPrimaryLabel: (session: ISession) => ISessionLabel | undefined;
+	/** The workspace that a session has its primary label of, as it has none of its own: it lists under the workspace's node. */
+	readonly getLabelWorkspace?: (session: ISession) => ISessionLabelWorkspace | undefined;
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
@@ -475,6 +480,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		getWorkspaceLabel,
 		environments,
 		getProviderEnvironmentId,
+		getPrimaryLabel,
+		getLabelWorkspace,
 		inboxAttention,
 		getInboxState,
 		inboxPriorityOrder,
@@ -582,6 +589,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		inboxPriorityOrder,
 		listedWorkspaces,
 		now,
+		getPrimaryLabel,
+		getLabelWorkspace,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -656,6 +665,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			const repository = grouping === SessionsGrouping.Repository && comparison.workspace
 				? comparisonSessions.map(getSessionRepository).find(isDefined)
 				: undefined;
+			// Under Group by Label, a comparison lists in the section of the first primary label of its sessions
+			const comparisonLabel = grouping === SessionsGrouping.Label ? comparisonSessions.map(getPrimaryLabel).find(isDefined) : undefined;
 			const workspaceLabel = comparison.workspace
 				? comparisonSessions.map(sessionWorkspaceLabel).find(label => label !== localize('unknown', "Unknown"))
 				?? getWorkspaceLabel(comparison.workspace)
@@ -670,7 +681,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				? sessionInboxSections.find(id => comparisonSessions.some(session => getInboxSection(session) === id)) ?? (comparisonSessions.length === 0 ? SessionInboxSection.Working : undefined)
 				: grouping === SessionsGrouping.Date && !(quickChatsInTimeGrouping && !comparison.workspace)
 					? dateSectionByEntryId.get(getSessionGroupSectionId(group.id))
-					: environment ? `${ENVIRONMENT_SECTION_PREFIX}${environment.id}` : !comparison.workspace ? QUICK_CHATS_SECTION_ID : repository ? getRepositorySectionId(repository) : `workspace:${workspaceLabel}`;
+					: grouping === SessionsGrouping.Label
+						? getLabelSectionId(comparisonLabel)
+						: environment ? `${ENVIRONMENT_SECTION_PREFIX}${environment.id}` : !comparison.workspace ? QUICK_CHATS_SECTION_ID : repository ? getRepositorySectionId(repository) : `workspace:${workspaceLabel}`;
 			const sectionId = workspaceRowId ?? groupingSectionId;
 			if (!sectionId) {
 				continue;
@@ -694,17 +707,19 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			if (!workspaceSection) {
 				workspaceSection = workspaceRow ?? (grouping === SessionsGrouping.Date && sectionId !== QUICK_CHATS_SECTION_ID
 					? { id: sectionId, label: sectionId === 'recent' ? localize('recent', "Recent") : localize('older', "Older"), sessions: [] }
-					: environment
-						? { id: sectionId, label: environment.label, environment, sessions: [] }
-						: repository
-							? { id: sectionId, label: repository.name, repository, sessions: [] }
-							: {
-								id: sectionId,
-								// As the section of its sessions would, one of a workspace file keeps its state under its own id
-								collapseStateId: !comparison.workspace ? QUICK_CHATS_SECTION_ID : comparisonSessions.some(session => session.workspace.get()?.workspaceConfig) ? undefined : `workspace:${comparison.workspace.toString()}`,
-								label: workspaceLabel,
-								sessions: [],
-							});
+					: grouping === SessionsGrouping.Label
+						? { id: sectionId, label: comparisonLabel?.name ?? localize('noLabelSection', "No Label"), ...(comparisonLabel ? { sessionLabel: comparisonLabel } : {}), sessions: [] }
+						: environment
+							? { id: sectionId, label: environment.label, environment, sessions: [] }
+							: repository
+								? { id: sectionId, label: repository.name, repository, sessions: [] }
+								: {
+									id: sectionId,
+									// As the section of its sessions would, one of a workspace file keeps its state under its own id
+									collapseStateId: !comparison.workspace ? QUICK_CHATS_SECTION_ID : comparisonSessions.some(session => session.workspace.get()?.workspaceConfig) ? undefined : `workspace:${comparison.workspace.toString()}`,
+									label: workspaceLabel,
+									sessions: [],
+								});
 				sections.push(workspaceSection);
 				addedRepositorySection ||= !!repository;
 			}
@@ -986,11 +1001,15 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		}
 
 		const isWorkspaceGroup = section.id === QUICK_CHATS_SECTION_ID
-			|| (grouping !== SessionsGrouping.Date && isSessionGroupingSection(section.id));
+			|| (grouping !== SessionsGrouping.Date && isSessionGroupingSection(section.id))
+			|| (grouping === SessionsGrouping.Label && (isLabelSection(section.id) || isLabelWorkspaceSection(section.id)));
 		const limitSessions = isWorkspaceGroup && !hasFindPattern && workspaceGroupCapped;
 		let sectionChildren = renderSessionChildren(renderedSessions, section.id, section.label, limitSessions
 			? { stateId: section.collapseStateId ?? section.id, expandedByDefault: false }
 			: undefined);
+		if (section.subsections) {
+			sectionChildren = [...section.subsections.map(subsection => renderSection(subsection)), ...sectionChildren];
+		}
 
 		if (section.id === QUICK_CHATS_SECTION_ID && section.sessions.length === 0) {
 			sectionChildren = [{ element: { placeholder: true as const, sectionId: section.id, label: localize('noChats', "No chats") } }];
@@ -1094,12 +1113,15 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		}
 		const comparisonSessionIds = new Set(comparisonGroups.flatMap(group => group.sessions.map(session => session.sessionId)));
 		const renderedSection = renderSection(section, section.sessions.filter(session => !comparisonSessionIds.has(session.sessionId)));
+		// The nodes of workspaces stay first, as in a section without comparisons
+		const sectionChildren = renderedSection.children ? [...renderedSection.children] : [];
+		const subsectionChildren = sectionChildren.filter(child => isSessionSection(child.element));
 		return {
 			...renderedSection,
-			children: sortComparisonChildren([
+			children: [...subsectionChildren, ...sortComparisonChildren([
 				...comparisonGroups.map(renderGroup),
-				...(renderedSection.children ?? []),
-			]),
+				...sectionChildren.filter(child => !isSessionSection(child.element)),
+			])],
 		};
 	};
 
@@ -1237,6 +1259,21 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 					children.push(renderWorkspaceSection(section));
 				}
 			}
+		}
+	} else if (grouping === SessionsGrouping.Label) {
+		// Custom groups in their user-managed order, then the label sections by name and the sessions without a label last
+		const groupIds = sectionOrder.resolveOrder(topLevelGroupIds);
+		topLevelOrder = groupIds;
+		for (const id of groupIds) {
+			// A pinned header keeps its place in the order, to return to it when unpinned, but renders in Pinned.
+			if (!isPinnedHeader(id)) {
+				renderGroupById(getSessionGroupIdOfSection(id)!);
+			}
+		}
+		const labelSections = sections.filter(section => isLabelSection(section.id))
+			.sort((a, b) => Number(a.id === NO_LABEL_SECTION_ID) - Number(b.id === NO_LABEL_SECTION_ID) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+		for (const section of labelSections) {
+			children.push(renderWorkspaceSection(section));
 		}
 	} else if (separateGroupsAndWorkspaces) {
 		// The custom groups are rows of a Groups section, in their user-managed order, and the workspaces rows of a

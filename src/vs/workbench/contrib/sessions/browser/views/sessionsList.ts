@@ -10,7 +10,7 @@ import { SessionGroupAppearancePicker } from './sessionGroupAppearancePicker.js'
 import { findSearchWords, getSessionSearchHint, ISessionSearchDocument, ISessionSearchField, ISessionSearchHint, ISessionSearchMatch, ISessionsListSearchResults, matchSessionSearch, SessionsListFindController, SessionsListSearchQuery, SessionsListSearchTelemetry, SessionSearchFieldKind, toSearchFilterData } from './sessionsListSearch.js';
 import { ISessionRowIndent, SessionRowIndent, SessionsListIndentGuides } from './sessionsListIndentGuides.js';
 import { CANVASES_SECTION_ID, OTHER_WORKSPACES_SHOW_MORE_ID, SessionItemContextMenuId, SessionItemOrganizeMenuGroup, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_CANVASES_SECTION_SETTING, IsSessionPinnedContext, SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemHasUnreadNestedSessionsContext, SessionChatItemCanRenameContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext, SessionItemHasMoveDestinationContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionChatItemCanMoveUpContext, SessionChatItemCanMoveDownContext, SessionsListFocusedChatItemContext, SessionItemInGroupContext, SessionItemInExternalSectionContext, SessionItemCanImportContext, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionTypeContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionWorkspaceKindContext, SessionSectionWorkspaceIsLocalContext, SessionSectionOpensLocallyContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem, SessionsListSearchOpenContext } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, PINNED_CANVAS_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, DATE_SECTION_IDS, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, computeReorderSortChanges, QUICK_CHATS_SECTION_ID, isQuickChatSession, groupingHasQuickChatsSection, isAutomationSession, IInboxPlacement, inboxPlacementsEqual, sessionWorkspaceLabel, isGroupingSpecificCollapseStateId, getSessionRepository, getRepositorySectionId, getSessionGroupingSectionId, getNewSessionSources, partitionByDate, getComparisonGroupConfiguration, getSessionWorkspaceUri, ISessionLabelWorkspaces, ISessionListWorkspaces, GROUPS_SECTION_ID, WORKSPACES_SECTION_ID, isLabelSection, isLabelWorkspaceSection, ISessionLabelWorkspace } from './sessionsListHelpers.js';
 import { buildSessionsListModel, computeInboxPlacements, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, filterSessionsForList, getComparisonSessions, getComparisonSortEntry, getSessionListItemId, IHeaderAliases, IPrecomputedInboxFilter, ISessionsListModelInput, ISessionsListRenderSnapshot, ISessionsListSearchContext, SHOW_MORE_FOLDERS_LABEL, sortingToMode } from './sessionsListModel.js';
 import { SESSION_SHORTCUT_SECTION_TEMPLATE_ID, SESSION_HEADER_GAP, SESSION_SHORTCUT_ROW_HEIGHT, EMPTY_GUIDE_SESSION_IDS, isOpenChat, getSessionRowStatus, INSET_ROW_GAP, DEFAULT_APPROVAL_ROW_MAX_LINES, ISessionRowConfig, SessionsTreeDelegate, withSessionsListHoverPresentation, getCreatorHoverData, SessionChatItemRenderer, SessionItemActionRunner, ISessionOnboardingTarget, SessionItemRenderer, getSessionArchiveOnboardingTargetId, getSessionOnboardingTargetId, getWorkspaceSectionOnboardingTargetId, logDefaultSettingExperimentTrigger, ISessionHeaderStatusTrigger, SessionSectionRenderer, SessionShortcutListDelegate, SessionShortcutListRenderer, SessionGroupRenderer, SessionShowMoreRenderer, SessionPlaceholderRenderer, SessionsAccessibilityProvider } from './sessionsListRenderers.js';
 import { SessionListPlacement, getPlacementState, getSectionPlacement, isSamePlacement, getPlacementHeader, ISessionDropAnchor, ISessionDropDestination, SessionDropEffect, ISessionDropTargetHeader, IDraggedHeader, SessionHeaderDrop, SessionsListDragAndDrop, isDateSectionPlacement, sectorToPosition, findLastVisible } from './sessionsListDragAndDrop.js';
@@ -78,6 +78,9 @@ import { getSessionComparisonChat, ISessionComparisonService, SessionComparisonP
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry } from '../sessionsListModelService.js';
 import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupAppearance, ISessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionLabel, ISessionLabelsService, ISessionLabelsUpdate } from '../sessionLabelsService.js';
+import { CHANGE_SESSION_LABEL_COLOR_COMMAND_ID, DELETE_SESSION_LABEL_COMMAND_ID, EDIT_SESSION_LABELS_COMMAND_ID, EDIT_WORKSPACE_LABELS_COMMAND_ID, RECENT_SESSION_LABELS_LIMIT, RENAME_SESSION_LABEL_COMMAND_ID } from './sessionLabelActions.js';
+import { IColorTheme, IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { WORKSPACE_SUFFIX } from '../../../../../platform/workspace/common/workspace.js';
 import { EDIT_SESSION_GROUP_COMMAND_ID, EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionGroupOptions, NEW_SESSION_GROUP_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
@@ -582,6 +585,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly sessionChatsObserver = this._register(new MutableDisposable());
 	/** Whether side chats show in the side pane, which the list then does not list below their sessions. */
 	private readonly _hideSideChats: IObservable<boolean>;
+	/** Changes as the labels of sessions do, for rows that show them. */
+	private readonly _labelsChanged: IObservable<void>;
+	/** The theme, which decides whether the colors of labels on headers are readable. */
+	private readonly _colorTheme: IObservable<IColorTheme>;
 	private readonly inboxObserver = this._register(new MutableDisposable());
 	private readonly inboxDemand = this._register(new MutableDisposable());
 	private readonly sessionChatsUpdate = this._register(new MutableDisposable());
@@ -738,6 +745,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ICustomViewService private readonly customViewService: ICustomViewService,
 		@ISessionsListModelService private readonly _sessionsListModelService: ISessionsListModelService,
 		@ISessionGroupsService private readonly _sessionGroupsService: ISessionGroupsService,
+		@ISessionLabelsService private readonly _sessionLabelsService: ISessionLabelsService,
 		@ISessionComparisonService private readonly sessionComparisonService: ISessionComparisonService,
 		@ISessionSectionOrderService private readonly _sessionSectionOrderService: ISessionSectionOrderService,
 		@IAgentHostFilterService private readonly _agentHostFilterService: IAgentHostFilterService,
@@ -772,9 +780,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionAgentMergeService private readonly _sessionAgentMergeService: ISessionAgentMergeService,
 		@IProductService productService: IProductService,
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super();
 		this._hideSideChats = sideChatPlacementService.inSidePane;
+		this._labelsChanged = observableSignalFromEvent(this, this._sessionLabelsService.onDidChange);
+		this._colorTheme = observableFromEvent(this, themeService.onDidColorThemeChange, () => themeService.getColorTheme());
 		const mainWindowHost = getMainWindowHost(sessionHostService);
 		this._mainWindowShown = derived(this, reader => shownChatOf(mainWindowHost, reader));
 		this.groupAppearancePicker = this._register(instantiationService.createInstance(SessionGroupAppearancePicker));
@@ -874,6 +885,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 			isRenderedInCustomGroup: s => this.isRenderedInCustomGroup(s),
 			isRenderedInExternalSection: s => this.isRenderedInExternalSection(s),
+			isRenderedUnderWorkspaceNode: s => this.isRenderedUnderWorkspaceNode(s),
 			getEnvironmentBadgeLabel: s => this.getEnvironmentBadgeLabel(s),
 			getComparisonAttemptLabel: (s, chat) => this.getComparisonAttemptLabel(s, chat),
 			externalApplicationBadgeMode: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Off, this.configurationService),
@@ -882,6 +894,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
+			getLabels: (session, reader) => this.getRowLabels(session, reader),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
 		};
@@ -1032,6 +1045,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 				&& this.options.pinnedCanvases?.selected.read(reader) === entry,
 			section => this._renderSnapshot.spacedHeaderIds.has(section.id),
 			section => this._renderSnapshot.mutedHeaderIds.has(section.id),
+			(section, reader) => {
+				const labels = this.getSectionLabels(section, reader);
+				return labels.length > 0 ? { labels, theme: this._colorTheme.read(reader) } : undefined;
+			},
 		);
 		const sectionRenderer = createSectionRenderer(undefined, 'session-list-section-row');
 		const shortcutSectionRenderer = createSectionRenderer(SESSION_SHORTCUT_SECTION_TEMPLATE_ID, 'session-list-shortcut-row');
@@ -1146,6 +1163,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				accessibilityProvider: new SessionsAccessibilityProvider(rowConfig, sectionRenderer.automationStatus, {
 					widgetAriaLabel: localize('sessionsPrimaryList', "Sessions"),
 					getChatHarnessLabel: (session, chat, reader) => getDistinctChatHarnessLabel(session, chat, this._sessionsProvidersService, reader),
+					getSectionLabels: (section, reader) => this.getSectionLabels(section, reader),
 					showUnreadInCollapsedSections,
 					sessionsWithFailingCI,
 				}),
@@ -1644,6 +1662,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 		}));
 
+		this._register(this._sessionLabelsService.onDidChange(() => {
+			if (this.visible) {
+				this.update();
+			} else {
+				this.changedWhileHidden = true;
+			}
+		}));
+
 		this._register(this._agentHostFilterService.onDidChange(() => {
 			if (this.visible) {
 				this.scheduleListUpdate();
@@ -1846,6 +1872,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const labelWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() ? this.createLabelWorkspaces() : undefined;
 		const scopedProviderIds = this._agentHostFilterService.selectedHost?.providerIds;
 		const scheduledOnly = !!(this.options.schedulingEnabled?.get() && this.filters.isScheduledOnly());
+		const availableLabels = new Set(this._sessionLabelsService.getLabels().map(label => label.id));
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
 		const pendingFilters = {
 			applyScope: appliesScopeBarPick,
@@ -1906,7 +1933,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			activeSession: this._mainWindowShown.get()?.session,
 			onboardingSession: this.onboardingTarget.get()?.session,
 			scopedProviderIds,
-			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees),
+			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees)
+				&& this.filters.matchesLabels(this.getEffectiveLabels(session).map(label => label.id), availableLabels),
 			matchesInboxScope: session => this.filters.matchesInboxScope(session, undefined, this.workspacesService),
 			hasInboxScope: this.filters.hasInboxScope,
 			scheduledOnly,
@@ -1937,6 +1965,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 				? getSessionEnvironments(this._sessionsProvidersService.getProviders().map(provider => provider.environment))
 				: [],
 			getProviderEnvironmentId: providerId => this._sessionsProvidersService.getProvider(providerId)?.environment.id,
+			getPrimaryLabel: session => this.getPrimaryLabel(session),
+			getLabelWorkspace: session => this.getLabelWorkspace(session),
 			inboxAttention: this.sessionAttentionService.sessionAttention.get(),
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
@@ -2880,9 +2910,85 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return [QUICK_CHATS_SECTION_ID];
 		}
 		if (grouping !== SessionsGrouping.Date) {
-			return [getSessionGroupingSectionId(session, grouping, listWorkspacesContext.listWorkspaces)];
+			return [getSessionGroupingSectionId(session, grouping, listWorkspacesContext.listWorkspaces, s => this.getPrimaryLabel(s), s => this.getLabelWorkspace(s))];
 		}
 		return DATE_SECTION_IDS;
+	}
+
+	private getPrimaryLabel(session: ISession): ISessionLabel | undefined {
+		return this.getEffectiveLabels(session)[0];
+	}
+
+	/**
+	 * The workspace that a session has its primary label of, as it has no label of its own: under Group by Label, it lists
+	 * under the workspace's node in that label's section.
+	 */
+	private getLabelWorkspace(session: ISession): ISessionLabelWorkspace | undefined {
+		if (this._sessionLabelsService.getSessionLabels(session.sessionId).length > 0) {
+			return undefined;
+		}
+		const uri = getSessionWorkspaceUri(session);
+		if (!uri) {
+			return undefined;
+		}
+		const key = this.getWorkspaceLabelKey(uri);
+		if (this._sessionLabelsService.getWorkspaceLabels(key).length === 0) {
+			return undefined;
+		}
+		const workspace = this.workspacesService.getWorkspace(uri);
+		return { key, name: sessionWorkspaceLabel(session), uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace };
+	}
+
+	/** The labels a session's row shows: its own, its primary label first, also under the header of a label. */
+	private getRowLabels(session: ISession, reader: IReader | undefined): readonly ISessionLabel[] {
+		this._labelsChanged.read(reader);
+		return this._sessionLabelsService.getSessionLabels(session.sessionId);
+	}
+
+	/**
+	 * A session's labels, then those of its workspace it doesn't have itself: the labels by which the label filter matches it
+	 * and Group by Label places it.
+	 */
+	private getEffectiveLabels(session: ISession): readonly ISessionLabel[] {
+		const own = this._sessionLabelsService.getSessionLabels(session.sessionId);
+		const workspaceKey = this.getSessionWorkspaceLabelKey(session);
+		const inherited = workspaceKey ? this._sessionLabelsService.getWorkspaceLabels(workspaceKey) : [];
+		return inherited.length === 0 ? own : [...own, ...inherited.filter(label => !own.some(candidate => candidate.id === label.id))];
+	}
+
+	/** The key a workspace keeps its labels under: its workspace file or folder as the workspaces service knows it, also under a former file. */
+	private getWorkspaceLabelKey(uri: URI): string {
+		return this.uriIdentityService.extUri.getComparisonKey(this.workspacesService.getWorkspace(uri)?.uri ?? uri);
+	}
+
+	/** The key of the workspace a session lists under in Group by Workspace: of its workspace file, else of its default folder. */
+	private getSessionWorkspaceLabelKey(session: ISession): string | undefined {
+		const uri = getSessionWorkspaceUri(session);
+		return uri && this.getWorkspaceLabelKey(uri);
+	}
+
+	/** The key of the one workspace that a section of Group by Workspace, or a workspace's node under Group by Label, lists, which can have labels. */
+	private getSectionWorkspaceLabelKey(section: ISessionSection): string | undefined {
+		if (isLabelWorkspaceSection(section.id)) {
+			return section.workspace && this.getWorkspaceLabelKey(section.workspace.uri);
+		}
+		if (getSessionSectionType(section.id) !== 'workspace') {
+			return undefined;
+		}
+		if (section.workspace) {
+			return this.getWorkspaceLabelKey(section.workspace.uri);
+		}
+		// A section that lists by label is a workspace's while all its sessions are in that one
+		const keys = new Set(section.sessions.map(session => this.getSessionWorkspaceLabelKey(session)));
+		const [key] = keys;
+		return keys.size === 1 ? key : undefined;
+	}
+
+	/** The labels a section's header shows: those of the workspace it lists. */
+	private getSectionLabels(section: ISessionSection, reader: IReader | undefined): readonly ISessionLabel[] {
+		this._labelsChanged.read(reader);
+		const workspaceKey = this.getSectionWorkspaceLabelKey(section);
+		return workspaceKey ? this._sessionLabelsService.getWorkspaceLabels(workspaceKey) : [];
 	}
 
 	/**
@@ -4578,8 +4684,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		};
 
 		const menuGroups = menu.getActions({ arg: selectedSessions, shouldForwardArgs: true }).map(([group, actions]): [string, IAction[]] => [group, actions.map(wrapAction)]);
-		// Group membership actions depend on the list's groups, so they are built here and merged into the contributed Organize group.
-		const actions = joinContextMenuGroups([...menuGroups, [SessionItemOrganizeMenuGroup, this.options.grouping() === SessionsGrouping.Inbox ? [] : this.getGroupSessionActions(selectedSessions)]]);
+		// Group membership actions depend on the list's groups, so they are built here and merged into the contributed Organize group,
+		// after the labels of the sessions and the primary label of a session with several labels.
+		const organizeActions = [...this.getLabelActions(selectedSessions), ...this.getPrimaryLabelActions(selectedSessions), ...this.options.grouping() === SessionsGrouping.Inbox ? [] : this.getGroupSessionActions(selectedSessions)];
+		const actions = joinContextMenuGroups([...menuGroups, [SessionItemOrganizeMenuGroup, organizeActions]]);
 		if (actions.length === 0) {
 			this._sessionContextMenuDisposables.clear();
 			return;
@@ -4658,6 +4766,70 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * display order, named by their path, "Create Group", and "Remove from
 	 * Group" when applicable.
 	 */
+	/** The Labels submenu of sessions, see {@link getLabelSubmenu}. */
+	private getLabelActions(selected: readonly ISession[]): IAction[] {
+		const sessionIds = selected.map(session => session.sessionId);
+		return this.getLabelSubmenu(
+			sessionIds.map(sessionId => this._sessionLabelsService.getSessionLabels(sessionId)),
+			update => this._sessionLabelsService.updateSessionLabels(sessionIds, update),
+			EDIT_SESSION_LABELS_COMMAND_ID,
+			() => this.commandService.executeCommand(EDIT_SESSION_LABELS_COMMAND_ID, selected),
+		);
+	}
+
+	/** The Labels submenu of a workspace's section, whose labels its sessions have too; see {@link getLabelSubmenu}. */
+	private getWorkspaceLabelActions(workspaceKey: string, name: string): IAction[] {
+		return this.getLabelSubmenu(
+			[this._sessionLabelsService.getWorkspaceLabels(workspaceKey)],
+			update => this._sessionLabelsService.updateWorkspaceLabels([workspaceKey], update),
+			EDIT_WORKSPACE_LABELS_COMMAND_ID,
+			() => this.commandService.executeCommand(EDIT_WORKSPACE_LABELS_COMMAND_ID, workspaceKey, name),
+		);
+	}
+
+	/**
+	 * A Labels submenu of targets with the labels `assigned`: the most recently used labels, and the labels every target has,
+	 * checked, which `update` adds or removes, and More... for all labels and new ones, which `edit` opens; Labels... for those
+	 * while there is no label yet.
+	 */
+	private getLabelSubmenu(assigned: readonly (readonly ISessionLabel[])[], update: (update: ISessionLabelsUpdate) => void, editId: string, edit: () => unknown): IAction[] {
+		const editLabels = (label: string) => toAction({ id: editId, label, run: edit });
+		const labels = this._sessionLabelsService.getLabels();
+		if (labels.length === 0) {
+			return [editLabels(localize('editSessionLabelsAction', "Labels..."))];
+		}
+		const assignedIds = assigned.map(targetLabels => new Set(targetLabels.map(label => label.id)));
+		const isAssigned = (labelId: string) => assignedIds.every(labelIds => labelIds.has(labelId));
+		const recent = this._sessionLabelsService.getRecentLabels(RECENT_SESSION_LABELS_LIMIT);
+		// The targets' own labels are listed too, so that the submenu can remove them
+		const shown = [...recent, ...labels.filter(label => isAssigned(label.id) && !recent.some(candidate => candidate.id === label.id))];
+		return [new SubmenuAction('sessions.labels', localize('sessionLabelsSubmenu', "Labels"), [
+			...shown.map(label => toAction({
+				id: `sessions.label.${label.id}`,
+				label: label.name,
+				checked: isAssigned(label.id),
+				run: () => update(isAssigned(label.id) ? { remove: [label.id] } : { add: [label.id] }),
+			})),
+			new Separator(),
+			editLabels(localize('moreSessionLabels', "More...")),
+		])];
+	}
+
+	/** Picks which label of a session with several labels is its primary label, by which Group by Label places it. */
+	private getPrimaryLabelActions(selected: readonly ISession[]): IAction[] {
+		const session = selected.length === 1 ? selected[0] : undefined;
+		const labels = session ? this._sessionLabelsService.getSessionLabels(session.sessionId) : [];
+		if (!session || labels.length < 2) {
+			return [];
+		}
+		return [new SubmenuAction('sessions.primaryLabel', localize('primaryLabelSubmenu', "Primary Label"), labels.map((label, index) => toAction({
+			id: `sessions.primaryLabel.${label.id}`,
+			label: label.name,
+			checked: index === 0,
+			run: () => this._sessionLabelsService.updateSessionLabels([session.sessionId], { primary: label.id }),
+		})))];
+	}
+
 	private getGroupSessionActions(selected: ISession[]): IAction[] {
 		const actions: IAction[] = [];
 		if (selected.some(session => session.isArchived.get() || this.isActiveComparisonSession(session))) {
@@ -4769,10 +4941,28 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (grouping === SessionsGrouping.Date && DATE_SECTION_IDS.includes(section.id)) {
 			groups.push(['1_state', [this.getMarkAllSessionsReadAction(() => section.sessions)]]);
 		}
+		if (grouping === SessionsGrouping.Label && isLabelSection(section.id)) {
+			groups.push(['1_state', [this.getMarkAllSessionsReadAction(() => section.summarySessions ?? section.sessions)]]);
+			if (section.sessionLabel) {
+				groups.push(['4_manage', this.getLabelManageActions(section.sessionLabel)]);
+			}
+		}
+		if (grouping === SessionsGrouping.Label && isLabelWorkspaceSection(section.id)) {
+			groups.push(['1_state', [this.getMarkAllSessionsReadAction(() => section.sessions)]]);
+			const workspaceKey = this.getSectionWorkspaceLabelKey(section);
+			if (workspaceKey) {
+				organize.push(...this.getWorkspaceLabelActions(workspaceKey, section.label));
+			}
+		}
 		if (grouping !== SessionsGrouping.Date && isSessionGroupingSection(section.id)) {
 			groups.push(['1_state', [this.getMarkAllSessionsReadAction(() => this.sessions.filter(session => getSessionGroupingSectionId(session, grouping, this._renderSnapshot.listWorkspaces) === section.id))]]);
 			if (grouping !== SessionsGrouping.Inbox) {
 				organize.push(this.getHeaderPinAction(section.id, section.label));
+			}
+			// A workspace's labels, which its sessions have too
+			const workspaceKey = this.getSectionWorkspaceLabelKey(section);
+			if (workspaceKey) {
+				organize.push(...this.getWorkspaceLabelActions(workspaceKey, section.label));
 			}
 			const parentId = this.getSectionParentId(section.id);
 			const groupsInDisplayOrder = this.getGroupsInDisplayOrder().filter(group => this.canHoldSubgroups(group.id));
@@ -4847,6 +5037,27 @@ export class SessionsList extends Disposable implements ISessionsList {
 			label: this.canOpenWorkspaceEditor() ? localize('newSubgroupAction', "New Subgroup...") : localize('createSubgroupAction', "Create Subgroup"),
 			run: () => this.createSubgroup(groupItem.group.id),
 		});
+	}
+
+	/** Rename, color and delete a label, in this order: deleting comes last. */
+	private getLabelManageActions(label: ISessionLabel): IAction[] {
+		return [
+			toAction({
+				id: 'sessions.renameLabelAction',
+				label: localize('renameLabelAction', "Rename Label..."),
+				run: () => this.commandService.executeCommand(RENAME_SESSION_LABEL_COMMAND_ID, label.id),
+			}),
+			toAction({
+				id: 'sessions.changeLabelColor',
+				label: localize('changeLabelColor', "Change Color..."),
+				run: () => this.commandService.executeCommand(CHANGE_SESSION_LABEL_COLOR_COMMAND_ID, label.id),
+			}),
+			toAction({
+				id: 'sessions.deleteLabelAction',
+				label: localize('deleteLabelAction', "Delete Label"),
+				run: () => this.commandService.executeCommand(DELETE_SESSION_LABEL_COMMAND_ID, label.id),
+			}),
+		];
 	}
 
 	private getGroupAppearanceActions(appearance: ISessionGroupAppearance | undefined, setIcon: (icon: string | undefined) => void, setColor: (color: string | undefined) => void): IAction[] {
@@ -5334,6 +5545,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			sectionId = element.isArchived.get() || this.isSessionPinned(element) ? undefined : this.getUngroupedSectionIds(element)[0];
 		}
 		if (groupId === undefined && sectionId !== undefined) {
+			// A workspace's node steps in under the section of its label, as a subgroup does under its group
+			if (isLabelWorkspaceSection(sectionId)) {
+				return 1;
+			}
 			// A pinned grouping section steps in under the Pinned section, wherever it is nested otherwise.
 			if (this._renderSnapshot.renderedPinnedHeaderIds.has(this.getSectionGroupKey(sectionId))) {
 				return 1;
@@ -5521,6 +5736,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return !!this.options.scopeBar?.get() || !this.options.scoped?.get();
 	}
 
+	/** Whether a session's row lists under the node of its workspace in a section of Group by Label. */
+	private isRenderedUnderWorkspaceNode(session: ISession): boolean {
+		const parent = this.tree.hasElement(session) ? this.tree.getParentElement(session) : undefined;
+		return !!parent && isSessionSection(parent) && isLabelWorkspaceSection(parent.id);
+	}
+
 	private isRenderedInExternalSection(session: ISession): boolean {
 		return this.groupExternalSessions
 			&& session.isExternal?.get() === true
@@ -5692,6 +5913,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 		for (const name of this.getSessionGroupSearchNames(session, searchContext)) {
 			add('group', name);
+		}
+		for (const label of this.getEffectiveLabels(session)) {
+			add('label', label.name);
 		}
 		for (const folder of workspace?.folders ?? []) {
 			add('branch', folder.gitRepository?.branchName);

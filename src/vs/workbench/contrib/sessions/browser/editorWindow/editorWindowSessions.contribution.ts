@@ -27,6 +27,7 @@ import { IPullRequestIconCache, PullRequestIconCache } from '../github/pullReque
 import { IPinnedCanvasService } from '../pinnedCanvases.js';
 import { SessionComparisonService } from '../sessionComparisonService.js';
 import { ISessionGroupsService, SessionGroupsService } from '../sessionGroupsService.js';
+import { ISessionLabelsService, SessionLabelsService } from '../sessionLabelsService.js';
 import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../sessionOpenTelemetryService.js';
 import { ISessionRepositoryPicker } from '../sessionRepositoryPicker.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
@@ -130,6 +131,7 @@ registerEditorWindowSessionsSingleton(ISessionChangesStatsCache, SessionChangesS
 registerEditorWindowSessionsSingleton(ISessionOpenTelemetryService, SessionOpenTelemetryService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionSectionOrderService, SessionSectionOrderService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionGroupsService, SessionGroupsService, InstantiationType.Delayed);
+registerEditorWindowSessionsSingleton(ISessionLabelsService, SessionLabelsService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionWorkspacesService, SessionWorkspacesService, InstantiationType.Delayed);

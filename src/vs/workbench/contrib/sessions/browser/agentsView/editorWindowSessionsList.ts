@@ -22,16 +22,16 @@ import { SessionsGrouping } from '../views/sessionsListCommon.js';
 import { registerSessionsListActions, registerSessionsListReadStateMenus, SessionsArchiveActionsContribution } from '../views/sessionsListActions.js';
 import { EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, ISessionsViewGroupings, ISessionsViewGroupingStorageKeys, ISessionsViewLocator, ISessionsViewOptions, SessionsView, SessionsViewGroupingState } from '../views/sessionsView.js';
 
-/** The editor window's Sessions view groups by time or environment, by time until one is chosen. */
-export const EDITOR_WINDOW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment], default: SessionsGrouping.Date };
+/** The editor window's Sessions view groups by time, environment or label, by time until one is chosen. */
+export const EDITOR_WINDOW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Label], default: SessionsGrouping.Date };
 
 /**
  * While the editor window is in Agents mode ({@link WorkbenchMode.Agents}), its Sessions view also groups by workspace, as its
- * sessions open their folders in the window: by time, environment or workspace, by workspace until one is chosen, as the
- * Agents window does.
+ * sessions open their folders in the window: by time, environment, workspace or label, by workspace until one is chosen, as
+ * the Agents window does.
  */
 export const AGENTS_MODE_SESSIONS_GROUPINGS: ISessionsViewGroupings = {
-	offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace],
+	offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Label],
 	default: SessionsGrouping.Workspace,
 };
 
@@ -43,7 +43,7 @@ export const CHAT_VIEW_SESSIONS_GROUPINGS: ISessionsViewGroupings = { offered: [
  * groups by workspace, still by time until a grouping is chosen.
  */
 export const CHAT_VIEW_ALL_SESSIONS_GROUPINGS: ISessionsViewGroupings = {
-	offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Inbox],
+	offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Label, SessionsGrouping.Inbox],
 	default: SessionsGrouping.Date,
 };
 

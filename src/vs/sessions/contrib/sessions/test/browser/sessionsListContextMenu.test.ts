@@ -38,6 +38,7 @@ import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, DELET
 import { SessionsListPromoteNewChatActionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionGroup } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionLabel, ISessionLabelsService, ISessionLabelsUpdate } from '../../../../../workbench/contrib/sessions/browser/sessionLabelsService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -214,8 +215,8 @@ suite('Sessions list context menus', () => {
 			}, {
 				grouped,
 				ids: grouped
-					? ['extension.action', 'vs.actions.separator', 'sessions.addToGroupSubmenu', 'sessions.addToGroup.target', 'sessions.createGroup', 'sessions.removeFromGroup']
-					: ['extension.action', 'vs.actions.separator', 'sessions.addToGroupSubmenu', 'sessions.addToGroup.target', 'sessions.addToGroup.group', 'sessions.createGroup'],
+					? ['extension.action', 'vs.actions.separator', 'sessions.editLabels', 'sessions.addToGroupSubmenu', 'sessions.addToGroup.target', 'sessions.createGroup', 'sessions.removeFromGroup']
+					: ['extension.action', 'vs.actions.separator', 'sessions.editLabels', 'sessions.addToGroupSubmenu', 'sessions.addToGroup.target', 'sessions.addToGroup.group', 'sessions.createGroup'],
 				disposableIds: [],
 				menuDisposed: true,
 			});
@@ -246,8 +247,8 @@ suite('Sessions list context menus', () => {
 		container.removeEventListener('contextmenu', onViewContextMenu);
 
 		assert.deepStrictEqual({ session, keyboard, reachedView }, {
-			session: ['extension.action', 'vs.actions.separator', 'sessions.addToGroupSubmenu', 'sessions.createGroup'],
-			keyboard: ['extension.action', 'vs.actions.separator', 'sessions.addToGroupSubmenu', 'sessions.createGroup'],
+			session: ['extension.action', 'vs.actions.separator', 'sessions.editLabels', 'sessions.addToGroupSubmenu', 'sessions.createGroup'],
+			keyboard: ['extension.action', 'vs.actions.separator', 'sessions.editLabels', 'sessions.addToGroupSubmenu', 'sessions.createGroup'],
 			reachedView: ['empty'],
 		});
 	});
@@ -524,6 +525,7 @@ suite('Sessions list context menus', () => {
 				'Mark as Done',
 				'---',
 				'Pin',
+				'Labels...',
 				'Add to Group',
 				'Create Group',
 				'---',
@@ -624,12 +626,138 @@ suite('Sessions list context menus', () => {
 				'---',
 				'Pin',
 				'Hide from Sessions List',
+				'Labels...',
 				'Add to Group',
 				'Create Group',
 				'---',
 				'Rename...',
 			],
 			commands: [{ commandId: HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, args: [[session]] }],
+		});
+	});
+
+	test('a session offers its recent labels and its own in a Labels submenu, which toggles them, and the Primary Label of several labels', async () => {
+		const session = createTestSession('Session').session;
+		const harness = createListHarness(disposables, [session]);
+		const { instantiationService, store } = harness;
+		const labels: ISessionLabel[] = [{ id: 'bug', name: 'Bug' }, { id: 'docs', name: 'Docs' }, { id: 'other', name: 'Other' }];
+		const updates: ISessionLabelsUpdate[] = [];
+		instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+			override readonly onDidChange = Event.None;
+			override getLabels() { return labels; }
+			// The session's Bug label is no longer among the recent ones
+			override getRecentLabels() { return [labels[1], labels[2]]; }
+			override getSessionLabels() { return [labels[0], labels[1]]; }
+			override getWorkspaceLabels() { return []; }
+			override updateSessionLabels(sessionIds: Iterable<string>, update: ISessionLabelsUpdate) {
+				assert.deepStrictEqual([...sessionIds], [session.sessionId]);
+				updates.push(update);
+			}
+		});
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		const contextKeyService = store.add(new ContextKeyService(configurationService));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+		const contextMenuService = new TestContextMenuService();
+		instantiationService.stub(IContextMenuService, contextMenuService);
+		const container = harness.createContainer(400, 500);
+		const list = store.add(instantiationService.createInstance(SessionsList, container, {
+			grouping: () => SessionsGrouping.Label,
+			sorting: () => SessionsSorting.Created,
+			onSessionOpen: () => { },
+		}));
+		list.layout(500, 400);
+		await timeout(100);
+		const row = container.querySelector<HTMLElement>('.session-item');
+		assert.ok(row);
+
+		dispatchContextMenu(row);
+		const actions = contextMenuService.delegate!.getActions();
+		contextMenuService.delegate!.onHide?.(false);
+		const toLabel = (action: IAction) => action instanceof Separator ? '---' : action.label;
+		const menu = actions.map(toLabel);
+		const pin = menu.indexOf('Pin');
+		const submenu = (label: string) => actions.find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === label);
+		const labelsSubmenu = submenu('Labels');
+		const primaryLabel = submenu('Primary Label');
+		await labelsSubmenu?.actions.find(action => action.label === 'Other')?.run();
+		await labelsSubmenu?.actions.find(action => action.label === 'Docs')?.run();
+		await primaryLabel?.actions.find(action => action.label === 'Docs')?.run();
+
+		assert.deepStrictEqual({
+			organize: menu.slice(pin, menu.indexOf('---', pin)),
+			labels: labelsSubmenu?.actions.map(action => action instanceof Separator ? '---' : `${action.label}${action.checked ? ' (checked)' : ''}`),
+			primaryLabel: primaryLabel?.actions.map(action => `${action.label}${action.checked ? ' (checked)' : ''}`),
+			updates,
+		}, {
+			organize: ['Pin', 'Labels', 'Primary Label', 'Create Group'],
+			labels: ['Docs (checked)', 'Other', 'Bug (checked)', '---', 'More...'],
+			primaryLabel: ['Bug (checked)', 'Docs'],
+			updates: [{ add: ['other'] }, { remove: ['docs'] }, { primary: 'docs' }],
+		});
+	});
+
+	test('a workspace header, and a workspace\'s node under Group by Label, offers its recent labels and the workspace\'s own in a Labels submenu, which toggles them for the workspace', async () => {
+		const workspace = URI.parse('file:///work/repo.code-workspace');
+		const sessions = ['First', 'Second'].map(title => createTestSession(title, { workspaceLabel: 'repo', workspaceFile: workspace }).session);
+		const labels: ISessionLabel[] = [{ id: 'bug', name: 'Bug' }, { id: 'docs', name: 'Docs' }];
+		const result: Record<string, unknown> = {};
+		for (const grouping of [SessionsGrouping.Workspace, SessionsGrouping.Label]) {
+			const harness = createListHarness(disposables, sessions);
+			const { instantiationService, store } = harness;
+			const updates: { workspaces: string[]; update: ISessionLabelsUpdate }[] = [];
+			instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+				override readonly onDidChange = Event.None;
+				override getLabels() { return labels; }
+				override getRecentLabels() { return [labels[0]]; }
+				override getSessionLabels() { return []; }
+				override getWorkspaceLabels() { return [labels[1]]; }
+				override updateWorkspaceLabels(workspaceKeys: Iterable<string>, update: ISessionLabelsUpdate) {
+					updates.push({ workspaces: [...workspaceKeys].map(key => URI.parse(key).path), update });
+				}
+			});
+			const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			const contextKeyService = store.add(new ContextKeyService(configurationService));
+			ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+			IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+			instantiationService.stub(IContextKeyService, contextKeyService);
+			instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+			const contextMenuService = new TestContextMenuService();
+			instantiationService.stub(IContextMenuService, contextMenuService);
+			const container = harness.createContainer(400, 500);
+			const list = store.add(instantiationService.createInstance(SessionsList, container, {
+				grouping: () => grouping,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(500, 400);
+			await timeout(100);
+			const header = [...container.querySelectorAll<HTMLElement>('.session-section')]
+				.find(element => element.querySelector('.session-section-label')?.textContent === 'repo');
+			assert.ok(header);
+
+			dispatchContextMenu(header);
+			const actions = contextMenuService.delegate!.getActions();
+			contextMenuService.delegate!.onHide?.(false);
+			const labelsSubmenu = actions.find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Labels');
+			await labelsSubmenu?.actions.find(action => action.label === 'Bug')?.run();
+			await labelsSubmenu?.actions.find(action => action.label === 'Docs')?.run();
+			result[grouping] = {
+				menu: actions.map(action => action instanceof Separator ? '---' : action.label),
+				labels: labelsSubmenu?.actions.map(action => action instanceof Separator ? '---' : `${action.label}${action.checked ? ' (checked)' : ''}`),
+				updates,
+			};
+		}
+
+		const labelsAndUpdates = {
+			labels: ['Bug', 'Docs (checked)', '---', 'More...'],
+			updates: [{ workspaces: ['/work/repo.code-workspace'], update: { add: ['bug'] } }, { workspaces: ['/work/repo.code-workspace'], update: { remove: ['docs'] } }],
+		};
+		assert.deepStrictEqual(result, {
+			[SessionsGrouping.Workspace]: { menu: ['New Session', '---', 'Mark All as Read', '---', 'Pin', 'Labels', 'Create Group', '---', 'Change Icon...', 'Change Color...'], ...labelsAndUpdates },
+			[SessionsGrouping.Label]: { menu: ['Mark All as Read', '---', 'Labels', 'Create Group'], ...labelsAndUpdates },
 		});
 	});
 
@@ -765,7 +893,7 @@ suite('Sessions list context menus', () => {
 
 		assert.deepStrictEqual({ sessionActions, groupActions, deletedGroups: commandService.calls.filter(call => call.commandId === DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID).map(call => call.args) }, {
 			sessionActions: {
-				ids: ['extension.action'],
+				ids: ['extension.action', 'vs.actions.separator', 'sessions.editLabels'],
 				disposableIds: [],
 			},
 			groupActions: {

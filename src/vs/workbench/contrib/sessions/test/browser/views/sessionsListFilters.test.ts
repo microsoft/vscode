@@ -27,7 +27,7 @@ import { InMemoryFileSystemProvider } from '../../../../../../platform/files/com
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, getComparisonKey } from '../../../../../../base/common/resources.js';
-import { getInboxWorkspaceFilter, getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterOptions, getWorktreeFilterKeys, IInboxScope, IInboxWorkspaceFilter, listsQuickChatsIn, SessionFilter, sessionFilterKey, SessionsListFilters, SessionsWorktreeOpener } from '../../../browser/views/sessionsListFilters.js';
+import { getInboxWorkspaceFilter, getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterOptions, getWorktreeFilterKeys, IInboxScope, IInboxWorkspaceFilter, listsQuickChatsIn, NO_LABEL_FILTER_ID, SessionFilter, sessionFilterKey, SessionsListFilters, SessionsWorktreeOpener } from '../../../browser/views/sessionsListFilters.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../../common/sessionConfig.js';
 import { IPendingSessionItem, matchesPendingSession } from '../../../browser/views/pendingSessions.js';
 
@@ -329,6 +329,41 @@ suite('SessionsListFilters', () => {
 		const reset = restored.isScheduledOnly();
 		undo();
 		assert.deepStrictEqual({ persisted, reset, undone: restored.isScheduledOnly() }, { persisted: true, reset: false, undone: true });
+	});
+
+	test('the label filter shows the sessions of any selected label, and without a label with No Label, ignores labels deleted since, and persists, resets and undoes', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const filters = createFilters(storage);
+		const available = new Set(['bug', 'docs']);
+		const match = (current: SessionsListFilters) => ({
+			bug: current.matchesLabels(['bug'], available),
+			docsAndBug: current.matchesLabels(['docs', 'bug'], available),
+			docs: current.matchesLabels(['docs'], available),
+			none: current.matchesLabels([], available),
+		});
+		const unfiltered = match(filters);
+		filters.setLabelSelected('bug', true);
+		filters.setLabelSelected(NO_LABEL_FILTER_ID, true);
+		// A label deleted since narrows nothing
+		filters.setLabelSelected('deleted', true);
+		const selected = match(filters);
+		const restored = createFilters(storage);
+		const persisted = match(restored);
+		const undo = restored.capture();
+		restored.reset();
+		const reset = match(restored);
+		undo();
+		const onlyDeleted = createFilters(store.add(new InMemoryStorageService()));
+		onlyDeleted.setLabelSelected('deleted', true);
+
+		assert.deepStrictEqual({ unfiltered, selected, persisted, reset, undone: match(restored), onlyDeleted: match(onlyDeleted) }, {
+			unfiltered: { bug: true, docsAndBug: true, docs: true, none: true },
+			selected: { bug: true, docsAndBug: true, docs: false, none: true },
+			persisted: { bug: true, docsAndBug: true, docs: false, none: true },
+			reset: { bug: true, docsAndBug: true, docs: true, none: true },
+			undone: { bug: true, docsAndBug: true, docs: false, none: true },
+			onlyDeleted: { bug: true, docsAndBug: true, docs: true, none: true },
+		});
 	});
 
 	test('clearing an exclusion removes the override and restores the default after reload', () => {

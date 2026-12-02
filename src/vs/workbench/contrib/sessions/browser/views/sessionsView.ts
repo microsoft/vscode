@@ -48,7 +48,8 @@ import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js'
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
 import { SessionsWindowChats } from './sessionsWindowChats.js';
-import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
+import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, NO_LABEL_FILTER_ID, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
+import { ISessionLabelsService } from '../sessionLabelsService.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
 import { Action2, IMenuService, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -604,6 +605,7 @@ export class SessionsView extends ViewPane {
 		@ISessionsListUndoService private readonly undoService: ISessionsListUndoService,
 		@IWorkspaceFolderRepositories private readonly workspaceFolderRepositories: IWorkspaceFolderRepositories,
 		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
+		@ISessionLabelsService private readonly sessionLabelsService: ISessionLabelsService,
 	) {
 		super(options.headerInTitle ? { ...options, titleMenuId: Menus.SidebarSessionsHeader } : options, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 		this.headerInTitle = !!options.headerInTitle;
@@ -928,6 +930,7 @@ export class SessionsView extends ViewPane {
 		}));
 
 		this.registerSessionFilters(sessionsControl);
+		this.registerLabelFilters(sessionsControl);
 		this.registerScheduledFilter(sessionsControl);
 		this.registerArchivedFilter(sessionsControl);
 		this.registerResetFiltersAction();
@@ -1265,6 +1268,54 @@ export class SessionsView extends ViewPane {
 	}
 
 	private readonly archivedFilterRegistration = this._register(new DisposableStore());
+
+	/**
+	 * The Labels filter, while there are labels: the sessions of every label, or of the labels picked and, with No Label, of
+	 * the sessions without one.
+	 */
+	private registerLabelFilters(sessionsControl: SessionsList): void {
+		const filters = sessionsControl.filters;
+		const changed = observableSignalFromEvent(this, Event.any<unknown>(this.sessionLabelsService.onDidChange, filters.onDidChange));
+		const getSelected = () => filters.getSelectedLabels(new Set(this.sessionLabelsService.getLabels().map(label => label.id)));
+		this._register(autorun(reader => {
+			changed.read(reader);
+			const labels = this.sessionLabelsService.getLabels();
+			if (labels.length === 0) {
+				return;
+			}
+			const selected = getSelected();
+			reader.store.add(MenuRegistry.appendMenuItem(Menus.SessionsViewFilter, {
+				submenu: Menus.SessionsViewLabel,
+				title: localize('labels', "Labels"),
+				group: '2_filters',
+				order: 4,
+			}));
+			const toggle = (labelId: string) => filters.setLabelSelected(labelId, !getSelected().has(labelId));
+			const options = [
+				{ id: 'sessionsViewPane.filter.allLabels', title: localize('allLabels', "All Labels"), checked: selected.size === 0, group: '0_all', run: () => filters.clearSelectedLabels() },
+				...labels.map(label => ({ id: `sessionsViewPane.filter.label.${label.id}`, title: label.name, checked: selected.has(label.id), group: '1_labels', run: () => toggle(label.id) })),
+				{ id: 'sessionsViewPane.filter.noLabel', title: localize('noLabel', "No Label"), checked: selected.has(NO_LABEL_FILTER_ID), group: '2_none', run: () => toggle(NO_LABEL_FILTER_ID) },
+			];
+			for (const [index, option] of options.entries()) {
+				const contextKey = new RawContextKey(option.id, option.checked).bindTo(this.scopedContextKeyService);
+				contextKey.set(option.checked);
+				reader.store.add(toDisposable(() => contextKey.reset()));
+				reader.store.add(registerAction2(class extends Action2 {
+					constructor() {
+						super({
+							id: option.id,
+							title: option.title,
+							toggled: ContextKeyExpr.equals(option.id, true),
+							menu: [{ id: Menus.SessionsViewLabel, group: option.group, order: index }],
+						});
+					}
+					override run() {
+						option.run();
+					}
+				}));
+			}
+		}));
+	}
 
 	private registerScheduledFilter(sessionsControl: SessionsList): void {
 		const contextKey = new RawContextKey<boolean>('sessionsViewPane.filter.scheduledOnly', sessionsControl.filters.isScheduledOnly());
@@ -1702,6 +1753,12 @@ export class SessionsView extends ViewPane {
 				checked: this.grouping === SessionsGrouping.Date,
 				group: 'group',
 			},
+			{
+				id: SessionsGrouping.Label,
+				label: localize('groupByLabelSheet', "Group by Label"),
+				checked: this.grouping === SessionsGrouping.Label,
+				group: 'group',
+			},
 			...(this.grouping === SessionsGrouping.Workspace && this.workspacesEnabled ? [{
 				id: SEPARATE_GROUPS_AND_WORKSPACES_SHEET_ITEM,
 				label: SEPARATE_GROUPS_AND_WORKSPACES_LABEL.value,
@@ -1717,7 +1774,7 @@ export class SessionsView extends ViewPane {
 				this.setSorting(selectedId);
 			} else if (selectedId === SEPARATE_GROUPS_AND_WORKSPACES_SHEET_ITEM) {
 				this.toggleSeparateGroupsAndWorkspaces();
-			} else if (selectedId === SessionsGrouping.Workspace || selectedId === SessionsGrouping.Repository || selectedId === SessionsGrouping.Environment || selectedId === SessionsGrouping.Date) {
+			} else if (selectedId === SessionsGrouping.Workspace || selectedId === SessionsGrouping.Repository || selectedId === SessionsGrouping.Environment || selectedId === SessionsGrouping.Date || selectedId === SessionsGrouping.Label) {
 				this.setGrouping(selectedId);
 			}
 		}).catch(onUnexpectedError);

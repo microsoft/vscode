@@ -22,11 +22,12 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
  * - `branch`: a Git branch the session works on
  * - `pullRequest`: a pull request's number and title
  * - `host`: the remote host the session runs on
+ * - `label`: the name of a label of the session
  */
-export type SessionSearchFieldKind = 'folder' | 'repository' | 'group' | 'branch' | 'pullRequest' | 'host';
+export type SessionSearchFieldKind = 'folder' | 'repository' | 'group' | 'branch' | 'pullRequest' | 'host' | 'label';
 
-/** The fields a search hint can name: group headers always show the names of the groups a row is in. */
-export type SessionSearchHintKind = Exclude<SessionSearchFieldKind, 'group'>;
+/** The fields a search hint can name: group headers always show the names of the groups a row is in, and rows their labels. */
+export type SessionSearchHintKind = Exclude<SessionSearchFieldKind, 'group' | 'label'>;
 
 export interface ISessionSearchField {
 	readonly kind: SessionSearchFieldKind;
@@ -164,7 +165,7 @@ export function findSearchWords(words: readonly string[], text: string): IMatch[
 }
 
 function isHintField(kind: SessionSearchFieldKind): kind is SessionSearchHintKind {
-	return kind !== 'group';
+	return kind !== 'group' && kind !== 'label';
 }
 
 /** Matches a session against a query with words, or returns `undefined` when its text lacks one of them. */

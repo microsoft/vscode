@@ -13,6 +13,7 @@ import { MenuId } from '../../../../../platform/actions/common/actions.js';
 import { RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IChat, ISession, ISessionEnvironment, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
+import { ISessionLabel } from '../sessionLabelsService.js';
 import { IPinnedCanvas } from '../pinnedCanvases.js';
 
 /** The section that lists pinned canvases and starts sessions with a new canvas. Its type keys its header actions. */
@@ -96,6 +97,8 @@ export enum SessionsGrouping {
 	Repository = 'repository',
 	Environment = 'environment',
 	Date = 'date',
+	/** By the primary label of each session, which the session labels service owns. */
+	Label = 'label',
 	Inbox = 'inbox',
 }
 
@@ -117,6 +120,10 @@ export interface ISessionSection {
 	/** The repository of a repository section. */
 	readonly repository?: ISessionRepository;
 	readonly environment?: ISessionEnvironment;
+	/** The label of a section of Group by Label. */
+	readonly sessionLabel?: ISessionLabel;
+	/** The nodes of the workspaces whose sessions a section of Group by Label lists by the workspace's label, before its own sessions. */
+	readonly subsections?: readonly ISessionSection[];
 	/** The pinned canvas a navigation row opens. */
 	readonly pinnedCanvas?: IPinnedCanvas;
 	/**

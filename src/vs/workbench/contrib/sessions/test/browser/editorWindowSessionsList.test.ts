@@ -116,7 +116,7 @@ suite('EditorWindowSessionsList', () => {
 		assert.deepStrictEqual({ editorWindow: describe(false), chatView: describe(true) }, {
 			editorWindow: { groupings: EDITOR_WINDOW_SESSIONS_GROUPINGS, groupingState: undefined, inboxAutoAdvance: undefined, leaveInboxWithoutChat: undefined },
 			chatView: {
-				groupings: { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Inbox], default: SessionsGrouping.Date },
+				groupings: { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Label, SessionsGrouping.Inbox], default: SessionsGrouping.Date },
 				groupingState: ChatViewSessionsGroupingState,
 				inboxAutoAdvance: false,
 				leaveInboxWithoutChat: true,
@@ -146,8 +146,8 @@ suite('EditorWindowSessionsList', () => {
 		workspaces.set(true);
 		window.setMode(WorkbenchMode.Editor);
 
-		const scoped = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
-		const all = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
+		const scoped = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Label, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
+		const all = { offered: [SessionsGrouping.Date, SessionsGrouping.Environment, SessionsGrouping.Workspace, SessionsGrouping.Label, SessionsGrouping.Inbox], default: SessionsGrouping.Date };
 		const agents = { ...all, default: SessionsGrouping.Workspace };
 		assert.deepStrictEqual(seen, [scoped, all, scoped, all, scoped, all, scoped, all, scoped, agents, scoped]);
 	});

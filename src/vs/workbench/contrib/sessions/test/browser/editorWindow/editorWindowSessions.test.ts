@@ -55,6 +55,7 @@ import { IPullRequestIconCache, PullRequestIconCache } from '../../../browser/gi
 import { IPinnedCanvasService } from '../../../browser/pinnedCanvases.js';
 import { SessionComparisonService } from '../../../browser/sessionComparisonService.js';
 import { ISessionGroupsService, SessionGroupsService } from '../../../browser/sessionGroupsService.js';
+import { ISessionLabelsService, SessionLabelsService } from '../../../browser/sessionLabelsService.js';
 import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
 import { ISessionRepositoryPicker } from '../../../browser/sessionRepositoryPicker.js';
 import { IScheduledChatsService } from '../../../browser/scheduledChatsService.js';
@@ -93,6 +94,7 @@ suite('Editor window sessions services', () => {
 		[ISessionOpenTelemetryService, SessionOpenTelemetryService],
 		[ISessionSectionOrderService, SessionSectionOrderService],
 		[ISessionGroupsService, SessionGroupsService],
+		[ISessionLabelsService, SessionLabelsService],
 		[ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService],
 		[ISessionComparisonService, SessionComparisonService],
 		[IAgentHostFilterService, AgentHostFilterService],

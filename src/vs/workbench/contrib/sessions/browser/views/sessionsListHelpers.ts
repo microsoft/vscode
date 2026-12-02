@@ -21,6 +21,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
 import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { ISessionLabel } from '../sessionLabelsService.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
@@ -69,6 +70,40 @@ function isPinnedCanvasSection(sectionId: string): boolean {
 
 export const REPOSITORY_SECTION_PREFIX = 'repository:';
 export const ENVIRONMENT_SECTION_PREFIX = 'environment:';
+const LABEL_SECTION_PREFIX = 'label:';
+const LABEL_WORKSPACE_SECTION_PREFIX = 'labelworkspace:';
+/** The section of Group by Label that lists the sessions without a label. */
+export const NO_LABEL_SECTION_ID = 'nolabel';
+
+/** The section of Group by Label that lists the sessions whose primary label is `label`, or that have none. */
+export function getLabelSectionId(label: ISessionLabel | undefined): string {
+	return label ? `${LABEL_SECTION_PREFIX}${label.id}` : NO_LABEL_SECTION_ID;
+}
+
+/** Whether a section is one of Group by Label: of a label, or of the sessions without one. */
+export function isLabelSection(sectionId: string): boolean {
+	return sectionId.startsWith(LABEL_SECTION_PREFIX) || sectionId === NO_LABEL_SECTION_ID;
+}
+
+/** The node, in the section of `label` under Group by Label, of a workspace whose sessions list by its label. */
+export function getLabelWorkspaceSectionId(label: ISessionLabel, workspaceKey: string): string {
+	return `${LABEL_WORKSPACE_SECTION_PREFIX}${label.id}:${workspaceKey}`;
+}
+
+/** Whether a section is the node of a workspace in a section of Group by Label. */
+export function isLabelWorkspaceSection(sectionId: string): boolean {
+	return sectionId.startsWith(LABEL_WORKSPACE_SECTION_PREFIX);
+}
+
+/**
+ * The workspace whose label places a session under Group by Label, as the session has no label of its own: the session
+ * lists under the workspace's node in that label's section.
+ */
+export interface ISessionLabelWorkspace extends ISessionSectionWorkspace {
+	/** The key the workspace keeps its labels under. */
+	readonly key: string;
+	readonly name: string;
+}
 
 /** Whether a section lists one workspace, repository, or environment and can be reordered among custom groups. */
 export function isSessionGroupingSection(sectionId: string): boolean {
@@ -77,7 +112,7 @@ export function isSessionGroupingSection(sectionId: string): boolean {
 
 /** The {@link SessionSectionTypeContext} value of a section: its grouping kind, or its id for the fixed sections. */
 export function getSessionSectionType(sectionId: string): string {
-	return sectionId.startsWith('workspace:') ? 'workspace' : sectionId.startsWith(REPOSITORY_SECTION_PREFIX) ? 'repository' : sectionId.startsWith(ENVIRONMENT_SECTION_PREFIX) ? 'environment' : sectionId;
+	return sectionId.startsWith('workspace:') ? 'workspace' : sectionId.startsWith(REPOSITORY_SECTION_PREFIX) ? 'repository' : sectionId.startsWith(ENVIRONMENT_SECTION_PREFIX) ? 'environment' : sectionId.startsWith(LABEL_SECTION_PREFIX) ? 'label' : isLabelWorkspaceSection(sectionId) ? 'labelWorkspace' : sectionId;
 }
 
 /**
@@ -473,6 +508,8 @@ export function groupSessionsForList(
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
 	listedWorkspaces: readonly IListedSessionWorkspace[] = [],
 	nowMs?: number,
+	getPrimaryLabel: (session: ISession) => ISessionLabel | undefined = () => undefined,
+	getLabelWorkspace: (session: ISession) => ISessionLabelWorkspace | undefined = () => undefined,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -519,6 +556,8 @@ export function groupSessionsForList(
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
 			return groupByEnvironment(regular, normalizedEnvironments);
+		} else if (grouping === SessionsGrouping.Label) {
+			return groupByLabel(regular, getPrimaryLabel, getLabelWorkspace);
 		}
 		return groupByDate(regular, sorting, getSortKey, nowMs);
 	};
@@ -819,12 +858,17 @@ export function getRepositorySectionId(repository: ISessionRepository): string {
 }
 
 /** The grouping section a session renders in when nothing with higher precedence places it. */
-export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces): string {
+export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces, getPrimaryLabel?: (session: ISession) => ISessionLabel | undefined, getLabelWorkspace?: (session: ISession) => ISessionLabelWorkspace | undefined): string {
 	if (grouping === SessionsGrouping.Workspace && workspaces) {
 		return getSessionWorkspaceRowId(session, workspaces);
 	}
 	if (grouping === SessionsGrouping.Environment) {
 		return `${ENVIRONMENT_SECTION_PREFIX}${session.environment}`;
+	}
+	if (grouping === SessionsGrouping.Label) {
+		const label = getPrimaryLabel?.(session);
+		const workspace = label && getLabelWorkspace?.(session);
+		return label && workspace ? getLabelWorkspaceSectionId(label, workspace.key) : getLabelSectionId(label);
 	}
 	const repository = grouping === SessionsGrouping.Repository ? getSessionRepository(session) : undefined;
 	return repository ? getRepositorySectionId(repository) : `workspace:${sessionWorkspaceLabel(session)}`;
@@ -843,6 +887,54 @@ export function groupByEnvironment(sessions: ISession[], normalizedEnvironments:
 		section.sessions.push(session);
 	}
 	return [...sections.values()].sort((a, b) => compareSessionEnvironments(a.environment, b.environment));
+}
+
+/**
+ * Groups sessions by their primary label: a section per label, by name, then the sessions without a label in
+ * {@link NO_LABEL_SECTION_ID}. A session that has its primary label by its workspace lists under the workspace's node,
+ * which come first in the section, by name. Sessions keep their order within a section.
+ */
+export function groupByLabel(sessions: ISession[], getPrimaryLabel: (session: ISession) => ISessionLabel | undefined, getLabelWorkspace: (session: ISession) => ISessionLabelWorkspace | undefined = () => undefined): ISessionSection[] {
+	const sections = new Map<string, { readonly label: ISessionLabel; readonly sessions: ISession[]; readonly workspaces: Map<string, ISessionSection & { readonly sessions: ISession[] }> }>();
+	const unlabeled: ISession[] = [];
+	for (const session of sessions) {
+		const label = getPrimaryLabel(session);
+		if (!label) {
+			unlabeled.push(session);
+			continue;
+		}
+		let section = sections.get(label.id);
+		if (!section) {
+			section = { label, sessions: [], workspaces: new Map() };
+			sections.set(label.id, section);
+		}
+		const workspace = getLabelWorkspace(session);
+		if (!workspace) {
+			section.sessions.push(session);
+			continue;
+		}
+		let node = section.workspaces.get(workspace.key);
+		if (!node) {
+			const id = getLabelWorkspaceSectionId(label, workspace.key);
+			node = { id, label: workspace.name, sessions: [], workspace: { uri: workspace.uri, icon: workspace.icon, color: workspace.color, known: workspace.known } };
+			section.workspaces.set(workspace.key, node);
+		}
+		node.sessions.push(session);
+	}
+	const result: ISessionSection[] = [...sections.values()].map(({ label, sessions, workspaces }): ISessionSection => {
+		const subsections = [...workspaces.values()].sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+		return {
+			id: getLabelSectionId(label),
+			label: label.name,
+			sessionLabel: label,
+			sessions,
+			...(subsections.length > 0 ? { subsections, summarySessions: [...subsections.flatMap(subsection => subsection.sessions), ...sessions] } : {}),
+		};
+	}).sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+	if (unlabeled.length > 0) {
+		result.push({ id: NO_LABEL_SECTION_ID, label: localize('noLabelSection', "No Label"), sessions: unlabeled });
+	}
+	return result;
 }
 
 /**

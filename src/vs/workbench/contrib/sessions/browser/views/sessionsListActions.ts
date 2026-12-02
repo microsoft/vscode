@@ -45,6 +45,7 @@ import { getChatCapabilities, IChat, ISession, ISessionWorkspaceConfig, SessionS
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
+import { registerSessionLabelActions } from './sessionLabelActions.js';
 import { IPinnedCanvasService, isPinnedCanvasOwnedBy } from '../pinnedCanvases.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SEPARATE_GROUPS_AND_WORKSPACES_LABEL, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView, SessionsView, SessionsViewId } from '../views/sessionsView.js';
@@ -185,6 +186,7 @@ const GroupedBySectionContext = ContextKeyExpr.or(
 	SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Workspace),
 	SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Repository),
 	SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Environment),
+	SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Label),
 );
 
 //  Sort / Group Actions
@@ -968,6 +970,8 @@ export function registerSessionsListActions(): IDisposable {
 function createSessionsListActions(): DisposableStore {
 	const store = new DisposableStore();
 
+	store.add(registerSessionLabelActions());
+
 	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike` and `openNewSessionInWorkspace`.
 	store.add(registerAction2(class NewSessionForWorkspaceAction extends Action2 {
 		constructor() {
@@ -1435,6 +1439,22 @@ function createSessionsListActions(): DisposableStore {
 		override run(accessor: ServicesAccessor) {
 			const view = getActiveSessionsView(accessor);
 			view?.setGrouping(SessionsGrouping.Environment);
+		}
+	}));
+
+	store.add(registerAction2(class GroupByLabelAction extends Action2 {
+		constructor() {
+			super({
+				id: 'sessionsViewPane.groupByLabel',
+				title: localize2('groupByLabel', "Label"),
+				category: SessionsCategories.Sessions,
+				toggled: SessionsViewGroupingContext.isEqualTo(SessionsGrouping.Label),
+				menu: groupingMenuEntries(SessionsGrouping.Label, 4),
+			});
+		}
+		override run(accessor: ServicesAccessor) {
+			const view = getActiveSessionsView(accessor);
+			view?.setGrouping(SessionsGrouping.Label);
 		}
 	}));
 
