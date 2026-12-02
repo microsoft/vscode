@@ -694,7 +694,18 @@ export class Git {
 			options.stdio = ['ignore', null, null]; // Unless provided, ignore stdin and leave default streams for stdout and stderr
 		}
 
-		options.env = assign({}, process.env, this.env, options.env || {}, {
+		// When VS Code is launched by git (ex: as `core.editor` during `git commit`), it
+		// inherits the temporary index file of that git command. Using it would make every
+		// repository look broken, so ignore it unless it is explicitly provided. Environment
+		// variable names are case-insensitive on Windows.
+		const processEnv = { ...process.env };
+		for (const key of Object.keys(processEnv)) {
+			if ((isWindows ? key.toUpperCase() : key) === 'GIT_INDEX_FILE') {
+				delete processEnv[key];
+			}
+		}
+
+		options.env = assign({}, processEnv, this.env, options.env || {}, {
 			VSCODE_GIT_COMMAND: args[0],
 			LANGUAGE: 'en',
 			LC_ALL: 'en_US.UTF-8',
@@ -1028,6 +1039,22 @@ export function parseCoAuthors(message: string): CoAuthor[] {
 	}
 
 	return coAuthors;
+}
+
+/**
+ * Removes comment lines from a commit message the way `git stripspace --strip-comments`
+ * does: consecutive empty lines are collapsed into one, and leading and trailing empty
+ * lines are removed.
+ */
+// TODO: Support core.commentChar
+export function stripCommitMessageComments(message: string): string {
+	return message
+		.split(/\r?\n/)
+		.filter(line => !/^\s*#/.test(line))
+		.map(line => line.trim().length === 0 ? '' : line)
+		.join('\n')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
 }
 
 const diffShortStatRegex = /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/;
@@ -3406,17 +3433,12 @@ export class Repository {
 		return this.getBranch(result.stdout.trim());
 	}
 
-	// TODO: Support core.commentChar
-	stripCommitMessageComments(message: string): string {
-		return message.replace(/^\s*#.*$\n?/gm, '').trim();
-	}
-
 	async getSquashMessage(): Promise<string | undefined> {
 		const squashMsgPath = path.join(this.repositoryRoot, '.git', 'SQUASH_MSG');
 
 		try {
 			const raw = await fs.readFile(squashMsgPath, 'utf8');
-			return this.stripCommitMessageComments(raw);
+			return stripCommitMessageComments(raw);
 		} catch {
 			return undefined;
 		}
@@ -3427,7 +3449,7 @@ export class Repository {
 
 		try {
 			const raw = await fs.readFile(mergeMsgPath, 'utf8');
-			return this.stripCommitMessageComments(raw);
+			return stripCommitMessageComments(raw);
 		} catch {
 			return undefined;
 		}
@@ -3451,7 +3473,7 @@ export class Repository {
 			}
 
 			const raw = await fs.readFile(templatePath, 'utf8');
-			return this.stripCommitMessageComments(raw);
+			return stripCommitMessageComments(raw);
 		} catch (err) {
 			return '';
 		}

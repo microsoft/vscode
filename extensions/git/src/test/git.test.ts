@@ -4,13 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import 'mocha';
-import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir } from '../git';
+import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments } from '../git';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { splitInChunks } from '../util';
+import { isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
 	suite('Git process input', () => {
@@ -31,6 +31,54 @@ suite('git', () => {
 			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
 			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });
 			assert.match(result.stdout, /^git version /);
+		});
+
+		test('ignores an inherited GIT_INDEX_FILE but honors explicitly provided ones', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-index-file-'));
+			// Environment variable names are case-insensitive on Windows, so use a different casing there.
+			const inheritedKey = process.platform === 'win32' ? 'git_index_file' : 'GIT_INDEX_FILE';
+			const originalValue = process.env[inheritedKey];
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Index Tester']);
+				await git.exec(directory, ['config', 'user.email', 'index@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				for (const file of ['a.txt', 'b.txt', 'c.txt']) {
+					await fs.promises.writeFile(path.join(directory, file), `${file}\n`);
+				}
+				await git.exec(directory, ['add', 'a.txt']);
+				await git.exec(directory, ['commit', '-m', 'initial']);
+
+				const constructorIndex = path.join(directory, '.git', 'constructor-index');
+				const perCallIndex = path.join(directory, '.git', 'per-call-index');
+				await git.exec(directory, ['add', 'c.txt'], { env: { GIT_INDEX_FILE: constructorIndex } });
+				await git.exec(directory, ['add', 'b.txt'], { env: { GIT_INDEX_FILE: perCallIndex } });
+				const constructorGit = new Git({ gitPath: git.path, userAgent: git.userAgent, version: git.version, env: { GIT_INDEX_FILE: constructorIndex } });
+
+				// Simulate VS Code being launched by git, which exports a temporary index file.
+				const inheritedIndex = path.join(directory, '.git', 'next-index-1234.lock');
+				process.env[inheritedKey] = inheritedIndex;
+
+				const lsFiles = async (target: Git, env?: { [key: string]: string }) => (await target.exec(directory, ['ls-files'], { env })).stdout.trim().split('\n').filter(Boolean);
+				assert.deepStrictEqual({
+					inherited: await lsFiles(git),
+					constructor: await lsFiles(constructorGit),
+					perCall: await lsFiles(constructorGit, { GIT_INDEX_FILE: perCallIndex }),
+					parentEnv: process.env[inheritedKey]
+				}, {
+					inherited: ['a.txt'],
+					constructor: ['c.txt'],
+					perCall: ['b.txt'],
+					parentEnv: inheritedIndex
+				});
+			} finally {
+				if (originalValue === undefined) {
+					delete process.env[inheritedKey];
+				} else {
+					process.env[inheritedKey] = originalValue;
+				}
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
 		});
 
 		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
@@ -805,6 +853,34 @@ suite('git', () => {
 		});
 	});
 
+	suite('stripCommitMessageComments', () => {
+		test('keeps the blank lines of a commit template', () => {
+			const template = [
+				'# Instruction for summary format',
+				'<summary>',
+				'# Leave the next line blank',
+				'',
+				'# Optional, additional stuff to add instructions..',
+				'',
+				'# Instructions for issue link',
+				'Issue-Link:',
+				''
+			].join('\n');
+
+			assert.deepStrictEqual(
+				[stripCommitMessageComments(template), stripCommitMessageComments(template.replace(/\n/g, '\r\n'))],
+				['<summary>\n\nIssue-Link:', '<summary>\n\nIssue-Link:']
+			);
+		});
+
+		test('removes comments of a merge message and keeps indented lines', () => {
+			assert.deepStrictEqual(
+				stripCommitMessageComments('Merge branch \'x\'\n\n  - indented\n \n\n# Conflicts:\n#\ta.txt\n'),
+				'Merge branch \'x\'\n\n  - indented'
+			);
+		});
+	});
+
 	suite('splitInChunks', () => {
 		test('unit tests', function () {
 			assert.deepStrictEqual(
@@ -875,6 +951,20 @@ suite('git', () => {
 			assert.deepStrictEqual(
 				[...splitInChunks(['0', '01', '012', '0', '01', '012', '0', '01', '012'], 9)],
 				[['0', '01', '012', '0', '01'], ['012', '0', '01', '012']]
+			);
+		});
+	});
+
+	suite('path helpers', () => {
+		test('file system root contains its descendants', () => {
+			// "C:\" on Windows, "/" on macOS and Linux
+			const root = path.parse(os.tmpdir()).root;
+			const folder = path.join(root, 'repo');
+			const file = path.join(folder, 'file.txt');
+
+			assert.deepStrictEqual(
+				[isDescendant(root, file), relativePathWithNoFallback(root, file), pathEquals(`${folder}/`, folder)],
+				[true, path.join('repo', 'file.txt'), true]
 			);
 		});
 	});

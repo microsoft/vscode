@@ -16,6 +16,7 @@ import { EditorInputCapabilities, IEditorSerializer, IUntypedEditorInput, Verbos
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { MultiDiffEditorInput } from '../../multiDiffEditor/browser/multiDiffEditorInput.js';
+import { MultiDiffEditorItem } from '../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { MultiDiffEditorViewModel } from '../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorViewModel.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { DockedEditorInput } from '../../../browser/parts/editor/dockedEditorInput.js';
@@ -38,18 +39,21 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 	private _viewModelRetainers = 0;
 	/** The title of the chat whose changes this editor shows, for an editor of a chat; `undefined` for one of a session. */
 	private readonly _chatTitle: IObservable<string | undefined>;
+	/** The count of changed files its tab announces. */
+	private readonly _fileCount: IObservable<number | undefined>;
 
 	constructor(
 		readonly multiDiffSource: URI,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@ISessionChangesService private readonly sessionChangesService: ISessionChangesService,
+		@ISessionChangesService sessionChangesService: ISessionChangesService,
 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
 		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
 	) {
 		super(editorGroupsService, layoutService);
 
-		const onDidChangeCount = Event.fromObservableLight(sessionChangesService.activeSessionUncommittedChangesCountObs);
+		this._fileCount = sessionChangesService.getChangesEditorFileCount(multiDiffSource);
+		const onDidChangeCount = Event.fromObservableLight(this._fileCount);
 		this._register(onDidChangeCount(() => this._onDidChangeLabel.fire()));
 
 		const sessionResource = sessionChangesService.getSessionResource(multiDiffSource);
@@ -93,7 +97,7 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 	}
 
 	override getAriaLabel(): string {
-		const changeCount = this.sessionChangesService.activeSessionUncommittedChangesCountObs.get();
+		const changeCount = this._fileCount.get();
 		return !changeCount
 			? this.getTitle()
 			: localize('sessionChangesEditor.ariaLabel', "{0}, {1}", this.getTitle(), getSessionChangesFileCountLabel(changeCount));
@@ -131,6 +135,13 @@ export class SessionChangesEditorInput extends DockedEditorInput {
 	 */
 	get multiDiffInput(): MultiDiffEditorInput {
 		return this.innerInput;
+	}
+
+	/** Sets or clears a view-local diff order on the wrapped multi-diff input without instantiating it while cleared. */
+	setResourceOrder(order: ((resources: readonly MultiDiffEditorItem[]) => readonly MultiDiffEditorItem[]) | undefined): void {
+		if (order || this._innerInput.value) {
+			this.innerInput.setResourceOrder(order);
+		}
 	}
 
 	async getViewModel(): Promise<MultiDiffEditorViewModel> {

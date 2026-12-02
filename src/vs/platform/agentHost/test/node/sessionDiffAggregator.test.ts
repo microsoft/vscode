@@ -10,8 +10,9 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileEditKind, type ISessionFileDiff } from '../../common/state/sessionState.js';
 import { encodeString, TestDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
-import { computeSessionDiffs, computeTurnDiffs, computeUnionedDiffs, computeWorkingSetDiffs } from '../../node/sessionDiffAggregator.js';
+import { computeSessionDiffs, computeTurnDiffs, computeTurnsDiffs, computeUnionedDiffs, computeWorkingSetDiffs } from '../../node/sessionDiffAggregator.js';
 import { parseSessionDbUri } from '../../common/sessionDbUri.js';
+import { InProcessDiffComputeService } from './inProcessDiffComputeService.js';
 
 const TEST_SESSION_URI = 'session://test-session';
 
@@ -149,7 +150,7 @@ suite('computeSessionDiffs', () => {
 			beforeContent: encodeString('bye'),
 		});
 
-		// A line diff against empty content counts its single empty line, as the real diff service does.
+		// A diff service that counts a line for the empty side, as a line diff against empty content does.
 		const result = await computeSessionDiffs(TEST_SESSION_URI, db, new TestDiffComputeService({ added: 1, removed: 1, changes: [] }));
 
 		assert.deepStrictEqual(result.map(diff => [getDiffUri(diff)?.split('/').at(-1), diff.diff]).sort(), [
@@ -782,6 +783,29 @@ suite('computeTurnDiffs', () => {
 		);
 	});
 
+	test('counts the lines of a created file that ends with a line break as Git does', async () => {
+		const db = new TestSessionDatabase();
+		db.addEdit({
+			turnId: 't1', toolCallId: 'tc1', filePath: '/repo/math.js', kind: FileEditKind.Edit,
+			addedLines: undefined, removedLines: undefined,
+			beforeContent: encodeString('function add(a, b) {\n\treturn a + b;\n}\n'),
+			afterContent: encodeString('function add(a, b) {\n\treturn a + b;\n}\n\nfunction multiply(a, b) {\n\treturn a * b;\n}\n'),
+		});
+		db.addEdit({
+			turnId: 't1', toolCallId: 'tc2', filePath: '/repo/notes.md', kind: FileEditKind.Create,
+			addedLines: undefined, removedLines: undefined,
+			afterContent: encodeString('multiply returns the product of two numbers.\n'),
+		});
+
+		// The real diff worker: a fake one cannot show how a final line break is counted.
+		const result = await computeTurnDiffs(TEST_SESSION_URI, db, new InProcessDiffComputeService(), 't1');
+
+		assert.deepStrictEqual(
+			result.map(simplify).sort((x, y) => (x.uri ?? '').localeCompare(y.uri ?? '')),
+			[simpleDiff('/repo/math.js', 4, 0), simpleDiff('/repo/notes.md', 1, 0)],
+		);
+	});
+
 	// ---- Folder-scope filtering --------------------------------------------
 
 	test('folderScope [A] includes only edits under A (B excluded)', async () => {
@@ -967,6 +991,31 @@ suite('computeTurnDiffs', () => {
 		assert.strictEqual(result.length, 2, 'the moved file (B) and the recreated file (A) are distinct identities');
 		assert.ok(uris.has(URI.file('/repo/b.txt').toString()), 'the renamed file appears at its destination path B');
 		assert.ok(uris.has(URI.file('/repo/a.txt').toString()), 'the recreated file A is a fresh identity');
+	});
+
+	test('across turns, a file that moved or appeared keeps its entry even when its contents end unchanged', async () => {
+		const db = new TestSessionDatabase();
+		const edit = (turnId: string, toolCallId: string, kind: FileEditKind, filePath: string, before: string | undefined, after: string, originalPath?: string) => db.addEdit({
+			turnId, toolCallId, filePath, kind, addedLines: undefined, removedLines: undefined,
+			...(originalPath ? { originalPath } : {}),
+			...(before === undefined ? {} : { beforeContent: encodeString(before) }),
+			afterContent: encodeString(after),
+		});
+		edit('t1', 'tc1', FileEditKind.Edit, '/repo/a.txt', 'original', 'changed');
+		edit('t2', 'tc2', FileEditKind.Rename, '/repo/b.txt', 'changed', 'original', '/repo/a.txt');
+		edit('t2', 'tc3', FileEditKind.Create, '/repo/empty.txt', undefined, '');
+		edit('t1', 'tc4', FileEditKind.Edit, '/repo/restored.txt', 'x', 'y');
+		edit('t2', 'tc5', FileEditKind.Edit, '/repo/restored.txt', 'y', 'x');
+
+		const result = await computeTurnsDiffs(TEST_SESSION_URI, db, createTestDiffService(), ['t1', 't2']);
+
+		assert.deepStrictEqual(
+			result.map(diff => ({ before: diff.before?.uri, after: diff.after?.uri })).sort((x, y) => (x.after ?? '').localeCompare(y.after ?? '')),
+			[
+				{ before: URI.file('/repo/a.txt').toString(), after: URI.file('/repo/b.txt').toString() },
+				{ before: undefined, after: URI.file('/repo/empty.txt').toString() },
+			],
+		);
 	});
 });
 

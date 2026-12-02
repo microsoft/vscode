@@ -731,7 +731,7 @@ suite('CopilotApiService', () => {
 		});
 	});
 
-	test('disables restricted telemetry for internal and VS Code team accounts even when server sets restricted_telemetry', async () => {
+	test('honors restricted_telemetry for internal and VS Code team accounts', async () => {
 		const service = createService(async input => {
 			const url = getUrl(input);
 			if (url.endsWith('/copilot_internal/user')) {
@@ -748,9 +748,9 @@ suite('CopilotApiService', () => {
 		});
 
 		assert.deepStrictEqual(await service.resolveRestrictedTelemetryContext('gh-token'), {
-			restrictedTelemetryEnabled: false,
+			restrictedTelemetryEnabled: true,
 			trackingId: 'tracking-id',
-			telemetryEndpoint: undefined,
+			telemetryEndpoint: 'https://telemetry.example',
 			isInternal: true,
 			userName: 'octocat',
 			isVscodeTeamMember: true,
@@ -777,7 +777,7 @@ suite('CopilotApiService', () => {
 			const refreshed: { githubToken: string; restrictedTelemetryEnabled: boolean }[] = [];
 			disposables.add(service.onDidRefreshCopilotUser(e => refreshed.push({
 				githubToken: e.githubToken,
-				restrictedTelemetryEnabled: e.context.restrictedTelemetryEnabled,
+				restrictedTelemetryEnabled: e.context?.restrictedTelemetryEnabled === true,
 			})));
 
 			await service.resolveRestrictedTelemetryContext('gh-token');

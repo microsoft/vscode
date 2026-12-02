@@ -140,7 +140,9 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 		assert.match(result, /frame default answered/);
 	});
 
-	test('click and typing tools can handle dialogs in main, opaque, and nested frames', async function () {
+	// TODO@kycutler Flaky in the merge queue: a click on an alert() button in a frame can return without the
+	// dialog ever being reported. Re-enable once https://github.com/microsoft/vscode/issues/350285 is fixed.
+	test.skip('click and typing tools can handle dialogs in main, opaque, and nested frames', async function () {
 		this.timeout(90_000);
 		await waitForCondition(() => vscode.lm.tools.some(tool => tool.name === 'click_element'));
 		const frameBody = '<input id="message" aria-label="Message" value="Frame"><button id="alert" onclick="alert(message.value)">Alert</button><button id="confirm" onclick="confirm(message.value)">Confirm</button><button id="prompt" onclick="window.promptResult=prompt(message.value)">Prompt</button>';

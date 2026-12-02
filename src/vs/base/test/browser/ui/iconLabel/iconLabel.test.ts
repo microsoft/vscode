@@ -7,6 +7,7 @@ import assert from 'assert';
 import { $ } from '../../../../browser/dom.js';
 import '../../../../browser/ui/codicons/codiconStyles.js';
 import { IconLabel } from '../../../../browser/ui/iconLabel/iconLabel.js';
+import { pixelSpinnerIcon } from '../../../../browser/ui/pixelSpinner/pixelSpinner.js';
 import { mainWindow } from '../../../../browser/window.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
 import { Codicon } from '../../../../common/codicons.js';
@@ -98,5 +99,61 @@ suite('IconLabel', () => {
 		label.setLabel('chat', undefined, { iconPath: ThemeIcon.modify(Codicon.loading, 'spin') });
 
 		assert.strictEqual(mainWindow.getComputedStyle(label.element.querySelector<HTMLElement>('.monaco-icon-label-iconpath')!).animationName, 'none');
+	});
+
+	test('the pixel spinner icon shows the pixel spinner in the color given for it, which keeps running as the label updates, and its glyph instead while motion is reduced', () => {
+		const container = $('.icon-label-test');
+		mainWindow.document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const label = disposables.add(new IconLabel(container));
+		const spinner = () => label.element.querySelector<HTMLElement>('.monaco-icon-label-iconpath > .monaco-pixel-spinner');
+		const shown = () => ({
+			spinner: mainWindow.getComputedStyle(spinner()!).display !== 'none',
+			glyph: mainWindow.getComputedStyle(label.element.querySelector('.monaco-icon-label-iconpath')!, '::before').display !== 'none',
+		});
+
+		label.setLabel('chat', undefined, { iconPath: pixelSpinnerIcon, iconColor: 'rgb(255, 0, 0)' });
+		const initialSpinner = spinner();
+		const spinning = { ...shown(), color: mainWindow.getComputedStyle(initialSpinner!).color };
+		label.setLabel('renamed chat', undefined, { iconPath: pixelSpinnerIcon, iconColor: 'rgb(255, 0, 0)' });
+		const keptSpinner = spinner() === initialSpinner;
+		container.classList.add('monaco-reduce-motion');
+		const reducedMotion = shown();
+		label.setLabel('renamed chat', undefined, { iconPath: Codicon.check });
+
+		assert.deepStrictEqual({ spinning, keptSpinner, reducedMotion, spinnerOfAnotherIcon: spinner() }, {
+			spinning: { spinner: true, glyph: false, color: 'rgb(255, 0, 0)' },
+			keptSpinner: true,
+			reducedMotion: { spinner: false, glyph: true },
+			spinnerOfAnotherIcon: null,
+		});
+	});
+
+	test('under the system\'s reduced-motion preference, the pixel spinner of its icon keeps running where the workbench enables motion, and stands still elsewhere', () => {
+		// A test cannot set the system preference: the spinner's rules for it apply unconditionally instead.
+		const reducedMotionRules = [...mainWindow.document.styleSheets, ...mainWindow.document.adoptedStyleSheets]
+			.flatMap(sheet => Array.from(sheet.cssRules))
+			.flatMap(rule => rule instanceof CSSImportRule && rule.styleSheet ? Array.from(rule.styleSheet.cssRules) : [rule])
+			.filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.media.mediaText.includes('prefers-reduced-motion') && rule.cssText.includes('.monaco-pixel-spinner-dot'));
+		const conditions = reducedMotionRules.map(rule => rule.media.mediaText);
+		disposables.add(toDisposable(() => reducedMotionRules.forEach((rule, index) => rule.media.mediaText = conditions[index])));
+		reducedMotionRules.forEach(rule => rule.media.mediaText = 'all');
+
+		const container = $('.icon-label-test');
+		mainWindow.document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const label = disposables.add(new IconLabel(container));
+		label.setLabel('chat', undefined, { iconPath: pixelSpinnerIcon });
+		const dot = label.element.querySelector<HTMLElement>('.monaco-pixel-spinner-dot')!;
+		const animation = () => mainWindow.getComputedStyle(dot).animationName;
+
+		const withoutWorkbenchPreference = animation();
+		container.classList.add('monaco-enable-motion');
+
+		assert.deepStrictEqual({ rules: reducedMotionRules.length, withoutWorkbenchPreference, motionEnabled: animation() }, {
+			rules: 1,
+			withoutWorkbenchPreference: 'none',
+			motionEnabled: 'monaco-pixel-spinner-dot-cycle',
+		});
 	});
 });

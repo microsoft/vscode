@@ -5,9 +5,11 @@
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { hash } from '../../../../base/common/hash.js';
+import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { agentDecisionErrorKind, type IAgentDecisionQuestion, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
-import { MODEL_ROUTER_DECISION_MODEL, MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
-import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
+import { MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
+import { MODEL_ROUTER_DEFAULT_DECISION_MODEL } from '../../common/modelRouterConfig.js';
+import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
 
 /** Routing holds up the turn, so a slow decision falls back to the router's first route. */
 const DECISION_TIMEOUT_MS = 5000;
@@ -30,8 +32,25 @@ const agentFraming = 'The request goes to an AI coding agent that works in the u
 /** Short follow-ups read as easy on their own; the work they hand over usually isn't. */
 const followUpEffortNote = 'This is a follow-up in an ongoing chat; recentTurns are the earlier messages and replies. Read the latest message together with them: a short message such as "fix it", "do that", "go ahead and implement it" or "open a PR with the fix" asks the agent to carry out the work the earlier turns discussed, so judge the work that involves, not the length of the message.';
 
-/** On its own, a question about the last reply reads as a quick question, and would move the chat off the route its work is on. */
-const followUpModelNote = 'This is a follow-up in an ongoing chat: recentTurns are the earlier messages and replies, and currentModel is the route the chat is on. A message that asks about the last reply or about the work just done, or asks to adjust it, is part of the work the chat is already doing, so pick currentModel for it, however short or simple the message is. Pick another route only when the message starts a different kind of work, such as asking the agent to build what the chat has only discussed.';
+/** A follow-up that starts new work is routed as a first message is, so the route the chat is on does not pull the scores towards it. */
+const followUpModelNote = 'This is a follow-up in an ongoing chat: recentTurns are the earlier messages and replies, oldest first, and request is the latest message. Read the latest message together with them to see what work it asks for, such as what "it" or "that" refers to. Then pick the route for that work as you would for the first message of a new chat.';
+
+/**
+ * On its own, a question about a reply reads as a quick question, and would move the chat off the route its work is on.
+ * Asking which earlier turn the message carries on with keeps the chat there, and lets it go back to the route of work
+ * it left for a question on the side. `routes` are the routes of the recent turns and the one the chat is on.
+ */
+function followUpCarriesOnQuestion(routes: readonly string[], newWork: string): IAgentDecisionQuestion {
+	return {
+		kind: 'choice',
+		name: 'carriesOn',
+		instructions: 'This is a follow-up in an ongoing chat with an AI coding agent: recentTurns are the earlier messages and replies, oldest first, each with the route it ran on, and request is the latest message. Which earlier turn does the latest message carry on with, if any?',
+		options: [
+			...routes.map(route => ({ value: route, description: `The message carries on with an earlier turn whose route is "${route}": it asks about that reply or that work, or asks to adjust, redo, finish or go back to it, however short or simple the message is.` })),
+			{ value: newWork, description: 'The message carries on with none of them: it is a new question or task, or it asks to build what the chat has only discussed.' },
+		],
+	};
+}
 
 /** A first turn's message goes as plain text, as the Decisions API expects its input; this routes better than a JSON field. */
 const firstTurnLead = 'A user sent this message to an AI coding agent:\n\n';
@@ -52,13 +71,20 @@ const effortCriteria: readonly string[] = [
 /** Asks the decision model which route fits a request, through the agent's gated `askDecisions`. */
 export class DecisionsModelRouterPicker implements IModelRouterPicker {
 
-	constructor(private readonly _ask: ModelRouterAskDecisions) { }
+	private readonly _model: string;
+
+	/** `model` is the decision model to ask; a missing or blank one is the default. */
+	constructor(private readonly _ask: ModelRouterAskDecisions, model?: string) {
+		this._model = model?.trim() || MODEL_ROUTER_DEFAULT_DECISION_MODEL;
+	}
 
 	async pick(request: IModelRouterPickRequest): Promise<IModelRouterPick> {
 		if (request.candidates.length > MODEL_ROUTER_MAX_ROUTES) {
 			throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, `A router picks between at most ${MODEL_ROUTER_MAX_ROUTES} models`);
 		}
-		const built = buildRequest(request);
+		const built = buildRequest(request, this._model);
+		const stopWatch = StopWatch.create();
+		const call = (decisionModel: string): IModelRouterPickCall => ({ decisionModel, durationMs: Math.round(stopWatch.elapsed()), ...built.sent });
 		let result: IAgentDecisionsResult;
 		try {
 			result = await this._ask(built.decisions);
@@ -67,9 +93,10 @@ export class DecisionsModelRouterPicker implements IModelRouterPicker {
 			throw new ModelRouterPickerError(
 				kind === 'notEnabled' || kind === 'noModel' || kind === 'unauthenticated' ? ModelRouterPickerFailure.NoDecisionModel : ModelRouterPickerFailure.Unavailable,
 				`decisions.ask failed: ${kind ?? (error instanceof Error ? error.name : 'unknown')}`,
+				call(this._model),
 			);
 		}
-		return toPick(result, built.facts);
+		return { ...toPick(result, built.facts, built.newWork), call: call(result.model) };
 	}
 }
 
@@ -103,12 +130,12 @@ export function truncateToEscapedBytes(text: string, maxBytes: number): string {
 	return text.slice(0, end);
 }
 
-export function buildModelRouterDecisionsRequest(request: IModelRouterPickRequest): IAgentDecisionsRequest {
-	return buildRequest(request).decisions;
+export function buildModelRouterDecisionsRequest(request: IModelRouterPickRequest, model: string = MODEL_ROUTER_DEFAULT_DECISION_MODEL): IAgentDecisionsRequest {
+	return buildRequest(request, model).decisions;
 }
 
-/** The request to ask, and the facts about the turn that are in it: each is cut to a line, and all are left out when the request has no room. */
-function buildRequest(request: IModelRouterPickRequest): { readonly decisions: IAgentDecisionsRequest; readonly facts: readonly string[] } {
+/** The request to ask, and what of the turn is in it. The facts are each cut to a line, and all are left out when the request has no room. */
+function buildRequest(request: IModelRouterPickRequest, model: string): { readonly decisions: IAgentDecisionsRequest; readonly facts: readonly string[]; readonly newWork: string; readonly sent: Omit<IModelRouterPickCall, 'decisionModel' | 'durationMs'> } {
 	const { followUp } = request;
 	// Each fact stays one bounded line, so none can pose as another or crowd out the message.
 	const facts = (request.situation ?? []).map(line => line.replace(/\s+/g, ' ').trim().slice(0, modelRouterRequestLimits.situationLine)).filter(line => line).slice(0, modelRouterRequestLimits.situationLines);
@@ -117,6 +144,12 @@ function buildRequest(request: IModelRouterPickRequest): { readonly decisions: I
 	const guidance = request.guidance ? `\n\nThe user's guidance for every request:\n${request.guidance}` : '';
 	const options = rotateForRequest(request.candidates, request.text).map(candidate => ({ value: candidate.id, description: `${candidate.name}${candidate.facts ? ` (${candidate.facts})` : ''}. Use for: ${describeRoute(candidate)}` }));
 	const levels = effortCriteria.map(criterion => ({ label: criterion.slice(0, criterion.indexOf(':')), description: criterion }));
+	const earlierRoutes = followUp ? [...new Set([...followUp.recentTurns.flatMap(turn => turn.route ? [turn.route] : []), followUp.currentModel])] : [];
+	// An answer of its own, which no route's name is.
+	let newWork = 'new-work';
+	while (request.candidates.some(candidate => candidate.id === newWork)) {
+		newWork += '_';
+	}
 	const questions = (): IAgentDecisionQuestion[] => [
 		{
 			kind: 'choice',
@@ -124,6 +157,7 @@ function buildRequest(request: IModelRouterPickRequest): { readonly decisions: I
 			instructions: `${agentFraming}${situation ? situationNote : ''}\n\nPick the model the user would want for this request, going by the routes they wrote for when to use each model. Follow the routes over your own view of the models.${guidance}${followUp ? `\n\n${followUpModelNote}` : ''}`,
 			options,
 		},
+		...(followUp ? [followUpCarriesOnQuestion(earlierRoutes, newWork)] : []),
 		...(request.askEffort ? [{
 			kind: 'score' as const,
 			name: 'effort',
@@ -134,10 +168,10 @@ function buildRequest(request: IModelRouterPickRequest): { readonly decisions: I
 	let prompt = truncateToEscapedBytes(request.text, modelRouterRequestLimits.prompt);
 	let recentTurns = followUp?.recentTurns.map(turn => {
 		const prompt = truncateToEscapedBytes(turn.prompt, modelRouterRequestLimits.recentTurn / 2);
-		return { prompt, response: truncateToEscapedBytes(turn.response, modelRouterRequestLimits.recentTurn - escapedBytes(prompt)) };
+		return { prompt, response: truncateToEscapedBytes(turn.response, modelRouterRequestLimits.recentTurn - escapedBytes(prompt)), ...(turn.route ? { route: turn.route } : {}) };
 	}) ?? [];
 	const build = (): IAgentDecisionsRequest => ({
-		model: MODEL_ROUTER_DECISION_MODEL,
+		model,
 		context: followUp
 			? {
 				kind: 'json',
@@ -145,7 +179,6 @@ function buildRequest(request: IModelRouterPickRequest): { readonly decisions: I
 				value: {
 					request: prompt,
 					...(situation ? { situation } : {}),
-					currentModel: followUp.currentModel,
 					...(followUp.currentEffort !== undefined ? { currentEffort: followUp.currentEffort } : {}),
 					recentTurns,
 					turns: followUp.turns,
@@ -176,7 +209,7 @@ function buildRequest(request: IModelRouterPickRequest): { readonly decisions: I
 	if (escapedBytes(built) > modelRouterRequestLimits.request || (!prompt.trim() && !situation)) {
 		throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'The router\'s routes and guidance leave no room for the request');
 	}
-	return { decisions: built, facts: situation ?? [] };
+	return { decisions: built, facts: situation ?? [], newWork, sent: { text: prompt, facts: situation ?? [], recentTurns, routes: options.map(option => ({ id: option.value, description: option.description })), questions: built.questions.map(question => ({ name: question.name, instructions: question.instructions })) } };
 }
 
 function describeRoute(candidate: IModelRouterPickRequest['candidates'][number]): string {
@@ -184,16 +217,19 @@ function describeRoute(candidate: IModelRouterPickRequest['candidates'][number])
 }
 
 /** A tied or refused model answer is no pick, so the router falls back rather than choosing between equals. */
-function toPick(result: IAgentDecisionsResult, facts: readonly string[]): IModelRouterPick {
+function toPick(result: IAgentDecisionsResult, facts: readonly string[], newWork: string): IModelRouterPick {
 	const answer = (name: string) => result.answers.find(candidate => candidate.name === name);
 	const model = answer('model');
 	const effort = answer('effort');
+	const carriesOn = answer('carriesOn');
 	const clearModel = model?.kind === 'choice' && !model.tied ? model : undefined;
 	return {
 		model: clearModel?.value,
 		confidence: clearModel?.confidence ?? 0,
 		probabilities: model?.kind === 'choice' ? Object.fromEntries(model.probabilities.map(entry => [entry.value, entry.probability])) : {},
 		...(effort?.kind === 'score' ? { effortScore: effort.score } : {}),
+		// A tie between two answers names no turn to carry on with, so the message is routed as new work.
+		...(carriesOn?.kind === 'choice' && !carriesOn.tied ? { carriesOn: { route: carriesOn.value === newWork ? undefined : carriesOn.value, probability: carriesOn.probabilities.find(entry => entry.value === carriesOn.value)?.probability ?? carriesOn.confidence } } : {}),
 		...(facts.length ? { facts } : {}),
 	};
 }

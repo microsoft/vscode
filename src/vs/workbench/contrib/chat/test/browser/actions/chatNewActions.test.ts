@@ -6,6 +6,8 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
+import { MarshalledId } from '../../../../../../base/common/marshallingIds.js';
+import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ContextKeyValue, IContext } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
@@ -15,6 +17,10 @@ import { IChatViewHostService } from '../../../browser/chatViewHost.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
+import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { FocusedViewContext } from '../../../../../common/contextkeys.js';
+import { ChatViewId } from '../../../browser/chat.js';
+import { ACTION_ID_OPEN_CHAT } from '../../../browser/actions/chatActions.js';
 
 function context(values: Record<string, ContextKeyValue>): IContext {
 	return { getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined };
@@ -41,15 +47,22 @@ suite('Chat new actions', () => {
 			...chatContext,
 			[ChatContextKeys.inChatEditor.key]: true,
 		});
+		const sessionsListContext = context({
+			[ChatContextKeys.enabled.key]: true,
+			[FocusedViewContext.key]: ChatViewId,
+			[ChatContextKeys.chatViewNewChatsOpenInEditor.key]: true,
+		});
 
 		assert.deepStrictEqual({
 			primary: keybinding.primary,
 			newChatInView: keybinding.when.evaluate(chatViewContext),
 			newChatInEditor: keybinding.when.evaluate(chatEditorContext),
+			newChatInSessionsList: action.desc.precondition?.evaluate(sessionsListContext) && keybinding.when.evaluate(sessionsListContext),
 		}, {
 			primary: KeyMod.CtrlCmd | KeyCode.KeyN,
 			newChatInView: true,
 			newChatInEditor: false,
+			newChatInSessionsList: true,
 		});
 	});
 
@@ -88,7 +101,7 @@ suite('Chat new actions', () => {
 		const steps: string[] = [];
 		const accessor = upcastPartial<ServicesAccessor>({
 			get: (<T>(id: unknown) => (id === IChatViewHostService
-				? { replaced: constObservable(false), chatsOpenElsewhere: constObservable(false), newChat: async () => { steps.push('Chat view host asked'); return true; } }
+				? { replaced: constObservable(false), newChatsOpenInEditor: constObservable(false), chatsOpenElsewhere: constObservable(false), newChat: async () => { steps.push('Chat view host asked'); return true; } }
 				: { invokeFunction: () => { steps.push('New Chat runs'); } }) as T) as ServicesAccessor['get'],
 		});
 
@@ -97,16 +110,35 @@ suite('Chat new actions', () => {
 		assert.deepStrictEqual(steps, ['New Chat runs']);
 	});
 
-	test('while the chats open elsewhere without a host that replaces the Chat view, such as in editors, New Chat asks the Chat view for its own new chat, so that its composer shows', async () => {
+	test('a legacy host can still open its own composer when chats open elsewhere', async () => {
 		const steps: string[] = [];
 		const accessor = upcastPartial<ServicesAccessor>({
 			get: (<T>(id: unknown) => (id === IChatViewHostService
-				? { replaced: constObservable(false), chatsOpenElsewhere: constObservable(true), newChat: async (_target: unknown, options?: { ownChat?: boolean }) => { steps.push(`Chat view host asked for ${options?.ownChat ? 'its own' : 'a'} new chat`); return true; } }
+				? { replaced: constObservable(false), newChatsOpenInEditor: constObservable(false), chatsOpenElsewhere: constObservable(true), newChat: async (_target: unknown, options?: { ownChat?: boolean }) => { steps.push(`Chat view host asked for ${options?.ownChat ? 'its own' : 'a'} new chat`); return true; } }
 				: { invokeFunction: () => { steps.push('New Chat runs'); } }) as T) as ServicesAccessor['get'],
 		});
 
 		await new NewChatAction().run(accessor);
 
 		assert.deepStrictEqual(steps, ['Chat view host asked for its own new chat']);
+	});
+
+	test('New Chat of every icon invokes New Chat Editor in Editor Area', async () => {
+		const commands: string[] = [];
+		const accessor = upcastPartial<ServicesAccessor>({
+			get: (<T>(id: unknown) => {
+				if (id === ICommandService) {
+					return { executeCommand: async (command: string) => { commands.push(command); } } as T;
+				}
+				assert.ok(id === IChatViewHostService || id === IInstantiationService);
+				return { replaced: constObservable(false), newChatsOpenInEditor: constObservable(true) } as T;
+			}) as ServicesAccessor['get'],
+		});
+		const actions = [new NewChatAction(), ...NEW_CHAT_ICON_VARIANTS.map(variant => new (newChatIconVariantAction(variant))())];
+		for (const action of actions) {
+			await action.run(accessor);
+			await action.run(accessor, { $mid: MarshalledId.ChatViewContext, sessionResource: URI.parse('test:/current-chat') });
+		}
+		assert.deepStrictEqual(commands, actions.flatMap(() => [ACTION_ID_OPEN_CHAT, ACTION_ID_OPEN_CHAT]));
 	});
 });
