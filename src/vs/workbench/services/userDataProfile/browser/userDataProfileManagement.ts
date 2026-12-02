@@ -17,7 +17,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IRequestService, asJson } from '../../../../platform/request/common/request.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IUserDataProfile, IUserDataProfileOptions, IUserDataProfilesService, IUserDataProfileUpdateOptions } from '../../../../platform/userDataProfile/common/userDataProfile.js';
-import { IAnyWorkspaceIdentifier, isEmptyWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, isEmptyWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { CONFIG_NEW_WINDOW_PROFILE } from '../../../common/configuration.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
@@ -73,16 +73,16 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 	}
 
 	/**
-	 * An editor window in Agents mode carries the Agents window's workspace file, which must never be associated with
-	 * this window's profile: for profiles the window is identified by its workspace id only.
+	 * The workspace the window's profile belongs to: the window's own workspace, also while it shows the workspace of a
+	 * session in Agents mode.
 	 */
 	private getWorkspaceIdentifier(): IAnyWorkspaceIdentifier {
-		const workspace = this.workspaceContextService.getWorkspace();
-		return this.agentsModeService.isActive ? { id: workspace.id } : toWorkspaceIdentifier(workspace);
+		return this.agentsModeService.getWindowWorkspace() ?? toWorkspaceIdentifier(this.workspaceContextService.getWorkspace());
 	}
 
 	private getWorkspaceUri(): URI | undefined {
-		return this.agentsModeService.isActive ? undefined : this.workspaceContextService.getWorkspace().uri;
+		const workspace = this.getWorkspaceIdentifier();
+		return isSingleFolderWorkspaceIdentifier(workspace) ? workspace.uri : isWorkspaceIdentifier(workspace) ? workspace.configPath : undefined;
 	}
 
 	private getProfileToUseForCurrentWorkspace(): IUserDataProfile {

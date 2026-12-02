@@ -10,7 +10,7 @@ import { ExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IActionWidgetDropdownAction } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
@@ -25,11 +25,57 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { ISession, SessionRepositoryKind } from '../../../../services/sessions/common/session.js';
 import { IChangesRepository } from '../../../sessions/common/changesRepositories.js';
 import { IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../../sessions/common/changesViewService.js';
-import { ChangesRepositoryPickerActionItem } from '../../browser/changesRepositoryPicker.js';
+import { ActiveEditorContext } from '../../../../common/contextkeys.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { TEXT_FILE_EDITOR_ID } from '../../../files/common/files.js';
+import { EmptyFileEditorInput } from '../../../sessions/browser/emptyFileEditorInput.js';
+import { Menus } from '../../../sessions/browser/menus.js';
+import { ActiveSessionContextKeys } from '../../../sessions/common/changes.js';
+import { DesktopLayoutContext, SessionChangesEditorDrawsHeaderContext } from '../../../sessions/common/contextkeys.js';
+import { ChangesRepositoryPickerAction, ChangesRepositoryPickerActionItem } from '../../browser/changesRepositoryPicker.js';
+import { VersionsPickerAction } from '../../browser/changesView.js';
+import { ChangesHasRepositoriesContext } from '../../browser/changesViewService.js';
+import { SessionChangesEditorInput } from '../../browser/sessionChangesEditorInput.js';
 
 suite('ChangesRepositoryPicker', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the Repository picker comes first in the Changes headers, before the changeset picker, and is not in the header of other sessions editors such as the Files', () => {
+		const context = disposables.add(new MockContextKeyService());
+		ChatContextKeys.enabled.bindTo(context).set(true);
+		ChangesHasRepositoriesContext.bindTo(context).set(true);
+		ActiveSessionContextKeys.HasGitRepository.bindTo(context).set(true);
+		DesktopLayoutContext.bindTo(context).set(true);
+		const activeEditor = ActiveEditorContext.bindTo(context);
+		const drawsHeader = SessionChangesEditorDrawsHeaderContext.bindTo(context);
+		const entries = [new ChangesRepositoryPickerAction(), new VersionsPickerAction()].flatMap(action => {
+			const menu = action.desc.menu;
+			return (Array.isArray(menu) ? menu : menu ? [menu] : []).map(item => ({ ...item, title: action.desc.id === VersionsPickerAction.ID ? 'changesets' : 'repositories' }));
+		});
+		const shown = (menu: MenuId, editor: string | undefined, drawn = false) => {
+			activeEditor.set(editor ?? null);
+			drawsHeader.set(drawn);
+			return entries
+				.filter(entry => entry.id === menu && (!entry.when || entry.when.evaluate({ getValue: key => context.getContextKeyValue(key) })))
+				.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+				.map(entry => entry.title);
+		};
+
+		assert.deepStrictEqual({
+			changesEditor: shown(Menus.SessionsEditorHeaderPrimary, SessionChangesEditorInput.EDITOR_ID),
+			changesEditorDrawingItsHeader: shown(Menus.SessionsEditorHeaderPrimary, undefined, true),
+			changesView: shown(MenuId.ChatEditingSessionChangesFileHeaderToolbar, undefined),
+			filesEditor: shown(Menus.SessionsEditorHeaderPrimary, TEXT_FILE_EDITOR_ID),
+			emptyFilesEditor: shown(Menus.SessionsEditorHeaderPrimary, EmptyFileEditorInput.EDITOR_ID),
+		}, {
+			changesEditor: ['repositories', 'changesets'],
+			changesEditorDrawingItsHeader: ['repositories', 'changesets'],
+			changesView: ['repositories', 'changesets'],
+			filesEditor: [],
+			emptyFilesEditor: [],
+		});
+	});
 
 	test('checks only the picked repository of those whose roots differ only in case on a file system that compares paths by case', () => {
 		const repository = (path: string): IChangesRepository => {

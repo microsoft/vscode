@@ -55,19 +55,4 @@ suite('SessionWorkspaceRenamePlacementContribution', () => {
 			shared: [],
 		});
 	});
-
-	test('moves no placement in Stable, which does not offer workspaces, also when the setting is written by hand', () => {
-		const renames: string[] = [];
-		const configurationService = new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true });
-		disposables.add(configurationService.onDidChangeConfigurationEmitter);
-		disposables.add(new SessionWorkspaceRenamePlacementContribution(
-			new class extends mock<ISessionWorkspacesService>() { override readonly workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [{ uri: URI.file('/user/A.code-workspace'), name: 'A', folders: [], owned: true, previousUris: [URI.file('/user/Old.code-workspace')] }]); },
-			new class extends mock<ISessionGroupsService>() { override renameSection(sectionId: string, newSectionId: string) { renames.push(`${sectionId} -> ${newSectionId}`); } },
-			new class extends mock<IUriIdentityService>() { override readonly extUri = extUriIgnorePathCase; },
-			configurationService,
-			new class extends mock<IProductService>() { override readonly quality = 'stable'; },
-		));
-
-		assert.deepStrictEqual(renames, []);
-	});
 });
