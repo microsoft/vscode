@@ -469,6 +469,33 @@ describe('CopilotCLITerminalIntegration', () => {
 			const event = telemetryService.events.find(e => e.name === 'copilotcli.terminal.open');
 			expect(event!.properties.shim).toBe('path');
 		});
+
+		it('should ask only the native shim to wait on error, since its terminal closes when it exits', async () => {
+			type ProfileProvider = { provideTerminalProfile(): Promise<{ options: TerminalOptions }> };
+			const waitOnError = (options: TerminalOptions) => options.env?.VSCODE_COPILOT_SHIM_WAIT_ON_ERROR;
+
+			envService.shell = 'pwsh';
+			const pwshIntegration = await createIntegration();
+			await pwshIntegration.openTerminal('PowerShell Terminal');
+			const [, profileProvider] = mockRegisterTerminalProfileProvider.mock.calls.at(-1) as unknown as [string, ProfileProvider];
+			const profile = await profileProvider.provideTerminalProfile();
+
+			mockStat.mockRejectedValueOnce(new Error('ENOENT'));
+			mockPrepareShim.mockResolvedValueOnce(undefined);
+			const pathIntegration = await createIntegration();
+			await pathIntegration.openTerminal('Path Terminal');
+
+			const [shimTerminal, pathTerminal] = terminalService.createTerminalSpy.mock.calls.map(call => call[0] as TerminalOptions);
+			expect({
+				shimTerminal: waitOnError(shimTerminal),
+				shimProfile: waitOnError(profile.options),
+				pathTerminal: waitOnError(pathTerminal),
+			}).toEqual({
+				shimTerminal: '1',
+				shimProfile: '1',
+				pathTerminal: undefined,
+			});
+		});
 	});
 
 	describe('initialize', () => {

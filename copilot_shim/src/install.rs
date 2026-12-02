@@ -861,6 +861,29 @@ mod tests {
 			)
 		);
 	}
+
+	#[test]
+	fn wait_for_enter_shows_the_message_and_returns_on_input_or_eof() {
+		let mut output = FlushRecordingWriter::default();
+		prompt::wait_for_enter_with_io(&mut Cursor::new(b"\n"), &mut output, "Press Enter.")
+			.expect("wait for Enter");
+		let mut eof_output = FlushRecordingWriter::default();
+		prompt::wait_for_enter_with_io(
+			&mut Cursor::new(Vec::<u8>::new()),
+			&mut eof_output,
+			"Press Enter.",
+		)
+		.expect("wait for Enter at EOF");
+
+		assert_eq!(
+			(
+				String::from_utf8(output.bytes).unwrap(),
+				output.flushes,
+				eof_output.flushes,
+			),
+			(String::from("Press Enter. "), 1, 1)
+		);
+	}
 	#[test]
 	fn prompt_and_clear_errors_are_propagated() {
 		let expected = io::ErrorKind::BrokenPipe;
