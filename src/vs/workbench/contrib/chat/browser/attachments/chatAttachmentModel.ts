@@ -8,7 +8,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { combinedDisposable, Disposable, DisposableMap, IDisposable } from '../../../../../base/common/lifecycle.js';
-import { IChatRequestFileEntry, IChatRequestVariableEntry, isPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { IChatRequestFileEntry, IChatRequestVariableEntry, isPromptFileVariableEntry, isSessionFolderVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { FileChangeType, IFileService } from '../../../../../platform/files/common/files.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -151,7 +151,7 @@ export class ChatAttachmentModel extends Disposable {
 	private _maybeResolveDirectoryImageCount(attachment: IChatRequestVariableEntry): void {
 		// Resolve the folder's image count asynchronously so the UI can warn when
 		// it exceeds the model's per-request image limit. Skip if already resolved.
-		if (attachment.kind !== 'directory' || typeof attachment.imageCount === 'number' || !URI.isUri(attachment.value)) {
+		if (attachment.kind !== 'directory' || isSessionFolderVariableEntry(attachment) || typeof attachment.imageCount === 'number' || !URI.isUri(attachment.value)) {
 			return;
 		}
 		const uri = attachment.value;

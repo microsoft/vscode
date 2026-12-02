@@ -58,7 +58,7 @@ import { INewChatComposerInputOptions, NEW_SESSION_PROMPT_PLACEHOLDER } from './
 import { SharedChatInputComposer } from './sharedChatInputComposer.js';
 import { getDefaultSessionCreationEnvironment, getEnvironmentWorkspaceProvider, getFolderDevContainerEnvironmentLabel, getPickedSessionCreationEnvironment, getRemoteSessionCreationEnvironment, getSessionCreationEnvironments, ISessionCreationEnvironment, SessionEnvironmentPicker } from './sessionEnvironmentPicker.js';
 import { NoAgentHostEmptyState } from './noAgentHostEmptyState.js';
-import { IChatRequestVariableEntry } from '../../../chat/common/attachments/chatVariableEntries.js';
+import { IChatRequestVariableEntry, SESSION_FOLDER_ATTACHMENT_ID_PREFIX } from '../../../chat/common/attachments/chatVariableEntries.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { IChatViewOptions, INewSessionDraftHost, INewSessionTarget, INewSessionViewOptions } from '../parts/chatView.js';
 import { INewSessionPresentationController } from '../newSessionPresentation.js';
@@ -158,9 +158,6 @@ function getComparisonSessionFolder(session: ISession | undefined, selectedFolde
 export function areNewSessionWelcomePhrasesEnabled(configurationService: IConfigurationService): boolean {
 	return configurationService.getValue<boolean>(NEW_SESSION_WELCOME_PHRASES_SETTING);
 }
-
-/** The prefix of the ids of the pills of the folders the user added to a new session. */
-const SESSION_FOLDER_CONTEXT_ID_PREFIX = 'session-folder:';
 
 export function isSessionWorkspaceOptOutEnabled(configurationService: IConfigurationService): boolean {
 	return configurationService.getValue<boolean>(WORKSPACE_OPT_OUT_SETTING) === true;
@@ -2642,7 +2639,7 @@ export class NewChatWidget extends Disposable {
 		this._register(this._workspacePicker.onDidChangeSelection(() => this._syncSessionFolderPills()));
 		this._register(this._newChatInput.onDidRemoveAttachments(removed => {
 			for (const pill of removed) {
-				if (pill.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX) && URI.isUri(pill.value)) {
+				if (pill.id.startsWith(SESSION_FOLDER_ATTACHMENT_ID_PREFIX) && URI.isUri(pill.value)) {
 					this._workspacePicker.removeSessionFolder(pill.value);
 				}
 			}
@@ -2665,7 +2662,7 @@ export class NewChatWidget extends Disposable {
 		}
 		const extUri = this.uriIdentityService.extUri;
 		const folders = this._workspacePicker.addedSessionFolderUris;
-		const pills = this._newChatInput.attachments.filter(attachment => attachment.id.startsWith(SESSION_FOLDER_CONTEXT_ID_PREFIX));
+		const pills = this._newChatInput.attachments.filter(attachment => attachment.id.startsWith(SESSION_FOLDER_ATTACHMENT_ID_PREFIX));
 		const stale = pills.filter(pill => !URI.isUri(pill.value) || !folders.some(folder => extUri.isEqual(folder, pill.value as URI)));
 		const missing = folders.filter(folder => !pills.some(pill => URI.isUri(pill.value) && extUri.isEqual(pill.value, folder)));
 		if (!stale.length && !missing.length) {
@@ -2679,7 +2676,7 @@ export class NewChatWidget extends Disposable {
 			if (missing.length) {
 				this._newChatInput.addAttachments(...missing.map(folder => ({
 					kind: 'directory' as const,
-					id: `${SESSION_FOLDER_CONTEXT_ID_PREFIX}${folder.toString()}`,
+					id: `${SESSION_FOLDER_ATTACHMENT_ID_PREFIX}${folder.toString()}`,
 					name: basename(folder),
 					fullName: folder.fsPath,
 					value: folder,

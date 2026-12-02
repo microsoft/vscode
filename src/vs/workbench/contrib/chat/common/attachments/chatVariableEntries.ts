@@ -883,6 +883,17 @@ export function isImageVariableEntry(obj: IChatRequestVariableEntry): obj is IIm
 	return obj.kind === 'image';
 }
 
+/** The prefix of the id of the pill of a folder that a new session works in, which saved drafts keep. */
+export const SESSION_FOLDER_ATTACHMENT_ID_PREFIX = 'session-folder:';
+
+/**
+ * Whether the entry is the pill of a folder that its session works in. The folder is not context to read: its images are
+ * neither counted nor sent.
+ */
+export function isSessionFolderVariableEntry(obj: IChatRequestVariableEntry): boolean {
+	return obj.kind === 'directory' && obj.id.startsWith(SESSION_FOLDER_ATTACHMENT_ID_PREFIX);
+}
+
 export function isExplicitFileOrImageVariableEntry(obj: IChatRequestVariableEntry): obj is IChatRequestFileEntry | IChatRequestDirectoryEntry | IImageVariableEntry | IChatRequestPasteVariableEntry {
 	return obj.kind === 'file' || obj.kind === 'directory' || obj.kind === 'image'
 		|| (isPasteVariableEntry(obj) && obj._meta?.[ChatPasteAttachmentMetadata.FileSnapshot] === true);
