@@ -306,7 +306,7 @@ function createSessionsManagementService(
 	const chatService = disposables.add(new TestChatService());
 	const providersService = provider instanceof TestSessionsProvidersService || provider instanceof SessionsProvidersService ? provider : new TestSessionsProvidersService(Array.isArray(provider) ? provider : [provider]);
 	const contextKeyService = disposables.add(new MockContextKeyService());
-	const customViewService = disposables.add(new CustomViewService(new NullLogService(), disposables.add(new InMemoryStorageService())));
+	const customViewService = disposables.add(new CustomViewService(new NullLogService(), storageOverride ?? disposables.add(new InMemoryStorageService())));
 	const canvasService = new TestWindowCanvasService(customViewService);
 	const layoutService = createSessionLayoutService();
 
@@ -4787,6 +4787,22 @@ suite('SessionsManagementService', () => {
 		}, {
 			activeCustomView: 'test.customView',
 			activeChat: stubChat.resource.toString(),
+		});
+	});
+
+	test('records explicit custom view opens as navigation, but not restored ones', async () => {
+		const session = stubSession({ sessionId: 'active', providerId: 'test' });
+		const storage = disposables.add(new InMemoryStorageService());
+		storage.store('sessions.activeCustomView', 'test.customView', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const { customViewService, view } = createSessionsManagementService(session, disposables, undefined, undefined, undefined, undefined, undefined, storage);
+
+		disposables.add(customViewService.registerCustomView({ id: 'test.customView', ctor: new SyncDescriptor(TestCustomView) }));
+		const restored = { view: customViewService.activeCustomViewOpen.get()?.source, navigated: view.navigationRequest.get() !== undefined };
+		customViewService.showCustomView('test.customView');
+
+		assert.deepStrictEqual({ restored, explicitNavigated: view.navigationRequest.get() !== undefined }, {
+			restored: { view: 'restore', navigated: false },
+			explicitNavigated: true,
 		});
 	});
 
