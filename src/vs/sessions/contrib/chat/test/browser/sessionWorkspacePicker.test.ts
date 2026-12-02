@@ -698,6 +698,21 @@ suite('WorkspacePicker - Workspaces group', () => {
 		});
 	});
 
+	test('draws the composer pill icon in the foreground where its color is unreadable on the options tray that mixes the chat input into the session view', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		// Pink is readable on white and on black, but not on the light gray that 75% white over black paints
+		const black = Object.fromEntries(['activeSessionView.background', 'inactiveSessionView.background', 'editor.background', 'sideBar.background', 'button.secondaryBackground', 'menu.background', 'list.hoverBackground'].map(id => [id, '#000000']));
+		const themeService = new TestThemeService(new TestColorTheme({ ...black, 'agentsChatInput.background': '#ffffff', 'toolbar.hoverBackground': '#00000000', 'toolbar.activeBackground': '#00000000' }, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		assert.deepStrictEqual({
+			row: workspaceRows()[0].iconColor,
+			pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color,
+		}, { row: '#e91e63', pill: 'var(--vscode-foreground)' });
+	});
+
 	test('draws no color on the icon of a workspace whose provider is unavailable, so that it looks disabled', () => {
 		const { providersService, workspaceRows } = setupPicker(true, undefined, undefined, [{ ...product, color: '#e91e63' }]);
 		const rows = () => workspaceRows().map(row => ({ disabled: !!row.disabled, color: row.iconColor }));

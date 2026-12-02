@@ -39,6 +39,16 @@ export function isCustomSessionWorkspaceColor(color: string): boolean {
 	return /^#[0-9a-f]{6}$/i.test(color);
 }
 
+/**
+ * A background layer that CSS paints as `color-mix(in srgb, <color> <percent>%, <the layers below>)`. Over the opaque
+ * layers below it, that paints the same as the color at `percent` opacity.
+ */
+export interface ISessionWorkspaceMixedLayer {
+	/** The theme color ID that is mixed in. */
+	readonly color: string;
+	readonly percent: number;
+}
+
 /** The least contrast that an icon needs against its background (WCAG 1.4.11). */
 const MIN_ICON_CONTRAST = 3;
 
@@ -46,10 +56,10 @@ const MIN_ICON_CONTRAST = 3;
  * The CSS color to draw a workspace icon in: a theme color, or a custom color where it is readable on the surfaces
  * that workspace icons show on. Otherwise, and always in high contrast themes, `whenUnreadable` decides: `'foreground'`
  * draws the icon in the foreground color, `'none'` returns no color so the icon keeps the color of where it shows.
- * Each surface lists the background colors painted there, from top to bottom; translucent layers are composited onto
- * the layers below them and finally onto the editor background.
+ * Each surface lists the background colors painted there, from top to bottom; translucent and mixed layers are
+ * composited onto the layers below them and finally onto the editor background.
  */
-export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly string[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]], whenUnreadable: 'foreground' | 'none' = 'foreground'): string | undefined {
+export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]], whenUnreadable: 'foreground' | 'none' = 'foreground'): string | undefined {
 	if (!color) {
 		return undefined;
 	}
@@ -65,7 +75,8 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 	const readable = surfaces.every(layers => {
 		let background: Color | undefined;
 		for (let i = layers.length - 1; i >= 0; i--) {
-			const layer = theme.getColor(layers[i]);
+			const spec = layers[i];
+			const layer = typeof spec === 'string' ? theme.getColor(spec) : theme.getColor(spec.color)?.transparent(spec.percent / 100);
 			if (layer) {
 				const below = background ?? editor;
 				background = below && !layer.isOpaque() ? layer.makeOpaque(below) : layer;

@@ -55,7 +55,7 @@ import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js'
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, ISessionWorkspaceMixedLayer } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { buttonSecondaryBackground, editorBackground, listHoverBackground, menuBackground, toolbarActiveBackground, toolbarHoverBackground } from '../../../../../platform/theme/common/colorRegistry.js';
 import { SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
@@ -105,10 +105,14 @@ const WORKSPACE_PICKER_WORKTREE_ICON = Codicon.worktree;
 /** What paints behind a workspace row's icon, top layer first: the picker, and its focused row. */
 const WORKSPACE_PICKER_ROW_SURFACES = [[menuBackground], [listHoverBackground, menuBackground]];
 
+/** The composer's options tray, as its CSS mixes the chat input background into the session view's. */
+const WORKSPACE_PILL_TRAYS: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [activeSessionViewBackground, inactiveSessionViewBackground].map(view => [{ color: agentsChatInputBackground, percent: 75 }, view]);
+
 /** What paints behind the composer's workspace pill, top layer first: the session view, over a chat background, or the chat view; its options tray; and the pill's hovered, open or pressed state on that tray. */
-const WORKSPACE_PILL_SURFACES = [
+const WORKSPACE_PILL_SURFACES: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [
 	[activeSessionViewBackground], [inactiveSessionViewBackground], [buttonSecondaryBackground, activeSessionViewBackground], [SIDE_BAR_BACKGROUND], [editorBackground],
-	[agentsChatInputBackground], [toolbarHoverBackground, agentsChatInputBackground], [toolbarActiveBackground, agentsChatInputBackground],
+	...WORKSPACE_PILL_TRAYS,
+	...WORKSPACE_PILL_TRAYS.flatMap(tray => [[toolbarHoverBackground, ...tray], [toolbarActiveBackground, ...tray]]),
 ];
 
 /** How workspace picker rows are laid out: the folder name, then its location as a description that truncates first. */
@@ -3474,7 +3478,7 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	/** The CSS color of a workspace's icon, as the sessions list draws it: readable on each of the given surfaces. */
-	private _getSessionWorkspaceIconColor(workspace: IRecentSessionWorkspace, surfaces: readonly (readonly string[])[]): string | undefined {
+	private _getSessionWorkspaceIconColor(workspace: IRecentSessionWorkspace, surfaces: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[]): string | undefined {
 		return getSessionWorkspaceCssColor(workspace.color, this.themeService.getColorTheme(), surfaces);
 	}
 
