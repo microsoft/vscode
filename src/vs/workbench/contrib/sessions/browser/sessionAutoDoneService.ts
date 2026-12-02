@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout } from '../../../../base/common/async.js';
-import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IObservable, IReader, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -82,8 +82,10 @@ export interface ISessionAutoDoneService {
 const MOCK_SESSION_TYPE = 'mock';
 /** How long the window must lose focus before returning to it runs Auto Done (guess). */
 const AWAY_MS = 30 * 60 * 1000;
-/** Lets providers list their sessions before the run at startup. */
+/** Lets providers list their sessions before the run at startup: it waits until none were added for this long. */
 const STARTUP_DELAY_MS = 1500;
+/** How long after the window opens sessions that providers add still delay the run at startup (guess). */
+const STARTUP_WINDOW_MS = 15_000;
 const MAX_RESTORED_ENTRIES = 500;
 
 class SessionAutoDoneService extends Disposable implements ISessionAutoDoneService {
@@ -124,20 +126,25 @@ class SessionAutoDoneService extends Disposable implements ISessionAutoDoneServi
 		this._doneWhen.set(this._readDoneWhen(), undefined);
 		this._restored.set(this._readRestored(), undefined);
 
-		// A moved session the user brings back, from the receipt or the Done section, stays until it changes.
-		this._register(this._managementService.onDidChangeSessions(e => {
-			const restored = e.changed.filter(session => this._moved.get().has(session.sessionId) && !session.isArchived.get());
-			if (restored.length) {
-				this._markRestored(restored.map(session => session.sessionId));
-			}
-		}));
-
-		// The first run happens when the window opens, or when the prototype is turned on.
-		const firstRun = this._register(new MutableDisposable());
+		// The first run happens when the window opens, or when the prototype is turned on, once providers listed their sessions.
+		const firstRun = this._register(new RunOnceScheduler(() => { void this.run('startup'); }, STARTUP_DELAY_MS));
+		let firstRunWindowEnd = 0;
 		this._register(autorun(reader => {
 			if (this.enabled.read(reader) && !this._ranOnce) {
 				this._ranOnce = true;
-				firstRun.value = disposableTimeout(() => this.run('startup'), STARTUP_DELAY_MS);
+				firstRunWindowEnd = Date.now() + STARTUP_WINDOW_MS;
+				firstRun.schedule();
+			}
+		}));
+
+		this._register(this._managementService.onDidChangeSessions(e => {
+			if (e.added.length && Date.now() < firstRunWindowEnd) {
+				firstRun.schedule();
+			}
+			// A moved session the user brings back, from the receipt or the Done section, stays until it changes.
+			const restored = e.changed.filter(session => this._moved.get().has(session.sessionId) && !session.isArchived.get());
+			if (restored.length) {
+				this._markRestored(restored.map(session => session.sessionId));
 			}
 		}));
 		this._register(hostService.onDidChangeFocus(focused => {
