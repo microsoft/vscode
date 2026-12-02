@@ -545,7 +545,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>, themeService?: IThemeService) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>, themeService?: IThemeService, actionWidgetService?: IActionWidgetService) {
 		const catalog = Array.isArray(workspaceList) ? constObservable(workspaceList) : workspaceList as IObservable<readonly IRecentSessionWorkspace[]>;
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
@@ -565,7 +565,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 				getWorkspace: uri => catalog.get().find(workspace => extUri.isEqual(workspace.uri, uri) || (workspace === product && extUri.isEqual(formerProductUri, uri))),
 				touchWorkspace: uri => { touched.push(uri); },
 			},
-		});
+		}, undefined, actionWidgetService);
 		assert.ok(picker instanceof DispatchingWorkspacePicker);
 		const workspaceRows = () => {
 			const items = picker.getItems();
@@ -644,6 +644,30 @@ suite('WorkspacePicker - Workspaces group', () => {
 			themed: { icon: 'codicon-beaker', color: 'var(--vscode-charts-red)' },
 			folder: { icon: 'codicon-folder', color: '' },
 		});
+	});
+
+	test('recolors the workspace icons of an open picker when the theme changes', () => {
+		const pink: IRecentSessionWorkspace = { ...product, color: '#e91e63' };
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		let visible = false;
+		const updates: { colors: (string | undefined)[]; preserveHover: boolean | undefined }[] = [];
+		const { picker } = setupPicker(true, undefined, undefined, [pink, gone], undefined, undefined, themeService, upcastPartial<IActionWidgetService>({
+			get isVisible() { return visible; },
+			show: () => { visible = true; },
+			hide: () => { visible = false; },
+			updateItems: (items, _focusItemId, options) => {
+				updates.push({ colors: items.filter(item => item.label === 'Product' || item.label === 'Gone').map(item => item.iconColor), preserveHover: options?.preserveHover });
+			},
+		}));
+		picker.showPicker(false, document.createElement('button'));
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.DARK));
+		visible = false;
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.LIGHT));
+		assert.deepStrictEqual(updates, [
+			{ colors: ['var(--vscode-foreground)', undefined], preserveHover: true },
+			{ colors: ['#e91e63', undefined], preserveHover: true },
+		]);
 	});
 
 	test('shows no Workspaces group while workspaces are off', () => {

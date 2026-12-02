@@ -807,7 +807,11 @@ export class WorkspacePicker extends Disposable {
 
 		this._pickerGroupContext = SessionWorkspacePickerGroupContext.bindTo(this.contextKeyService);
 		// The selected workspace's icon color depends on the theme
-		this._register(this.themeService.onDidColorThemeChange(() => this._updateTriggerLabel()));
+		// Workspace colors resolve against the theme, so redraw the pill and an open picker's rows
+		this._register(this.themeService.onDidColorThemeChange(() => {
+			this._updateTriggerLabel();
+			this._refreshPickerItems();
+		}));
 		this._register(this._devContainerAvailabilityLimiter.onDrained(() => this._devContainerAvailabilityRefresh.schedule()));
 		this._register(autorun(reader => {
 			this.options.environment?.read(reader);
