@@ -1139,6 +1139,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		meteredConnectionService?: IMeteredConnectionService;
 		pluginRepositoryService?: Partial<IAgentPluginRepositoryService>;
 		managedSettingsService?: IManagedSettingsService;
+		storageService?: IStorageService;
 	}): PluginMarketplaceService {
 		const instantiationService = store.add(new TestInstantiationService());
 
@@ -1154,7 +1155,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		} as IAgentPluginRepositoryService);
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IWorkbenchGitHubService, {});
-		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+		instantiationService.stub(IStorageService, options?.storageService ?? store.add(new InMemoryStorageService()));
 		instantiationService.stub(IWorkspacePluginSettingsService, {
 			extraMarketplaces: observableValue('test.extraMarketplaces', []),
 			enabledPlugins: observableValue('test.enabledPlugins', new Map()),
@@ -1177,6 +1178,22 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 	test('installedPlugins observable is empty with no plugins', () => {
 		const service = createService();
 		assert.deepStrictEqual(service.installedPlugins.get(), []);
+	});
+
+	test('legacy Git trust does not authorize either case variant and fresh trust survives restart', () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const upper = parseMarketplaceReference('https://example.com/Team/Catalog.git')!;
+		const lower = parseMarketplaceReference('https://example.com/team/catalog.git')!;
+		const github = parseMarketplaceReference('Microsoft/VSCode')!;
+		storageService.store('chat.plugins.trustedMarketplaces.v1', JSON.stringify([lower.canonicalId, github.canonicalId]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const service = createService({ storageService });
+		const before = [upper, lower, github].map(reference => service.isMarketplaceTrusted(reference));
+		service.trustMarketplace(upper);
+		const restarted = createService({ storageService });
+		assert.deepStrictEqual({
+			before,
+			after: [upper, lower, github].map(reference => restarted.isMarketplaceTrusted(reference)),
+		}, { before: [false, false, true], after: [true, false, true] });
 	});
 
 	for (const staleValue of [[], [{ source: 'github', repo: 'other/catalog' }]]) {
