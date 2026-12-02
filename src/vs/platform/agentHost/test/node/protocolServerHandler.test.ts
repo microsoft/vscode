@@ -4142,6 +4142,21 @@ suite('ProtocolServerHandler', () => {
 		}, { connected: true, hostPings: [] });
 	}));
 
+	test('host watchdog does not probe or expire remote extension host connections', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const remote = connectClient('remote-client', undefined, undefined, {
+			'vscode.clientConnectionKind': AgentHostClientConnectionKind.RemoteExtensionHost,
+		}, AgentHostTransportKind.WebSocket);
+		const direct = connectClient('direct-client', undefined, undefined, undefined, AgentHostTransportKind.WebSocket);
+		remote.respondToPings = false;
+		direct.respondToPings = false;
+		await timeout(60_000);
+		assert.deepStrictEqual({
+			remoteConnected: clientConnections.isClientConnected('remote-client'),
+			remoteProbed: remote.sent.some(message => isJsonRpcRequest(message) && message.method === 'ping'),
+			directDisposed: direct.isDisposed,
+		}, { remoteConnected: true, remoteProbed: false, directDisposed: true });
+	}));
+
 	test('restartAgentHost is advertised to direct clients only when the host can restart, and answers before restarting', async () => {
 		const restarts: string[] = [];
 		const localServer = disposables.add(new MockProtocolServer());

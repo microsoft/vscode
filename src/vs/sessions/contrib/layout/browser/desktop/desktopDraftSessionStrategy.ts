@@ -726,6 +726,8 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				);
 				if (target === DetailPanelTarget.EditorHidden && activeEditor && isChangesEditorInput(activeEditor, this._sessionChangesService)) {
 					detailVisibleObs.read(reader);
+				} else if (target === DetailPanelTarget.EditorHidden) {
+					this._detailPanel.detailsRevealed.read(reader);
 				}
 				const revealOnly = this._multipleLayoutOwnersVisible(reader);
 				this._syncDetailVisibility(target, revealOnly, emptyFilesShown);

@@ -879,6 +879,7 @@ export class ChatMcpAppModel extends Disposable implements IAgentHostMcpAppToolP
 			},
 			hostCapabilities: {
 				openLinks: {},
+				message: { text: {}, image: {}, resourceLink: {} },
 				serverTools: { listChanged: true },
 				serverResources: { listChanged: true },
 				logging: {},

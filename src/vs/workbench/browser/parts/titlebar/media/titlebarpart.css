@@ -214,6 +214,11 @@
 	gap: 4px;
 }
 
+/* A session's workspace title: a workspace icon without a color of its own is drawn in the command center's foreground, as its name is */
+.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .search-label.session-workspace-title .agent-sessions-titlebar-workspace-icon.codicon {
+	color: inherit;
+}
+
 .monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-group {
 	display: flex;
 	align-items: center;
@@ -231,34 +236,6 @@
 .monaco-workbench .part.titlebar .command-center .command-center-quick-pick .folder-location-icon {
 	flex-shrink: 0;
 	font-size: var(--vscode-codiconFontSize-compact);
-}
-
-/* Empty window in Agents mode: the Agents window's icon before the label, as on the title bar's Open in Agents Window button */
-.monaco-workbench .part.titlebar .command-center .command-center-quick-pick .search-label.has-agents-window-icon {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-}
-
-.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .command-center-label-name {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .agents-window-icon {
-	flex-shrink: 0;
-	font-size: var(--vscode-codiconFontSize-compact);
-}
-
-.monaco-workbench .part.titlebar .command-center .has-agents-window-icon > .agents-window-logo {
-	width: 14px;
-	height: 14px;
-	background-image: url('../../../../../sessions/browser/media/sessions-icon.svg');
-	background-repeat: no-repeat;
-	background-position: center center;
-	background-size: contain;
-	filter: grayscale(1);
 }
 
 /* Compact mode: left-aligned label, no icon, full width */
