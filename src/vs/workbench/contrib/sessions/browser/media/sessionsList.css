@@ -749,6 +749,12 @@
 		padding-bottom: 4px;
 	}
 
+	.session-high-priority {
+		flex-shrink: 0;
+		margin-inline-end: var(--vscode-spacing-size40);
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+
 	.session-comparison-attempt-status {
 		display: none;
 		flex-shrink: 0;

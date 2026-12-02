@@ -310,6 +310,7 @@ export const DEFAULT_APPROVAL_ROW_MAX_LINES = 3;
 export interface ISessionRowConfig {
 	readonly grouping: () => SessionsGrouping;
 	readonly isPinned: (session: ISession) => boolean;
+	readonly highPrioritySessionIds?: IObservable<ReadonlySet<string> | undefined>;
 	readonly compact: () => boolean;
 	readonly useCompactQuickChatRows: boolean;
 	/** Whether status presentation derives from the main chat instead of the aggregate session. */
@@ -1763,6 +1764,12 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		template.elementDisposables.add(autorun(reader => {
 			const titleText = comparisonAttemptLabel ?? element.title.read(reader);
 			template.title.set(titleText, matches);
+			if (this.rowConfig.highPrioritySessionIds?.read(reader)?.has(element.sessionId)) {
+				const flag = $(`span.session-high-priority${ThemeIcon.asCSSSelector(Codicon.flag)}`, { 'aria-hidden': 'true' });
+				template.titleContainer.before(flag);
+				reader.store.add(toDisposable(() => flag.remove()));
+				reader.store.add(this.hoverService.setupDelayedHoverAtMouse(flag, { content: localize('sessionHighPriority', "High priority") }));
+			}
 		}));
 		template.elementDisposables.add(autorun(reader => {
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
@@ -3383,6 +3390,9 @@ export class SessionsAccessibilityProvider {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			if (this.rowConfig.highPrioritySessionIds?.read(reader)?.has(element.sessionId)) {
+				label = localize('sessionItemHighPriorityAria', "{0}, high priority", label);
+			}
 			if (this.rowConfig.scheduledRequests
 				? this.rowConfig.scheduledRequests.read(reader).get(getComparisonKey(mainChat.resource))?.length
 				: this.rowConfig.scheduledSessionResources?.read(reader).has(element.resource.toString())) {

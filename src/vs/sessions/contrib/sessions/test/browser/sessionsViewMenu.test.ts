@@ -54,7 +54,7 @@ import { IAgentHostSessionsProvider, LocalAgentHostRegistration } from '../../..
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IsPhoneLayoutContext, SessionIsArchivedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, SHOW_SESSION_APPLICATION_FILTERS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
-import { AutomationSessionsListMode, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { AutomationSessionsListMode, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISession, ISessionChangeset, ISessionChangesetOperation, ISessionEnvironment, ISessionWorkspace, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionAttentionService, IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -965,6 +965,69 @@ suite('Sessions - View Menu', () => {
 		const available = [{ group: 'navigation', enabled: true }, { group: '1_state', enabled: true }];
 		assert.deepStrictEqual({ ordinary, unread, read, multiple, ineligible, archived, hidden: actions() }, {
 			ordinary: [], unread: available, read: available, multiple: available, ineligible: [{ group: '1_state', enabled: true }], archived: [], hidden: [],
+		});
+	});
+
+	test('high priority can be marked and removed from the Inbox menu, and is hidden when disabled', async () => {
+		const sessions = ['older', 'newer'].map((id, index) => buildTestSession({ id, title: id, minutesAgo: 1 - index, status: SessionStatus.NeedsInput }).session);
+		const harness = createListHarness(store, sessions);
+		const services = harness.instantiationService;
+		const configuration = services.get(IConfigurationService) as TestConfigurationService;
+		const context = store.add(new ContextKeyService(configuration));
+		ChatContextKeys.enabled.bindTo(context).set(true);
+		const grouping = SessionsViewGroupingContext.bindTo(context);
+		grouping.set(SessionsGrouping.Inbox);
+		services.stub(IContextKeyService, context);
+		services.stub(ISessionsListModelService, store.add(services.createInstance(SessionsListModelService)));
+		services.stub(IMenuService, store.add(services.createInstance(MenuService)));
+		services.stub(ICommandService, 'executeCommand', async (id: string, ...args: unknown[]) => CommandsRegistry.getCommand(id)!.handler(services, ...args));
+		let menu: IContextMenuDelegate | undefined;
+		services.stub(IContextMenuService, { showContextMenu: (delegate: IContextMenuDelegate) => { menu = delegate; } });
+		const list = store.add(services.createInstance(TestSessionsList, harness.createContainer(), {
+			grouping: () => grouping.get() === SessionsGrouping.Inbox ? SessionsGrouping.Inbox : SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
+		}));
+		list.layout(600, 400);
+		const action = () => {
+			list.getItemRow({ session: sessions[0].resource })!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			return menu!.getActions().find(a => a.id === 'sessionsViewPane.toggleInboxHighPriority');
+		};
+		const flags = () => sessions.map(session => {
+			const row = list.getItemRow({ session: session.resource })!;
+			return [!!row.querySelector('.session-high-priority'), !!row.getAttribute('aria-label')?.includes('high priority')];
+		});
+		const enable = async (value: boolean) => {
+			const key = SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING;
+			await configuration.setUserConfiguration(key, value);
+			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: id => id === key, affectedKeys: new Set([key]), change: { keys: [key], overrides: [] }, source: ConfigurationTarget.USER });
+		};
+		const off = action()?.label;
+		await enable(true);
+		const mark = action()!;
+		await mark.run();
+		await retry(async () => {
+			const inbox = list.getTreeSnapshot().find(node => node.type === 'section' && node.id === SessionInboxSection.ReadyForYou);
+			assert.deepStrictEqual(inbox?.children?.flatMap(child => child.type === 'session' ? [child.session.sessionId] : []), ['older', 'newer']);
+		}, 10, 100);
+		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
+		const mixed = action()!;
+		await mixed.run();
+		const marked = flags();
+		await enable(false);
+		const disabled = { label: action()?.label, flags: flags() };
+		await enable(true);
+		grouping.set(SessionsGrouping.Date);
+		list.update();
+		list.setFocusedItem({ session: sessions[0].resource });
+		const outsideInbox = { label: action()?.label, flags: flags() };
+		grouping.set(SessionsGrouping.Inbox);
+		list.update();
+		list.setSelectedItems(sessions.map(session => ({ session: session.resource })));
+		const remove = action()!;
+		await remove.run();
+		assert.deepStrictEqual({ off, mark: mark.label, mixed: mixed.label, marked, disabled, outsideInbox, remove: remove.label, cleared: flags() }, {
+			off: undefined, mark: 'Mark as High Priority', mixed: 'Mark as High Priority', marked: [[true, true], [true, true]],
+			disabled: { label: undefined, flags: [[false, false], [false, false]] }, outsideInbox: { label: undefined, flags: [[false, false], [false, false]] },
+			remove: 'Remove High Priority', cleared: [[false, false], [false, false]],
 		});
 	});
 
