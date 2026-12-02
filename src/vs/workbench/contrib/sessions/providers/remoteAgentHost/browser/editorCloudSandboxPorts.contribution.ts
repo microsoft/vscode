@@ -29,7 +29,7 @@ class EditorCloudSandboxPortsContribution extends Disposable implements IWorkben
 		const provider = this._register(instantiationService.createInstance(CloudSandboxPortsProvider, (sessionResource, reader) => {
 			const environmentId = sandboxSessions.getChatEnvironmentId(sessionResource, reader);
 			return environmentId !== CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID ? environmentId : undefined;
-		}));
+		}, undefined));
 		this._register(portsService.registerProvider(provider));
 	}
 }

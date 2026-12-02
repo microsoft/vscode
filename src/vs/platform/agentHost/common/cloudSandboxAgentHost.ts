@@ -470,6 +470,11 @@ export interface ICloudSandboxApiService {
 	forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort>;
 	/** Stop forwarding an environment port without stopping the server listening on it. */
 	stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void>;
+	/**
+	 * Resolves the credential a private forwarded port accepts in an `Authorization: Bearer` header. Send it only
+	 * to the forwarded port's own address, never in a URL or to the sandbox.
+	 */
+	getForwardedPortAccessToken(token: CancellationToken): Promise<string>;
 	/** Returns fresh credential-free inventory for the current account without issuing a request. */
 	getCachedEnvironments(): readonly IMissionControlEnvironment[] | undefined;
 

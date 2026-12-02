@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -70,6 +71,27 @@ export type SessionPortOperationResult<T> =
 	| { readonly kind: 'failed' }
 	| { readonly kind: 'cancelled' };
 
+/** A WebSocket to a forwarded port that the window can open without credentials. Dispose it to close the connection. */
+export interface ISessionPortWebSocket extends IDisposable {
+	/** A one-time `ws:` address that accepts a single connection. */
+	readonly url: string;
+}
+
+export type SessionPortWebSocketResult =
+	| { readonly kind: 'done'; readonly value: ISessionPortWebSocket }
+	/** There's no credential to send; signing in may help. */
+	| { readonly kind: 'signInRequired' }
+	/** The forwarded port rejected the credential. */
+	| { readonly kind: 'unauthorized' }
+	/** The port isn't forwarded. */
+	| { readonly kind: 'notForwarded' }
+	/** The port is forwarded, but nothing on the machine accepted the connection. */
+	| { readonly kind: 'notListening' }
+	/** This window can't open WebSockets to forwarded ports. */
+	| { readonly kind: 'unsupported' }
+	| { readonly kind: 'failed' }
+	| { readonly kind: 'cancelled' };
+
 /**
  * The forwarded ports of the machine a session runs on. Sessions that run on the same machine share them.
  *
@@ -90,6 +112,11 @@ export interface ISessionPorts {
 	forwardPort(port: number): Promise<SessionPortOperationResult<ISessionPortItem>>;
 	/** Stops forwarding a port without stopping the server that listens on it. */
 	stopForwardingPort(port: number): Promise<SessionPortOperationResult<void>>;
+	/**
+	 * Opens a WebSocket to a forwarded port with the credentials the port requires, which a browser WebSocket can't
+	 * send. Missing when the forwarded addresses don't require credentials.
+	 */
+	openWebSocket?(item: ISessionPortItem, protocols: readonly string[], token: CancellationToken): Promise<SessionPortWebSocketResult>;
 }
 
 /** Provides the forwarded ports of the sessions that run on machines it can forward ports of. */

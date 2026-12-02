@@ -8,7 +8,8 @@ import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, cloudSandboxEnvironmentId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_ON_DEMAND_ENVIRONMENT_ID, CloudSandboxAuthenticationRequiredError, cloudSandboxEnvironmentId, CloudSandboxPortForwardingEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CloudSandboxPortRelayFailure, CloudSandboxPortRelayResult, ICloudSandboxPortRelayService } from '../../../../../../platform/agentHost/common/cloudSandboxPortRelay.js';
 import { IConfigurationService, isConfigured } from '../../../../../../platform/configuration/common/configuration.js';
 import { MutationUncertainError } from '../../../../../../platform/github/common/missionControl/missionControlClient.js';
 import { RequestError } from '../../../../../../platform/github/common/types.js';
@@ -18,7 +19,7 @@ import { logSettingExperimentTrigger } from '../../../../../../platform/telemetr
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
-import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, SessionPortOperationResult, SessionPortsState } from '../../../common/sessionPorts.js';
+import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, ISessionPortWebSocket, SessionPortOperationResult, SessionPortsState, SessionPortWebSocketResult } from '../../../common/sessionPorts.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { CLOUD_SANDBOX_TASK_PROVIDER_ID } from './cloudSandboxTaskSessionsProvider.js';
 
@@ -63,6 +64,32 @@ function sortPorts(ports: readonly ISessionPortItem[]): readonly ISessionPortIte
 	return [...ports].sort((a, b) => a.port - b.port);
 }
 
+/** The `wss:` address of an HTTPS forwarded address, or `undefined` when it isn't one. */
+function toWebSocketUrl(value: string): string | undefined {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return undefined;
+	}
+	if (url.protocol !== 'https:' || url.username || url.password) {
+		return undefined;
+	}
+	url.protocol = 'wss:';
+	url.hash = '';
+	return url.toString();
+}
+
+function toWebSocketFailure(reason: CloudSandboxPortRelayFailure): Exclude<SessionPortWebSocketResult['kind'], 'done' | 'cancelled' | 'signInRequired'> {
+	switch (reason) {
+		case 'unauthorized': return 'unauthorized';
+		case 'notFound': return 'notForwarded';
+		case 'notListening': return 'notListening';
+		case 'unsupported': return 'unsupported';
+		case 'failed': return 'failed';
+	}
+}
+
 const LOADING: SessionPortsState = { kind: 'loading' };
 const UNAVAILABLE: SessionPortsState = { kind: 'unavailable' };
 const ERROR: SessionPortsState = { kind: 'error' };
@@ -83,6 +110,7 @@ class CloudSandboxEnvironmentPorts extends Disposable implements ISessionPorts {
 	constructor(
 		readonly id: string,
 		private readonly _apiService: ICloudSandboxApiService,
+		private readonly _relay: ICloudSandboxPortRelayService | undefined,
 		private readonly _logService: ILogService,
 	) {
 		super();
@@ -121,6 +149,60 @@ class CloudSandboxEnvironmentPorts extends Disposable implements ISessionPorts {
 		return this._mutate('stop forwarding port', port,
 			token => this._apiService.stopForwardingPort(this.id, port, token),
 			ports => ports.filter(existing => existing.port !== port));
+	}
+
+	async openWebSocket(item: ISessionPortItem, protocols: readonly string[], token: CancellationToken): Promise<SessionPortWebSocketResult> {
+		const relay = this._relay;
+		if (!relay) {
+			return { kind: 'unsupported' };
+		}
+		const url = item.portsId === this.id ? toWebSocketUrl(item.url) : undefined;
+		if (!url) {
+			return { kind: 'failed' };
+		}
+
+		let accessToken: string;
+		try {
+			accessToken = await this._apiService.getForwardedPortAccessToken(token);
+		} catch (error) {
+			if (isCancellationError(error)) {
+				return { kind: 'cancelled' };
+			}
+			if (error instanceof CloudSandboxAuthenticationRequiredError) {
+				return { kind: 'signInRequired' };
+			}
+			this._logService.warn(`[CloudSandboxPorts] Could not resolve the credential for port ${item.port}`, error);
+			return { kind: 'failed' };
+		}
+		if (token.isCancellationRequested) {
+			return { kind: 'cancelled' };
+		}
+
+		let result: CloudSandboxPortRelayResult;
+		try {
+			result = await relay.open({ url, accessToken, protocols });
+		} catch {
+			// The error can't contain the credential, but keep it and the address out of the log anyway.
+			this._logService.warn(`[CloudSandboxPorts] Could not open a WebSocket to port ${item.port}`);
+			return { kind: 'failed' };
+		}
+		if (result.kind === 'failed') {
+			this._logService.info(`[CloudSandboxPorts] Could not open a WebSocket to port ${item.port} (${result.reason}${result.status === undefined ? '' : `, status ${result.status}`})`);
+			return { kind: toWebSocketFailure(result.reason) };
+		}
+
+		const id = result.id;
+		const socket: ISessionPortWebSocket = {
+			url: result.url,
+			dispose: () => {
+				relay.close(id).catch(() => { /* The relay closes itself when its process exits. */ });
+			},
+		};
+		if (token.isCancellationRequested) {
+			socket.dispose();
+			return { kind: 'cancelled' };
+		}
+		return { kind: 'done', value: socket };
 	}
 
 	private async _list(listing: CancellationTokenSource): Promise<void> {
@@ -206,6 +288,8 @@ export class CloudSandboxPortsProvider extends Disposable implements ISessionPor
 
 	constructor(
 		private readonly _resolveEnvironment: CloudSandboxEnvironmentResolver,
+		/** Opens WebSockets to forwarded ports with credentials. Without it, `openWebSocket` reports `unsupported`. */
+		private readonly _relay: ICloudSandboxPortRelayService | undefined,
 		@ICloudSandboxApiService private readonly _apiService: ICloudSandboxApiService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
@@ -235,7 +319,7 @@ export class CloudSandboxPortsProvider extends Disposable implements ISessionPor
 		}
 		let ports = this._environments.get(environmentId);
 		if (!ports) {
-			ports = new CloudSandboxEnvironmentPorts(environmentId, this._apiService, this._logService);
+			ports = new CloudSandboxEnvironmentPorts(environmentId, this._apiService, this._relay, this._logService);
 			this._environments.set(environmentId, ports);
 		}
 		return ports;

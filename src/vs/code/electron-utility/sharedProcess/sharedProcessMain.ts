@@ -102,6 +102,8 @@ import { IWSLRemoteAgentHostMainService, WSL_REMOTE_AGENT_HOST_CHANNEL } from '.
 import { WSLRemoteAgentHostMainService } from '../../../platform/agentHost/node/wslRemoteAgentHostService.js';
 import { ITunnelAgentHostMainService, TUNNEL_AGENT_HOST_CHANNEL } from '../../../platform/agentHost/common/tunnelAgentHost.js';
 import { TunnelAgentHostMainService } from '../../../platform/agentHost/node/tunnelAgentHostService.js';
+import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../../../platform/agentHost/common/cloudSandboxPortRelay.js';
+import { CloudSandboxPortRelayService } from '../../../platform/agentHost/node/cloudSandboxPortRelayService.js';
 import { IUserDataProfilesService } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { IExtensionsProfileScannerService } from '../../../platform/extensionManagement/common/extensionsProfileScannerService.js';
 import { PolicyChannelClient } from '../../../platform/policy/common/policyIpc.js';
@@ -446,6 +448,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Tunnel Agent Host
 		services.set(ITunnelAgentHostMainService, new SyncDescriptor(TunnelAgentHostMainService, undefined, true));
 
+		// Cloud Sandbox Port Relay
+		services.set(ICloudSandboxPortRelayService, new SyncDescriptor(CloudSandboxPortRelayService, undefined, true));
+
 		return new InstantiationService(services);
 	}
 
@@ -546,6 +551,10 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Tunnel Agent Host
 		const tunnelAgentHostChannel = ProxyChannel.fromService(accessor.get(ITunnelAgentHostMainService), this._store);
 		this.server.registerChannel(TUNNEL_AGENT_HOST_CHANNEL, tunnelAgentHostChannel);
+
+		// Cloud Sandbox Port Relay
+		const cloudSandboxPortRelayChannel = ProxyChannel.fromService(accessor.get(ICloudSandboxPortRelayService), this._store);
+		this.server.registerChannel(CLOUD_SANDBOX_PORT_RELAY_CHANNEL, cloudSandboxPortRelayChannel);
 
 	}
 

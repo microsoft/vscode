@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { ICloudSandboxPortRelayService } from '../../../../../platform/agentHost/common/cloudSandboxPortRelay.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
@@ -21,10 +22,11 @@ class CloudSandboxPortsContribution extends Disposable implements IWorkbenchCont
 		@ISessionPortsService portsService: ISessionPortsService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
 		@ISessionsProvidersService providersService: ISessionsProvidersService,
+		@ICloudSandboxPortRelayService relay: ICloudSandboxPortRelayService,
 	) {
 		super();
 		const resolveEnvironment = createCloudSandboxEnvironmentResolver(sessionsManagementService, providersService, this);
-		const provider = this._register(instantiationService.createInstance(CloudSandboxPortsProvider, resolveEnvironment));
+		const provider = this._register(instantiationService.createInstance(CloudSandboxPortsProvider, resolveEnvironment, relay));
 		this._register(portsService.registerProvider(provider));
 	}
 }

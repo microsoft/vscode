@@ -5,8 +5,9 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import type { ISessionPortItem } from '../../../../../workbench/contrib/sessions/common/sessionPorts.js';
-import { getSessionDesktopWebSocketUrl, SessionDesktopViewer, type SessionDesktopViewerState } from '../../browser/sessionDesktopViewer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import type { ISessionPortItem, SessionPortWebSocketResult } from '../../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import { getSessionDesktopWebSocketUrl, type ISessionDesktopViewerOptions, SessionDesktopViewer, type SessionDesktopViewerState } from '../../browser/sessionDesktopViewer.js';
 
 type RfbOptions = { readonly shared: boolean; readonly wsProtocols: readonly string[] };
 
@@ -41,16 +42,17 @@ suite('SessionDesktopViewer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const item: ISessionPortItem = { portsId: 'environment-1', port: 6080, url: 'https://desktop.example/vnc?tunnel=1#screen' };
 
-	function createViewer(target = item): { viewer: SessionDesktopViewer; states: SessionDesktopViewerState[]; rfb: () => TestRfb | undefined } {
+	function createViewer(target = item, ports?: ISessionDesktopViewerOptions['ports']): { viewer: SessionDesktopViewer; states: SessionDesktopViewerState[]; rfb: () => TestRfb | undefined } {
 		const states: SessionDesktopViewerState[] = [];
 		let rfb: TestRfb | undefined;
-		const viewer = store.add(new SessionDesktopViewer(document.createElement('div'), target, state => states.push(state), async () => {
-			return class extends TestRfb {
+		const viewer = store.add(new SessionDesktopViewer(document.createElement('div'), target, state => states.push(state), {
+			ports,
+			loadRfb: async () => class extends TestRfb {
 				constructor(container: HTMLElement, url: string, options: RfbOptions) {
 					super(container, url, options);
 					rfb = this;
 				}
-			};
+			},
 		}));
 		return { viewer, states, rfb: () => rfb };
 	}
@@ -97,7 +99,7 @@ suite('SessionDesktopViewer', () => {
 		await invalid.viewer.connect();
 
 		const unavailableStates: SessionDesktopViewerState[] = [];
-		const unavailable = store.add(new SessionDesktopViewer(document.createElement('div'), item, state => unavailableStates.push(state), () => Promise.reject(new TypeError('Failed to fetch dynamically imported module'))));
+		const unavailable = store.add(new SessionDesktopViewer(document.createElement('div'), item, state => unavailableStates.push(state), { loadRfb: () => Promise.reject(new TypeError('Failed to fetch dynamically imported module')) }));
 		await unavailable.connect();
 
 		const refused = createViewer();
@@ -131,11 +133,13 @@ suite('SessionDesktopViewer', () => {
 	test('does not include forwarded addresses from connection errors in diagnostics', async () => {
 		const target = { ...item, url: 'https://desktop.example/vnc?token=test-token' };
 		const states: SessionDesktopViewerState[] = [];
-		const viewer = store.add(new SessionDesktopViewer(document.createElement('div'), target, state => states.push(state), async () => class extends TestRfb {
-			constructor(container: HTMLElement, url: string, options: RfbOptions) {
-				super(container, url, options);
-				throw new Error(`Failed to open ${url}`);
-			}
+		const viewer = store.add(new SessionDesktopViewer(document.createElement('div'), target, state => states.push(state), {
+			loadRfb: async () => class extends TestRfb {
+				constructor(container: HTMLElement, url: string, options: RfbOptions) {
+					super(container, url, options);
+					throw new Error(`Failed to open ${url}`);
+				}
+			},
 		}));
 		await viewer.connect();
 
@@ -146,6 +150,79 @@ suite('SessionDesktopViewer', () => {
 		assert.deepStrictEqual({ states, rejected: rejected.states }, {
 			states: [{ kind: 'connecting' }, { kind: 'error', reason: 'connectionFailed' }],
 			rejected: [{ kind: 'connecting' }, { kind: 'error', reason: 'securityFailure', detail: 'status 1' }],
+		});
+	});
+
+	test('connects through the WebSocket its ports open and closes it when disposed', async () => {
+		const calls: { item: ISessionPortItem; protocols: readonly string[] }[] = [];
+		let closed = 0;
+		const { viewer, states, rfb } = createViewer(item, {
+			openWebSocket: async (target, protocols) => {
+				calls.push({ item: target, protocols });
+				return { kind: 'done', value: { url: 'ws://127.0.0.1:1234/secret', dispose: () => closed++ } };
+			},
+		});
+
+		await viewer.connect();
+		rfb()?.dispatchEvent(new CustomEvent('connect'));
+		const closedBeforeDispose = closed;
+		viewer.dispose();
+
+		assert.deepStrictEqual({ calls, connectedTo: rfb()?.url, options: rfb()?.options, states, closedBeforeDispose, closed }, {
+			calls: [{ item, protocols: ['binary'] }],
+			connectedTo: 'ws://127.0.0.1:1234/secret',
+			options: { shared: true, wsProtocols: ['binary'] },
+			states: [{ kind: 'connecting' }, { kind: 'connected' }],
+			closedBeforeDispose: 0,
+			closed: 1,
+		});
+	});
+
+	test('reports why its ports could not open the WebSocket', async () => {
+		const results: Exclude<SessionPortWebSocketResult, { readonly kind: 'done' }>[] = [
+			{ kind: 'signInRequired' },
+			{ kind: 'unauthorized' },
+			{ kind: 'notForwarded' },
+			{ kind: 'notListening' },
+			{ kind: 'unsupported' },
+			{ kind: 'failed' },
+		];
+		const outcomes = [];
+		for (const result of results) {
+			const { viewer, states, rfb } = createViewer(item, { openWebSocket: async () => result });
+			await viewer.connect();
+			outcomes.push({ states, createdViewer: !!rfb() });
+		}
+
+		assert.deepStrictEqual(outcomes, ['signInRequired', 'unauthorized', 'notForwarded', 'notListening', 'unsupported', 'connectionFailed'].map(reason => ({
+			states: [{ kind: 'connecting' }, { kind: 'error', reason }],
+			createdViewer: false,
+		})));
+	});
+
+	test('cancels opening the WebSocket and closes it when disposed while it opens', async () => {
+		let token: CancellationToken | undefined;
+		let complete: ((result: SessionPortWebSocketResult) => void) | undefined;
+		let closed = 0;
+		const { viewer, states, rfb } = createViewer(item, {
+			openWebSocket: (_target, _protocols, openToken) => {
+				token = openToken;
+				return new Promise(resolve => complete = resolve);
+			},
+		});
+
+		const connecting = viewer.connect();
+		await new Promise(resolve => setTimeout(resolve, 0));
+		viewer.dispose();
+		const cancelled = token?.isCancellationRequested;
+		complete?.({ kind: 'done', value: { url: 'ws://127.0.0.1:1234/secret', dispose: () => closed++ } });
+		await connecting;
+
+		assert.deepStrictEqual({ cancelled, closed, states, createdViewer: !!rfb() }, {
+			cancelled: true,
+			closed: 1,
+			states: [{ kind: 'connecting' }],
+			createdViewer: false,
 		});
 	});
 });

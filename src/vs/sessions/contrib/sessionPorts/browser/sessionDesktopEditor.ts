@@ -244,7 +244,7 @@ export class SessionDesktopEditor extends EditorPane {
 
 	/** Creates the viewer of the desktop at the forwarded port. Tests override it so that nothing connects. */
 	protected createViewer(container: HTMLElement, item: ISessionPortItem, onDidChangeState: (state: SessionDesktopViewerState) => void): SessionDesktopViewer {
-		return new SessionDesktopViewer(container, item, onDidChangeState);
+		return new SessionDesktopViewer(container, item, onDidChangeState, { ports: this.ports });
 	}
 
 	private disconnect(): void {
@@ -389,6 +389,16 @@ function getViewerStatus(state: SessionDesktopViewerState): string {
 					return localize('sessionDesktopEditor.viewerUnavailable', "Couldn't load the desktop viewer. See the log for details.");
 				case 'connectionFailed':
 					return localize('sessionDesktopEditor.connectionFailed', "Couldn't connect to the desktop. Confirm that port {0} serves a VNC WebSocket.", SESSION_DESKTOP_PORT);
+				case 'signInRequired':
+					return localize('sessionDesktopEditor.signInRequired', "Sign in again to show the desktop.");
+				case 'unauthorized':
+					return localize('sessionDesktopEditor.unauthorized', "Couldn't show the desktop: forwarded port {0} rejected your credentials.", SESSION_DESKTOP_PORT);
+				case 'notForwarded':
+					return localize('sessionDesktopEditor.notForwarded', "Couldn't show the desktop: port {0} is no longer forwarded.", SESSION_DESKTOP_PORT);
+				case 'notListening':
+					return localize('sessionDesktopEditor.notListening', "Couldn't show the desktop: nothing accepted the connection on port {0}. The session may not run a desktop.", SESSION_DESKTOP_PORT);
+				case 'unsupported':
+					return localize('sessionDesktopEditor.unsupported', "This window can't connect to the desktop of the current session.");
 				case 'credentialsRequired':
 					return localize('sessionDesktopEditor.credentialsRequired', "The desktop asked for a password, which isn't supported yet.");
 				case 'serverVerification':

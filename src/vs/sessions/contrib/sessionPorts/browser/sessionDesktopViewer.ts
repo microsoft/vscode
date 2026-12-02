@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import type { ISessionPortItem } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
+import type { ISessionPortItem, ISessionPorts, SessionPortWebSocketResult } from '../../../../workbench/contrib/sessions/common/sessionPorts.js';
 
 /** The port a computer-use sandbox serves its desktop on, as a VNC WebSocket endpoint. */
 export const SESSION_DESKTOP_PORT = 6080;
@@ -25,15 +26,27 @@ interface IRfbConstructor {
 
 type SessionDesktopRfbLoader = () => Promise<IRfbConstructor>;
 
+export interface ISessionDesktopViewerOptions {
+	/** The ports the item belongs to. When they can open WebSockets with credentials, the viewer connects through them. */
+	readonly ports?: Pick<ISessionPorts, 'openWebSocket'>;
+	readonly loadRfb?: SessionDesktopRfbLoader;
+}
+
+const RFB_PROTOCOLS: readonly string[] = ['binary'];
+
 /**
  * Why the desktop can't be shown:
  * - `invalidAddress`: the forwarded address isn't an HTTPS address that can be opened as a WebSocket.
  * - `viewerUnavailable`: the VNC viewer couldn't be loaded.
  * - `connectionFailed`: the connection closed before the desktop was shown, as when the WebSocket is refused.
+ * - `signInRequired`, `unauthorized`: there's no credential for the forwarded port, or the port rejected it.
+ * - `notForwarded`: the port is no longer forwarded.
+ * - `notListening`: the port is forwarded, but nothing accepted the connection, as when the desktop isn't running.
+ * - `unsupported`: this window can't open the forwarded port with the credentials it requires.
  * - `credentialsRequired`, `serverVerification`: the VNC server requires a step this preview doesn't support.
  * - `securityFailure`: the VNC server rejected the connection.
  */
-export type SessionDesktopErrorReason = 'invalidAddress' | 'viewerUnavailable' | 'connectionFailed' | 'credentialsRequired' | 'serverVerification' | 'securityFailure';
+export type SessionDesktopErrorReason = 'invalidAddress' | 'viewerUnavailable' | 'connectionFailed' | 'signInRequired' | 'unauthorized' | 'notForwarded' | 'notListening' | 'unsupported' | 'credentialsRequired' | 'serverVerification' | 'securityFailure';
 
 export type SessionDesktopViewerState =
 	| { readonly kind: 'connecting' }
@@ -91,7 +104,7 @@ export class SessionDesktopViewer extends Disposable {
 		private readonly container: HTMLElement,
 		private readonly item: ISessionPortItem,
 		private readonly onDidChangeState: (state: SessionDesktopViewerState) => void,
-		private readonly loadRfb: SessionDesktopRfbLoader = loadNoVncRfb,
+		private readonly options: ISessionDesktopViewerOptions = {},
 	) {
 		super();
 	}
@@ -110,7 +123,7 @@ export class SessionDesktopViewer extends Disposable {
 
 		let Rfb: IRfbConstructor;
 		try {
-			Rfb = await this.loadRfb();
+			Rfb = await (this.options.loadRfb ?? loadNoVncRfb)();
 		} catch (error) {
 			this.end(errorState('viewerUnavailable', errorDetail(error)));
 			return;
@@ -119,9 +132,37 @@ export class SessionDesktopViewer extends Disposable {
 			return;
 		}
 
+		// Open the forwarded port last, as it waits only briefly for the viewer to connect.
+		const ports = this.options.ports;
+		if (ports?.openWebSocket) {
+			const cts = new CancellationTokenSource();
+			this._register(toDisposable(() => cts.dispose(true)));
+			let result: SessionPortWebSocketResult;
+			try {
+				result = await ports.openWebSocket(this.item, RFB_PROTOCOLS, cts.token);
+			} catch {
+				// The error can contain the forwarded address.
+				this.end({ kind: 'error', reason: 'connectionFailed' });
+				return;
+			}
+			if (result.kind !== 'done') {
+				const reason = getWebSocketErrorReason(result);
+				if (reason) {
+					this.end({ kind: 'error', reason });
+				}
+				return;
+			}
+			if (this.disposed || this.ended) {
+				result.value.dispose();
+				return;
+			}
+			this._register(result.value);
+			url = result.value.url;
+		}
+
 		let rfb: IRfb;
 		try {
-			rfb = new Rfb(this.container, url, { shared: true, wsProtocols: ['binary'] });
+			rfb = new Rfb(this.container, url, { shared: true, wsProtocols: RFB_PROTOCOLS });
 		} catch {
 			// Constructor errors can contain the forwarded address and its credentials.
 			this.end({ kind: 'error', reason: 'connectionFailed' });
@@ -183,6 +224,22 @@ export class SessionDesktopViewer extends Disposable {
 	override dispose(): void {
 		this.disposed = true;
 		super.dispose();
+	}
+}
+
+/** The error to report when the forwarded port couldn't be opened, or `undefined` when opening it was cancelled. */
+function getWebSocketErrorReason(result: Exclude<SessionPortWebSocketResult, { readonly kind: 'done' }>): SessionDesktopErrorReason | undefined {
+	switch (result.kind) {
+		case 'signInRequired':
+		case 'unauthorized':
+		case 'notForwarded':
+		case 'notListening':
+		case 'unsupported':
+			return result.kind;
+		case 'failed':
+			return 'connectionFailed';
+		case 'cancelled':
+			return undefined;
 	}
 }
 

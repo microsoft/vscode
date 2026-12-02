@@ -562,6 +562,14 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 			{ action: 'stop forwarding port' });
 	}
 
+	async getForwardedPortAccessToken(token: CancellationToken): Promise<string> {
+		const session = await raceCancellationError(this._resolveStableGitHubSession(), token);
+		if (!session?.accessToken) {
+			throw new CloudSandboxAuthenticationRequiredError();
+		}
+		return session.accessToken;
+	}
+
 	listSessions(token: CancellationToken, options?: ICloudSandboxDiscoveryOptions): Promise<ICloudSandboxDiscoveryResult> {
 		return this._discovery.listSessions(token, options);
 	}

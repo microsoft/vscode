@@ -79,11 +79,13 @@ suite('SessionDesktopEditor', () => {
 		const rfbs: TestRfb[] = [];
 		class TestSessionDesktopEditor extends SessionDesktopEditor {
 			protected override createViewer(container: HTMLElement, item: ISessionPortItem, onDidChangeState: (state: SessionDesktopViewerState) => void): SessionDesktopViewer {
-				return new SessionDesktopViewer(container, item, onDidChangeState, async () => class extends TestRfb {
-					constructor(container: HTMLElement, url: string) {
-						super(container, url);
-						rfbs.push(this);
-					}
+				return new SessionDesktopViewer(container, item, onDidChangeState, {
+					loadRfb: async () => class extends TestRfb {
+						constructor(container: HTMLElement, url: string) {
+							super(container, url);
+							rfbs.push(this);
+						}
+					},
 				});
 			}
 		}
