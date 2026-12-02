@@ -131,10 +131,10 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 		await this._sessionsService.openNewSession({ folderUri, providerId, newComposer: true });
 	}
 
-	/** In a new composer without a folder, which starts a chat without a workspace. */
+	/** In a new composer aimed at a chat without a workspace, also in place of a composer that shows, as the Agents window's Chat does. */
 	async openNewQuickChat(): Promise<void> {
 		this._open.start();
-		this._sessionsService.openQuickChat();
+		await this._presenter.openComposer({ noWorkspace: true }, { newComposer: true });
 	}
 
 	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {

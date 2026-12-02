@@ -454,6 +454,24 @@ suite('SessionsWindowScopeController', () => {
 		});
 	});
 
+	test('nothing widens a folder window in Agents mode beyond its own folder: picking All Workspaces, or an environment that would reset the workspace', () => {
+		const sessions = ['app', 'other'].map(workspace => buildTestSession({ id: workspace, title: workspace, workspace }).session);
+		const { controller, workspace, filters, setAgentsMode } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });
+		const bar = filters();
+		controller.setScopeBarFilters(bar);
+		setAgentsMode(true);
+		const state = () => ({ listed: sessions.filter(session => bar.matchesInboxScope(session)).map(session => session.sessionId), scope: workspace.getWorkbenchScope()?.path });
+		bar.setInboxWorkspace(undefined);
+		const allWorkspaces = state();
+		const environmentReset = bar.setInboxEnvironment({ id: 'remote-host', label: 'Remote' });
+
+		assert.deepStrictEqual({ allWorkspaces, environmentReset, afterEnvironment: state() }, {
+			allWorkspaces: { listed: ['app'], scope: '/home/user/projects/app' },
+			environmentReset: false,
+			afterEnvironment: { listed: ['app'], scope: '/home/user/projects/app' },
+		});
+	});
+
 	test('a folder window in Agents mode stays on its own folder when it remembered showing all workspaces, and forgets that', () => {
 		const sessions = ['app', 'other'].map(workspace => buildTestSession({ id: workspace, title: workspace, workspace }).session);
 		const { controller, createController, workspace, filters, setAgentsMode, storage } = createScope({ kind: 'folder', windowFolders: [URI.file('/home/user/projects/app')] });

@@ -131,7 +131,7 @@ suite('Agents chat part actions', () => {
 		instantiationService.stub(ISessionsNavigationService, store.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost)));
 		return instantiationService.invokeFunction(async accessor => {
 			await CommandsRegistry.getCommand(commandId)!.handler(accessor, arg, ...(window?.environment ? [window.environment] : []));
-			return opened.map(({ target, newComposer }) => ({ folder: target?.folderUri?.path, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, noWorkspace: !!target && !target.folderUri, newComposer }));
+			return opened.map(({ target, newComposer }) => ({ folder: target?.folderUri?.path, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, noWorkspace: !!target && !target.folderUri, newComposer, ...(target?.noWorkspace ? { asksNoWorkspace: true } : {}) }));
 		});
 	}
 
@@ -175,7 +175,8 @@ suite('Agents chat part actions', () => {
 			chatsHeader: [`navigation ${NEW_QUICK_CHAT_COMMAND_ID}`],
 			chatViewTitle: [`navigation submenu ${Menus.SidebarSessionsNew.id}`],
 			editorWindowKeybindings: [NEW_QUICK_CHAT_COMMAND_ID],
-			quickChat: [{ folder: undefined, providerId: undefined, sessionTypeId: undefined, noWorkspace: true, newComposer: undefined }],
+			// A new composer aimed at Chat, also in place of a composer that shows, as the Agents window's Chats + does
+			quickChat: [{ folder: undefined, providerId: undefined, sessionTypeId: undefined, noWorkspace: true, newComposer: true, asksNoWorkspace: true }],
 		});
 	});
 

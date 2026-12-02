@@ -1863,8 +1863,8 @@ export class NewChatWidget extends Disposable {
 			if (placement) {
 				void creation.then(result => this._bindWorktreePlacement(placement, result), () => this._bindWorktreePlacement(placement, undefined));
 			}
-		} else if (this._inEditorWindow) {
-			// An editor window has no chat without a workspace: the draft works in the window's folder
+		} else if (this._inEditorWindow && !(target.noWorkspace && this._draftHost?.offersQuickChat?.get() === true)) {
+			// An editor window's draft works in the window's folder, unless it asks for a chat without a workspace where its host offers one
 			const folderUri = this._getEditorWindowFolder();
 			if (folderUri) {
 				this._seedRequestedTarget({ ...target, folderUri });
