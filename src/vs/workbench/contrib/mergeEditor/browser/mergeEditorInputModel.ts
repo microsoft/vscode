@@ -20,7 +20,6 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { IRevertOptions, SaveSourceRegistry } from '../../../common/editor.js';
 import { EditorModel } from '../../../common/editor/editorModel.js';
 import { MergeEditorInputData } from './mergeEditorInput.js';
-import { conflictMarkers } from './mergeMarkers/mergeMarkersController.js';
 import { MergeDiffComputer } from './model/diffComputer.js';
 import { InputData, MergeEditorModel } from './model/mergeEditorModel.js';
 import { MergeEditorTelemetry } from './telemetry.js';
@@ -272,6 +271,8 @@ class TempFileMergeEditorInputModel extends EditorModel implements IMergeEditorI
 
 /* ================ Workspace ================ */
 
+const conflictMarkerStart = '<<<<<<<';
+
 export class WorkspaceMergeEditorModeFactory implements IMergeEditorInputModelFactory {
 	constructor(
 		private readonly _mergeEditorTelemetry: MergeEditorTelemetry,
@@ -328,7 +329,7 @@ export class WorkspaceMergeEditorModeFactory implements IMergeEditorInputModelFa
 		await resultTextFileModel.save({ source: WorkspaceMergeEditorModeFactory.FILE_SAVED_SOURCE });
 
 		const lines = resultTextFileModel.textEditorModel!.getLinesContent();
-		const hasConflictMarkers = lines.some(l => l.startsWith(conflictMarkers.start));
+		const hasConflictMarkers = lines.some(l => l.startsWith(conflictMarkerStart));
 		const resetResult = hasConflictMarkers;
 
 		const mergeDiffComputer = this._instantiationService.createInstance(MergeDiffComputer);

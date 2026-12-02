@@ -202,40 +202,6 @@
 	background: var(--vscode-editor-background);
 }
 
-.conflict-zone-root {
-	background-color: var(--vscode-mergeEditor-change-background);
-	border: 1px solid var(--vscode-mergeEditor-conflict-unhandledUnfocused-border);
-	height: 90%;
-	display: flex;
-	align-items: center;
-	align-content: center;
-}
-
-.conflict-zone-root .dots {
-	margin: 0 10px;
-}
-
-.conflict-zone-root pre {
-	display: 'inline';
-	font-family: var(--monaco-monospace-font);
-}
-
-.conflict-zone-root .text {
-	background: var(--vscode-mergeEditor-conflictingLines-background);
-	margin-left: auto;
-	padding: 0 8px;
-	display: flex;
-	align-items: center;
-	height: 100%;
-	white-space: nowrap;
-	overflow: hidden;
-}
-
-
-.focused.conflict-zone .conflict-zone-root {
-	border: 1px solid var(--vscode-mergeEditor-conflict-unhandledFocused-border);
-}
-
 .merge-editor-conflict-actions {
 	margin: 0px 3px;
 	overflow: hidden;

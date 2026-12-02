@@ -318,10 +318,6 @@ export class ActionsSource {
 		return result;
 	});
 
-	public readonly isEmpty = derived(this, reader => {
-		return this.itemsInput1.read(reader).length + this.itemsInput2.read(reader).length + this.resultItems.read(reader).length === 0;
-	});
-
 	public readonly inputIsEmpty = derived(this, reader => {
 		return this.itemsInput1.read(reader).length + this.itemsInput2.read(reader).length === 0;
 	});
