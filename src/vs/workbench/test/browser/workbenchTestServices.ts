@@ -759,6 +759,7 @@ export class TestPaneCompositeService extends Disposable implements IPaneComposi
 
 	readonly onDidPaneCompositeOpen: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 	readonly onDidPaneCompositeClose: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
+	readonly onDidChangePinnedViewContainers = Event.None;
 
 	private parts = new Map<ViewContainerLocation, IPaneCompositePart>();
 
@@ -843,6 +844,7 @@ export class TestSideBarPart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = this.onDidViewletOpenEmitter.event;
 	onDidPaneCompositeClose = this.onDidViewletCloseEmitter.event;
+	onDidChangePinnedViewContainers = Event.None;
 
 	openPaneComposite(id: string, focus?: boolean): Promise<IPaneComposite | undefined> { return Promise.resolve(undefined); }
 	getPaneComposites(): PaneCompositeDescriptor[] { return []; }
@@ -873,6 +875,7 @@ export class TestPanelPart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = new Emitter<IPaneComposite>().event;
 	onDidPaneCompositeClose = new Emitter<IPaneComposite>().event;
+	onDidChangePinnedViewContainers = Event.None;
 	readonly partId = Parts.AUXILIARYBAR_PART;
 	readonly registryId = PaneCompositeExtensions.Auxiliary;
 

@@ -33,6 +33,7 @@ import { IPaneCompositePart } from './paneCompositePart.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { IViewsService } from '../../services/views/common/viewsService.js';
 import { RunOnceScheduler } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
 import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 
 interface IPlaceholderViewContainer {
@@ -107,6 +108,17 @@ function getStoredPinnedViewContainersValue(storageService: IStorageService, key
 export function getPinnedViewContainers(storageService: IStorageService, key: string): IPinnedViewContainerState[] {
 	const pinnedViewContainers: IPinnedViewContainer[] = JSON.parse(getStoredPinnedViewContainersValue(storageService, key));
 	return pinnedViewContainers.map(({ id, pinned, order }) => order === undefined ? { id, pinned } : { id, pinned, order });
+}
+
+/**
+ * Returns an event that fires when the pinned view containers of the bars that store them under a key change: those of the window or
+ * those of the profile, in this or in another window.
+ */
+export function onDidChangePinnedViewContainers(storageService: IStorageService, key: string, disposables: DisposableStore): Event<void> {
+	return Event.any(
+		Event.signal(storageService.onDidChangeValue(StorageScope.PROFILE, key, disposables)),
+		Event.signal(storageService.onDidChangeValue(StorageScope.WORKSPACE, key, disposables)),
+	);
 }
 
 /**

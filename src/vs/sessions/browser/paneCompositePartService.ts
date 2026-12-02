@@ -39,6 +39,9 @@ export class AgenticPaneCompositePartService extends Disposable implements IPane
 	private readonly _onDidPaneCompositeClose = this._register(new Emitter<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>());
 	readonly onDidPaneCompositeClose = this._onDidPaneCompositeClose.event;
 
+	private readonly _onDidChangePinnedViewContainers = this._register(new Emitter<ViewContainerLocation>());
+	readonly onDidChangePinnedViewContainers = this._onDidChangePinnedViewContainers.event;
+
 	private readonly paneCompositeParts = new Map<ViewContainerLocation, IPaneCompositePart>();
 
 	constructor(
@@ -72,6 +75,7 @@ export class AgenticPaneCompositePartService extends Disposable implements IPane
 		this.paneCompositeParts.set(location, part);
 		this._register(part.onDidPaneCompositeOpen(composite => this._onDidPaneCompositeOpen.fire({ composite, viewContainerLocation: location })));
 		this._register(part.onDidPaneCompositeClose(composite => this._onDidPaneCompositeClose.fire({ composite, viewContainerLocation: location })));
+		this._register(part.onDidChangePinnedViewContainers(() => this._onDidChangePinnedViewContainers.fire(location)));
 	}
 
 	getRegistryId(viewContainerLocation: ViewContainerLocation): string {

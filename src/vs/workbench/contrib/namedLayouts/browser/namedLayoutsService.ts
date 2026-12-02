@@ -52,8 +52,8 @@ interface INamedLayoutState {
 
 	/**
 	 * The view containers of the bars of the parts in their order, with whether they are pinned. While a named layout is active, the
-	 * window has its own, so that pinning a view container changes neither the other layouts nor the other windows of the profile.
-	 * A layout keeps the view containers that the window does not have, in their place.
+	 * window has its own, so that pinning a view container changes neither the other layouts nor the other windows of the profile,
+	 * and they are saved into the layout as they change. A layout keeps the view containers that the window does not have, in their place.
 	 */
 	readonly sideBarPinnedViewContainers?: readonly IPinnedViewContainerState[];
 	readonly panelPinnedViewContainers?: readonly IPinnedViewContainerState[];
@@ -106,11 +106,13 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private baseline: INamedLayoutState | undefined;
 
 	/**
-	 * View containers that were registered or deregistered since the window took its baseline, with whether they are registered, until
-	 * the bar of their location stores them so: then they are taken into the baseline (see {@link takeRegisteredViewContainersIntoBaseline}).
-	 * A bar can store them after this service learns of them, as a bar that was created again after this service listens after it.
+	 * The pinned view containers of the bars as this service saw them last, so that it tells a view container that a bar adds, as the
+	 * view container is registered, from what the user changes (see {@link onDidChangePinnedViewContainers}).
 	 */
-	private readonly registeredViewContainers = new Map<ViewContainerLocation, Map<string, boolean>>();
+	private readonly lastPinnedViewContainers = new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>();
+
+	/** Whether this service is giving the bars pinned view containers, which is not a change that the user made. */
+	private settingWindowPinnedViewContainers = false;
 
 	/**
 	 * View containers that a part closed after they were deregistered: the part showed them, and opened another one in their place, or
@@ -176,7 +178,14 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 				this.closedDeregisteredViewContainers.add(composite.getId());
 			}
 		}));
-		this._register(this.viewDescriptorService.onDidChangeViewContainers(({ added, removed }) => this.onDidChangeViewContainers(added, removed)));
+		this._register(this.viewDescriptorService.onDidChangeViewContainers(({ removed }) => this.onDidRemoveViewContainers(removed)));
+		this._register(this.paneCompositePartService.onDidChangePinnedViewContainers(location => this.onDidChangePinnedViewContainers(location)));
+
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(NAMED_LAYOUTS_ENABLED_SETTING) && this.baseline) {
+				this.onDidChangeEnablement();
+			}
+		}));
 
 		this._register(this.storageService.onWillSaveState(e => {
 			if (e.reason === WillSaveStateReason.SHUTDOWN && this.isEnabled()) {
@@ -314,31 +323,14 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * What the parts and bars change as view containers are registered and deregistered, as an extension is installed or uninstalled or
-	 * the profile switches, is not a change of the layout. A part that showed a view container that goes away opens another one, or hides
-	 * as it has no other one left: the layout keeps the view container and the part visible, until the user opens another view container
-	 * in that part. A part that showed another one keeps it, which the user opened, and which replaces the view container in the layout.
-	 * A bar adds or removes the view container: the layout keeps those that the window does not have, in their place. What the user
-	 * changed since the layout was saved stays a change.
+	 * What a part changes as a view container that it shows is deregistered, as an extension is uninstalled or the profile switches, is not
+	 * a change of the layout: it opens another view container, or hides as it has no other one left. The layout keeps the view container and
+	 * the part visible, until the user opens another view container in that part. A part that showed another view container keeps it, which
+	 * the user opened, and which replaces the deregistered one in the layout.
 	 */
-	private onDidChangeViewContainers(added: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[], removed: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[]): void {
+	private onDidRemoveViewContainers(removed: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[]): void {
 		const shown = removed.filter(({ container }) => this.closedDeregisteredViewContainers.has(container.id));
 		this.closedDeregisteredViewContainers.clear();
-		if (!this.baseline) {
-			return;
-		}
-
-		for (const [registered, viewContainers] of [[true, added], [false, removed]] as const) {
-			for (const { container, location } of viewContainers) {
-				let ids = this.registeredViewContainers.get(location);
-				if (!ids) {
-					ids = new Map();
-					this.registeredViewContainers.set(location, ids);
-				}
-				ids.set(container.id, registered);
-			}
-		}
-		this.takeRegisteredViewContainersIntoBaseline();
 
 		// Zen mode hides the parts, which still report the view container that they showed last
 		const parts = this.layoutService.getPartsLayoutState();
@@ -367,22 +359,45 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * Takes the view containers that were registered or deregistered into the pinned view containers of the baseline, once the bar of
-	 * their location stores them so, at the index where the bar has them, so that a bar adding or removing them is not a change.
+	 * While named layouts are disabled, the window shares the pinned view containers of the profile. Once they are enabled again, it has
+	 * those of the active named layout again, as they are stored.
 	 */
-	private takeRegisteredViewContainersIntoBaseline(): void {
+	private onDidChangeEnablement(): void {
+		if (!this.baseline || !this.isEnabled() || this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
+			this.updateWindowPinnedViewContainers();
+			return;
+		}
+
+		const state = this.readLayoutState(this.activeLayoutId);
 		for (const [key, location] of PINNED_VIEW_CONTAINERS) {
-			const pinned = this.baseline?.[key];
-			const registered = this.registeredViewContainers.get(location);
-			if (!this.baseline || !pinned || !registered?.size) {
-				continue;
-			}
-			const current = this.paneCompositePartService.getPinnedViewContainers(location);
-			const stored = new Set([...registered].filter(([id, isRegistered]) => current.some(viewContainer => viewContainer.id === id) === isRegistered).map(([id]) => id));
-			if (stored.size) {
-				this.baseline = { ...this.baseline, [key]: withRegisteredViewContainers(pinned, current, stored) };
-				stored.forEach(id => registered.delete(id));
-			}
+			this.setWindowPinnedViewContainers(location, state[key] ?? this.paneCompositePartService.getPinnedViewContainers(location));
+		}
+		this.baseline = { ...this.baseline, ...this.capturePinnedViewContainers() };
+	}
+
+	/**
+	 * Saves the pinned view containers into the active named layout as they change, rather than when the layout is saved, so that a change
+	 * that comes before does not get lost: a bar drops a view container that is deregistered, which the user can have unpinned or moved.
+	 * The layout keeps the view containers that a bar drops, as it keeps those that the window does not have. A view container that a bar
+	 * adds is not a change of the layout: a bar adds a view container, pinned, as it is registered, which this service can learn of before
+	 * or after, and stores a registered view container that the layout does not have only as it stores the next change of the user.
+	 */
+	private onDidChangePinnedViewContainers(location: ViewContainerLocation): void {
+		const previous = this.lastPinnedViewContainers.get(location);
+		const current = this.paneCompositePartService.getPinnedViewContainers(location);
+		this.lastPinnedViewContainers.set(location, current);
+		const key = PINNED_VIEW_CONTAINERS.find(([, pinnedLocation]) => pinnedLocation === location)?.[0];
+		const pinned = key && this.baseline?.[key];
+		if (!key || !pinned || !previous || this.settingWindowPinnedViewContainers) {
+			return;
+		}
+
+		const added = new Set(current.filter(({ id }) => !previous.some(viewContainer => viewContainer.id === id)).map(({ id }) => id));
+		if (added.size) {
+			this.baseline = { ...this.baseline, [key]: withRegisteredViewContainers(pinned, current, added) };
+		}
+		if (this.baseline && this.isEnabled() && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
+			this.saveChanges(this.baseline, this.capturePinnedViewContainers());
 		}
 	}
 
@@ -392,7 +407,6 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * groups change.
 	 */
 	private saveActiveLayout(): void {
-		this.takeRegisteredViewContainersIntoBaseline();
 		if (!this.baseline) {
 			return;
 		}
@@ -405,6 +419,14 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 			return;
 		}
+
+		this.saveChanges(baseline, current);
+	}
+
+	/**
+	 * Writes the values of a state that differ from the baseline into what is stored for the active named layout, and takes them into the baseline.
+	 */
+	private saveChanges(baseline: INamedLayoutState, current: INamedLayoutState): void {
 		if (!this.hasStoredLayout(this.activeLayoutId)) {
 			return;
 		}
@@ -446,19 +468,30 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this.storeActiveLayoutId();
 		this.updateWindowPinnedViewContainers();
 		this.baseline = this.captureState();
-		this.registeredViewContainers.clear();
 		this._onDidChangeActiveLayout.fire(this.activeLayout);
 	}
 
 	/**
 	 * While a named layout is active, the bars of the parts have pinned view containers of the window's own, which are saved into the
 	 * layout, so that pinning a view container changes neither the other layouts nor the other windows of the profile. While the
-	 * default layout is active, the bars share the pinned view containers of the profile, as without named layouts.
+	 * default layout is active, and while named layouts are disabled, the bars share the pinned view containers of the profile, as
+	 * without named layouts.
 	 */
 	private updateWindowPinnedViewContainers(): void {
+		const own = this.isEnabled() && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID;
 		for (const [, location] of PINNED_VIEW_CONTAINERS) {
-			this.paneCompositePartService.setWindowPinnedViewContainers(location, this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID ? undefined : this.paneCompositePartService.getPinnedViewContainers(location));
+			this.setWindowPinnedViewContainers(location, own ? this.paneCompositePartService.getPinnedViewContainers(location) : undefined);
 		}
+	}
+
+	private setWindowPinnedViewContainers(location: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		this.settingWindowPinnedViewContainers = true;
+		try {
+			this.paneCompositePartService.setWindowPinnedViewContainers(location, pinnedViewContainers);
+		} finally {
+			this.settingWindowPinnedViewContainers = false;
+		}
+		this.lastPinnedViewContainers.set(location, this.paneCompositePartService.getPinnedViewContainers(location));
 	}
 
 	private captureState(): INamedLayoutState {
@@ -528,7 +561,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		for (const [key, location] of PINNED_VIEW_CONTAINERS) {
 			const pinnedViewContainers = state[key];
 			if (pinnedViewContainers) {
-				this.paneCompositePartService.setWindowPinnedViewContainers(location, pinnedViewContainers);
+				this.setWindowPinnedViewContainers(location, pinnedViewContainers);
 			}
 		}
 
@@ -754,14 +787,14 @@ function withChanges(state: INamedLayoutState, changes: INamedLayoutChanges, cur
 }
 
 /**
- * Returns pinned view containers in which the given view containers are as a bar has them now, which adds or removes them as they
- * are registered or deregistered: added at the index where the bar has them, or removed. The other view containers stay as they are.
+ * Returns pinned view containers in which the given view containers, which a bar added, are as the bar adds them, pinned, at the index
+ * where the bar has them, so that the user unpinning one is a change. The other view containers stay as they are.
  */
 function withRegisteredViewContainers(pinned: readonly IPinnedViewContainerState[], current: readonly IPinnedViewContainerState[], ids: ReadonlySet<string>): IPinnedViewContainerState[] {
-	const result = pinned.filter(({ id }) => !ids.has(id) || current.some(viewContainer => viewContainer.id === id));
+	const result = pinned.filter(({ id }) => !ids.has(id));
 	current.forEach((viewContainer, index) => {
-		if (ids.has(viewContainer.id) && !result.some(({ id }) => id === viewContainer.id)) {
-			result.splice(Math.min(index, result.length), 0, viewContainer);
+		if (ids.has(viewContainer.id)) {
+			result.splice(Math.min(index, result.length), 0, { ...viewContainer, pinned: true });
 		}
 	});
 	return result;

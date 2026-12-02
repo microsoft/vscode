@@ -29,6 +29,11 @@ export interface IPaneCompositePartService {
 	readonly onDidPaneCompositeOpen: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 	readonly onDidPaneCompositeClose: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 
+	/**
+	 * Fires when the pinned view containers of the bar of a part change (see {@link getPinnedViewContainers}), in this or in another window.
+	 */
+	readonly onDidChangePinnedViewContainers: Event<ViewContainerLocation>;
+
 	getRegistryId(viewContainerLocation: ViewContainerLocation): string;
 
 	getPartId(viewContainerLocation: ViewContainerLocation): SINGLE_WINDOW_PARTS;

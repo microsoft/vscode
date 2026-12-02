@@ -9,7 +9,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
@@ -63,12 +63,13 @@ suite('NamedLayoutsService', () => {
 	 * together, as the grid does. The bars of the parts show the pinned view containers of the window while it has its own,
 	 * and else those of the profile. With `restore`, the window starts with that layout active, as stored, and with the
 	 * arrangement that it restores itself. With `defaultLayout`, the stored state of the default layout. With
-	 * `missingViewContainers`, the view containers that the window does not have. The layout service reports the window
-	 * restored, including its editors, once `whenRestored` resolves.
+	 * `missingViewContainers`, the view containers that the window does not have. With `disabled`, named layouts are
+	 * disabled, and with `sideBarWindowPinned`, the window has its own pinned view containers of the side bar, as stored
+	 * for its workspace. The layout service reports the window restored, including its editors, once `whenRestored` resolves.
 	 */
-	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; whenRestored?: Promise<void> }) {
+	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; whenRestored?: Promise<void> }) {
 		const storageService = store.add(new TestStorageService());
-		const configurationService = new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: true });
+		const configurationService = new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: !restore?.disabled });
 		const onDidChangeZenMode = store.add(new Emitter<boolean>());
 		const onDidChangeGroupMaximized = store.add(new Emitter<boolean>());
 		const onDidChangeViewContainers = store.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
@@ -81,7 +82,7 @@ suite('NamedLayoutsService', () => {
 				[ViewContainerLocation.Panel, profilePinned.panelPinnedViewContainers],
 				[ViewContainerLocation.AuxiliaryBar, profilePinned.auxiliaryBarPinnedViewContainers],
 			]),
-			windowPinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>(),
+			windowPinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>(restore?.sideBarWindowPinned ? [[ViewContainerLocation.Sidebar, restore.sideBarWindowPinned]] : []),
 			editorGroups: restore?.editorGroups ?? singleGroup,
 			editorGroupsApplied: 0,
 			/** Whether an editor refuses to move, so that a layout with fewer editor groups does not apply. */
@@ -100,14 +101,31 @@ suite('NamedLayoutsService', () => {
 			onDidChangeViewContainers: onDidChangeViewContainers.event,
 		});
 		const getPinned = (location: ViewContainerLocation) => window.windowPinned.get(location) ?? window.profilePinned.get(location)!;
-		/** Changes the pinned view containers that a bar shows, which are the window's own while it has them. */
-		const setPinned = (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[]) => (window.windowPinned.has(location) ? window.windowPinned : window.profilePinned).set(location, pinned);
+		const onDidChangePinnedViewContainers = store.add(new Emitter<ViewContainerLocation>());
+		/** Changes the pinned view containers that a bar shows, which are the window's own while it has them, as the bar or another window of the profile does. */
+		const setPinned = (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[]) => {
+			(window.windowPinned.has(location) ? window.windowPinned : window.profilePinned).set(location, pinned);
+			onDidChangePinnedViewContainers.fire(location);
+		};
 		const onDidPaneCompositeClose = store.add(new Emitter<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>());
 		instantiationService.stub(IPaneCompositePartService, {
 			getPinnedViewContainers: (location: ViewContainerLocation) => [...getPinned(location)],
-			setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => pinned ? window.windowPinned.set(location, pinned) : window.windowPinned.delete(location),
+			setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => {
+				if (pinned) {
+					window.windowPinned.set(location, pinned);
+				} else {
+					window.windowPinned.delete(location);
+				}
+				onDidChangePinnedViewContainers.fire(location);
+			},
 			onDidPaneCompositeClose: onDidPaneCompositeClose.event,
+			onDidChangePinnedViewContainers: onDidChangePinnedViewContainers.event,
 		});
+		/** Enables or disables named layouts, as the user does in the settings. */
+		const setEnabled = async (enabled: boolean) => {
+			await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, enabled);
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === NAMED_LAYOUTS_ENABLED_SETTING }));
+		};
 		const toggleZenMode = () => {
 			if (window.zenMode) {
 				window.parts = window.partsBeforeZenMode!;
@@ -241,7 +259,7 @@ suite('NamedLayoutsService', () => {
 
 		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
 
-		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, getPinned, setPinned };
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, getPinned, setPinned, setEnabled };
 	}
 
 	/** Collects the keys of the layouts that this window writes. */
@@ -380,15 +398,23 @@ suite('NamedLayoutsService', () => {
 		const onDefault = { ownPinned: window.windowPinned.size, stored: storedLayouts()[0].sideBarPinnedViewContainers };
 
 		// Another window of the profile pins a view container
-		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		setPinned(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
 		const sharedOnDefault = getPinned(ViewContainerLocation.Sidebar);
 		await service.switchLayout(debug);
+		const backOnDebug = getPinned(ViewContainerLocation.Sidebar);
 
-		assert.deepStrictEqual({ onDebug, onDefault, sharedOnDefault, backOnDebug: getPinned(ViewContainerLocation.Sidebar) }, {
+		// Switching between named layouts gives the window the pinned view containers of the other one, which is not a change of either
+		await service.createLayout('Review');
+		setPinned(ViewContainerLocation.Sidebar, [{ ...search, pinned: false }, explorer]);
+		await service.switchLayout(debug);
+		const stored = Object.fromEntries(storedLayouts().map(layout => [layout.name, layout.sideBarPinnedViewContainers]));
+
+		assert.deepStrictEqual({ onDebug, onDefault, sharedOnDefault, backOnDebug, stored }, {
 			onDebug: { shown: unpinnedSearch, profile: [explorer, search] },
 			onDefault: { ownPinned: 0, stored: unpinnedSearch },
 			sharedOnDefault: [explorer, search, gitlens],
 			backOnDebug: unpinnedSearch,
+			stored: { Debug: unpinnedSearch, Review: [{ ...search, pinned: false }, explorer] },
 		});
 	});
 
@@ -412,20 +438,48 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
-	test('a bar adding a view container as it is registered keeps what the user changed in the bars since the layout was saved', async () => {
-		const { service, storedLayouts, setPinned, addViewContainer } = createWindow();
-		await service.createLayout('Coding');
-		const unpinnedSearch = [explorer, { ...search, pinned: false }];
-		setPinned(ViewContainerLocation.Sidebar, unpinnedSearch);
+	test('pinning, unpinning or moving a view container saves it into the active layout right away, so that it stays when the view container goes away before the layout is saved, and a bar adding a view container as it is registered does not change the layout', async () => {
+		const { service, window, storedLayouts, setPinned, removeViewContainer, addViewContainer } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		await service.createLayout('Review');
+		const movedUnpinned = [{ ...gitlens, pinned: false }, explorer, search];
+		setPinned(ViewContainerLocation.Sidebar, movedUnpinned);
+		const rightAway = storedLayouts()[0].sideBarPinnedViewContainers;
 
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
 		addViewContainer('extension.panel', ViewContainerLocation.Panel);
-		addViewContainer('gitlens', ViewContainerLocation.Sidebar);
 		await service.saveLayout();
 
 		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
-		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, {
-			sideBarPinnedViewContainers: [...unpinnedSearch, gitlens],
+		assert.deepStrictEqual({ rightAway, sideBarPinnedViewContainers, panelPinnedViewContainers }, {
+			rightAway: movedUnpinned,
+			sideBarPinnedViewContainers: movedUnpinned,
 			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
+		});
+	});
+
+	test('while named layouts are disabled, the window shares the pinned view containers of the profile, also when it starts with a named layout active, and pinning does not change the layout, until they are enabled again', async () => {
+		const unpinnedSearch = { ...search, pinned: false };
+		const { service, window, storedLayouts, getPinned, setPinned, setEnabled } = createWindow({ layout: { name: 'Debug', sideBarPinnedViewContainers: [explorer] }, disabled: true, sideBarWindowPinned: [explorer] });
+		await service.saveLayout();
+		const ownAtStart = [...window.windowPinned.keys()];
+		setPinned(ViewContainerLocation.Sidebar, [explorer, unpinnedSearch]);
+		const whileDisabled = { profile: window.profilePinned.get(ViewContainerLocation.Sidebar), stored: storedLayouts()[0].sideBarPinnedViewContainers };
+
+		await setEnabled(true);
+		const whenEnabled = { own: [...window.windowPinned.keys()], shown: getPinned(ViewContainerLocation.Sidebar) };
+		setPinned(ViewContainerLocation.Sidebar, [unpinnedSearch, explorer]);
+		const savedWhenEnabled = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		await setEnabled(false);
+
+		assert.deepStrictEqual({ ownAtStart, whileDisabled, whenEnabled, savedWhenEnabled, ownWhenDisabled: [...window.windowPinned.keys()], profile: window.profilePinned.get(ViewContainerLocation.Sidebar) }, {
+			ownAtStart: [],
+			whileDisabled: { profile: [explorer, unpinnedSearch], stored: [explorer] },
+			whenEnabled: { own: [ViewContainerLocation.Sidebar, ViewContainerLocation.Panel, ViewContainerLocation.AuxiliaryBar], shown: [explorer] },
+			savedWhenEnabled: [unpinnedSearch, explorer],
+			ownWhenDisabled: [],
+			profile: [explorer, unpinnedSearch],
 		});
 	});
 

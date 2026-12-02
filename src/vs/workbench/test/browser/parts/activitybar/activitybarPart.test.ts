@@ -17,7 +17,7 @@ import { COMPACT_FLOATING_PANEL_OUTER_MARGIN, isCompactMenuInTitlebar, IWorkbenc
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IPaneCompositePart } from '../../../../browser/parts/paneCompositePart.js';
-import { getPinnedViewContainers, IPaneCompositeBarOptions, PaneCompositeBar, setWindowPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
+import { getPinnedViewContainers, IPaneCompositeBarOptions, onDidChangePinnedViewContainers, PaneCompositeBar, setWindowPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -95,6 +95,7 @@ class StubPaneCompositePart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = new Emitter<IPaneComposite>().event;
 	onDidPaneCompositeClose = new Emitter<IPaneComposite>().event;
+	onDidChangePinnedViewContainers = Event.None;
 	openPaneComposite(): Promise<IPaneComposite | undefined> { return Promise.resolve(undefined); }
 	getPaneComposites(): PaneCompositeDescriptor[] { return []; }
 	getPaneComposite(): PaneCompositeDescriptor | undefined { return undefined; }
@@ -1370,6 +1371,18 @@ suite('ActivitybarPart', () => {
 			window: [{ id: 'explorer', pinned: false }, { id: 'search', pinned: true }],
 			profile: [{ id: 'explorer', pinned: true, visible: true }],
 		});
+	});
+
+	test('the pinned view containers of the bars that store them under a key change as those of the window or those of the profile change', () => {
+		const { storageService, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer')]);
+		let changes = 0;
+		disposables.add(onDidChangePinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, disposables)(() => changes++));
+
+		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, [{ id: 'explorer', pinned: false }]);
+		storePinned([{ id: 'explorer', pinned: false, visible: true }]);
+		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, undefined);
+
+		assert.strictEqual(changes, 3);
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
