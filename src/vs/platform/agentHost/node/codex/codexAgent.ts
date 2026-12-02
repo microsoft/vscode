@@ -47,7 +47,7 @@ import { ActionType, isChatAction, type SessionAction, type ChatAction } from '.
 import { parseLeadingSlashCommand } from '../../common/agentHostSlashCommand.js';
 import type { ConfigSchema, ModelSelection, ProtectedResourceMetadata, ToolDefinition, AgentSelection } from '../../common/state/protocol/state.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
-import { createErrorResponsePart, withSessionWorkspaceless, CustomizationType, type ClientPluginCustomization, type DirectoryCustomization, type ISessionFolderPickerDecision, type McpServerCustomization, type MessageAttachment, type PendingMessage, type ChatInputAnswer, ChatInputResponseKind, type PluginCustomization, type PolicyState, type ToolCallResult, type ToolResultContent, ToolResultContentType, type Turn, ResponsePartKind } from '../../common/state/sessionState.js';
+import { createErrorResponsePart, withSessionWorkspaceless, CustomizationType, type ClientPluginCustomization, type DirectoryCustomization, type ISessionFolderPickerDecision, type McpServerCustomization, type MessageAttachment, MessageKind, type PendingMessage, type ChatInputAnswer, ChatInputResponseKind, type PluginCustomization, type PolicyState, type ToolCallResult, type ToolResultContent, ToolResultContentType, type Turn, ResponsePartKind } from '../../common/state/sessionState.js';
 import { deriveLegacyDefaultChat } from '../../common/agentHostLegacyDefaultChat.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { ActiveClientToolSet } from '../activeClientState.js';
@@ -182,6 +182,7 @@ export { parseCodexModelSelection, toCodexModelSelectionId } from '../../common/
 import { reportCodexProviderSwitch } from './codexProviderSwitchTelemetry.js';
 import { formatGuardianApprovalMessage, formatGuardianDenialNotification, formatGuardianReviewStatusNotification, summarizeGuardianReviewAction, toGuardianAssessmentEventJson } from './codexGuardianReview.js';
 import { CodexThreadCreationSequencer } from './codexThreadCreationSequencer.js';
+import { CodexSubagentTurnTracker, type CodexSubagentTurnEvent } from './codexSubagentTurnTracker.js';
 import { CODEX_COMPACT_SLASH_COMMAND } from '../codexCompactCommand.js';
 
 const CLIENT_INFO = {
@@ -941,8 +942,8 @@ interface ICodexSubagent {
 	readonly parentSessionId: string;
 	/** Host-side toolCallId of the parent `spawnAgent` collab tool call (routing key). */
 	readonly toolCallId: string;
-	/** The host turn that spawned the child, retained across parent cancellation and replacement sends. */
-	readonly hostTurnId: string;
+	/** Tracks the child's visible turn state and orders follow-up messages with their actions. */
+	readonly turnTracker: CodexSubagentTurnTracker;
 	/**
 	 * Isolated session used to run the shared event mappers for the child
 	 * thread. Shares the parent's `sessionUri` and `acceptedForSession` memo so
@@ -1214,7 +1215,9 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * thread id. Populated when a parent session's `spawnAgent` collab tool
 	 * call completes (carrying the child `receiverThreadIds`); the child's
 	 * subsequent `turn/*` and `item/*` notifications route here instead of
-	 * {@link _sessionIdByThreadId}. Removed on the child's `turn/completed`.
+	 * {@link _sessionIdByThreadId}. Retained across child turns so a reused
+	 * native thread keeps the same child conversation, and removed with its
+	 * parent runtime or connection.
 	 */
 	private readonly _subagentsByThreadId = new Map<string, ICodexSubagent>();
 	/**
@@ -3264,10 +3267,10 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 		this._updateTurnReviewer(session);
 		const mapped = this._withHostTurn(session, params);
-		const subagent = this._subagentsByThreadId.get(params.threadId);
 		const owner = this._turnDiffOwner(session);
 		if (owner) {
-			this._getTurnDiffTracker(owner).start(params.threadId, appTurnId, subagent?.hostTurnId ?? mapped.turn.id);
+			const childOwner = this._childTurnDiffOwners.get(params.threadId);
+			this._getTurnDiffTracker(owner).start(params.threadId, appTurnId, childOwner?.hostTurnId ?? mapped.turn.id);
 		}
 		session.codexTurnIdByHostTurnId.set(mapped.turn.id, appTurnId);
 		this._persistTurnEventId(session, mapped.turn.id, appTurnId);
@@ -3320,8 +3323,8 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (params.item.type !== 'collabAgentToolCall' || !CODEX_CHILD_REUSE_TOOLS.has(params.item.tool)) {
 			return;
 		}
-		const caller = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
-		const hostTurnId = caller?.hostTurnId ?? this._hostTurnId(session, params.turnId);
+		const callerOwner = session.threadId ? this._childTurnDiffOwners.get(session.threadId) : undefined;
+		const hostTurnId = callerOwner?.hostTurnId ?? this._hostTurnId(session, params.turnId);
 		for (const threadId of params.item.receiverThreadIds) {
 			const owner = this._childTurnDiffOwners.get(threadId);
 			if (owner) {
@@ -3452,7 +3455,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	private _handleItemStarted(session: ICodexSession, params: ItemStartedNotification): (SessionAction | ChatAction)[] {
 		this._bindReusedChildren(session, params);
 		if (params.item.type === 'userMessage') {
-			return this._handleSteeredUserMessage(session, params.item.content, params.item.clientId);
+			return this._handleUserMessage(session, params.item.content, params.item.clientId);
 		}
 		if (params.item.type === 'collabAgentToolCall' && params.item.tool === 'spawnAgent') {
 			this._spawnsInFlight.set(`${params.threadId}/${params.item.id}`, session);
@@ -3463,17 +3466,53 @@ export class CodexAgent extends Disposable implements IAgent {
 	/**
 	 * Codex echoes every user message — the turn opener (already shown by
 	 * the workbench before `sendMessage`) and any steered input — as a
-	 * `userMessage` item. Only steered input is buffered in
-	 * {@link ICodexSession.pendingSteeringFlips}; a buffered match is
-	 * promoted into its own visible turn and everything else is dropped.
+	 * `userMessage` item. Root steered input is buffered in
+	 * {@link ICodexSession.pendingSteeringFlips}; a child's opening echo is
+	 * already represented by its lifecycle signal, while later echoes resume
+	 * the same visible child turn or open its next one.
 	 */
-	private _handleSteeredUserMessage(session: ICodexSession, content: readonly UserInput[], clientId: string | null): (SessionAction | ChatAction)[] {
+	private _handleUserMessage(session: ICodexSession, content: readonly UserInput[], clientId: string | null): (SessionAction | ChatAction)[] {
 		const text = extractUserInputText(content);
 		const steering = this._takeMatchingPendingSteering(session, text, clientId);
-		if (!steering) {
-			return [];
+		if (steering) {
+			return this._beginSteeringTurn(session, steering);
 		}
-		return this._beginSteeringTurn(session, steering);
+		const subagent = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
+		if (subagent) {
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onUserMessage(text));
+		}
+		return [];
+	}
+
+	/** Publish tracker output as ordered signals for the parent-routed child conversation. */
+	private _publishSubagentTurnEvents(subagent: ICodexSubagent, events: readonly CodexSubagentTurnEvent[]): void {
+		for (const event of events) {
+			switch (event.kind) {
+				case 'action':
+					this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
+						kind: 'action',
+						resource: subagent.session.chatChannel!,
+						action: event.action,
+						parentToolCallId: subagent.toolCallId,
+					});
+					break;
+				case 'resumed':
+					this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
+						kind: 'subagent_resumed',
+						chat: subagent.session.chatChannel!,
+						toolCallId: subagent.toolCallId,
+						message: { text: event.text, origin: { kind: MessageKind.User } },
+					});
+					break;
+				case 'completed':
+					this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
+						kind: 'subagent_completed',
+						chat: subagent.session.chatChannel!,
+						toolCallId: subagent.toolCallId,
+					});
+					break;
+			}
+		}
 	}
 
 	/**
@@ -3826,9 +3865,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		const subagent = this._subagentsByThreadId.get(threadId);
 		if (subagent) {
 			const actions = mapFn(subagent.session);
-			for (const action of actions) {
-				this._fireSubagent(subagent, action);
-			}
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(actions));
 			return;
 		}
 		const sessionId = this._sessionIdByThreadId.get(threadId);
@@ -3909,9 +3946,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		const subagent = this._subagentsByThreadId.get(params.threadId);
 		if (subagent) {
 			const mapped = this._withHostTurnId(subagent.session, params);
-			for (const action of mapTokenUsageUpdated(subagent.session.mapState, mapped, subagent.session.model?.id)) {
-				this._fireSubagent(subagent, action);
-			}
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(mapTokenUsageUpdated(subagent.session.mapState, mapped, subagent.session.model?.id)));
 			const modelCall = mapTokenUsageModelCallCompleted(mapped, subagent.session.chatChannel!);
 			if (subagent.session.lastModelCallUsageId !== modelCall.modelCallId) {
 				subagent.session.lastModelCallUsageId = modelCall.modelCallId;
@@ -3955,10 +3990,9 @@ export class CodexAgent extends Disposable implements IAgent {
 		const subagent = this._subagentsByThreadId.get(params.threadId);
 		if (subagent) {
 			this._recordTurnFileChanges(subagent.session, params);
-			const actions = mapItemCompleted(subagent.session.mapState, this._withHostTurnId(subagent.session, params));
-			for (const action of actions) {
-				this._fireSubagent(subagent, action);
-			}
+			const mapped = this._withHostTurnId(subagent.session, params);
+			const actions = mapItemCompleted(subagent.session.mapState, mapped);
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(actions));
 			this._settleSpawnItem(params);
 			return;
 		}
@@ -4009,8 +4043,8 @@ export class CodexAgent extends Disposable implements IAgent {
 		const owner = this._turnDiffOwner(session);
 		if (owner) {
 			const tracker = this._getTurnDiffTracker(owner);
-			const child = this._subagentsByThreadId.get(params.threadId);
-			tracker.start(params.threadId, params.turnId, child?.hostTurnId ?? this._hostTurnId(session, params.turnId));
+			const childOwner = this._childTurnDiffOwners.get(params.threadId);
+			tracker.start(params.threadId, params.turnId, childOwner?.hostTurnId ?? this._hostTurnId(session, params.turnId));
 			tracker.markEdited(params.turnId, fileChangePaths(params.item));
 		}
 	}
@@ -4059,8 +4093,8 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * flush/orphan actions to the child conversation but suppress its
 	 * `ChatTurnComplete` — the child conversation's turn is closed cleanly
 	 * (without the parent's checkpoint/changeset/title side effects) by the
-	 * `subagent_completed` signal, which also tears down the child-thread
-	 * tracking.
+	 * `subagent_completed` signal. Its thread route remains available for
+	 * subsequent turns of the same child.
 	 */
 	private _dispatchTurnCompleted(params: TurnCompletedNotification): void {
 		const subagent = this._subagentsByThreadId.get(params.threadId);
@@ -4072,23 +4106,14 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (subagent) {
 			const parent = this._sessions.get(subagent.parentSessionId);
 			if (parent) {
-				this._getTurnDiffTracker(parent).start(params.threadId, params.turn.id, subagent.hostTurnId);
+				const childOwner = this._childTurnDiffOwners.get(params.threadId);
+				this._getTurnDiffTracker(parent).start(params.threadId, params.turn.id, childOwner?.hostTurnId ?? this._hostTurnId(subagent.session, params.turn.id));
 				this._stageTurnDiff(subagent.session, params.turn.id, parent);
 			}
 			const actions = this._handleTurnCompletedNotification(subagent.session, params, false);
-			for (const action of actions) {
-				if (action.type === ActionType.ChatTurnComplete) {
-					continue;
-				}
-				this._fireSubagent(subagent, action);
-			}
-			this._subagentsByThreadId.delete(params.threadId);
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(actions.filter(action => action.type !== ActionType.ChatTurnComplete)));
 			subagent.session.pendingCommandApprovals.denyAll('decline');
-			this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
-				kind: 'subagent_completed',
-				chat: subagent.session.chatChannel!,
-				toolCallId: subagent.toolCallId,
-			});
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onTurnCompleted());
 			return;
 		}
 		const detached = this._detachedChildTurnDiffs(params.threadId, params.turn.id);
@@ -4122,20 +4147,21 @@ export class CodexAgent extends Disposable implements IAgent {
 		const parentChat = session.chatChannel!;
 		const model = item.model || undefined;
 		const taskDescription = item.prompt || undefined;
+		const taskPrompt = typeof item.prompt === 'string' && item.prompt.length > 0 ? item.prompt : undefined;
 		for (const childThreadId of item.receiverThreadIds) {
 			if (this._subagentsByThreadId.has(childThreadId)) {
 				continue;
 			}
 			const subSession = this._createSubagentSession(session, childThreadId, model);
-			const spawningChild = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
-			const hostTurnId = spawningChild?.hostTurnId ?? this._hostTurnId(session, params.turnId);
+			const spawningChildOwner = session.threadId ? this._childTurnDiffOwners.get(session.threadId) : undefined;
+			const hostTurnId = spawningChildOwner?.hostTurnId ?? this._hostTurnId(session, params.turnId);
 			const owner = this._turnDiffOwner(session) ?? session;
 			this._getTurnDiffTracker(owner).trackChild(childThreadId, hostTurnId);
 			this._childTurnDiffOwners.set(childThreadId, { parentSessionId: owner.sessionId, hostTurnId });
 			this._subagentsByThreadId.set(childThreadId, {
 				parentSessionId: session.sessionId,
 				toolCallId: entry.toolCallId,
-				hostTurnId,
+				turnTracker: new CodexSubagentTurnTracker(taskPrompt),
 				session: subSession,
 			});
 			this._emitChatProgress(session, {
@@ -4145,8 +4171,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				agentName: model ?? 'codex',
 				agentDisplayName: model ?? 'Subagent',
 				taskDescription,
-				// Codex surfaces the full delegated instruction as `item.prompt`.
-				taskPrompt: typeof item.prompt === 'string' && item.prompt.length > 0 ? item.prompt : undefined,
+				taskPrompt,
 			});
 			this._logService.trace(`[Codex:${session.sessionId}] subagent spawned thread=${childThreadId} toolCall=${entry.toolCallId} model=${model ?? '(default)'}`);
 		}
@@ -4230,21 +4255,6 @@ export class CodexAgent extends Disposable implements IAgent {
 			mcpPublisherOwner: undefined,
 			clientCustomizations: new CodexClientCustomizationStore(),
 		};
-	}
-
-	/**
-	 * Fire a subagent action tagged with the parent `spawnAgent` tool call.
-	 * The `resource` is the parent chat channel (the key the subagent
-	 * conversation is registered under in the orchestrator); `parentToolCallId`
-	 * routes the action into the child's read-only conversation.
-	 */
-	private _fireSubagent(subagent: ICodexSubagent, action: SessionAction | ChatAction): void {
-		this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
-			kind: 'action',
-			resource: subagent.session.chatChannel!,
-			action,
-			parentToolCallId: subagent.toolCallId,
-		});
 	}
 
 	/**
@@ -4402,7 +4412,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	/** Fire an approval action to the parent session or the subagent conversation. */
 	private _fireApproval(target: { readonly session: ICodexSession; readonly subagent?: ICodexSubagent }, action: SessionAction | ChatAction): void {
 		if (target.subagent) {
-			this._fireSubagent(target.subagent, action);
+			this._publishSubagentTurnEvents(target.subagent, target.subagent.turnTracker.onActions([action]));
 		} else {
 			this._fire(target.session.sessionUri, action);
 		}
@@ -6820,7 +6830,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		const { input } = resolveCodexInput(text, steeringMessage.message.attachments);
 		const threadId = session.threadId;
 		// Buffer so the codex `userMessage` echo can promote this into a
-		// visible turn (see {@link _handleSteeredUserMessage}).
+		// visible turn (see {@link _handleUserMessage}).
 		const steering: ICodexPendingSteering = {
 			pendingMessage: steeringMessage,
 			// Match the text actually sent, including attachment context. Keep the
