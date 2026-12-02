@@ -10119,4 +10119,181 @@ suite('NewChatWidget', () => {
 		});
 	}
 
+	test('falls back to unpersisted quick chat instead of prompting for an automatically pre-selected untrusted workspace, while explicit user picks still prompt', async () => {
+		const folder = URI.file('/untrusted-repo');
+		const quickChat = upcastPartial<ITestSessionWithChat>({ sessionId: 'quick-chat-1', isQuickChat: constObservable(true) });
+		const run = async (origin: WorkspaceSelectionOrigin) => {
+			const openRequests: IOpenNewSessionOptions[] = [];
+			const noWorkspaceCalls: { userSelection?: boolean; preserveNavigation?: boolean; persist?: boolean; automaticFallback?: boolean }[] = [];
+			const removedRecents: URI[] = [];
+			let automaticFallback = false;
+			let pickerState: 'selected' | 'noWorkspace' = 'selected';
+			const onDidChangeSessionTypes = disposables.add(new Emitter<void>());
+			const harness = {
+				_store: { isDisposed: false },
+				_inEditorWindowHost: false,
+				_composesForAllSessions: constObservable(false),
+				_draftHost: undefined,
+				_preserveCustomView: false,
+				_createdSessionId: undefined as string | undefined,
+				_preferredDevContainerFolderUri: undefined as URI | undefined,
+				_pendingWorkspaceCreation: undefined as Promise<IOpenNewSessionResult> | undefined,
+				_pendingPreferredUpgrade: disposables.add(new MutableDisposable()),
+				_newSessionCreation: disposables.add(new MutableDisposable()),
+				_environment: constObservable(undefined),
+				_session: constObservable(undefined),
+				_newChatInput: {
+					canApplyWorkspaceDefault: true,
+					sessionTypePicker: { getPreferredSessionType: () => undefined, getUserPickedSessionType: () => undefined },
+					preparePromptOptionsRefresh: () => false,
+					showPromptOptions: () => { },
+				},
+				_workspaceOptOutEnabled: constObservable(false),
+				_workspaceOptOutTarget: constObservable(undefined),
+				_workspacePicker: {
+					selectedResolved: { providerId: 'local' },
+					get selectionSnapshot() { return { state: pickerState, folderUri: pickerState === 'selected' ? folder : undefined, origin }; },
+					isNoWorkspaceAutomaticFallback: () => automaticFallback,
+					removeFromRecents: (uri: URI) => removedRecents.push(uri),
+				},
+				uriIdentityService: { extUri },
+				sessionsManagementService: { onDidChangeSessionTypes: onDidChangeSessionTypes.event, isQuickChatTargetAvailable: () => true },
+				sessionsService: {
+					openNewSession: async (options: IOpenNewSessionOptions): Promise<IOpenNewSessionResult> => {
+						openRequests.push(options);
+						return options.promptForTrust === false
+							? { session: undefined, trustDeclined: false, trustRequired: true }
+							: { session: undefined, trustDeclined: true };
+					},
+				},
+				logService: { trace: () => { }, error: () => assert.fail('unexpected creation error') },
+				_isPreferredServable: () => true,
+				_requestsDevContainer: () => false,
+				_applyPreferredDevContainer: () => { },
+				_scheduleRecreateOnProviderChange: () => assert.fail('must not schedule provider retry after untrusted fallback'),
+				_restoreNoWorkspaceDraft: async () => { },
+				selectNoWorkspace: (_options: unknown, selectionOptions?: { userSelection?: boolean; preserveNavigation?: boolean; persist?: boolean; automaticFallback?: boolean }) => {
+					noWorkspaceCalls.push(selectionOptions ?? {});
+					pickerState = 'noWorkspace';
+					automaticFallback = selectionOptions?.automaticFallback === true;
+					return quickChat;
+				},
+			};
+			const widget: NewChatWidget = Object.assign(Object.create(NewChatWidget.prototype), harness);
+			const result = await (Reflect.get(NewChatWidget.prototype, '_onWorkspaceSelected') as (folderUri: URI | undefined) => Promise<IOpenNewSessionResult | undefined>).call(widget, folder);
+			const defaultBlocker = Reflect.get(NewChatWidget.prototype, '_getWorkspaceDefaultBlocker').call(widget);
+			return {
+				promptForTrust: openRequests[0]?.promptForTrust,
+				trustRequired: result?.trustRequired,
+				trustDeclined: result?.trustDeclined,
+				noWorkspaceCalls,
+				removedRecents: removedRecents.length,
+				createdSessionId: Reflect.get(widget, '_createdSessionId'),
+				defaultBlocker,
+			};
+		};
+
+		assert.deepStrictEqual({
+			recent: await run(WorkspaceSelectionOrigin.VSCodeRecent),
+			checked: await run(WorkspaceSelectionOrigin.CheckedWorkspace),
+			user: await run(WorkspaceSelectionOrigin.User),
+		}, {
+			recent: {
+				promptForTrust: false,
+				trustRequired: true,
+				trustDeclined: false,
+				noWorkspaceCalls: [{ userSelection: false, preserveNavigation: true, persist: false, automaticFallback: true }],
+				removedRecents: 0,
+				createdSessionId: 'quick-chat-1',
+				defaultBlocker: undefined,
+			},
+			checked: {
+				promptForTrust: false,
+				trustRequired: true,
+				trustDeclined: false,
+				noWorkspaceCalls: [{ userSelection: false, preserveNavigation: true, persist: false, automaticFallback: true }],
+				removedRecents: 0,
+				createdSessionId: 'quick-chat-1',
+				defaultBlocker: undefined,
+			},
+			user: {
+				promptForTrust: undefined,
+				trustRequired: undefined,
+				trustDeclined: true,
+				noWorkspaceCalls: [],
+				removedRecents: 1,
+				createdSessionId: undefined,
+				defaultBlocker: 'preserved',
+			},
+		});
+	});
+
+	test('applyNoWorkspace automatic fallback records _createdSessionId so a later trusted default handoff can replace it', () => {
+		const quickChat = upcastPartial<ITestSessionWithChat>({ sessionId: 'quick-chat-fallback', isQuickChat: constObservable(true) });
+		const trustedFolder = URI.file('/trusted-editor-repo');
+		const session = observableValue<ITestSessionWithChat | undefined>('session', undefined);
+		let pickerState: 'none' | 'noWorkspace' | 'selected' = 'none';
+		let pickerFolder: URI | undefined;
+		let automaticFallback = false;
+		const harness = {
+			_inEditorWindowHost: false,
+			_composesForAllSessions: constObservable(false),
+			_draftHost: undefined,
+			_detached: false,
+			_createdSessionId: undefined as string | undefined,
+			_preferredDevContainerFolderUri: undefined as URI | undefined,
+			_pendingPreferredUpgrade: disposables.add(new MutableDisposable()),
+			_newSessionCreation: disposables.add(new MutableDisposable()),
+			_environment: constObservable(undefined),
+			_session: session,
+			_workspaceOptOutTarget: constObservable(undefined),
+			_newChatInput: {
+				get canApplyWorkspaceDefault() { return Reflect.get(NewChatWidget.prototype, '_canApplyWorkspaceDefault').call(widget); },
+			},
+			_workspacePicker: {
+				selectionRevision: 0,
+				get selectionSnapshot() { return { state: pickerState, folderUri: pickerFolder, origin: WorkspaceSelectionOrigin.None }; },
+				isNoWorkspaceAutomaticFallback: () => automaticFallback,
+				selectNoWorkspace: (userSelection = true, _persist = true, fallback = false) => {
+					pickerState = 'noWorkspace';
+					pickerFolder = undefined;
+					automaticFallback = fallback && !userSelection;
+				},
+				setSelectedWorkspace: (folder: URI) => {
+					pickerState = 'selected';
+					pickerFolder = folder;
+					automaticFallback = false;
+				},
+			},
+			uriIdentityService: { extUri },
+			sessionsManagementService: { isQuickChatTargetAvailable: () => true },
+			sessionsService: {
+				openQuickChat: () => {
+					session.set(quickChat, undefined);
+					return quickChat;
+				},
+			},
+			logService: { trace: () => { }, error: () => assert.fail('unexpected error') },
+		};
+		const widget: NewChatWidget = Object.assign(Object.create(NewChatWidget.prototype), harness);
+
+		const fallbackResult = widget.applyNoWorkspace({ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true });
+		const canApplyDefaultAfterFallback = Reflect.get(NewChatWidget.prototype, '_canApplyWorkspaceDefault').call(widget);
+		const trustedDefaultResult = widget.selectWorkspace(trustedFolder, { isDefault: true, selectionOrigin: WorkspaceSelectionOrigin.WindowContext });
+
+		assert.deepStrictEqual({
+			fallbackResult,
+			createdSessionId: Reflect.get(widget, '_createdSessionId'),
+			canApplyDefaultAfterFallback,
+			trustedDefaultResult,
+			selectedFolder: pickerFolder?.path,
+		}, {
+			fallbackResult: 'applied',
+			createdSessionId: 'quick-chat-fallback',
+			canApplyDefaultAfterFallback: true,
+			trustedDefaultResult: 'applied',
+			selectedFolder: '/trusted-editor-repo',
+		});
+	});
+
 });

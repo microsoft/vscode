@@ -10,7 +10,8 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { localize } from '../../../nls.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Schemas } from '../../../base/common/network.js';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
 import { autorun, derived, IObservable, observableValue } from '../../../base/common/observable.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
@@ -19,9 +20,11 @@ import { ILabelService } from '../../label/common/label.js';
 import { ILogService } from '../../log/common/log.js';
 import { observableConfigValue } from '../../observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
+import { IWorkspaceTrustManagementService } from '../../workspace/common/workspaceTrust.js';
 import { hasKey } from '../../../base/common/types.js';
 
 import { type IAgentConnection } from '../common/agentService.js';
+import { resolveRemoteAgentHostTrustAuthorities } from '../common/remoteAgentHostAuthority.js';
 import {
 	IRemoteAgentHostService,
 	RemoteAgentHostConnectionStatus,
@@ -150,7 +153,18 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		}
 		return entries;
 	});
+	private readonly _knownEntries = derived(this, reader => {
+		let entries: IRemoteAgentHostEntry[] = [];
+		for (const factory of this._connectionFactoriesObservable.read(reader)) {
+			for (const entry of (factory.knownEntries ?? factory.entries).read(reader)) {
+				entries = this._upsertEntry(entries, entry);
+			}
+		}
+		return entries;
+	});
 	readonly onDidChangeConfiguredEntries = Event.fromObservableLight(this._configuredEntries);
+	private readonly _trustAuthorityMappings = this._register(new DisposableMap<string, IDisposable>());
+	private readonly _trustAuthorityMappingKeys = new Map<string, string>();
 	/** In-flight connection attempts, keyed by normalized address. */
 	private readonly _pendingConnects = new Map<string, IPendingConnectionAttempt>();
 	/**
@@ -207,6 +221,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		@ILogService private readonly _logService: ILogService,
 		@ILabelService private readonly _labelService: ILabelService,
 		@IStorageService private readonly _storageService: IStorageService,
+		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
 
@@ -240,7 +255,44 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			this._remoteAgentHostsAutoConnect.read(reader);
 			this._reconcileConnections();
 		}));
+		this._register(autorun(reader => {
+			this._reconcileTrustAuthorityMappings(this._knownEntries.read(reader));
+		}));
 
+	}
+
+	private _reconcileTrustAuthorityMappings(entries: readonly IRemoteAgentHostEntry[]): void {
+		if (this._store.isDisposed || !this._workspaceTrustManagementService?.registerTrustAuthorityMapping) {
+			return;
+		}
+		const desiredAddresses = new Set<string>();
+		for (const entry of entries) {
+			const remoteAuthorities = resolveRemoteAgentHostTrustAuthorities(entry, entries);
+			if (!remoteAuthorities) {
+				continue;
+			}
+			const address = this._entryAddress(entry);
+			desiredAddresses.add(address);
+			const authority = agentHostAuthority(address);
+			const key = `${authority}\0${remoteAuthorities.primary}\0${remoteAuthorities.alternates.join('\0')}`;
+			if (this._trustAuthorityMappingKeys.get(address) === key) {
+				continue;
+			}
+			this._trustAuthorityMappingKeys.set(address, key);
+			this._trustAuthorityMappings.set(address, this._workspaceTrustManagementService.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority,
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: remoteAuthorities.primary,
+				alternateTargetAuthorities: remoteAuthorities.alternates.length ? remoteAuthorities.alternates : undefined,
+			}));
+		}
+		for (const address of [...this._trustAuthorityMappingKeys.keys()]) {
+			if (!desiredAddresses.has(address)) {
+				this._trustAuthorityMappingKeys.delete(address);
+				this._trustAuthorityMappings.deleteAndDispose(address);
+			}
+		}
 	}
 
 	getDisplayNameOverride(address: string): string | undefined {
@@ -1226,6 +1278,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			handle.disposable.dispose();
 		}
 		this._labelFormatters.clear();
+		this._trustAuthorityMappingKeys.clear();
 		super.dispose();
 	}
 }

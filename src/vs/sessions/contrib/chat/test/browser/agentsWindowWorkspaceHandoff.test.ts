@@ -24,7 +24,7 @@ import { IViewsService } from '../../../../../workbench/services/views/common/vi
 import { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { ISessionsSetUpService } from '../../../../browser/sessionsSetUpService.js';
 import { WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
-import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IOpenNewSessionOptions, ISessionNavigationRequest, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
@@ -39,6 +39,8 @@ import { writeNewChatDraftState } from '../../../../../workbench/contrib/session
 import { ITestSessionsService, ITestSessionWithChat, stubFocusedSessionHostFromSessionsService, withCreatedStatus } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IRemoteWorkspaceFolder, IRemoteWorkspaceHandoffService, RemoteWorkspaceHandoffResult } from '../../../../common/remoteWorkspaceHandoff.js';
 import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 
 suite('Agents Window workspace handoff', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -66,6 +68,8 @@ suite('Agents Window workspace handoff', () => {
 		let providerReady = true;
 		let providerId = 'local';
 		let acceptsWorkspace = (_folder: URI) => true;
+		let requiresWorkspaceTrust = false;
+		let isTrustedUri = (_uri: URI) => true;
 		let viewReady = true;
 		let applies = true;
 		let defaultAllowed = true;
@@ -113,8 +117,14 @@ suite('Agents Window workspace handoff', () => {
 				if (resolutionError) {
 					throw resolutionError;
 				}
-				return providerReady && acceptsWorkspace(folder) ? { providerId, workspace: upcastPartial({}) } : undefined;
+				return providerReady && acceptsWorkspace(folder) ? { providerId, workspace: upcastPartial<ISessionWorkspace>({ requiresWorkspaceTrust }) } : undefined;
 			},
+		}));
+		instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({
+			getUriTrustInfo: async uri => ({ uri, trusted: isTrustedUri(uri) }),
+		}));
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({
+			untitledWorkspacesHome: URI.file('/untitled-workspaces'),
 		}));
 		const sessionsPartService = upcastPartial<ISessionsPartService>({
 			getSessionView: () => viewReady ? upcastPartial<SessionView>({
@@ -185,6 +195,8 @@ suite('Agents Window workspace handoff', () => {
 			set providerReady(value: boolean) { providerReady = value; },
 			set providerId(value: string) { providerId = value; },
 			set acceptsWorkspace(value: (folder: URI) => boolean) { acceptsWorkspace = value; },
+			set requiresWorkspaceTrust(value: boolean) { requiresWorkspaceTrust = value; },
+			set isTrustedUri(value: (uri: URI) => boolean) { isTrustedUri = value; },
 			set viewReady(value: boolean) { viewReady = value; },
 			set applies(value: boolean) { applies = value; },
 			set defaultAllowed(value: boolean) { defaultAllowed = value; },
@@ -877,6 +889,52 @@ suite('Agents Window workspace handoff', () => {
 		}, {
 			restored: { state: 'preservedSession', opened: 0, selections: 0 },
 			superseded: { opened: 0, selections: 0 },
+		});
+	});
+
+	test('picks quick chat instead of pre-selecting an untrusted local, remote, or multi-root workspace, while keeping trusted folders and drafts', async () => {
+		const untrustedLocal = createHarness();
+		untrustedLocal.requiresWorkspaceTrust = true;
+		untrustedLocal.isTrustedUri = () => false;
+		await untrustedLocal.open(false);
+
+		const trustedLocal = createHarness();
+		trustedLocal.requiresWorkspaceTrust = true;
+		trustedLocal.isTrustedUri = uri => uri.toString() === folderUri.toString();
+		await trustedLocal.open(false);
+
+		const untrustedRemote = createHarness();
+		untrustedRemote.requiresWorkspaceTrust = true;
+		untrustedRemote.isTrustedUri = () => false;
+		untrustedRemote.remoteResolution = { folderUri: agentHostFolder };
+		await untrustedRemote.handoff.selectWorkspace({ remote: { kind: 'ssh', folder: remoteFolder }, preferDevContainer: false, isDefault: false }, state => untrustedRemote.states.push(state));
+
+		const untrustedWorkspaceFile = createHarness();
+		untrustedWorkspaceFile.requiresWorkspaceTrust = true;
+		const wsFile = URI.file('/work/app.code-workspace');
+		const wsFolders = [URI.file('/work/client'), URI.file('/work/server')];
+		untrustedWorkspaceFile.openWorkspaceResult = async () => ({ uri: wsFile, name: 'App', folders: wsFolders, owned: false });
+		// Folders are trusted, but the saved .code-workspace file is not.
+		untrustedWorkspaceFile.isTrustedUri = uri => uri.path !== wsFile.path;
+		await untrustedWorkspaceFile.openWorkspace({ file: wsFile, folders: wsFolders });
+
+		const untrustedWithDraft = createHarness();
+		untrustedWithDraft.requiresWorkspaceTrust = true;
+		untrustedWithDraft.isTrustedUri = () => false;
+		await untrustedWithDraft.openDraft({ inputText: 'Work on this folder', attachments: [] });
+
+		assert.deepStrictEqual({
+			untrustedLocal: { state: untrustedLocal.states.at(-1), selections: untrustedLocal.selections.length, noWorkspace: untrustedLocal.noWorkspaceSelections, notifications: untrustedLocal.notificationMessages },
+			trustedLocal: { state: trustedLocal.states.at(-1), selections: trustedLocal.selections.map(s => s.folder.path), noWorkspace: trustedLocal.noWorkspaceSelections.length },
+			untrustedRemote: { state: untrustedRemote.states.at(-1), selections: untrustedRemote.selections.length, noWorkspace: untrustedRemote.noWorkspaceSelections, notifications: untrustedRemote.notificationMessages },
+			untrustedWorkspaceFile: { state: untrustedWorkspaceFile.states.at(-1), selections: untrustedWorkspaceFile.selections.length, noWorkspace: untrustedWorkspaceFile.noWorkspaceSelections },
+			untrustedWithDraft: { state: untrustedWithDraft.states.at(-1), selections: untrustedWithDraft.selections.map(s => s.folder.path), noWorkspace: untrustedWithDraft.noWorkspaceSelections.length },
+		}, {
+			untrustedLocal: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }], notifications: [] },
+			trustedLocal: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
+			untrustedRemote: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }], notifications: [] },
+			untrustedWorkspaceFile: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }] },
+			untrustedWithDraft: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
 		});
 	});
 });
