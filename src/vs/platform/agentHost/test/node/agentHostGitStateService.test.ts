@@ -1239,6 +1239,37 @@ suite('AgentHostGitStateService', () => {
 		});
 	}));
 
+	test('drops a read that ran against the base branch recorded before it ended, so the newly published base does not flip back', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const h = createHarness();
+		const oldBase: ISessionGitState = { branchName: 'feature', baseBranchName: 'main', baseBranchRef: 'refs/remotes/origin/main' };
+		seedSession(h.stateManager, { workingDirectory: WORKING_DIRECTORY, gitState: oldBase });
+		const session = URI.parse(SESSION);
+		await h.stateStore.load(session);
+		const publishedBases: (string | undefined)[] = [];
+		disposables.add(h.service.onDidRefreshSessionGitState(() => publishedBases.push(h.service.getSessionGitState(SESSION)?.baseBranchName)));
+		const backgroundRead = new DeferredPromise<ISessionGitState | undefined>();
+		h.setGitResultPromise(backgroundRead.p);
+		const background = h.service.refreshSessionGitState(SESSION);
+		await timeout(0);
+
+		// As the base branch operation does while the background read runs.
+		await h.stateStore.writeMetadata(session, session, { [META_DIFF_BASE_BRANCH]: 'refs/remotes/origin/other' }, SessionStateMirrorFlush.Immediate);
+		await h.service.setSessionBaseBranch(SESSION, { kind: 'remote', ref: 'refs/remotes/origin/other', remote: 'origin', branch: 'other' });
+		const labelAfterPick = h.service.getSessionGitState(SESSION)?.baseBranchName;
+		h.setGitResultPromise(undefined);
+		h.setGitResult({ branchName: 'feature', baseBranchName: 'other', baseBranchRef: 'refs/remotes/origin/other', outgoingChanges: 5 });
+		const operation = h.service.refreshSessionGitState(SESSION, undefined, { force: true, immediate: true });
+		backgroundRead.complete(oldBase);
+		await Promise.all([background, operation]);
+
+		assert.deepStrictEqual({ labelAfterPick, readBases: h.gitBaseBranches, publishedBases, gitState: h.service.getSessionGitState(SESSION) }, {
+			labelAfterPick: 'other',
+			readBases: ['refs/remotes/origin/main', 'refs/remotes/origin/other'],
+			publishedBases: ['other'],
+			gitState: { branchName: 'feature', baseBranchName: 'other', baseBranchRef: 'refs/remotes/origin/other', outgoingChanges: 5 },
+		});
+	}));
+
 	test('keeps separate GitHub state and pull requests for a chat in another folder', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const h = createHarness();
 		const chat = buildChatUri(SESSION, 'peer');

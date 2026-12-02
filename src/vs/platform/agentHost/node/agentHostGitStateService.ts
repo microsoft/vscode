@@ -633,7 +633,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	/**
 	 * Reads the Git state of the directory a key resolves to when the read starts, and publishes what changed.
 	 * @returns Whether the key cools down before its next read; it does not when it resolved to no directory, or when
-	 * the result was dropped because the key moved to another directory during the read.
+	 * the result was dropped because the key moved to another directory or base branch during the read.
 	 */
 	private async _readAndPublishGitState(sessionKey: string, refresh: IPendingGitStateRefresh): Promise<boolean> {
 		const { credentials, force } = refresh;
@@ -651,9 +651,11 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 
 			const baseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const gitState = await this._readGitState(workingDirectoryUri, baseBranchRef, force);
+			// A base branch recorded during the read is published right away, which this read against the previous base must not undo.
+			const currentBaseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const currentWorkingDirectory = this._resolveGitStateWorkingDirectory(sessionKey);
-			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory))) {
-				// Not cooling down lets a refresh of the key's new working directory start right away.
+			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory)) || currentBaseBranchRef !== baseBranchRef) {
+				// Not cooling down lets a refresh of the key's new working directory or base start right away.
 				return false;
 			}
 			// An `undefined` result is inconclusive: it is returned both when
