@@ -444,13 +444,26 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			});
 		})();
 
+		/**
+		 * How far a base branch change this client started got: from the pick until the host reports the Branch changeset
+		 * `Computing` against the new base, then `computing`, during which loading follows the host, whose `Ready` shows
+		 * the new files while the operation still refreshes the Git state.
+		 */
+		const baseBranchChangeObs = derivedObservableWithCache<'none' | 'awaitingComputation' | 'computing'>(this, (reader, lastValue) => {
+			if (!this._locallyRunningOperationCounts.read(reader).has(SET_BASE_BRANCH_OPERATION_ID)) {
+				return 'none';
+			}
+			const changesetState = this.changesetStateObs.read(reader).read(reader);
+			const computing = !!changesetState && !(changesetState instanceof Error) && changesetState.status === ChangesetStatus.Computing;
+			return computing || lastValue === 'computing' ? 'computing' : 'awaitingComputation';
+		});
+
 		this.isLoadingChanges = derived(reader => {
 			if (providedChangesObs.read(reader) !== undefined || streamingChangesObs.read(reader) !== undefined) {
 				return false;
 			}
 
-			// Loading starts at the pick, before the host reports the computation against the new base.
-			if (this._locallyRunningOperationCounts.read(reader).has(SET_BASE_BRANCH_OPERATION_ID)) {
+			if (baseBranchChangeObs.read(reader) === 'awaitingComputation') {
 				return true;
 			}
 
