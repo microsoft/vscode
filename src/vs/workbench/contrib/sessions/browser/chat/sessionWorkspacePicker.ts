@@ -55,7 +55,8 @@ import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js'
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
@@ -746,6 +747,7 @@ export class WorkspacePicker extends Disposable {
 		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IProductService productService: IProductService,
+		@IThemeService private readonly themeService: IThemeService,
 	) {
 		super();
 		// First, so that the revision has moved for every other listener of a change
@@ -804,6 +806,8 @@ export class WorkspacePicker extends Disposable {
 		}));
 
 		this._pickerGroupContext = SessionWorkspacePickerGroupContext.bindTo(this.contextKeyService);
+		// The selected workspace's icon color depends on the theme
+		this._register(this.themeService.onDidColorThemeChange(() => this._updateTriggerLabel()));
 		this._register(this._devContainerAvailabilityLimiter.onDrained(() => this._devContainerAvailabilityRefresh.schedule()));
 		this._register(autorun(reader => {
 			this.options.environment?.read(reader);
@@ -2902,7 +2906,8 @@ export class WorkspacePicker extends Disposable {
 				&& this._getCurrentRepositoryId() === undefined;
 			contents.slot.toggleAttribute('hidden', hideForSelectedWorkspace || hideForMissingWorkspace || hideForMissingGitHubRepository);
 			trigger.classList.toggle('selected', noWorkspaceSelected || (reflectsWorkspace && workspace !== undefined) || isSelectedCategory || badgeCount > 0 || relatedGitHubInfo !== undefined);
-			const chip = reflectsWorkspace && workspace ? this._getSessionWorkspaceChip() ?? this._getLocationChip(workspace, this._selectedResolved?.providerId) : undefined;
+			const sessionWorkspaceChip = reflectsWorkspace && workspace ? this._getSessionWorkspaceChip() : undefined;
+			const chip = sessionWorkspaceChip ?? (reflectsWorkspace && workspace ? this._getLocationChip(workspace, this._selectedResolved?.providerId) : undefined);
 			const workspaceIcon = chip?.icon ?? (workspace ? this._getWorkspaceIcon(workspace) : undefined);
 			const icon = noWorkspaceSelected
 				? getNoWorkspaceChoicePresentation(undefined).icon
@@ -2917,6 +2922,7 @@ export class WorkspacePicker extends Disposable {
 					trigger.prepend(contents.icon);
 				}
 				contents.icon.className = ThemeIcon.asClassName(icon);
+				contents.icon.style.color = sessionWorkspaceChip?.iconColor ?? '';
 			}
 			const emptyLabel = reflectsWorkspace && (clearable || this.options.environment?.get())
 				? localize('workspacePicker.chooseWorkspace', "Choose Workspace")
@@ -3442,13 +3448,19 @@ export class WorkspacePicker extends Disposable {
 	}
 
 	/** The chip of the workspace picked from the Workspaces group: its name and icon, described by its folders. */
-	private _getSessionWorkspaceChip(): { readonly icon: ThemeIcon; readonly label: string; readonly description: string } | undefined {
+	private _getSessionWorkspaceChip(): { readonly icon: ThemeIcon; readonly iconColor: string | undefined; readonly label: string; readonly description: string } | undefined {
 		const workspace = this.selectedSessionWorkspace;
 		return workspace && {
 			icon: getSessionWorkspaceIcon(workspace.icon),
+			iconColor: this._getSessionWorkspaceIconColor(workspace),
 			label: workspace.name,
 			description: localize('workspacePicker.sessionWorkspace.chipDescription', "Workspace {0}: {1}", workspace.name, workspace.folders.map(folder => this.labelService.getUriLabel(folder, { noPrefix: true })).join(', ')),
 		};
+	}
+
+	/** The CSS color of a workspace's icon, as the sessions list draws it: readable on the picker and the composer. */
+	private _getSessionWorkspaceIconColor(workspace: IRecentSessionWorkspace): string | undefined {
+		return getSessionWorkspaceCssColor(workspace.color, this.themeService.getColorTheme());
 	}
 
 	/**
@@ -3624,6 +3636,7 @@ export class WorkspacePicker extends Disposable {
 				label: name,
 				description,
 				group: { title: '', icon: workspace.missing ? Codicon.warning : getSessionWorkspaceIcon(workspace.icon) },
+				iconColor: workspace.missing ? undefined : this._getSessionWorkspaceIconColor(workspace),
 				disabled: !workspace.missing && this._isProviderUnavailable(providerId),
 				hover: { content: this._getSessionWorkspaceFoldersHover(workspace), tabThroughPanel: true },
 				// A missing workspace cannot be picked: it opens for editing, to repair or remove it

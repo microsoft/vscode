@@ -73,6 +73,9 @@ import { AutomationToolCatalog, IAutomationProviderConfiguration, IAutomationWor
 import { IWorkspacesService } from '../../../../../platform/workspaces/common/workspaces.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -407,7 +410,7 @@ function createTestPicker(
 	fileDialogService: Partial<IFileDialogService> = {},
 	workspacesService: IWorkspacesService = { getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None } as unknown as IWorkspacesService,
 	recentWorkspacesService?: ISessionsRecentWorkspacesService,
-	options?: IWorkspacePickerOptions & { readonly configuration?: Record<string, unknown>; readonly quality?: string; readonly telemetryService?: ITelemetryService; readonly hoverService?: IHoverService; readonly commandService?: Partial<ICommandService>; readonly sessionWorkspacesService?: Partial<ISessionWorkspacesService> },
+	options?: IWorkspacePickerOptions & { readonly configuration?: Record<string, unknown>; readonly quality?: string; readonly telemetryService?: ITelemetryService; readonly hoverService?: IHoverService; readonly commandService?: Partial<ICommandService>; readonly sessionWorkspacesService?: Partial<ISessionWorkspacesService>; readonly themeService?: IThemeService },
 	fileService: IFileService = upcastPartial<IFileService>({
 		onDidFilesChange: Event.None,
 		onDidChangeFileSystemProviderRegistrations: Event.None,
@@ -457,6 +460,7 @@ function createTestPicker(
 	instantiationService.stub(ISessionWorkspacesService, options?.sessionWorkspacesService ?? { workspaces: constObservable([]), getWorkspace: () => undefined, touchWorkspace: () => { } });
 	instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.path }));
 	instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options?.quality }));
+	instantiationService.stub(IThemeService, options?.themeService ?? new TestThemeService());
 	if (agentHostFilterService) {
 		instantiationService.stub(IAgentHostFilterService, agentHostFilterService);
 		instantiationService.stub(IWorkbenchLayoutService, layoutService ?? {});
@@ -541,7 +545,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, allowedWorkspace?: IObservable<URI | undefined>, themeService?: IThemeService) {
 		const catalog = Array.isArray(workspaceList) ? constObservable(workspaceList) : workspaceList as IObservable<readonly IRecentSessionWorkspace[]>;
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
@@ -553,6 +557,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			allowedWorkspace,
 			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: enabled },
 			quality,
+			themeService,
 			commandService: { executeCommand: async (id: string, arg: unknown) => { commands.push([id, arg]); return undefined; } },
 			sessionWorkspacesService: {
 				workspaces: catalog,
@@ -605,6 +610,39 @@ suite('WorkspacePicker - Workspaces group', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ folder: picker.selectedFolderUri?.path, workspace: picker.selectedSessionWorkspace, touched, commands: commands.map(([id, uri]) => [id, (uri as URI).path]) }, {
 			folder: selected, workspace: undefined, touched: [], commands: [['sessions.workspaces.edit', '/ws/gone.code-workspace']],
+		});
+	});
+
+	test('draws a workspace icon in its color on its row and on the composer pill, and in the foreground in high contrast', async () => {
+		// Folders its provider resolves, so that the composer pill shows the selection
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		const themed: IRecentSessionWorkspace = { uri: URI.file('/ws/themed.code-workspace'), name: 'Themed', folders: [URI.file('/agent-host/docs')], owned: true, icon: 'beaker', color: 'charts.red' };
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink, themed, gone], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		const pill = () => {
+			const icon = container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)');
+			return { icon: [...icon?.classList ?? []].find(name => name.startsWith('codicon-')), color: icon?.style.color };
+		};
+		const rows = workspaceRows().map(row => ({ label: row.label, icon: row.group?.icon?.id, color: row.iconColor }));
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		const pink1 = pill();
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		const highContrast = { pill: pill(), row: workspaceRows()[0].iconColor };
+		await picker.dispatchItem(workspaceRows()[1].item!);
+		const themed1 = pill();
+		await picker.dispatchFolder(URI.file('/agent-host/app'), 'local-agent-host');
+		assert.deepStrictEqual({ rows, pink: pink1, highContrast, themed: themed1, folder: pill() }, {
+			rows: [
+				{ label: 'Pink', icon: 'rocket', color: '#e91e63' },
+				{ label: 'Themed', icon: 'beaker', color: 'var(--vscode-charts-red)' },
+				{ label: 'Gone', icon: 'warning', color: undefined },
+			],
+			pink: { icon: 'codicon-rocket', color: 'rgb(233, 30, 99)' },
+			highContrast: { pill: { icon: 'codicon-rocket', color: 'var(--vscode-foreground)' }, row: 'var(--vscode-foreground)' },
+			themed: { icon: 'codicon-beaker', color: 'var(--vscode-charts-red)' },
+			folder: { icon: 'codicon-folder', color: '' },
 		});
 	});
 
@@ -8253,6 +8291,7 @@ function createTestablePicker(
 		[SESSIONS_WORKSPACES_ENABLED_SETTING]: false,
 	}));
 	instantiationService.stub(ICommandService, commandService);
+	instantiationService.stub(IThemeService, new TestThemeService());
 	instantiationService.stub(IFileDialogService, {});
 	instantiationService.stub(IDialogService, new TestDialogService());
 	instantiationService.stub(IFileService, upcastPartial<IFileService>({
@@ -9562,6 +9601,7 @@ suite('WorkspacePicker - Tab discovery', () => {
 		instantiationService.stub(IOutputService, {});
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [SESSIONS_WORKSPACES_ENABLED_SETTING]: false }));
 		instantiationService.stub(ICommandService, { executeCommand: async () => { } });
+		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IFileDialogService, {});
 		instantiationService.stub(IDialogService, new TestDialogService());
 		instantiationService.stub(IFileService, upcastPartial<IFileService>({
