@@ -53,7 +53,6 @@
     "libsodium-wrappers": "^0.8.4",
     "minimist": "^1.2.8",
     "node-pty": "^1.2.0-beta.19",
-    "ssh2": "^1.16.0",
     "tar": "^7.5.20",
     "tas-client": "0.4.6",
     "vscode-oniguruma": "1.7.0",
