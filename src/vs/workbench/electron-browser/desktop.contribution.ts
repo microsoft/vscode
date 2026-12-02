@@ -28,7 +28,6 @@ import { NativeWindow } from './window.js';
 import { ModifierKeyEmitter } from '../../base/browser/dom.js';
 import { applicationConfigurationNodeBase, securityConfigurationNodeBase } from '../common/configuration.js';
 import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from '../../platform/window/electron-browser/window.js';
-import { getSnapWaylandWindowControlsStyle, WindowControlsStyle } from '../../platform/window/common/window.js';
 import product from '../../platform/product/common/product.js';
 
 // Actions
@@ -250,7 +249,7 @@ import product from '../../platform/product/common/product.js';
 			'window.controlsStyle': {
 				'type': 'string',
 				'enum': ['native', 'custom', 'hidden'],
-				'default': getSnapWaylandWindowControlsStyle() ?? WindowControlsStyle.NATIVE,
+				'default': 'native',
 				'included': !isMacintosh,
 				'scope': ConfigurationScope.APPLICATION,
 				'description': localize('controlsStyle', "Adjust the appearance of the window controls to be native by the OS, custom drawn or hidden. Changes require a full restart to apply."),
