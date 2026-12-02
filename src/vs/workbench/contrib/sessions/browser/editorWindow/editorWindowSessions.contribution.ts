@@ -40,6 +40,7 @@ import { SessionWorkspacesService } from '../sessionWorkspacesService.js';
 import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
+import { SessionsWindowChatsContribution } from '../views/sessionsWindowChats.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { EditorWindowAgentFeedbackService, EditorWindowAquariumService, EditorWindowCodeReviewService, EditorWindowCustomViewService, EditorWindowPinnedCanvasService, EditorWindowSideChatPlacementService } from './editorWindowNullServices.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
@@ -114,6 +115,8 @@ registerWorkbenchContribution2(EditorWindowAutomationToolsContribution.ID, Edito
 registerWorkbenchContribution2(EditorWindowWorktreeCleanup.ID, EditorWindowWorktreeCleanup, { editorTypeId: SessionWorktreeCleanupEditor.ID });
 // Mounts the focused chat's folders while the window is in Agents mode; does nothing in other editor windows
 registerWorkbenchContribution2(WorkspaceFolderManagementContribution.ID, WorkspaceFolderManagementContribution, WorkbenchPhase.AfterRestored);
+// Remembers the chats the window starts in Agents mode, which its sessions list shows by default
+registerWorkbenchContribution2(SessionsWindowChatsContribution.ID, SessionsWindowChatsContribution, WorkbenchPhase.AfterRestored);
 // Saves the editor history when the window enters Agents mode and restores it when it leaves; starts with the workbench,
 // before anything can switch the mode
 registerWorkbenchContribution2(AgentsModeEditorHistoryContribution.ID, AgentsModeEditorHistoryContribution, WorkbenchPhase.BlockStartup);

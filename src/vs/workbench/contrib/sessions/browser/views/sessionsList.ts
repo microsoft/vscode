@@ -352,6 +352,11 @@ interface ISessionsListControlOptions {
 	readonly otherWorkspaces?: IObservable<{ readonly showingAll: boolean; readonly count: number; readonly label: string } | undefined>;
 	toggleOtherWorkspaces?(): void;
 	/**
+	 * In a folder or workspace window in Agents mode: which chats without a workspace the window started, the only ones the
+	 * list shows. Undefined elsewhere, where the list shows all chats.
+	 */
+	readonly windowChats?: IObservable<{ readonly isOwn: (session: ISession) => boolean } | undefined>;
+	/**
 	 * Whether Inbox shows its scope bar where the window offers one, so that the bar's pick narrows Inbox; it does unless
 	 * this is false. Without it, the pick narrows Inbox only as it narrows every grouping ({@link scopeBar},
 	 * {@link scopePickFixed}), and the filters keep it for when the bar shows again.
@@ -1110,6 +1115,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 		if (this.options.otherWorkspaces) {
 			this._register(runOnChange(this.options.otherWorkspaces, () => this.update()));
+		}
+		if (this.options.windowChats) {
+			this._register(runOnChange(this.options.windowChats, () => this.update()));
 		}
 		if (this.options.scopePickFixed) {
 			this._register(runOnChange(this.options.scopePickFixed, () => this.update()));
@@ -1878,6 +1886,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			ignoreEnvironmentExclusions,
 			hasQuickChatsSection: this.hasQuickChatsSection,
 			otherWorkspaces: inbox ? undefined : this.options.otherWorkspaces?.get(),
+			windowChats: this.options.windowChats?.get(),
 			listsQuickChats: this.options.listsQuickChats?.get() ?? true,
 			quickChatsInTimeGrouping: !!this.options.quickChatsInTimeGrouping,
 			offersWorktreeFilter: this.options.offersWorktreeFilter?.get() !== false,

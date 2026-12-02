@@ -239,6 +239,8 @@ export interface ISessionsListModelInput {
 	readonly ignoreEnvironmentExclusions: boolean;
 	readonly hasQuickChatsSection: boolean;
 	readonly otherWorkspaces?: { readonly showingAll: boolean; readonly count: number; readonly label: string };
+	/** While set, the list shows of the chats without a workspace only those the window started, outside Inbox. */
+	readonly windowChats?: { readonly isOwn: (session: ISession) => boolean };
 	readonly listsQuickChats: boolean;
 	readonly quickChatsInTimeGrouping: boolean;
 	readonly offersWorktreeFilter: boolean;
@@ -347,6 +349,8 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		appliesScopeBarPick,
 		ignoreEnvironmentExclusions,
 		listsQuickChats,
+		windowChats,
+		grouping,
 		offersWorktreeFilter,
 		excludeArchived,
 		excludeArchivedIsDefault,
@@ -364,7 +368,11 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		extUri,
 	} = input;
 
-	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session));
+	// The active and onboarding sessions stay visible, also chats of other windows
+	const ownChatsOnly = !!windowChats && grouping !== SessionsGrouping.Inbox;
+	const isRevealed = (session: ISession) => session.sessionId === activeSession?.sessionId || session.sessionId === onboardingSession?.sessionId;
+	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session))
+		&& !(ownChatsOnly && isQuickChatSession(session) && !windowChats.isOwn(session) && !isRevealed(session));
 	let filtered = sessions.filter(isEligible);
 	const availableWorktrees = offersWorktreeFilter ? getWorktreeFilterKeys(filtered, () => true, extUri) : new Set<string>();
 	if (scopedProviderIds) {
