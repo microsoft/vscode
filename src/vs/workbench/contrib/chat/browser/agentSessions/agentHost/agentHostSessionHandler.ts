@@ -182,7 +182,7 @@ import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnS
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
-import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
+import { autoAuthenticateMcpServer, agentHostMcpServerId, getAvailableByokSelection, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
 export { toolDataToDefinition };
@@ -2363,9 +2363,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return {};
 			}
 
+			const selectedModel = existingState && request.userSelectedModelId === undefined
+				? await this._getFollowUpByokModel(request, existingState, cancellationToken)
+				: this._createModelSelection(request.userSelectedModelId, request.modelConfiguration);
+			if (this._isInvocationAbandoned(cancellationToken)) {
+				return {};
+			}
+
 			// On-device models: a chat bound to an installed model that isn't loaded keeps its draft.
 			if (!this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat) && !request.acceptedConfirmationData?.length && !request.rejectedConfirmationData?.length
-				&& !await this._localModels.checkBeforeSend(request, this._extractRawModelId(request.userSelectedModelId), this._isAutoModelFusion(request.sessionResource))) {
+				&& !await this._localModels.checkBeforeSend(request, selectedModel?.id, this._isAutoModelFusion(request.sessionResource))) {
 				return {};
 			}
 
@@ -2386,7 +2393,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						progress([{ kind: 'progressMessage', content: new MarkdownString(localize('agentHost.preparingSession', "Preparing session…")), shimmer: true }]);
 					}, 500);
 				}
-				const model = imported?.model ?? this._createModelSelection(request.userSelectedModelId, request.modelConfiguration);
+				const model = imported?.model ?? selectedModel;
 				const initialConfig = {
 					...this._provisionalService.getInitialSessionConfig(),
 					...this._getNewSessionSensitiveEditLocationsConfig(sessionKey, request.sessionResource),
@@ -2403,7 +2410,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				);
 			} else {
 				failureStage = 'authentication';
-				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration));
+				await this._ensureRequiredAuthentication(selectedModel);
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}
@@ -2469,7 +2476,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 			failureStage = 'prepareTurn';
 			const timesFirstResponse = invocationKind === 'newTurn';
-			const completedTurn = await this._handleTurn(resolvedSession, request, measuredProgress, cancellationToken, stage => failureStage = stage,
+			const completedTurn = await this._handleTurn(resolvedSession, request, selectedModel, measuredProgress, cancellationToken, stage => failureStage = stage,
 				timesFirstResponse ? text => firstResponse.observeText(text) : undefined,
 				timesFirstResponse ? text => firstResponse.observeReasoning(text) : undefined);
 			this._localModels.noteCompletedTurn(request.sessionResource, completedTurn?.usage, this._isAutoModelFusion(request.sessionResource));
@@ -3887,6 +3894,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private async _handleTurn(
 		session: URI,
 		request: IChatAgentRequest,
+		selectedModel: ModelSelection | undefined,
 		progress: (parts: IChatProgress[]) => void,
 		cancellationToken: CancellationToken,
 		onFailureStage: (stage: AgentHostInvocationFailureStage) => void,
@@ -3932,7 +3940,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// than via the removed `session/modelChanged` / `session/agentChanged`
 		// actions. The host applies the selection carried by the message before
 		// sending the turn to the agent backend.
-		const selectedModel = this._createModelSelection(request.userSelectedModelId, request.modelConfiguration);
 		const requestedAgentUri = this._toHostAgentUri(request.modeInstructions);
 		if (this._configurationService.getValue<boolean>(ChatConfiguration.AgentEnabled) === false) {
 			const agent = this._customizationService.getCustomAgents(request.sessionResource).find(agent => URI.parse(agent.uri).toString() === requestedAgentUri);
@@ -7378,6 +7385,42 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			...(sourceMessage?.model ? { model: sourceMessage.model } : {}),
 			...(sourceMessage?.agent ? { agent: sourceMessage.agent } : {}),
 		};
+	}
+
+	/** The picker can omit a stand-in on a follow-up. Reuse only the same chat's confirmed BYOK route. */
+	private async _getFollowUpByokModel(request: IChatAgentRequest, state: SessionState, token: CancellationToken): Promise<ModelSelection | undefined> {
+		const root = this._getRootState();
+		const agent = root?.agents.find(candidate => candidate.provider === this._config.provider);
+		if (!agent?.protectedResources?.length || !agent.models.length) {
+			return undefined;
+		}
+		const chatURI = this._resolveChatUriFromState(request.sessionResource, state);
+		const summary = state.chats.find(chat => chat.resource === chatURI);
+		if ((summary?.provider ?? state.provider) !== agent.provider) {
+			return undefined;
+		}
+
+		const resource = URI.parse(chatURI);
+		let chat = this._config.connection.getSubscriptionUnmanaged(StateComponents.Chat, resource)?.verifiedValue;
+		if (!chat) {
+			const ref = this._config.connection.getSubscription(StateComponents.Chat, resource, 'AgentHostSessionHandler');
+			try {
+				await this._whenSubscriptionHydrated(ref.object, token);
+				chat = ref.object.verifiedValue;
+			} finally {
+				ref.dispose();
+			}
+		}
+		const last = chat?.turns.at(-1);
+		if (!last || chat?.activeTurn || (last.state !== TurnState.Complete && last.state !== TurnState.Cancelled)) {
+			return undefined;
+		}
+		// An edited request can truncate the host transcript before this turn.
+		const requests = this._chatService.getSession(request.sessionResource)?.getRequests();
+		if (requests && !requests.slice(0, Math.max(0, requests.findIndex(r => r.id === request.requestId))).some(r => r.id === last.id)) {
+			return undefined;
+		}
+		return getAvailableByokSelection(agent, last.message.model, root?.modelSources);
 	}
 
 	private async _ensureRequiredAuthentication(model: ModelSelection | undefined): Promise<ProtectedResourceMetadata[]> {

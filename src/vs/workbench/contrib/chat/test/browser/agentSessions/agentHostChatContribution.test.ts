@@ -96,6 +96,7 @@ import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } fr
 import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
+import { createAgentModelByokMeta } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { toAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
 import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -21016,6 +21017,83 @@ suite('AgentHostChatContribution', () => {
 				afterOtherClient: [[{ path: 'custom-hooks/hooks.json', isDirectory: true }, { path: 'other-window-hooks', isDirectory: true }]],
 			});
 		}));
+
+		for (const scenario of [
+			{ name: 'continues on the same BYOK model', previous: 'my-source/model', expected: 'my-source/model', prompts: 0 },
+			{ name: 'continues with the BYOK model from restored workbench history', previous: 'my-source/model', restored: true, expected: 'my-source/model', prompts: 0 },
+			{ name: 'restores the default chat BYOK model from a cold subscription', previous: 'my-source/model', cold: true, expected: 'my-source/model', prompts: 0 },
+			{ name: 'continues a cancelled BYOK turn', previous: 'my-source/model', state: TurnState.Cancelled, expected: 'my-source/model', prompts: 0 },
+			{ name: 'requires authentication after a hosted turn', previous: 'model', prompts: 1 },
+			{ name: 'does not inherit a BYOK model belonging to another agent', previous: 'my-source/model', peerProvider: 'other', prompts: 1 },
+			{ name: 'does not inherit a BYOK model from a discarded turn', previous: 'my-source/model', rewind: true, prompts: 1 },
+			{ name: 'honors a switch to a hosted model', previous: 'my-source/model', requested: 'agent-host-copilot:model', expected: 'model', prompts: 1 },
+			{ name: 'requires authentication for a removed model', previous: 'removed/model', requested: undefined, expected: undefined, prompts: 1 },
+			{ name: 'requires authentication for an unrecognized explicit selection', previous: 'my-source/model', requested: 'foreign/model', expected: undefined, prompts: 1 },
+		]) {
+			test(`a follow-up ${scenario.name}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				let prompts = 0;
+				const { instantiationService, agentHostService, chatAgentService, chatService } = createTestServices(disposables);
+				const sessionHandler = disposables.add(instantiationService.createInstance(AgentHostSessionHandler, {
+					provider: 'copilot', agentId: 'agent-host-copilot', sessionType: 'agent-host-copilot',
+					fullName: 'Copilot', description: 'test', connection: agentHostService, connectionAuthority: 'local',
+					resolveAuthentication: async () => { prompts++; return !scenario.rewind; },
+				}));
+				const provider = 'copilot';
+				agentHostService.setRootState({ activeSessions: 0, agents: [{
+					provider, displayName: 'Copilot', description: 'test', protectedResources: [{ resource: 'https://api.github.com', required: true }],
+					models: [
+						{ provider, name: 'Model', id: 'my-source/model', _meta: createAgentModelByokMeta('my-source/model') },
+						{ provider, name: 'Model', id: 'model' },
+					],
+				}] });
+				const backend = AgentSession.uri(provider, 'byok-follow-up');
+				const summary: SessionSummary = { resource: backend.toString(), provider, title: 'Test', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
+				const main = createDefaultChatSummary(summary, 'host-chat:/opaque-main');
+				const peer = { ...createDefaultChatSummary(summary, 'host-chat:/opaque-peer'), provider: scenario.peerProvider };
+				const chat = scenario.cold ? main : peer;
+				const config = { thinkingLevel: 'high' };
+				agentHostService.sessionStates.set(backend.toString(), {
+					...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: main.resource, chats: [main, peer],
+				});
+				agentHostService.chatStates.set(chat.resource, {
+					...createChatState(chat),
+					turns: [{ id: 'first', state: scenario.state ?? TurnState.Complete, responseParts: [], usage: undefined,
+						message: { text: 'First turn', origin: { kind: MessageKind.User }, model: { id: scenario.previous, config } } }],
+				});
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: backend.path, fragment: scenario.cold ? undefined : getAgentHostChatId(chat.resource) });
+				const request = { sessionResource, userSelectedModelId: scenario.requested };
+				if (scenario.restored || scenario.rewind) {
+					const restored = disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
+					const retained = scenario.rewind ? ['earlier-request'] : restored.history.flatMap(item => item.type === 'request' && item.id ? [item.id] : []);
+					chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+						sessionResource, startEditingSession: () => { }, getPendingRequests: () => [], onDidChangePendingRequests: Event.None,
+						getRequests: () => [...retained, 'req-1'].map(id => upcastPartial<ChatRequestModel>({ id })),
+					}));
+				}
+				if (scenario.rewind) {
+					const agent = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+					await assert.rejects(agent.impl.invoke(makeRequest(request), () => { }, [], CancellationToken.None), /Authentication is required/);
+					assert.deepStrictEqual({ prompts, turns: agentHostService.turnActions.length }, { prompts: 1, turns: 0 });
+					return;
+				}
+				if (scenario.cold) {
+					disposables.add(agentHostService.getSubscription(StateComponents.Session, backend));
+				}
+				const { turnPromise, turnId, fire } = scenario.cold || scenario.restored
+					? await startDynamicAgentTurn(chatAgentService, agentHostService, 'agent-host-copilot', request)
+					: await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, request);
+				const dispatch = agentHostService.turnActions[0];
+				const action = dispatch.action as ITurnStartedAction;
+				fire(chatTurnComplete(turnId, 1));
+				await turnPromise;
+
+				assert.deepStrictEqual({ prompts, channel: dispatch.channel.toString(), model: action.message.model }, {
+					prompts: scenario.prompts,
+					channel: chat.resource,
+					model: scenario.expected === undefined ? undefined : (scenario.requested ? { id: scenario.expected } : { id: scenario.expected, config }),
+				});
+			}));
+		}
 
 		test('handler resolves authentication before sending to an eager-created session', async () => {
 			const authenticationRequests: ProtectedResourceMetadata[][] = [];

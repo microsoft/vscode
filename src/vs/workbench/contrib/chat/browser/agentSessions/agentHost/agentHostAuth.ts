@@ -61,6 +61,17 @@ export function agentHostMcpServerId(authority: string, serverName: string, reso
 	return `agent-host-mcp:${authority}/${encodeURIComponent(serverName)}/${encodeURIComponent(resourceUrl)}`;
 }
 
+function isUserProvidedModel(agent: AgentInfo, candidate: SessionModelInfo, registered: readonly ModelSource[]): boolean {
+	return readAgentModelByokIdentifier(candidate) !== undefined
+		|| (candidate.modelSourceId !== undefined && registered.some(source => source.id === candidate.modelSourceId && source.provider === agent.provider && source.registration !== undefined));
+}
+
+/** The previous turn's selection is reusable only while its exact model is still provided by the user. */
+export function getAvailableByokSelection(agent: AgentInfo | undefined, selection: ModelSelection | undefined, registered: readonly ModelSource[] = []): ModelSelection | undefined {
+	const candidate = selection && agent?.models.find(model => model.id === selection.id);
+	return agent && candidate && isUserProvidedModel(agent, candidate, registered) ? selection : undefined;
+}
+
 /**
  * Whether creating a session with the selected model requires the agent's protected-resource authentication.
  * @param registered The host's registered model sources, whose models are called with the user's own credential.
@@ -71,16 +82,10 @@ export function modelRequiresAgentAuthentication(agent: AgentInfo | undefined, m
 	}
 	const requiresAuthentication = agent.protectedResources.some(resource => resource.required !== false);
 	// Only a registered source's models are the user's own: a registered source has a registration, and the agent's own sources don't.
-	const isUserProvided = (candidate: SessionModelInfo) => readAgentModelByokIdentifier(candidate) !== undefined
-		|| (candidate.modelSourceId !== undefined && registered.some(source => source.id === candidate.modelSourceId && source.provider === agent.provider && source.registration !== undefined));
-	if (!agent.models.some(isUserProvided)) {
+	if (!agent.models.some(candidate => isUserProvidedModel(agent, candidate, registered))) {
 		return requiresAuthentication;
 	}
-	if (!model) {
-		return true;
-	}
-	const selectedModel = agent.models.find(candidate => candidate.id === model.id);
-	return !selectedModel || !isUserProvided(selectedModel);
+	return !getAvailableByokSelection(agent, model, registered);
 }
 
 function assertAuthenticationAccepted(result: unknown): void {
