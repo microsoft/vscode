@@ -5206,9 +5206,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** How many sessions the list holds that match `query`, before presentation caps and reveals. */
 	countSessionsMatchingQuery(query: ISessionQuery): number {
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
+		// A view counts the sessions it lists outside Done, unless it asks for Done sessions.
+		const countsArchived = query.alternatives.some(clauses => clauses.some(clause => clause.field === 'is' && !clause.negated && clause.values.includes('archived')));
 		let count = 0;
 		for (const session of this.sessions) {
-			if (!this.isSessionInScope(session) || (this._excludeArchived && session.isArchived.get())) {
+			if (!this.isSessionInScope(session) || (!countsArchived && session.isArchived.get())) {
 				continue;
 			}
 			if (this.filters.matches(session, ignoreEnvironmentExclusions) && this.matchesSessionView(session, query)) {
