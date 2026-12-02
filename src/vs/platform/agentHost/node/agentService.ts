@@ -4840,6 +4840,13 @@ export class AgentService extends Disposable implements IAgentService {
 		return (metadata.get(AH_META_IS_ARCHIVED_DB_KEY) ?? metadata.get(AH_META_IS_DONE_DB_KEY)) === 'true';
 	}
 
+	/** Whether a session is archived, from its current summary or else its persisted state, without restoring it. */
+	async isSessionArchived(session: URI): Promise<boolean> {
+		const key = session.toString();
+		const summary = this._stateManager.getSessionSummary(key) ?? this._stateManager.getSurfacedSessionSummary(key);
+		return summary ? isSessionStatusArchived(summary.status) : this._isPersistedSessionArchived(session);
+	}
+
 	/** Mirrors a session's Agent Merge enablement into the host-owned index. */
 	private _syncAgentMergeIndex(session: URI, previous: SessionConfigState | undefined, current: SessionConfigState | undefined): void {
 		const sessionState = this._stateManager.getSessionState(session.toString());
