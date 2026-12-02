@@ -10,7 +10,7 @@ import { Orientation } from '../../../../../base/browser/ui/sash/sash.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { createErrorWithActions } from '../../../../../base/common/errorMessage.js';
 import { toAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -12365,17 +12365,10 @@ suite('SessionsManagementService', () => {
 			});
 		});
 
-		test('closing a slot while its draft is being prepared cancels the send and discards the draft', async () => {
-			const provider = disposables.add(new class extends DraftsProvider {
-				override prepareNewSession(_sessionId: string, token: CancellationToken): Promise<never> {
-					return new Promise((_resolve, reject) => {
-						const listener = token.onCancellationRequested(() => {
-							listener.dispose();
-							reject(new CancellationError());
-						});
-					});
-				}
-			}([draft('a1')]));
+		test('closing a slot while its draft is being prepared lets the request go on: accepted in the background, neither discarded nor cancelled, it ends once', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('a1')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
 			const { service } = createSessionsManagementService(listed, disposables, provider);
 			const names = new Map<INewSessionDraftSlot, string>();
 			const { log } = recordEvents(service, names);
@@ -12386,9 +12379,87 @@ suite('SessionsManagementService', () => {
 			const sending = service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi' });
 			await timeout(0);
 			slot.dispose();
-			await assert.rejects(sending, (error: Error) => isCancellationError(error));
+			const whilePreparing = { deleted: [...provider.deleted], inFlight: service.getInFlightNewSessionRequests().map(session => session.sessionId) };
+			preparation.complete();
+			await sending;
 
-			assert.deepStrictEqual({ deleted: provider.deleted, log }, { deleted: ['a1'], log: ['discard a1 A'] });
+			assert.deepStrictEqual({ whilePreparing, deleted: provider.deleted, log }, {
+				whilePreparing: { deleted: [], inFlight: ['a1'] },
+				deleted: ['a1'],
+				log: [
+					'accept a1 A background, its draft still a1',
+					'replace a1->a1-prepared A',
+					'willSend a1-prepared A',
+					'end a1-prepared A started=true readopted=false',
+				],
+			});
+		});
+
+		for (const { name, leave, composer } of [
+			{ name: 'New Session replaces it', leave: (service: ISessionsManagementService) => { service.createNewSession(folder); }, composer: 'next' },
+			{ name: 'a quick chat replaces it', leave: (service: ISessionsManagementService) => { service.createQuickChat(); }, composer: 'next' },
+			{ name: 'the main composer discards it', leave: (service: ISessionsManagementService) => service.discardNewSession(), composer: undefined },
+		]) {
+			test(`the main composer's draft whose first request is being prepared goes on when ${name}, and leaves the composer's next draft alone`, async () => {
+				const provider = disposables.add(new PreparingProvider([draft('main'), draft('next')]));
+				const preparation = new DeferredPromise<void>();
+				provider.preparation = preparation.p;
+				const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+				const { log, ownerOf } = recordEvents(service, new Map());
+				service.createNewSession(folder);
+
+				const sending = service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' });
+				await timeout(0);
+				leave(service);
+				const whilePreparing = { composer: service.newSession.get()?.sessionId, deleted: [...provider.deleted], inFlight: service.getInFlightNewSessionRequests().map(session => session.sessionId), owner: ownerOf('main') };
+				preparation.complete();
+				await sending;
+
+				assert.deepStrictEqual({ whilePreparing, composer: service.newSession.get()?.sessionId, deleted: provider.deleted, notifications, log }, {
+					whilePreparing: { composer, deleted: [], inFlight: ['main'], owner: 'main' },
+					composer,
+					deleted: ['main'],
+					notifications: [],
+					log: [
+						'accept main main background, its draft still main',
+						'replace main->main-prepared main',
+						'willSend main-prepared main',
+						'end main-prepared main started=true readopted=false',
+					],
+				});
+			});
+		}
+
+		test('the request of a draft that the main composer let go of while it was being prepared deletes the draft when it fails', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('main'), draft('next')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const { log, ownerOf } = recordEvents(service, new Map());
+			service.createNewSession(folder);
+
+			const sending = service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' });
+			await timeout(0);
+			service.createNewSession(folder);
+			preparation.error(new Error('container failed'));
+			await assert.rejects(sending, /container failed/);
+
+			assert.deepStrictEqual({
+				composer: service.newSession.get()?.sessionId,
+				deleted: provider.deleted,
+				inFlight: service.getInFlightNewSessionRequests(),
+				owner: ownerOf('main'),
+				log,
+			}, {
+				composer: 'next',
+				deleted: ['main'],
+				inFlight: [],
+				owner: 'none',
+				log: [
+					'accept main main background, its draft still main',
+					'end main main started=false readopted=false error=container failed',
+				],
+			});
 		});
 
 		test('a disposed slot creates no drafts, with either creation API', () => {
