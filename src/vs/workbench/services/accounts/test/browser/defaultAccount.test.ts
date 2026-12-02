@@ -2278,6 +2278,9 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		microsoftSessions: AuthenticationSession[];
 		githubSessions: AuthenticationSession[];
 		failMicrosoftLookup: boolean;
+		/** The GitHub sessions linked to each Microsoft account label, answered to a lookup that names an account and scopes. */
+		readonly linkedSessions: Map<string, AuthenticationSession[]>;
+		failLinkedLookup: boolean;
 		/** When set, the next Microsoft sessions lookup returns this promise instead of the current sessions. */
 		pendingMicrosoftLookup: DeferredPromise<AuthenticationSession[]> | undefined;
 		nativeManagedSettings: ManagedSettingsData;
@@ -2326,7 +2329,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		};
 	}
 
-	async function createWorld(options: { enabled?: boolean; rememberedAccountLabel?: string; microsoftSessions?: AuthenticationSession[]; githubSessions?: AuthenticationSession[]; failMicrosoftLookup?: boolean; microsoftProviderAvailable?: boolean; nativeManagedSettings?: ManagedSettingsData; cachedPolicy?: object; managedSettingsUrl?: string; onRequest?: (url: string) => object } = {}): Promise<{ world: IWorld; provider: DefaultAccountProvider }> {
+	async function createWorld(options: { enabled?: boolean; rememberedAccountLabel?: string; microsoftSessions?: AuthenticationSession[]; githubSessions?: AuthenticationSession[]; failMicrosoftLookup?: boolean; linkedSessions?: Map<string, AuthenticationSession[]>; failLinkedLookup?: boolean; microsoftProviderAvailable?: boolean; nativeManagedSettings?: ManagedSettingsData; cachedPolicy?: object; managedSettingsUrl?: string; onRequest?: (url: string) => object } = {}): Promise<{ world: IWorld; provider: DefaultAccountProvider }> {
 		const preferences = new Map<string, string>();
 		const preferenceKey = (extensionId: string, providerId: string) => `${ExtensionIdentifier.toKey(extensionId)}|${providerId}`;
 		const configuration = new TestConfigurationService({ [AgentHostCopilotM365EnabledSettingId]: options.enabled ?? true });
@@ -2352,6 +2355,8 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			microsoftSessions: options.microsoftSessions ?? [],
 			githubSessions: options.githubSessions ?? [],
 			failMicrosoftLookup: options.failMicrosoftLookup ?? false,
+			linkedSessions: options.linkedSessions ?? new Map(),
+			failLinkedLookup: options.failLinkedLookup ?? false,
 			pendingMicrosoftLookup: undefined,
 			microsoftProviderAvailable: options.microsoftProviderAvailable ?? true,
 			nativeManagedSettings: options.nativeManagedSettings ?? {},
@@ -2387,8 +2392,15 @@ suite('DefaultAccountProvider Microsoft account', () => {
 				world.githubSessions.push(created);
 				return created;
 			},
-			getSessions: async (providerId: string) => {
-				world.lookups.push(providerId);
+			getSessions: async (providerId: string, scopes?: readonly string[], sessionOptions?: { account?: { label: string } }) => {
+				const linkedLabel = scopes ? sessionOptions?.account?.label : undefined;
+				world.lookups.push(linkedLabel === undefined ? providerId : `${providerId} for ${linkedLabel} with ${scopes?.join(' ')}`);
+				if (linkedLabel !== undefined) {
+					if (world.failLinkedLookup) {
+						throw new Error('Linked GitHub sessions unavailable');
+					}
+					return world.linkedSessions.get(linkedLabel) ?? [];
+				}
 				if (providerId === 'microsoft') {
 					world.microsoftLookups.push(providerId);
 					if (world.failMicrosoftLookup) {
@@ -2980,6 +2992,131 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		await changed;
 
 		assert.deepStrictEqual({ before, after: provider.defaultAccount?.copilotService, accountName: provider.defaultAccount?.accountName }, { before: 'github', after: 'm365', accountName: 'alice' });
+	});
+
+	const linkedAccountOptions = {
+		rememberedAccountLabel: JSON.stringify({ label: 'alice', service: 'github' }),
+		microsoftSessions: [session('s1', 'alice')],
+		managedSettingsUrl: 'https://api.github.com/copilot_internal/managed_settings',
+		onRequest: (url: string) => url.endsWith('/copilot_internal/user') ? { chat_enabled: true } : { permissions: { disableBypassPermissionsMode: 'disable' } },
+	};
+	const linkedAccount = {
+		authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false },
+		accountName: 'alice',
+		sessionId: 's1',
+		enterprise: false,
+		copilotService: 'github',
+		entitlementsData: { chat_enabled: true },
+	};
+	const linkedPolicyData = { cloud_session_storage_enabled: undefined, managedSettings: { 'permissions.disableBypassPermissionsMode': 'disable' } };
+
+	test('a Microsoft account on GitHub Copilot carries the entitlements and policy of its linked GitHub account, asked for with the configured first scopes', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData, linkedLookups: [...new Set(world.lookups.filter(lookup => lookup.includes(' for ')))] }, {
+			account: linkedAccount,
+			policyData: linkedPolicyData,
+			linkedLookups: [`github for alice with ${githubScopes.join(' ')}`],
+		});
+	});
+
+	test('a Microsoft account on Microsoft 365 Copilot or without a service does not ask for a linked GitHub account', async () => {
+		const outcome: Record<string, object> = {};
+		for (const [name, rememberedAccountLabel] of [['m365', JSON.stringify({ label: 'alice', service: 'm365' })], ['noService', 'alice']] as const) {
+			const { world, provider } = await createWorld({ ...linkedAccountOptions, rememberedAccountLabel, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+			outcome[name] = { linkedLookups: world.lookups.filter(lookup => lookup.includes(' for ')), entitlementsData: provider.defaultAccount?.entitlementsData, policyData: provider.policyData };
+		}
+
+		const unlinked = { linkedLookups: [], entitlementsData: undefined, policyData: null };
+		assert.deepStrictEqual(outcome, { m365: unlinked, noService: unlinked });
+	});
+
+	test('a Microsoft account on GitHub Copilot without a linked GitHub account has the policy state of a window without an account, also for a refresh requirement that appears later', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, githubSessions: [githubSession('hubot')] });
+
+		world.nativeManagedSettings = nativeRequirement;
+		await provider.refresh();
+
+		const { entitlementsData: _, ...microsoftAccount } = linkedAccount;
+		assert.deepStrictEqual({ account: provider.defaultAccount, asked: world.lookups.some(lookup => lookup.includes(' for ')), requests: world.requests, ...describePolicyState(provider) }, {
+			account: microsoftAccount,
+			asked: true,
+			requests: [],
+			policyData: null,
+			compatibilityError: null,
+			copilotTokenInfo: null,
+			freshness: { state: ManagedSettingsFreshnessState.Blocked, source: 'nativeMdm', failure: ManagedSettingsFreshnessFailure.NoToken },
+		});
+	});
+
+	test('a linked GitHub account that is no longer answered keeps the linked data of the same Microsoft session', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		world.linkedSessions.delete('alice');
+		await provider.refresh();
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('a failed lookup of the linked GitHub account keeps the linked data of the same Microsoft session', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		world.failLinkedLookup = true;
+		await provider.refresh();
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('the linked data of one Microsoft account is not kept for another', async () => {
+		const { provider } = await createWorld({ ...linkedAccountOptions, microsoftSessions: [session('s1', 'alice'), session('s2', 'bob')], linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		await provider.rememberMicrosoftAccount({ id: 'id-bob', label: 'bob' }, 'github');
+
+		assert.deepStrictEqual({ accountName: provider.defaultAccount?.accountName, entitlementsData: provider.defaultAccount?.entitlementsData, policyData: provider.policyData }, { accountName: 'bob', entitlementsData: undefined, policyData: null });
+	});
+
+	test('a GitHub session event picks up a link made after startup', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions });
+		const before = provider.defaultAccount?.entitlementsData;
+		const changed = Event.toPromise(provider.onDidChangeDefaultAccount);
+
+		world.linkedSessions.set('alice', [githubSession('octocat')]);
+		world.sessionChanges.fire({ providerId: 'github', label: 'GitHub', event: { added: [githubSession('octocat')], removed: [], changed: [] } });
+		await changed;
+
+		assert.deepStrictEqual({ before, account: provider.defaultAccount, policyData: provider.policyData }, { before: undefined, account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('signing out of a Microsoft account that carried linked data leaves the policy state of losing the account', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+		const hadPolicyData = provider.policyData !== null;
+		const changed = Event.toPromise(provider.onDidChangeDefaultAccount);
+
+		world.microsoftSessions = [];
+		world.sessionChanges.fire({ providerId: 'microsoft', label: 'Microsoft', event: { added: [], removed: [session('s1', 'alice')], changed: [] } });
+		await changed;
+
+		assert.deepStrictEqual({ hadPolicyData, account: provider.defaultAccount, ...describePolicyState(provider) }, {
+			hadPolicyData: true,
+			account: null,
+			policyData: null,
+			compatibilityError: null,
+			copilotTokenInfo: null,
+			freshness: { state: ManagedSettingsFreshnessState.NotRequired },
+		});
+	});
+
+	test('a failed lookup of the linked GitHub account at startup leaves the Microsoft account as the default account', async () => {
+		const { provider } = await createWorld({ ...linkedAccountOptions, nativeManagedSettings: nativeRequirement, failLinkedLookup: true });
+
+		const { entitlementsData: _, ...microsoftAccount } = linkedAccount;
+		assert.deepStrictEqual({ account: provider.defaultAccount, ...describePolicyState(provider) }, {
+			account: microsoftAccount,
+			policyData: null,
+			compatibilityError: null,
+			copilotTokenInfo: null,
+			freshness: { state: ManagedSettingsFreshnessState.Blocked, source: 'nativeMdm', failure: ManagedSettingsFreshnessFailure.NoToken },
+		});
 	});
 });
 
