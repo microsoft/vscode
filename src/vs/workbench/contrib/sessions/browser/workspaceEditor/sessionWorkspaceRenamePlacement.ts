@@ -11,7 +11,7 @@ import { IProductService } from '../../../../../platform/product/common/productS
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 
 /**

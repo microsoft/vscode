@@ -301,6 +301,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		agentsWorkspace?: boolean;
 		/** Labels the folders by the real session folder labels. */
 		sessionLabels?: boolean;
+		/** The window's own workspace in Agents mode: a `.code-workspace` file and its folders. */
+		ownWorkspace?: { readonly file: URI; readonly folders: readonly URI[] };
 	} = {}) {
 		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const newSession = observableValue<ISession | undefined>('newSession', undefined);
@@ -350,6 +352,8 @@ suite('WorkspaceFolderManagementContribution', () => {
 		const agentsModeService = new class extends mock<IAgentsModeService>() {
 			override showWorkspace(workspace: IAgentsModeWorkspace, isCurrent: () => boolean) { return workspaceEditing.showWorkspace(workspace, isCurrent); }
 			override getShownWorkspace() { return workspaceEditing.getShownWorkspace(); }
+			override getWindowWorkspace() { return options.ownWorkspace ? { id: 'own', configPath: options.ownWorkspace.file } : undefined; }
+			override get windowFolders() { return options.ownWorkspace?.folders ?? []; }
 		};
 		const uriIdentityService = new class extends mock<IUriIdentityService>() {
 			override readonly extUri = extUri;
@@ -948,16 +952,100 @@ suite('WorkspaceFolderManagementContribution', () => {
 		});
 	});
 
-	test('keeps a shown quick chat without a workspace empty', async () => {
-		const { activeSession, newSession, setScope, workspaceEditing } = createContribution();
-		setScope(URI.file('/filter'));
-		newSession.set(makeDraft(makeWorkspace(localFolder('/draft'), false)), undefined);
+	test('leaves an editor window on its Sessions filter folder for a shown chat without a workspace, such as a quick chat, not the untitled new session, while the Agents window shows it empty', async () => {
+		const run = async (isSessionsWindow: boolean) => {
+			const { activeSession, newSession, setScope, workspaceEditing } = createContribution({ isSessionsWindow });
+			setScope(URI.file('/filter'));
+			newSession.set(makeDraft(makeWorkspace(localFolder('/draft'), false)), undefined);
+			activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/filter'), false)), undefined);
+			await settle();
+
+			activeSession.set(makeActiveSession('quick', undefined), undefined);
+			await settle();
+			return mountedPaths(workspaceEditing);
+		};
+
+		assert.deepStrictEqual({ editorWindow: await run(false), agentsWindow: await run(true) }, { editorWindow: ['/filter'], agentsWindow: [] });
+	});
+
+	test('shows the window\'s own workspace file with all its folders for a Sessions filter scope of that file, never the file as a folder', async () => {
+		const own = { file: URI.file('/work/Personal.code-workspace'), folders: [URI.file('/filter'), URI.file('/other-filter')] };
+		const { setScope, workspaceEditing } = createContribution({ mode: WorkbenchMode.Agents, ownWorkspace: own });
+		setScope(own.file);
 		await settle();
 
-		activeSession.set(makeActiveSession('quick', undefined), undefined);
+		assert.deepStrictEqual({ folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path }, {
+			folders: ['/filter', '/other-filter'],
+			workspaceFile: '/work/Personal.code-workspace',
+		});
+	});
+
+	test('keeps showing the whole workspace file of a new session or session working in place in only some of its folders, as a provider without chat folders creates them, but a worktree session in its own folder', async () => {
+		const own = { file: URI.file('/work/Personal.code-workspace'), folders: [URI.file('/filter'), URI.file('/other-filter')] };
+		const inOwnWorkspace = (workspace: ISessionWorkspace): ISessionWorkspace => ({ ...workspace, workspaceConfig: { uri: own.file, name: 'Personal', folders: own.folders } });
+		const { activeSession, newSession, setScope, workspaceEditing } = createContribution({ mode: WorkbenchMode.Agents, ownWorkspace: own });
+		const shown = () => ({ folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path });
+		setScope(own.file);
+		await settle();
+		const scope = shown();
+
+		newSession.set(makeDraft(inOwnWorkspace(makeWorkspace(localFolder('/filter'), false))), undefined);
+		await settle();
+		const draft = shown();
+
+		activeSession.set(makeActiveSession('a', inOwnWorkspace(makeWorkspace(localFolder('/other-filter'), false))), undefined);
+		await settle();
+		const session = shown();
+
+		activeSession.set(makeActiveSession('b', inOwnWorkspace(makeWorkspace(worktreeFolder('/filter', '/filter.worktrees/b1'), false))), undefined);
+		await settle();
+		const worktreeSession = shown();
+
+		const workspace = { folders: ['/filter', '/other-filter'], workspaceFile: '/work/Personal.code-workspace' };
+		assert.deepStrictEqual({ scope, draft, session, worktreeSession }, {
+			scope: workspace,
+			draft: workspace,
+			session: workspace,
+			worktreeSession: { folders: ['/filter.worktrees/b1'], workspaceFile: undefined },
+		});
+	});
+
+	test('shows a new session\'s workspace file with all its folders in an empty window, and only the session\'s folder while another folder of the workspace is untrusted', async () => {
+		const file = URI.file('/work/Personal.code-workspace');
+		const showDraftOf = async (folders: readonly URI[]) => {
+			const { newSession, workspaceEditing } = createContribution({ mode: WorkbenchMode.Agents });
+			newSession.set(makeDraft({ ...makeWorkspace(localFolder('/filter'), false), workspaceConfig: { uri: file, name: 'Personal', folders } }), undefined);
+			await settle();
+			return { folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path };
+		};
+
+		assert.deepStrictEqual({
+			trusted: await showDraftOf([URI.file('/filter'), URI.file('/other-filter')]),
+			untrusted: await showDraftOf([URI.file('/filter'), URI.file('/untrusted')]),
+		}, {
+			trusted: { folders: ['/filter', '/other-filter'], workspaceFile: '/work/Personal.code-workspace' },
+			untrusted: { folders: ['/filter'], workspaceFile: undefined },
+		});
+	});
+
+	test('shows a session\'s whole workspace file once the user trusts its other folder, and only the session\'s folder again once they no longer do', async () => {
+		const { newSession, workspaceEditing, workspaceTrust } = createContribution({ mode: WorkbenchMode.Agents });
+		const untrusted = URI.file('/untrusted');
+		newSession.set(makeDraft({ ...makeWorkspace(localFolder('/filter'), false), workspaceConfig: { uri: URI.file('/work/Personal.code-workspace'), name: 'Personal', folders: [URI.file('/filter'), untrusted] } }), undefined);
+		await settle();
+		const shown = () => ({ folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path });
+		const before = shown();
+		workspaceTrust.trust(untrusted);
+		await settle();
+		const trusted = shown();
+		workspaceTrust.distrust(untrusted);
 		await settle();
 
-		assert.deepStrictEqual(mountedPaths(workspaceEditing), []);
+		assert.deepStrictEqual({ before, trusted, distrusted: shown() }, {
+			before: { folders: ['/filter'], workspaceFile: undefined },
+			trusted: { folders: ['/filter', '/untrusted'], workspaceFile: '/work/Personal.code-workspace' },
+			distrusted: { folders: ['/filter'], workspaceFile: undefined },
+		});
 	});
 
 	test('does not fall back to the untitled new session or the Sessions filter folder in the Agents window', async () => {
@@ -994,7 +1082,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 		assert.deepStrictEqual(mountedPaths(workspaceEditing), ['/filter']);
 	});
 
-	test('shows the last shown workspace again when a quick chat that emptied the window is left', async () => {
+	test('keeps an editor window on the last shown workspace while a quick chat is shown without a Sessions filter folder, and after it is left', async () => {
 		const { activeSession, workspaceEditing } = createContribution();
 		activeSession.set(makeActiveSession('a', makeWorkspace(localFolder('/a'), false)), undefined);
 		await settle();
@@ -1005,7 +1093,7 @@ suite('WorkspaceFolderManagementContribution', () => {
 		activeSession.set(undefined, undefined);
 		await settle();
 
-		assert.deepStrictEqual({ quickChat, quickChatLeft: mountedPaths(workspaceEditing) }, { quickChat: [], quickChatLeft: ['/a'] });
+		assert.deepStrictEqual({ quickChat, quickChatLeft: mountedPaths(workspaceEditing) }, { quickChat: ['/a'], quickChatLeft: ['/a'] });
 	});
 
 	test('shows the last shown workspace again when an untrusted untitled new session is discarded and the Sessions filter has no eligible folder', async () => {
