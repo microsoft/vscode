@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -30,7 +31,8 @@ suite('Spaces status contribution', () => {
 		return { spaces: [space(1, thisWindowActive), space(2, !thisWindowActive)], activeSpaceId: thisWindowActive ? 'space-1' : 'space-2' };
 	}
 
-	function createContribution(options: { enabled: boolean; thisWindowActive: boolean }) {
+	/** `getSpaces` answers once `snapshotRequest` completes; it is completed already unless `holdSnapshot` is set. */
+	function createContribution(options: { enabled: boolean; thisWindowActive: boolean; holdSnapshot?: boolean }) {
 		const calls: string[] = [];
 		const configurationService = new TestConfigurationService({ [SPACES_ENABLED_SETTING]: options.enabled });
 		const lifecycleService = store.add(new TestLifecycleService());
@@ -38,15 +40,21 @@ suite('Spaces status contribution', () => {
 		const onDidChangeSpaces = store.add(new Emitter<ISpacesSnapshot>());
 		const dialogService = { onWillShowDialog: onWillShowDialog.event, hasDialog: false };
 		const snapshot = createSnapshot(options.thisWindowActive);
+		const snapshotRequest = new DeferredPromise<ISpacesSnapshot>();
+		if (!options.holdSnapshot) {
+			snapshotRequest.complete(snapshot);
+		}
 
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.set(IConfigurationService, configurationService);
-		instantiationService.set(ILifecycleService, lifecycleService);
+		const shutdownVeto = store.add(new Emitter<void>());
+		instantiationService.set(ILifecycleService, upcastPartial<ILifecycleService>({ onBeforeShutdown: lifecycleService.onBeforeShutdown, onShutdownVeto: shutdownVeto.event }));
 		instantiationService.set(IDialogService, upcastPartial<IDialogService>(dialogService));
 		instantiationService.set(ISpacesService, upcastPartial<ISpacesService>({
 			onDidChangeSpaces: onDidChangeSpaces.event,
-			getSpaces: async () => snapshot,
+			getSpaces: () => snapshotRequest.p,
 			revealCurrentSpace: async () => { calls.push('reveal'); },
+			revealCurrentSpaceIfNoneActive: async () => { calls.push('revealIfNoneActive'); },
 			requestAttention: async () => { calls.push('attention'); }
 		}));
 		instantiationService.set(INativeHostService, upcastPartial<INativeHostService>({ windowId: 1 }));
@@ -63,7 +71,7 @@ suite('Spaces status contribution', () => {
 			});
 		};
 
-		return { calls, lifecycleService, onWillShowDialog, onDidChangeSpaces, dialogService, enable, createInstance: () => store.add(instantiationService.createInstance(SpacesStatusContribution)) };
+		return { calls, lifecycleService, shutdownVeto, onWillShowDialog, onDidChangeSpaces, dialogService, enable, releaseSnapshot: () => snapshotRequest.complete(snapshot), createInstance: () => store.add(instantiationService.createInstance(SpacesStatusContribution)) };
 	}
 
 	/** Lets the snapshot request and queued dialog handling complete. */
@@ -86,6 +94,18 @@ suite('Spaces status contribution', () => {
 		assert.deepStrictEqual(calls, ['reveal']);
 	});
 
+	test('a cancelled shutdown asks to show this space if no space is active, after the veto was sent', async () => {
+		const { calls, shutdownVeto, createInstance } = createContribution({ enabled: true, thisWindowActive: false });
+		createInstance();
+		await flush();
+
+		shutdownVeto.fire();
+		const whileVetoing = [...calls];
+		await flush();
+
+		assert.deepStrictEqual({ whileVetoing, calls }, { whileVetoing: [], calls: ['revealIfNoneActive'] });
+	});
+
 	test('a dialog of a hidden space marks it, and so does a dialog that is open when the space gets hidden', async () => {
 		const { calls, onWillShowDialog, onDidChangeSpaces, dialogService, createInstance } = createContribution({ enabled: true, thisWindowActive: true });
 		createInstance();
@@ -104,5 +124,18 @@ suite('Spaces status contribution', () => {
 		await flush();
 
 		assert.deepStrictEqual({ whileActive, afterHidden, calls }, { whileActive: [], afterHidden: ['attention'], calls: ['attention', 'attention'] });
+	});
+
+	test('a dialog of a hidden space that shows before the first snapshot arrives marks the space', async () => {
+		const { calls, onWillShowDialog, dialogService, releaseSnapshot, createInstance } = createContribution({ enabled: true, thisWindowActive: false, holdSnapshot: true });
+		createInstance();
+
+		dialogService.hasDialog = true;
+		onWillShowDialog.fire();
+		await flush();
+		releaseSnapshot();
+		await flush();
+
+		assert.deepStrictEqual(calls, ['attention']);
 	});
 });

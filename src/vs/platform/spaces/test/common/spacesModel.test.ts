@@ -73,7 +73,7 @@ suite('SpacesModel', () => {
 				second: { previous: second?.previous?.id, current: second?.current.id },
 				activeSpaceId: snapshot.activeSpaceId,
 				states: snapshot.spaces.map(s => [s.id, s.state]),
-				lastActiveAt: model.getSpace(b.id)?.lastActiveAt,
+				lastActiveAt: [model.getSpace(a.id)?.lastActiveAt, model.getSpace(b.id)?.lastActiveAt],
 				unknown: model.activate('unknown')
 			},
 			{
@@ -81,7 +81,7 @@ suite('SpacesModel', () => {
 				second: { previous: a.id, current: b.id },
 				activeSpaceId: b.id,
 				states: [[a.id, 'inactive'], [b.id, 'active']],
-				lastActiveAt: 2000,
+				lastActiveAt: [2000, 2000], // a was left when b became active
 				unknown: undefined
 			}
 		);
@@ -113,6 +113,19 @@ suite('SpacesModel', () => {
 			{ removed: removal?.removed.id, nextActiveSpace: removal?.nextActiveSpace?.id, active: model.getActiveSpace(), byWindowId: model.getSpaceByWindowId(3) },
 			{ removed: c.id, nextActiveSpace: a.id, active: undefined, byWindowId: undefined }
 		);
+	});
+
+	test('removing the active space suggests the space that was left last, also when activations share a timestamp', () => {
+		const model = createModel();
+		const a = model.add({ windowId: 1, workspace: folderA });
+		const b = model.add({ windowId: 2, workspace: folderB });
+		const c = model.add({ windowId: 3, workspace: workspaceC });
+
+		model.activate(c.id);
+		model.activate(b.id);
+		model.activate(a.id); // all in the same millisecond, e.g. from a keybinding that runs several commands
+
+		assert.deepStrictEqual(model.remove(a.id)?.nextActiveSpace?.id, b.id);
 	});
 
 	test('removing an inactive space keeps active space', () => {

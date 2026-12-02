@@ -48,6 +48,7 @@ export class SpacesService implements ISpacesService {
 	closeSpace(spaceId: string): Promise<ISpaceOperationResult> { return this.proxy.closeSpace(spaceId); }
 	renameSpace(spaceId: string, name: string): Promise<ISpaceOperationResult> { return this.proxy.renameSpace(spaceId, name); }
 	revealCurrentSpace(): Promise<void> { return this.proxy.revealCurrentSpace(); }
+	revealCurrentSpaceIfNoneActive(): Promise<void> { return this.proxy.revealCurrentSpaceIfNoneActive(); }
 	requestAttention(): Promise<void> { return this.proxy.requestAttention(); }
 }
 

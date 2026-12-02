@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import type { BrowserWindow, MessageBoxReturnValue, OpenDialogReturnValue, SaveDialogReturnValue } from 'electron';
-import { Queue } from '../../../../base/common/async.js';
+import { DeferredPromise, Queue } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import product from '../../../product/common/product.js';
@@ -17,6 +17,7 @@ type DialogResult = MessageBoxReturnValue | SaveDialogReturnValue | OpenDialogRe
 interface TestDialogMainService {
 	getWindowDialogQueue<T extends DialogResult>(window?: BrowserWindow): Queue<T>;
 	windowDialogQueues: Map<number, Queue<DialogResult>>;
+	hasOpenDialogs(window?: BrowserWindow): boolean;
 }
 
 suite('DialogMainService', () => {
@@ -36,6 +37,22 @@ suite('DialogMainService', () => {
 		await queue.queue(async () => ({ response: 0, checkboxChecked: false }));
 		await queue.whenIdle();
 		assert.strictEqual(service.windowDialogQueues.size, 0);
+	});
+
+	test('reports the open dialogs of a given window only while they show', async () => {
+		const service = new DialogMainService(new NullLogService(), productService) as unknown as TestDialogMainService;
+		const window = { id: 1 } as BrowserWindow;
+		const otherWindow = { id: 2 } as BrowserWindow;
+		const queue = service.getWindowDialogQueue<MessageBoxReturnValue>(window);
+		const result = new DeferredPromise<MessageBoxReturnValue>();
+
+		const dialog = queue.queue(() => result.p);
+		const whileShowing = [service.hasOpenDialogs(window), service.hasOpenDialogs(otherWindow), service.hasOpenDialogs()];
+		result.complete({ response: 0, checkboxChecked: false });
+		await dialog;
+		await queue.whenIdle();
+
+		assert.deepStrictEqual({ whileShowing, afterClose: service.hasOpenDialogs(window) }, { whileShowing: [true, false, true], afterClose: false });
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

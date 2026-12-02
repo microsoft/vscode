@@ -45,6 +45,9 @@ export interface IBaseWindow extends IDisposable {
 	setApplicationBadge(badge: IApplicationBadge | undefined): void;
 
 	readonly isFullScreen: boolean;
+
+	/** Whether the window is maximized. Unlike `BrowserWindow.isMaximized()`, stays set while the window is minimized. */
+	readonly isMaximized: boolean;
 	toggleFullScreen(): void;
 
 	/** Does what a double-click on the title bar of the window does, as the system settings say. */

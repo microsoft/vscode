@@ -29,6 +29,7 @@ export interface ISpaceRemoval {
 	readonly nextActiveSpace: ISpace | undefined;
 }
 
+/** The model's own state of a Space, from which `ISpace` snapshots are made. */
 interface IMutableSpace {
 	readonly id: string;
 	windowId: number;
@@ -37,6 +38,8 @@ interface IMutableSpace {
 	customName: string | undefined;
 	workspace: ISpaceWorkspace | undefined;
 	lastActiveAt: number;
+	/** Orders Spaces by when they were last active; unlike `lastActiveAt`, never ties. */
+	lastActiveOrder: number;
 	needsAttention: boolean;
 }
 
@@ -53,6 +56,7 @@ export class SpacesModel extends Disposable {
 	private readonly spaces: IMutableSpace[] = [];
 	private activeSpaceId: string | undefined;
 	private emptySpaceCounter = 0;
+	private activationCounter = 0;
 
 	constructor(
 		private readonly idFactory: () => string = generateUuid,
@@ -100,6 +104,7 @@ export class SpacesModel extends Disposable {
 			customName: undefined,
 			workspace: init.workspace,
 			lastActiveAt: 0,
+			lastActiveOrder: 0,
 			needsAttention: false
 		};
 		this.spaces.push(space);
@@ -123,7 +128,7 @@ export class SpacesModel extends Disposable {
 
 			let candidate: IMutableSpace | undefined;
 			for (const other of this.spaces) {
-				if (!candidate || other.lastActiveAt >= candidate.lastActiveAt) {
+				if (!candidate || other.lastActiveOrder > candidate.lastActiveOrder) {
 					candidate = other;
 				}
 			}
@@ -146,8 +151,15 @@ export class SpacesModel extends Disposable {
 			return { previous, current: previous };
 		}
 
+		const now = this.now();
+		const left = this.spaces.find(other => other.id === this.activeSpaceId);
+		if (left) {
+			left.lastActiveAt = now;
+			left.lastActiveOrder = ++this.activationCounter;
+		}
 		this.activeSpaceId = space.id;
-		space.lastActiveAt = this.now();
+		space.lastActiveAt = now;
+		space.lastActiveOrder = ++this.activationCounter;
 		space.needsAttention = false;
 		this._onDidChange.fire();
 

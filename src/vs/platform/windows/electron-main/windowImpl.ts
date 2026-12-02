@@ -194,6 +194,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
 	 * Unlike `isMaximized()`, remains set while a maximized window is minimized.
 	 */
 	protected maximized = false;
+	get isMaximized(): boolean { return this.maximized; }
 
 	private hasWindowControlOverlay = false;
 

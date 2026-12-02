@@ -8,10 +8,12 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileDialogService, IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { INativeHostService } from '../../../../../platform/native/common/native.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
-import { ISpacesService } from '../../../../../platform/spaces/common/spaces.js';
-import { OpenFolderAsNewSpaceAction, OpenWorkspaceAsNewSpaceAction } from '../../electron-browser/spacesActions.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { ISpace, ISpacesService, SpaceOperationResult } from '../../../../../platform/spaces/common/spaces.js';
+import { OpenFolderAsNewSpaceAction, OpenWorkspaceAsNewSpaceAction, RenameCurrentSpaceAction } from '../../electron-browser/spacesActions.js';
 
 suite('Spaces actions', () => {
 
@@ -59,5 +61,27 @@ suite('Spaces actions', () => {
 		const labels = openLabelsOf(await runAndCaptureDialog(new OpenWorkspaceAsNewSpaceAction()));
 
 		assert.deepStrictEqual(labels.map(label => ({ rawMnemonic: label.includes('&&') })), [{ rawMnemonic: false }, { rawMnemonic: false }]);
+	});
+
+	test('accepting the default name unchanged, also with surrounding whitespace, does not make it a custom name; an empty name restores the default', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const space: ISpace = { id: 'space-1', name: 'project-a ', windowId: 1, workspace: undefined, createdAt: 0, lastActiveAt: 0, state: 'active', needsAttention: false };
+		const renames: string[] = [];
+
+		instantiationService.stub(ISpacesService, {
+			getSpaces: async () => ({ spaces: [space], activeSpaceId: space.id }),
+			renameSpace: async (_spaceId: string, name: string) => {
+				renames.push(name);
+				return { result: SpaceOperationResult.Ok };
+			}
+		});
+		instantiationService.stub(INativeHostService, { windowId: 1 });
+		instantiationService.stub(IQuickInputService, { input: async () => `${space.name} ` });
+		instantiationService.stub(INotificationService, new TestNotificationService());
+
+		await instantiationService.invokeFunction(accessor => new RenameCurrentSpaceAction().run(accessor));
+		await instantiationService.invokeFunction(accessor => new RenameCurrentSpaceAction().run(accessor, ''));
+
+		assert.deepStrictEqual(renames, ['']);
 	});
 });

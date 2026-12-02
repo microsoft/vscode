@@ -237,9 +237,9 @@ export class SpacesStatusContribution extends Disposable implements IWorkbenchCo
 		store.add(this.lifecycleService.onBeforeShutdown(() => this.shutdownRequested = true));
 		store.add(this.lifecycleService.onShutdownVeto(() => {
 			this.shutdownRequested = false;
-			if (this.snapshot && !this.snapshot.activeSpaceId) {
-				this.spacesService.revealCurrentSpace().catch(onUnexpectedError); // a cancelled quit must not leave only hidden windows
-			}
+
+			// A cancelled quit must not leave only hidden windows. Asked after the veto reached the main process.
+			queueMicrotask(() => this.spacesService.revealCurrentSpaceIfNoneActive().catch(onUnexpectedError));
 		}));
 
 		// After dispatch: a shutdown participant that registered earlier can show a dialog while `onBeforeShutdown` fires
@@ -281,8 +281,8 @@ export class SpacesStatusContribution extends Disposable implements IWorkbenchCo
 		const current = getSpaceOfWindow(snapshot.spaces, this.nativeHostService.windowId);
 		const attentionCount = getAttentionCount(snapshot);
 
-		if (previous?.state === 'active' && current?.state === 'inactive' && this.dialogService.hasDialog) {
-			this.spacesService.requestAttention().catch(onUnexpectedError); // a dialog that is open already is hidden with the Space
+		if (previous?.state !== 'inactive' && current?.state === 'inactive' && this.dialogService.hasDialog) {
+			this.spacesService.requestAttention().catch(onUnexpectedError); // a dialog that is open already, also before the first snapshot
 		}
 
 		// Screen readers learn about Spaces that start to need attention from the visible Space

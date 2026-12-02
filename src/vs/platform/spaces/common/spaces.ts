@@ -40,7 +40,7 @@ export interface ISpace {
 	readonly workspace: ISpaceWorkspace | undefined;
 	/** Epoch milliseconds. */
 	readonly createdAt: number;
-	/** Epoch milliseconds; `0` until the Space is activated for the first time. */
+	/** Epoch milliseconds when the Space became active or was left for another Space; `0` until it is activated for the first time. */
 	readonly lastActiveAt: number;
 	readonly state: SpaceState;
 	/** Set when the inactive Space showed a dialog or requested attention, cleared when it becomes active. */
@@ -116,6 +116,9 @@ export interface ICommonSpacesService {
 
 	/** Makes the calling window the active Space if it is a hidden Space. */
 	revealCurrentSpace(): Promise<void>;
+
+	/** Makes the calling window the active Space if no Space is active, e.g. after a quit was cancelled. */
+	revealCurrentSpaceIfNoneActive(): Promise<void>;
 
 	/** Marks the calling window's Space as needing attention if it is inactive, because it shows a dialog. */
 	requestAttention(): Promise<void>;

@@ -8,7 +8,8 @@
 	align-items: center;
 	gap: var(--vscode-spacing-size40);
 	height: 22px;
-	max-width: 200px;
+	width: 160px; /* fixed, so that content changes do not change the title bar layout */
+	box-sizing: border-box;
 	padding: 0 var(--vscode-spacing-size60);
 	border-radius: var(--vscode-cornerRadius-medium);
 	cursor: pointer;
@@ -33,6 +34,8 @@
 }
 
 .monaco-workbench .spaces-titlebar-widget > .spaces-titlebar-widget-label {
+	flex: 1 1 auto;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }

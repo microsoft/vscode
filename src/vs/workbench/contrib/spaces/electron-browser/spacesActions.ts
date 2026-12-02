@@ -318,7 +318,7 @@ async function renameSpace(spacesService: ISpacesService, quickInputService: IQu
 		prompt: localize('spaces.renamePrompt', "Enter a new name. Leave empty to use the folder or workspace name.")
 	});
 
-	if (typeof name === 'string') {
+	if (typeof name === 'string' && name.trim() !== space.name.trim()) { // accepting the default name unchanged must not pin it
 		reportResult(notificationService, await spacesService.renameSpace(space.id, name));
 	}
 }
