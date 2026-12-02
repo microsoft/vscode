@@ -15,7 +15,8 @@ import { DisposableStore, IDisposable, MutableDisposable } from '../../../base/c
 import { IView } from '../../../base/browser/ui/grid/grid.js';
 import { IWorkbenchLayoutService, Parts, SINGLE_WINDOW_PARTS, getFloatingOuterGutterEdges, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPaneCompositeVerticalOuterEdges } from '../../services/layout/browser/layoutService.js';
 import { CompositePart, ICompositePartOptions, ICompositeTitleLabel } from './compositePart.js';
-import { IPaneCompositeBarOptions, PaneCompositeBar } from './paneCompositeBar.js';
+import { getPinnedViewContainers, IPaneCompositeBarOptions, PaneCompositeBar, setWindowPinnedViewContainers } from './paneCompositeBar.js';
+import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 import { Dimension, EventHelper, trackFocus, $, addDisposableListener, EventType, prepend, getWindow, scheduleAtNextAnimationFrame, computeScreenAwareSize } from '../../../base/browser/dom.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
@@ -105,6 +106,16 @@ export interface IPaneCompositePart extends IView {
 	 * Returns id of all view containers following the visual order.
 	 */
 	getPaneCompositeIds(): string[];
+
+	/**
+	 * Returns the view containers of the bar in their order, with whether they are pinned (see `IPaneCompositePartService.getPinnedViewContainers`).
+	 */
+	getPinnedViewContainers(): IPinnedViewContainerState[];
+
+	/**
+	 * Gives this window its own pinned view containers for the bar, or shares those of the profile again (see `IPaneCompositePartService.setWindowPinnedViewContainers`).
+	 */
+	setWindowPinnedViewContainers(pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void;
 }
 
 export abstract class AbstractPaneCompositePart extends CompositePart<PaneComposite> implements IPaneCompositePart {
@@ -618,6 +629,14 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 	getPaneCompositeIds(): string[] {
 		return this.paneCompositeBar.value?.getPaneCompositeIds() ?? [];
+	}
+
+	getPinnedViewContainers(): IPinnedViewContainerState[] {
+		return getPinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey);
+	}
+
+	setWindowPinnedViewContainers(pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		setWindowPinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey, pinnedViewContainers);
 	}
 
 	getActivePaneComposite(): IPaneComposite | undefined {

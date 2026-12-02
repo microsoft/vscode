@@ -29,7 +29,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			tags: ['experimental'],
-			description: localize('namedLayouts.enabled', "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups. Changes made while a named layout is active are saved into that layout.")
+			description: localize('namedLayouts.enabled', "Controls whether the layout of a window can be saved as a named layout, and whether a window can switch between named layouts. A named layout contains the arrangement of the side bars, the panel and the editor groups, and the views pinned to them. Changes made while a named layout is active are saved into that layout.")
 		}
 	}
 });

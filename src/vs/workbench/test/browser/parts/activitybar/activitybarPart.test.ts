@@ -17,7 +17,8 @@ import { COMPACT_FLOATING_PANEL_OUTER_MARGIN, isCompactMenuInTitlebar, IWorkbenc
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IPaneCompositePart } from '../../../../browser/parts/paneCompositePart.js';
-import { IPaneCompositeBarOptions, PaneCompositeBar } from '../../../../browser/parts/paneCompositeBar.js';
+import { getPinnedViewContainers, IPaneCompositeBarOptions, PaneCompositeBar, setWindowPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { ViewPaneContainer } from '../../../../browser/parts/views/viewPaneContainer.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -104,6 +105,8 @@ class StubPaneCompositePart implements IPaneCompositePart {
 	getPinnedPaneCompositeIds(): string[] { return []; }
 	getVisiblePaneCompositeIds(): string[] { return []; }
 	getPaneCompositeIds(): string[] { return []; }
+	getPinnedViewContainers() { return []; }
+	setWindowPinnedViewContainers(): void { }
 	layout(): void { }
 	dispose(): void { }
 }
@@ -1162,13 +1165,13 @@ suite('ActivitybarPart', () => {
 	}
 
 	/**
-	 * Creates a bar for the view containers of the side bar while extensions are not registered yet. The given view
-	 * containers are in the side bar unless the given locations say otherwise.
+	 * Creates a bar for the view containers of the side bar while extensions are not registered yet, unless `extensionsRegistered`
+	 * says otherwise. The given view containers are in the side bar unless the given locations say otherwise.
 	 */
-	function createPaneCompositeBar(pinned: IStoredPinnedViewContainer[], viewContainers: ViewContainer[], viewContainerLocations: Record<string, ViewContainerLocation> = {}) {
+	function createPaneCompositeBar(pinned: IStoredPinnedViewContainer[], viewContainers: ViewContainer[], viewContainerLocations: Record<string, ViewContainerLocation> = {}, extensionsRegistered = false) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IExtensionService, new class extends TestExtensionService {
-			override whenInstalledExtensionsRegistered(): Promise<boolean> { return new Promise(() => { }); }
+			override whenInstalledExtensionsRegistered(): Promise<boolean> { return extensionsRegistered ? Promise.resolve(true) : new Promise(() => { }); }
 		}());
 		instantiationService.stub(IActivityService, new class extends mock<IActivityService>() {
 			override readonly onDidChangeActivity = Event.None;
@@ -1337,6 +1340,36 @@ suite('ActivitybarPart', () => {
 			{ id: 'explorer', pinned: false, visible: true },
 			{ id: 'test', pinned: true, visible: false }
 		]);
+	});
+
+	test('a bar follows the pinned view containers of the window while it has its own, and not those of the profile, until it shares those of the profile again', () => {
+		const { createBar, storageService, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'search', pinned: true, visible: true }], [createViewContainer('explorer'), createViewContainer('search')]);
+		const bar = createBar();
+
+		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, [{ id: 'search', pinned: true }, { id: 'explorer', pinned: false }]);
+		const own = bar.getPinnedPaneCompositeIds();
+
+		// Another window of the profile unpins a view container
+		storePinned([{ id: 'explorer', pinned: true, visible: true }, { id: 'search', pinned: false, visible: true }]);
+		const profileChanged = bar.getPinnedPaneCompositeIds();
+
+		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, undefined);
+
+		assert.deepStrictEqual({ own, profileChanged, shared: bar.getPinnedPaneCompositeIds() }, { own: ['search'], profileChanged: ['search'], shared: ['explorer'] });
+	});
+
+	test('a bar saves the pinned view containers of the window while it has its own, and leaves those of the profile', async () => {
+		const { createBar, storageService, getStoredPinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }], [createViewContainer('explorer'), createViewContainer('search')], {}, true);
+		setWindowPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey, [{ id: 'explorer', pinned: false }]);
+
+		// Once extensions are registered, the bar saves the view container that it pinned as it is new
+		createBar();
+		await timeout(0);
+
+		assert.deepStrictEqual({ window: getPinnedViewContainers(storageService, ActivitybarPart.pinnedViewContainersKey), profile: getStoredPinned() }, {
+			window: [{ id: 'explorer', pinned: false }, { id: 'search', pinned: true }],
+			profile: [{ id: 'explorer', pinned: true, visible: true }],
+		});
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

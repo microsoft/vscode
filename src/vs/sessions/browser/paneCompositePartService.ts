@@ -9,7 +9,7 @@ import { IInstantiationService } from '../../platform/instantiation/common/insta
 import { IProgressIndicator } from '../../platform/progress/common/progress.js';
 import { IPaneComposite } from '../../workbench/common/panecomposite.js';
 import { ViewContainerLocation } from '../../workbench/common/views.js';
-import { IPaneCompositePartService } from '../../workbench/services/panecomposite/browser/panecomposite.js';
+import { IPaneCompositePartService, IPinnedViewContainerState } from '../../workbench/services/panecomposite/browser/panecomposite.js';
 import { Disposable } from '../../base/common/lifecycle.js';
 import { PaneCompositeDescriptor } from '../../workbench/browser/panecomposite.js';
 import { IPaneCompositePart } from '../../workbench/browser/parts/paneCompositePart.js';
@@ -108,6 +108,14 @@ export class AgenticPaneCompositePartService extends Disposable implements IPane
 
 	getPaneCompositeIds(viewContainerLocation: ViewContainerLocation): string[] {
 		return this.getPartByLocation(viewContainerLocation).getPaneCompositeIds();
+	}
+
+	getPinnedViewContainers(viewContainerLocation: ViewContainerLocation): IPinnedViewContainerState[] {
+		return this.getPartByLocation(viewContainerLocation).getPinnedViewContainers();
+	}
+
+	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		this.getPartByLocation(viewContainerLocation).setWindowPinnedViewContainers(pinnedViewContainers);
 	}
 
 	getProgressIndicator(id: string, viewContainerLocation: ViewContainerLocation): IProgressIndicator | undefined {
