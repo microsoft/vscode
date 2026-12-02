@@ -1434,6 +1434,8 @@ export class McpTool implements IMcpTool {
 				} else if (isCancellationError(err) && !token.isCancellationRequested) {
 					// Cancellation can also come from the server or a task timeout while the
 					// connection is healthy. Neither should be treated as user cancellation.
+					// The identity checks matter: the handler's `cancelAllRequests` autorun can run before
+					// the connection's state autorun has caught up, so the state alone may still read Running.
 					if (this._server.connection.get() !== connection || connection.handler.get() !== h || connection.state.get().state !== McpConnectionState.Kind.Running) {
 						throw new McpConnectionFailedError(localize('mcpToolConnectionLost', "The connection to the MCP server was lost while running the tool."));
 					}
