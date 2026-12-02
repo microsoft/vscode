@@ -277,6 +277,30 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
+	test('keeps every owned workspace past fifty workspaces, dropping the least recently used workspace file the user opened instead', async () => {
+		const { service, fileService } = await createService();
+		const owned = Array.from({ length: 51 }, (_, index) => `Owned ${index}`);
+		const opened = Array.from({ length: 51 }, (_, index) => `opened-${index}`);
+		const open = async (name: string) => {
+			const file = localFile(`/work/${name}.code-workspace`);
+			await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode" }] }'));
+			await service.openWorkspace(file);
+		};
+		await service.createWorkspace(owned[0], [vscode]);
+		await open(opened[0]);
+		for (const name of owned.slice(1)) {
+			await service.createWorkspace(name, [vscode]);
+		}
+		for (const name of opened.slice(1)) {
+			await open(name);
+		}
+
+		assert.deepStrictEqual(service.managedWorkspaces.get().map(workspace => workspace.name), [
+			...opened.slice(1).reverse(),
+			...owned.slice().reverse(),
+		]);
+	});
+
 	/** The application values of the windows of all profiles, which the main process keeps for them. */
 	class ApplicationStorage {
 		readonly values = new Map<string, string>();
