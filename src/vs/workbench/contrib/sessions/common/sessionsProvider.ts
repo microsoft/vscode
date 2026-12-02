@@ -42,6 +42,14 @@ export interface ISessionsListingScope {
 	readonly folders: IObservable<readonly URI[]>;
 	/** The GitHub repositories, as `owner/repo`, of the {@link folders}' `origin`, whose sessions on GitHub are in the scope. */
 	readonly gitHubRepositories?: IObservable<readonly string[]>;
+	/**
+	 * The `.code-workspace` file of the scope, such as an editor window's, while it has {@link folders}: only the sessions
+	 * recorded in that file are in the scope. Without one, the scope is of single folders: no session recorded in a
+	 * workspace file is in it.
+	 */
+	readonly workspaceFile?: IObservable<URI | undefined>;
+	/** The former locations of {@link workspaceFile}, such as before a rename: the sessions recorded in them are in the scope too. */
+	readonly previousWorkspaceFiles?: IObservable<readonly URI[]>;
 }
 
 export interface ISessionChangeEvent {

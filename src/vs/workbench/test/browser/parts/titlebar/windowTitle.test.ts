@@ -6,9 +6,15 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { CommandCenterLabel } from '../../../../browser/parts/titlebar/commandCenterLabel.js';
+import '../../../../browser/media/style.css';
+import '../../../../browser/parts/titlebar/media/titlebarpart.css';
 import { URI } from '../../../../../base/common/uri.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -28,6 +34,14 @@ import { LabelService } from '../../../../services/label/common/labelService.js'
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { AgentsWorkspaceContextService } from '../../../../services/configuration/browser/agents/agentsWorkspaceContextService.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { IFocusedSessionHostService, ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
+import { IChat, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 
 suite('Folder Location in Window Title and Command Center', () => {
 
@@ -169,9 +183,21 @@ suite('Folder Location in Window Title and Command Center', () => {
 
 	suite('in Agents mode', () => {
 
-		const session = URI.file('/work/session');
+		const repository = URI.file('/work/agent-host-protocol');
+		const worktree = URI.file('/work/agent-host-protocol.worktrees/isolate-the-workspace');
 
-		// In the mode, every editor window shows the folder of its session under its own workspace id
+		// A session that works in a worktree of a repository, as the Agents window shows it
+		const sessionWorkspace: ISessionWorkspace = {
+			uri: repository,
+			label: 'agent-host-protocol',
+			icon: Codicon.repo,
+			typeIcon: Codicon.repo,
+			requiresWorkspaceTrust: false,
+			isVirtualWorkspace: false,
+			folders: [{ root: repository, workingDirectory: worktree, name: 'agent-host-protocol', description: undefined, gitRepository: { uri: repository, workTreeUri: worktree, baseBranchName: 'main', branchName: 'agents/isolate-the-workspace', gitHubInfo: constObservable(undefined) } }],
+		};
+
+		// In the mode, every editor window shows the folder of its focused session under its own workspace id
 		function createModeWindowTitle(ownWorkspace: IAnyWorkspaceIdentifier) {
 			const onDidChange = disposables.add(new Emitter<boolean>());
 			const agentsModeService = new class extends mock<IAgentsModeService>() {
@@ -179,49 +205,169 @@ suite('Folder Location in Window Title and Command Center', () => {
 				override readonly onDidChange = onDidChange.event;
 				override getWindowWorkspace() { return this.isActive ? ownWorkspace : undefined; }
 			}();
+			const chat = observableValue<IChat | undefined>('chat', undefined);
+			const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', []);
+			const themeService = new TestThemeService();
+			const host = upcastPartial<ISessionHost>({ session: constObservable(undefined), chat });
 			const instantiationService = workbenchInstantiationService({}, disposables);
 			instantiationService.stub(IConfigurationService, new TestConfigurationService({ window: { title: '${rootName}', titleSeparator: ' - ' } }));
-			instantiationService.stub(IWorkspaceContextService, new TestContextService(new DerivedIdentityWorkspace('id', [new WorkspaceFolder({ uri: session, index: 0, name: 'session' })])));
+			instantiationService.stub(IWorkspaceContextService, new TestContextService(new DerivedIdentityWorkspace('id', [new WorkspaceFolder({ uri: worktree, index: 0, name: 'isolate-the-workspace' })])));
 			instantiationService.stub(IWorkspaceFolderLocationService, new class extends mock<IWorkspaceFolderLocationService>() {
 				override readonly onDidChangeLocation = Event.None;
 				override getLocation() { return undefined; }
 			}());
 			instantiationService.stub(IViewsService, new TestViewsService());
 			instantiationService.stub(IAgentsModeService, agentsModeService);
+			instantiationService.stub(IFocusedSessionHostService, upcastPartial<IFocusedSessionHostService>({ focusedHost: constObservable(host), getFocusedHost: () => host }));
+			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
+				workspaces,
+				getWorkspace: uri => workspaces.get().find(workspace => isEqual(workspace.uri, uri)),
+			}));
+			instantiationService.stub(IThemeService, themeService);
 			const title = disposables.add(instantiationService.createInstance(WindowTitle, mainWindow));
 			const setActive = (active: boolean) => changes(title, () => {
 				agentsModeService.isActive = active;
 				onDidChange.fire(active);
 			});
-			const state = () => ({ emptyWindowInAgentsMode: title.isEmptyWindowInAgentsMode, title: title.getWindowTitle(), commandCenter: title.getCommandCenterLabel({ showFileName: false }) });
-			return { title, setActive, state };
+			const showSession = (shown: boolean) => changes(title, () => chat.set(shown ? upcastPartial<IChat>({ workspace: constObservable(sessionWorkspace) }) : undefined, undefined));
+			const state = () => {
+				const sessionTitle = title.sessionWorkspaceTitle;
+				return { session: sessionTitle && { ...sessionTitle, icon: sessionTitle.icon?.id }, title: title.getWindowTitle() };
+			};
+			return { title, setActive, showSession, state, workspaces, themeService };
 		}
 
-		test('tells an empty window apart and refreshes the command center as the mode changes, with the window title unchanged', async () => {
+		test('an empty window shows the workspace title of its session, and follows the session and the mode, with the window title unchanged', async () => {
 			const window = createModeWindowTitle({ id: 'empty' });
 			await window.setActive(false); // computes the title first
+			const changed = [await window.showSession(true)];
 			const outside = window.state();
-			const entered = await window.setActive(true);
+			changed.push(await window.setActive(true));
 			const inside = window.state();
-			const left = await window.setActive(false);
+			changed.push(await window.showSession(false));
+			const noSession = window.state();
+			await window.showSession(true);
+			changed.push(await window.setActive(false));
 
-			assert.deepStrictEqual({ outside, entered, inside, left, after: window.state() }, {
-				outside: { emptyWindowInAgentsMode: false, title: 'session', commandCenter: 'session' },
-				entered: 1,
-				inside: { emptyWindowInAgentsMode: true, title: 'session', commandCenter: 'session' },
-				left: 1,
-				after: { emptyWindowInAgentsMode: false, title: 'session', commandCenter: 'session' },
+			assert.deepStrictEqual({ changed, outside, inside, noSession, left: window.state() }, {
+				changed: [0, 1, 1, 1],
+				outside: { session: undefined, title: 'isolate-the-workspace' },
+				inside: { session: { label: 'agent-host-protocol', icon: Codicon.repo.id, branch: 'agents/isolate-the-workspace' }, title: 'isolate-the-workspace' },
+				noSession: { session: undefined, title: 'isolate-the-workspace' },
+				left: { session: undefined, title: 'isolate-the-workspace' },
 			});
 		});
 
-		test('does not tell folder and workspace windows apart', async () => {
+		test('a folder window does not show the session', async () => {
 			const folderWindow = createModeWindowTitle({ id: 'folder', uri: URI.file('/work/folder') });
-			const workspaceWindow = createModeWindowTitle({ id: 'workspace', configPath: URI.file('/work/my.code-workspace') });
-			await folderWindow.setActive(false); // computes the titles first
-			await workspaceWindow.setActive(false);
-			const changed = [await folderWindow.setActive(true), await workspaceWindow.setActive(true)];
+			await folderWindow.showSession(true);
+			await folderWindow.setActive(true);
 
-			assert.deepStrictEqual({ changed, folder: folderWindow.title.isEmptyWindowInAgentsMode, workspace: workspaceWindow.title.isEmptyWindowInAgentsMode }, { changed: [0, 0], folder: false, workspace: false });
+			assert.strictEqual(folderWindow.state().session, undefined);
+		});
+
+		for (const path of ['/work/Personal.code-workspace', 'C:\\work\\Personal.code-workspace']) {
+			test(`a workspace window shows its own workspace appearance and follows catalogue changes: ${path}`, async () => {
+				const uri = URI.file(path);
+				const window = createModeWindowTitle({ id: 'workspace', configPath: uri });
+				const workspace: IRecentSessionWorkspace = { uri, name: 'Personal', folders: [repository, worktree], owned: false, icon: Codicon.beaker.id, color: 'terminal.ansiBlue' };
+				window.workspaces.set([workspace], undefined);
+				await window.showSession(true);
+				const outside = window.state().session;
+				await window.setActive(true);
+				const initial = window.state().session;
+				const changed = await changes(window.title, () => window.workspaces.set([{ ...workspace, color: 'terminal.ansiRed' }], undefined));
+				const recolored = window.state().session;
+				await window.setActive(false);
+
+				assert.deepStrictEqual({ outside, initial, changed, recolored, left: window.state().session }, {
+					outside: undefined,
+					initial: { label: 'Personal (Workspace)', icon: Codicon.beaker.id, color: 'var(--vscode-terminal-ansiBlue)', branch: undefined },
+					changed: 1,
+					recolored: { label: 'Personal (Workspace)', icon: Codicon.beaker.id, color: 'var(--vscode-terminal-ansiRed)', branch: undefined },
+					left: undefined,
+				});
+			});
+		}
+
+		test('a workspace icon uses readable custom colors and refreshes across all four theme kinds', async () => {
+			const uri = URI.file('/work/Personal.code-workspace');
+			const window = createModeWindowTitle({ id: 'workspace', configPath: uri });
+			window.workspaces.set([{ uri, name: 'Personal', folders: [repository, worktree], owned: false, icon: Codicon.beaker.id, color: '#0000ff' }], undefined);
+			await window.setActive(true);
+			const colors: (string | undefined)[] = [];
+			for (const type of [ColorScheme.LIGHT, ColorScheme.DARK, ColorScheme.HIGH_CONTRAST_LIGHT, ColorScheme.HIGH_CONTRAST_DARK]) {
+				const background = type === ColorScheme.LIGHT || type === ColorScheme.HIGH_CONTRAST_LIGHT ? '#ffffff' : '#000000';
+				await changes(window.title, () => window.themeService.setTheme(new TestColorTheme({
+					'titleBar.activeBackground': background,
+					'titleBar.inactiveBackground': background,
+				}, type)));
+				colors.push(window.title.sessionWorkspaceTitle?.color);
+			}
+			await changes(window.title, () => window.workspaces.set([], undefined));
+
+			assert.deepStrictEqual({ colors, fallbackIcon: window.title.sessionWorkspaceTitle?.icon?.id, fallbackColor: window.title.sessionWorkspaceTitle?.color }, {
+				colors: ['#0000ff', undefined, undefined, undefined],
+				fallbackIcon: Codicon.folder.id,
+				fallbackColor: undefined,
+			});
+		});
+
+		test('a custom workspace icon color must be readable on the command center, not only on the title bar', async () => {
+			const uri = URI.file('/work/Personal.code-workspace');
+			const window = createModeWindowTitle({ id: 'workspace', configPath: uri });
+			window.workspaces.set([{ uri, name: 'Personal', folders: [repository, worktree], owned: false, icon: Codicon.beaker.id, color: '#ffffff' }], undefined);
+			await window.setActive(true);
+			const colors: (string | undefined)[] = [];
+			for (const commandCenter of [
+				{ 'commandCenter.background': '#ffffff', 'commandCenter.activeBackground': '#ffffff' },
+				{ 'commandCenter.background': '#ffffff1a', 'commandCenter.activeBackground': '#ffffffee' },
+				{ 'commandCenter.background': '#ffffff1a', 'commandCenter.activeBackground': '#ffffff1a' },
+			]) {
+				await changes(window.title, () => window.themeService.setTheme(new TestColorTheme({
+					'titleBar.activeBackground': '#000000',
+					'titleBar.inactiveBackground': '#000000',
+					...commandCenter,
+				}, ColorScheme.DARK)));
+				colors.push(window.title.sessionWorkspaceTitle?.color);
+			}
+
+			assert.deepStrictEqual(colors, [undefined, undefined, '#ffffff']);
+		});
+
+		test('a workspace icon whose custom color is not readable is painted in the command center foreground', async () => {
+			const uri = URI.file('/work/Personal.code-workspace');
+			const window = createModeWindowTitle({ id: 'workspace', configPath: uri });
+			window.workspaces.set([{ uri, name: 'Personal', folders: [repository, worktree], owned: false, icon: Codicon.beaker.id, color: '#ffffff' }], undefined);
+			await window.setActive(true);
+			await changes(window.title, () => window.themeService.setTheme(new TestColorTheme({
+				'titleBar.activeBackground': '#000000',
+				'titleBar.inactiveBackground': '#000000',
+				'commandCenter.background': '#ffffff',
+				'commandCenter.activeBackground': '#ffffff',
+			}, ColorScheme.DARK)));
+
+			// The command center label in the workbench, where codicons are painted in the icon foreground
+			const workbench = mainWindow.document.createElement('div');
+			workbench.className = 'monaco-workbench';
+			workbench.style.cssText = '--vscode-foreground: rgb(255, 255, 255); --vscode-icon-foreground: rgb(255, 0, 0); --vscode-commandCenter-foreground: rgb(0, 0, 0);';
+			const commandCenter = ['part titlebar', 'command-center', 'command-center-quick-pick'].reduce((parent, className) => {
+				const child = parent.appendChild(mainWindow.document.createElement('div'));
+				child.className = className;
+				return child;
+			}, workbench);
+			commandCenter.style.color = 'var(--vscode-commandCenter-foreground)';
+			const element = commandCenter.appendChild(mainWindow.document.createElement('span'));
+			element.className = 'search-label';
+			mainWindow.document.body.appendChild(workbench);
+			disposables.add(toDisposable(() => workbench.remove()));
+			const hoverService = new class extends mock<IHoverService>() {
+				override setupManagedHover() { return toDisposable(() => { }) as ReturnType<IHoverService['setupManagedHover']>; }
+			}();
+			const label = disposables.add(new CommandCenterLabel(element, {} as IHoverDelegate, undefined, hoverService));
+			label.update('Personal', undefined, window.title.sessionWorkspaceTitle);
+
+			assert.strictEqual(mainWindow.getComputedStyle(element.querySelector('.codicon-beaker')!).color, 'rgb(0, 0, 0)');
 		});
 	});
 

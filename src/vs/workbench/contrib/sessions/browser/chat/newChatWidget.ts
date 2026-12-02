@@ -168,14 +168,29 @@ export function isSessionWorkspaceOptOutEnabled(configurationService: IConfigura
 
 /**
  * Whether a new-session composer composes as the Agents window's does, with its welcome, chats without a workspace and
- * any folder, while it is in an editor window: only in the chat area (a composer with a draft host there), while the
- * window is about all sessions (it has no {@link IWorkspaceContextService.getWorkbenchScope workbench scope}), such as an
- * empty window. Not in a folder window, whose composers work in its folders, nor in the Chat view.
+ * any folder, while it is in an editor window: only in the chat area (a composer with a draft host there), while its host
+ * restricts it to no folders, such as in an empty window or while a window in Agents mode shows all workspaces. A host that
+ * does not restrict it at all leaves it to the window: while the window is about all sessions (it has no
+ * {@link IWorkspaceContextService.getWorkbenchScope workbench scope}). Not in a folder window, whose composers work in its
+ * folders, nor in the Chat view.
  *
  * Exported for tests only.
  */
-export function composesForAllSessions(composer: { readonly inEditorWindow: boolean; readonly inChatArea: boolean; readonly workbenchScope: URI | undefined }): boolean {
-	return composer.inEditorWindow && composer.inChatArea && composer.workbenchScope === undefined;
+export function composesForAllSessions(composer: { readonly inEditorWindow: boolean; readonly inChatArea: boolean; readonly allowedFolders: readonly URI[] | undefined; readonly workbenchScope: URI | undefined }): boolean {
+	return composer.inEditorWindow && composer.inChatArea && (composer.allowedFolders ? composer.allowedFolders.length === 0 : composer.workbenchScope === undefined);
+}
+
+/**
+ * The folders a hosted composer offers New Worktree for itself, in its folder picker or as a checkbox: its allowed folders,
+ * unless its host leaves New Worktree to the agent's isolation picker, as in the Agents mode; `undefined` for a composer that
+ * is not restricted to folders.
+ *
+ * Exported for tests only.
+ */
+export function getNewWorktreeFolders(owner: object, host: Pick<INewSessionDraftHost, 'allowedFolders' | 'offersNewWorktree'> | undefined): IObservable<readonly URI[]> | undefined {
+	const allowedFolders = host?.allowedFolders;
+	const offers = host?.offersNewWorktree;
+	return allowedFolders && derived(owner, reader => offers?.read(reader) === false ? [] : allowedFolders.read(reader));
 }
 
 export function isSessionEnvironmentPickerEnabled(configurationService: IConfigurationService): boolean {
@@ -377,7 +392,7 @@ export class NewChatWidget extends Disposable {
 			this._register(registerSessionsListConfiguration());
 		}
 		const workbenchScope = observableFromEvent(this, workspaceContextService.onDidChangeWorkbenchScope, () => workspaceContextService.getWorkbenchScope());
-		this._composesForAllSessions = derived(this, reader => composesForAllSessions({ inEditorWindow: this._inEditorWindowHost, inChatArea: !!this._draftHost, workbenchScope: workbenchScope.read(reader) }));
+		this._composesForAllSessions = derived(this, reader => composesForAllSessions({ inEditorWindow: this._inEditorWindowHost, inChatArea: !!this._draftHost, allowedFolders: this._draftHost?.allowedFolders?.read(reader), workbenchScope: workbenchScope.read(reader) }));
 		this._detached = this._preserveCustomView || !!this._draftHost;
 		this._savedDraftComposer = this._detached ? undefined : sessionDraftsService.createComposer();
 		this._draftSlot = this._draftHost?.slot ?? this.sessionsManagementService.defaultNewSessionSlot;
@@ -481,11 +496,10 @@ export class NewChatWidget extends Disposable {
 		// which scopes recents to the active host and renders as a bottom
 		// sheet on phone-layout viewports. On Electron desktop, the regular
 		// {@link WorkspacePicker} is fine — phones never run there.
-		const draftHostAllowedFolders = this._draftHost?.allowedFolders;
-		this._newWorktree = draftHostAllowedFolders && this.instantiationService.createInstance(NewWorktreeChoice, this._session, derived(this, reader => draftHostAllowedFolders.read(reader).length > 0));
-		this._newWorktreeCheckboxVisible = this._createNewWorktreeCheckboxVisible(this._newWorktree, draftHostAllowedFolders);
-		// Restricted to its folders, the composer offers New Worktree itself, in its folder picker or as a checkbox
-		this._register(bindNewSessionFolderPickerOffersNewWorktree(this.contextKeyService, draftHostAllowedFolders));
+		const newWorktreeFolders = getNewWorktreeFolders(this, this._draftHost);
+		this._newWorktree = newWorktreeFolders && this.instantiationService.createInstance(NewWorktreeChoice, this._session, derived(this, reader => newWorktreeFolders.read(reader).length > 0));
+		this._newWorktreeCheckboxVisible = this._createNewWorktreeCheckboxVisible(this._newWorktree, newWorktreeFolders);
+		this._register(bindNewSessionFolderPickerOffersNewWorktree(this.contextKeyService, newWorktreeFolders));
 		const newWorktree = this._newWorktree;
 		if (newWorktree) {
 			// As its first request is sent in its folder, the draft can be asked to work in a new worktree instead
@@ -529,6 +543,7 @@ export class NewChatWidget extends Disposable {
 			getNoWorkspaceOption: (this._inEditorWindowHost && this._draftHost) || (!this._inEditorWindowHost && !this._draftHost?.allowedFolders) ? () => this._getNoWorkspaceOption() : undefined,
 			ownNoWorkspaceSelection: !!this._draftHost,
 			allowedFolders: this._draftHost?.allowedFolders,
+			allowedWorkspace: this._draftHost?.allowedWorkspace,
 			getAllowedFolderPresentation: this._draftHost?.getFolderPresentation && (folderUri => this._draftHost?.getFolderPresentation?.(folderUri)),
 			newWorktree: newWorktree && this._getPickerNewWorktree(newWorktree),
 		}));
@@ -1463,7 +1478,7 @@ export class NewChatWidget extends Disposable {
 				this._seedRequestedTarget(target);
 			} else if (folderUri) {
 				void this._createNewSession(folderUri);
-			} else if (this._inEditorWindow) {
+			} else if (this._inEditorWindow && !this._workspacePicker.isNoWorkspaceSelected()) {
 				const windowFolderUri = this._getEditorWindowFolder();
 				if (windowFolderUri) {
 					this._seedRequestedTarget({ folderUri: windowFolderUri });
@@ -2787,8 +2802,8 @@ export class NewChatWidget extends Disposable {
 	}
 
 	selectNoWorkspace(options?: ICreateNewSessionOptions, selectionOptions?: ISelectNoWorkspaceOptions): ISession | undefined {
-		// Only the Agents window has chats without a workspace
-		if (this._inEditorWindow) {
+		// Only the Agents window, and the composers whose host offers one, have chats without a workspace
+		if (this._inEditorWindow && this._draftHost?.offersQuickChat?.get() !== true) {
 			return undefined;
 		}
 		this._pendingPreferredUpgrade.clear();
@@ -2871,7 +2886,7 @@ export class NewChatWidget extends Disposable {
 	}
 
 	private _getNoWorkspaceOption(): IWorkspacePickerNoWorkspaceOption | undefined {
-		if (this._inEditorWindow) {
+		if (this._inEditorWindow && this._draftHost?.offersQuickChat?.get() !== true) {
 			return undefined;
 		}
 		const isWorkspacePickerQuickChat = this._isWorkspacePickerQuickChat.get();
@@ -2954,13 +2969,13 @@ export class NewChatWidget extends Disposable {
 		const workspaceTrigger: IWorkspacePickerTrigger = {
 			label: selectsRepository ? localize('newSessionWorkspacePicker.repository', "Select Repository") : localize('newSessionWorkspacePicker.workspace', "Workspace"),
 			ariaLabel: selectsRepository ? localize('newSessionWorkspacePicker.repositoryAriaLabel', "Choose a repository for the new session") : localize('newSessionWorkspacePicker.workspaceAriaLabel', "Choose a workspace for the new session"),
-			tooltip: () => this._workspacePicker.getSelectedLocationDescription() ?? localize('newSessionWorkspacePicker.workspaceTooltip', "Project for the agent to work on"),
+			tooltip: () => this._workspacePicker.getSelectedLocationDescription() ?? localize('newSessionWorkspacePicker.workspaceTooltip', "Workspace for the agent to work on"),
 			focusCommand: {
 				id: FOCUS_NEW_SESSION_WORKSPACE_PICKER_COMMAND_ID,
 				when: FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN,
 				enabled: constObservable(true),
 			},
-			icon: selectsRepository ? Codicon.repo : Codicon.project,
+			icon: selectsRepository ? Codicon.repo : Codicon.folder,
 			reflectsWorkspace: true,
 			clearable: derived(this, reader => canOptOut.read(reader) && this._workspaceOptOutEnabled.read(reader)),
 			attachesContext: false,

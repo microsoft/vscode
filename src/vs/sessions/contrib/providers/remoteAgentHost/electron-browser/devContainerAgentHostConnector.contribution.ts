@@ -1102,6 +1102,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		[DevContainerIdleTimeoutSettingId]: {
 			type: 'integer',
@@ -1109,6 +1110,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: 300,
 			minimum: 0,
 			scope: ConfigurationScope.APPLICATION,
+			experiment: { mode: 'auto' },
 		},
 		[DevContainerEngineSettingId]: {
 			type: 'string',
@@ -1122,6 +1124,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: 'docker',
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 		},
 		[DevContainerWslcEnabledSettingId]: {
 			type: 'boolean',

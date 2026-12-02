@@ -25,7 +25,7 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
-import { isIMenuItem, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
@@ -41,13 +41,14 @@ import { IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspac
 import { SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
+import { EditorWindowSessionsContext } from '../../../browser/views/sessionsView.js';
 
 suite('SessionWorkspaceEditor', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -572,6 +573,41 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ groups: items(GROUPS_SECTION_ID), workspaces: items(WORKSPACES_SECTION_ID) }, {
 			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`],
 			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+		});
+	});
+
+	test('Chat New offers New Workspace only with the editor sessions list, the workspace editor, workspaces and Chat enabled', () => {
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const list = EditorWindowSessionsContext.bindTo(contextKeyService);
+		const editor = SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService);
+		const workspaces = SessionWorkspacesEnabledContext.bindTo(contextKeyService);
+		const chat = ChatContextKeys.enabled.bindTo(contextKeyService);
+		list.set(true);
+		editor.set(true);
+		workspaces.set(true);
+		chat.set(true);
+		const items = () => MenuRegistry.getMenuItems(MenuId.ChatNewMenu)
+			.filter(isIMenuItem)
+			.filter(item => item.command.id === NEW_SESSION_WORKSPACE_COMMAND_ID && contextKeyService.contextMatchesRules(item.when))
+			.map(item => `${item.group} ${item.command.id}`);
+		const on = items();
+		list.set(false);
+		const listOff = items();
+		list.set(true);
+		editor.set(false);
+		const editorOff = items();
+		editor.set(true);
+		workspaces.set(false);
+		const workspacesOff = items();
+		workspaces.set(true);
+		chat.set(false);
+
+		assert.deepStrictEqual({ on, listOff, editorOff, workspacesOff, chatOff: items() }, {
+			on: [`3_workspace ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+			listOff: [],
+			editorOff: [],
+			workspacesOff: [],
+			chatOff: [],
 		});
 	});
 

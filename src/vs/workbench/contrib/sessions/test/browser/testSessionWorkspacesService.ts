@@ -6,7 +6,7 @@
 import { IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
 /** A workspaces service for tests: the workspaces are what a test sets, and nothing is read or written. */
 export class TestSessionWorkspacesService implements ISessionWorkspacesService {
