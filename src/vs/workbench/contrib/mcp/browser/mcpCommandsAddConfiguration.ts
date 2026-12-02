@@ -35,7 +35,6 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { IWorkbenchLocalMcpServer, IWorkbenchMcpManagementService, WorkspaceMcpConfigKind } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { IMcpWorkspaceInstallTargetService } from '../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
-import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatWidgetService } from '../../chat/browser/chat.js';
 import { ICustomizationHarnessService } from '../../chat/common/customizationHarnessService.js';
@@ -164,7 +163,6 @@ export class McpAddConfigurationCommand {
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IMcpWorkspaceInstallTargetService private readonly _workspaceInstallTargetService: IMcpWorkspaceInstallTargetService,
-		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) { }
 
 	private async getServerType(): Promise<AddConfigurationType | undefined> {
@@ -317,9 +315,7 @@ export class McpAddConfigurationCommand {
 
 		const workbenchState = this._workspaceService.getWorkbenchState();
 		const workspaceTargets = this._workspaceInstallTargetService.getTargets();
-		// In Agents mode the window keeps a workspace file even with one folder: offer that folder as in a folder window
-		const isSingleFolder = workbenchState === WorkbenchState.FOLDER
-			|| this._agentsModeService.isActive && this._workspaceService.getWorkspace().folders.length === 1;
+		const isSingleFolder = workbenchState === WorkbenchState.FOLDER;
 		const target = isSingleFolder
 			? workspaceTargets.find(isWorkspaceFolder)
 			: workspaceTargets.find(target => target === ConfigurationTarget.WORKSPACE);

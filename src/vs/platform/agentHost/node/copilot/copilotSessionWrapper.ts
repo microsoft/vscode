@@ -98,6 +98,8 @@ export class CopilotSessionWrapper extends Disposable {
 		/** Whether the SDK session was created with session telemetry, which carries its restricted telemetry. */
 		readonly launchSessionTelemetryEnabled: boolean,
 		readonly launchMcpSkillsEnabled: boolean,
+		/** Whether the SDK session was launched with Copilot Connectors, which the runtime decides when a session opens. */
+		readonly launchConnectorsEnabled: boolean,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
@@ -285,6 +287,11 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onSessionModelChange: Event<SessionEventPayload<'session.model_change'>> | undefined;
 	get onSessionModelChange(): Event<SessionEventPayload<'session.model_change'>> {
 		return this._onSessionModelChange ??= this._sdkEvent('session.model_change');
+	}
+
+	private _onSessionModelDeselected: Event<SessionEventPayload<'session.model_deselected'>> | undefined;
+	get onSessionModelDeselected(): Event<SessionEventPayload<'session.model_deselected'>> {
+		return this._onSessionModelDeselected ??= this._sdkEvent('session.model_deselected');
 	}
 
 	private _onAutoModeResolved: Event<SessionEventPayload<'session.auto_mode_resolved'>> | undefined;

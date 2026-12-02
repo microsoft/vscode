@@ -406,20 +406,18 @@ export class LabelService extends Disposable implements ILabelService {
 
 	getWorkspaceLabel(workspace: IWorkspace | IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | URI, options?: { verbose?: Verbosity; withLocation?: boolean }): string {
 		if (isWorkspace(workspace)) {
-			// The Agents workspace, in the Agents window and in an editor window in Agents mode, is labeled like a folder
-			// window when exactly one folder is mounted, and by its name otherwise, if it has one: its workspace file is
-			// the Agents window's and never names it. The name is the one the workspace was given for its folders (see
-			// IWorkspaceEditingService.setWorkspaceName). The folder is labeled by the name the folder was mounted with.
-			// Re-mounting the folder with another name updates it and fires the workspace folders change event with the
-			// folder in `changed`.
-			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+			// The Agents window's workspace is labeled like a folder window when exactly one folder is mounted, and by its
+			// name otherwise, if it has one: its workspace file never names it. The name is the one the workspace was given
+			// for its folders (see IWorkspaceEditingService.setWorkspaceName), else its default name. The folder is labeled
+			// by the name the folder was mounted with. Re-mounting the folder with another name updates it and fires the
+			// workspace folders change event with the folder in `changed`. An editor window in Agents mode shows a real
+			// workspace, which is labeled as in any other window.
+			if (this.contextService.getWorkbenchMode() === WorkbenchMode.Agents && this.uriIdentityService.extUri.isEqual(workspace.configuration ?? undefined, this.environmentService.agentSessionsWorkspace)) {
 				if (workspace.folders.length === 1) {
 					const folder = workspace.folders[0];
 					return this.withFolderLocation(folder.uri, this.doGetSingleFolderWorkspaceLabel(folder.uri, options, folder.name), options);
 				}
-				if (workspace.name) {
-					return workspace.name;
-				}
+				return workspace.name ?? '';
 			}
 
 			const identifier = toWorkspaceIdentifier(workspace);

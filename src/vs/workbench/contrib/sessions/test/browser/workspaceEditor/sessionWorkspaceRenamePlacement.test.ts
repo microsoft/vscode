@@ -16,7 +16,7 @@ import { IUriIdentityService } from '../../../../../../platform/uriIdentity/comm
 import { ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { SessionWorkspaceRenamePlacementContribution } from '../../../browser/workspaceEditor/sessionWorkspaceRenamePlacement.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../common/sessionConfig.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 
 suite('SessionWorkspaceRenamePlacementContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -54,20 +54,5 @@ suite('SessionWorkspaceRenamePlacementContribution', () => {
 			caseVariant: [],
 			shared: [],
 		});
-	});
-
-	test('moves no placement in Stable, which does not offer workspaces, also when the setting is written by hand', () => {
-		const renames: string[] = [];
-		const configurationService = new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true });
-		disposables.add(configurationService.onDidChangeConfigurationEmitter);
-		disposables.add(new SessionWorkspaceRenamePlacementContribution(
-			new class extends mock<ISessionWorkspacesService>() { override readonly workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', [{ uri: URI.file('/user/A.code-workspace'), name: 'A', folders: [], owned: true, previousUris: [URI.file('/user/Old.code-workspace')] }]); },
-			new class extends mock<ISessionGroupsService>() { override renameSection(sectionId: string, newSectionId: string) { renames.push(`${sectionId} -> ${newSectionId}`); } },
-			new class extends mock<IUriIdentityService>() { override readonly extUri = extUriIgnorePathCase; },
-			configurationService,
-			new class extends mock<IProductService>() { override readonly quality = 'stable'; },
-		));
-
-		assert.deepStrictEqual(renames, []);
 	});
 });

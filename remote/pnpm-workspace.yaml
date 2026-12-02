@@ -37,7 +37,7 @@ allowBuilds:
   cpu-features: false
   kerberos@2.1.1: true
   koffi@3.2.1: false
-  node-pty@1.2.0-beta.18: true
+  node-pty@1.2.0-beta.19: true
   ssh2: false
 overrides:
   kerberos@2.1.1>node-addon-api: 7.1.0
