@@ -286,7 +286,7 @@ export class InlineAnchorWidget extends Disposable {
 			}
 		}
 
-		const iconEl = dom.$('span.icon');
+		const iconEl = dom.$('span.icon.monaco-file-icon-wrapper', { 'aria-hidden': 'true' }, dom.$('span.monaco-file-icon'));
 		iconEl.classList.add(...iconClasses);
 		element.replaceChildren(iconEl, dom.$('span.icon-label', {}, ...iconText));
 
