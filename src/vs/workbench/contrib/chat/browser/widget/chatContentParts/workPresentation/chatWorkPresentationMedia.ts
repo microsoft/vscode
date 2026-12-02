@@ -379,7 +379,9 @@ export class WorkPresentationMediaView extends Disposable {
 		composer.hidden = true;
 		let input: HTMLInputElement | undefined;
 
+		// The moment and frame the open comment is about, captured together so seeking meanwhile does not change them.
 		let pendingTime = 0;
+		let pendingFrame: HTMLCanvasElement | undefined;
 		const duration = () => Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
 		const markerStore = this._register(new DisposableStore());
 		const renderMarkers = () => {
@@ -406,6 +408,7 @@ export class WorkPresentationMediaView extends Disposable {
 		};
 		const close = (restoreFocus: boolean) => {
 			composer.hidden = true;
+			pendingFrame = undefined;
 			if (input) {
 				input.value = '';
 			}
@@ -423,7 +426,7 @@ export class WorkPresentationMediaView extends Disposable {
 			const comment: IWorkPresentationTimelineComment = { time: pendingTime, text };
 			comments.push(comment);
 			renderMarkers();
-			const frame = this.captureFrame();
+			const frame = pendingFrame;
 			close(true);
 			if (!frame) {
 				onComment(comment, undefined);
@@ -472,6 +475,7 @@ export class WorkPresentationMediaView extends Disposable {
 		this._register(dom.addDisposableListener(add, dom.EventType.CLICK, () => {
 			video.pause();
 			pendingTime = video.currentTime;
+			pendingFrame = this.captureFrame();
 			input ??= createField();
 			input.placeholder = localize('chat.workPresentation.commentPlaceholder', "What should change at {0}?", formatWorkPresentationTime(pendingTime));
 			input.setAttribute('aria-label', input.placeholder);
@@ -489,7 +493,8 @@ export class WorkPresentationMediaView extends Disposable {
 		if (!video?.videoWidth) {
 			return undefined;
 		}
-		const frame = dom.getWindow(video).document.createElement('canvas');
+		// Created in the main window's realm: an auxiliary window's document does not allow creating elements.
+		const frame = dom.$<HTMLCanvasElement>('canvas');
 		frame.width = video.videoWidth;
 		frame.height = video.videoHeight;
 		frame.getContext('2d')?.drawImage(video, 0, 0);

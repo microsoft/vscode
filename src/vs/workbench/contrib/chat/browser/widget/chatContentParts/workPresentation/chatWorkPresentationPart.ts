@@ -154,7 +154,7 @@ function icon(parent: HTMLElement, themeIcon: ThemeIcon, className?: string): HT
  * How the user continued after the presentation: by choosing one of its actions, by sending their choices on
  * its open items, or by replying in chat.
  */
-type WorkPresentationDecision =
+export type WorkPresentationDecision =
 	| { readonly kind: 'action'; readonly label: string }
 	| { readonly kind: 'openItems'; readonly choices: readonly (number | undefined)[] }
 	| { readonly kind: 'reply'; readonly text: string };
@@ -168,10 +168,12 @@ function isSameDecision(a: WorkPresentationDecision | undefined, b: WorkPresenta
 	}
 }
 
-function getDecision(model: IChatModel, requestId: string, presentation: IWorkPresentation): WorkPresentationDecision | undefined {
+/** How the user continued after the response of {@link requestId}, which shows {@link presentation}; `undefined` while they have not. */
+export function getWorkPresentationDecision(model: Pick<IChatModel, 'getRequests'>, requestId: string, presentation: IWorkPresentation): WorkPresentationDecision | undefined {
 	const requests = model.getRequests();
 	const index = requests.findIndex(request => request.id === requestId);
-	const next = index >= 0 ? requests[index + 1] : undefined;
+	// The user's continuation: a system notification can start a turn without the user deciding anything.
+	const next = index >= 0 ? requests.slice(index + 1).find(request => !request.isSystemInitiated) : undefined;
 	if (!next) {
 		return undefined;
 	}
@@ -247,7 +249,7 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 				? observableFromEventOpts<WorkPresentationDecision | undefined>({
 					owner: this,
 					equalsFn: isSameDecision,
-				}, model.onDidChange, () => getDecision(model, requestId, presentation))
+				}, model.onDidChange, () => getWorkPresentationDecision(model, requestId, presentation))
 				: constObservable(undefined);
 			this.registerVisualListeners(presentation);
 			this.renderPresentation(presentation, this._register(new DisposableStore()));
@@ -796,6 +798,8 @@ export class ChatWorkPresentationPart extends Disposable implements IChatWorkPre
 		this.renderSummary(root, presentation);
 		if (presentation.variants.length) {
 			this.renderVariantGrid(root, presentation, store, true);
+			// Visuals that apply to every option, such as the state before any of them.
+			this.renderGallery(root, presentation.media, store, localize('chat.workPresentation.sharedVisuals', "Visuals for all options"));
 		} else {
 			const before = presentation.media.filter(media => media.role === 'before');
 			const after = presentation.media.filter(media => media.role === 'after');
