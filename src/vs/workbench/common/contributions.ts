@@ -400,9 +400,11 @@ export class WorkbenchContributionsRegistry extends Disposable implements IWorkb
  * based on the `instantiation` property.
  *
  * The `id` must be unique across the workbench, for example
- * `workbench.contrib.<area>.<name>`. A second contribution with the same
- * `id` is never created, and only an error is logged. Classes with the same
- * name in `browser` and `electron-browser` need different ids.
+ * `workbench.contrib.<area>.<name>`. If two contributions share an `id`,
+ * only one is created: whichever is instantiated first, which is not always
+ * the one registered first. The other is skipped, and an error is logged
+ * only in some cases. Classes with the same name in `browser` and
+ * `electron-browser` need different ids.
  */
 export const registerWorkbenchContribution2 = WorkbenchContributionsRegistry.INSTANCE.registerWorkbenchContribution2.bind(WorkbenchContributionsRegistry.INSTANCE) as {
 	<Services extends BrandedService[]>(id: string, ctor: IWorkbenchContributionSignature<Services>, instantiation: WorkbenchContributionInstantiation): void;
