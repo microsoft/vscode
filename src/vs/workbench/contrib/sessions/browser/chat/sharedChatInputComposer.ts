@@ -74,7 +74,7 @@ import { INewChatVoiceComposer, INewChatVoiceTargetService, NEW_CHAT_VOICE_SENTI
 import { INewSessionComposer, INewSessionComposerPicker, INewSessionPromptOptionsController, INewSessionTargetLabels, NewSessionPromptOptionsState, NewSessionWorkspacePreselectionSource } from '../newSessionComposerService.js';
 import { NewSessionPromptOptionsPresenter } from './newSessionPromptOptions.js';
 import { NewChatUserInteraction } from './newChatUserInteraction.js';
-import { getUnstartedSessionErrorMessage, offerUnstartedSessionPrompt } from './unstartedSessionPrompt.js';
+import { getUnstartedSessionError, offerUnstartedSessionPrompt } from './unstartedSessionPrompt.js';
 import { hasSendableModelSelection } from './sessionModelPickerState.js';
 import { ISessionModelSelection, SessionModelSelection } from './sessionModelSelection.js';
 import { SessionReferenceCompletions } from './sessionReferenceCompletions.js';
@@ -880,7 +880,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		const restore = () => this.options.restoreUnsentInput?.(input) ?? 'gone';
 		const reportError = () => {
 			if (error !== undefined) {
-				this.notificationService.error(getUnstartedSessionErrorMessage(error));
+				this.notificationService.error(getUnstartedSessionError(error));
 			}
 		};
 		const taken = restore();

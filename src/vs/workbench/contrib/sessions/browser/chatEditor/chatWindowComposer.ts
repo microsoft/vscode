@@ -21,7 +21,7 @@ import { IAccessibilityService } from '../../../../../platform/accessibility/com
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { getInheritedNewSessionTarget } from '../chat/newSessionAction.js';
-import { getUnstartedSessionErrorMessage, IUnstartedSessionPromptRecovery, offerUnstartedSessionPrompt } from '../chat/unstartedSessionPrompt.js';
+import { getUnstartedSessionError, IUnstartedSessionPromptRecovery, offerUnstartedSessionPrompt } from '../chat/unstartedSessionPrompt.js';
 import { INewSessionBackgroundSend, INewSessionDraftHost, INewSessionTarget } from '../parts/chatView.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
@@ -144,7 +144,7 @@ export class ChatWindowComposerBackgroundSends extends Disposable {
 	private _giveBack(session: ISession, recovery: IBackgroundSendRecovery, error: unknown): void {
 		if (recovery.canRestoreSilently() && recovery.restore() === 'restored') {
 			if (error !== undefined) {
-				this._notificationService.error(getUnstartedSessionErrorMessage(error));
+				this._notificationService.error(getUnstartedSessionError(error));
 				this._accessibilityService.status(localize('chatWindowComposer.promptRestored', "The prompt of the session that couldn't start is back in the composer."));
 			} else {
 				this._accessibilityService.status(localize('chatWindowComposer.unstartedPromptRestored', "The prompt of the session that wasn't started is back in the composer."));

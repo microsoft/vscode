@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAction, toAction } from '../../../../../base/common/actions.js';
-import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
+import { createErrorWithActions, isErrorWithActions, toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { localize } from '../../../../../nls.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
-import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
+import { INotificationService, NotificationMessage, Severity } from '../../../../../platform/notification/common/notification.js';
 import { IChatDraft } from '../../../chat/common/attachments/chatDraft.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
@@ -26,8 +26,14 @@ export interface IUnstartedSessionPromptRecovery {
 }
 
 /** The message of a new session that failed to start with `error`. */
-export function getUnstartedSessionErrorMessage(error: unknown): string {
+function getUnstartedSessionErrorMessage(error: unknown): string {
 	return localize('unstartedSessionPrompt.failed', "Couldn't start the session: {0}", toErrorMessage(error));
+}
+
+/** Reports that a new session failed to start with `error`, with the actions of `error`, such as one to show its details. */
+export function getUnstartedSessionError(error: unknown): NotificationMessage {
+	const message = getUnstartedSessionErrorMessage(error);
+	return isErrorWithActions(error) ? createErrorWithActions(message, error.actions) : message;
 }
 
 /** The services that {@link offerUnstartedSessionPrompt} reports with, which outlive the composer that it reports for. */
@@ -43,7 +49,8 @@ export interface IUnstartedSessionPromptServices {
  * also once the composer is gone. Takes its services rather than an accessor, as the composer's scope can be gone by then.
  */
 export function offerUnstartedSessionPrompt({ notificationService, clipboardService, sessionsProvidersService }: IUnstartedSessionPromptServices, session: ISession | undefined, recovery: IUnstartedSessionPromptRecovery, error: unknown): void {
-	const actions: IAction[] = [];
+	// The actions of the failure, such as one to show its details, come first.
+	const actions: IAction[] = isErrorWithActions(error) ? [...error.actions] : [];
 	if (recovery.isAlive()) {
 		actions.push(toAction({
 			id: 'unstartedSessionPrompt.restore', label: localize('unstartedSessionPrompt.restore', "Restore Prompt"), run: async () => {
