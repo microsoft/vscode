@@ -27,7 +27,7 @@ import { supportsAgentHostTiming } from '../../common/meta/agentHostTimingMeta.j
 import { withCreateChatWorkspaceMeta } from '../../common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { AgentHostCreateSessionImportMetaKey, serializeCreateSessionImport, splitCreateSessionImportChunks, StageCreateSessionImportChunkExtensionMethod, supportsAgentHostCreateSessionImport, withCreateSessionImportMeta, withStagedCreateSessionImportMeta } from '../../common/meta/agentHostCreateSessionImportMeta.js';
 import { supportsAgentHostSessionImport } from '../../common/meta/agentHostSessionImportMeta.js';
-import { supportsAgentHostAutomationHistory, supportsAgentHostAutomationHistoryDeletionState, supportsAgentHostAutomationHistoryReceipts } from '../../common/meta/agentHostAutomationsMeta.js';
+import { supportsAgentHostAutomationHistory, supportsAgentHostAutomationHistoryDeletionState, supportsAgentHostAutomationHistoryReceipts, supportsAgentHostAutonomousAutomations } from '../../common/meta/agentHostAutomationsMeta.js';
 import { readAgentHostAhpLogDirectory } from '../../common/meta/agentHostDebugLogsMeta.js';
 import { readAgentHostAuthenticationEncryption } from '../../common/meta/agentHostAuthenticationEncryption.js';
 import { supportsAgentHostSessionMove } from '../../common/meta/agentHostSessionMoveMeta.js';
@@ -2547,12 +2547,14 @@ suite('ProtocolServerHandler', () => {
 		};
 		assert.deepStrictEqual({
 			advertised: initialize && hasKey(initialize, { result: true }) ? (initialize.result as InitializeResult).automations : undefined,
+			autonomous: initialize && hasKey(initialize, { result: true }) ? supportsAgentHostAutonomousAutomations(initialize.result as InitializeResult) : undefined,
 			created: agentService.handledActions.map(action => hasKey(action, { resource: true }) ? action.resource : action.type),
 			run: responseOf(owner, 10),
 			deleted: responseOf(owner, 11),
 			anonymousRun: responseOf(anonymous, 12),
 		}, {
 			advertised: { create: {}, schedules: {}, runCancellation: {} },
+			autonomous: true,
 			created: ['ahp-automation:/inside'],
 			run: 'ok',
 			deleted: 'ok',
