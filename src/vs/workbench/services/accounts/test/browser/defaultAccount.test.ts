@@ -3007,6 +3007,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		enterprise: false,
 		copilotService: 'github',
 		entitlementsData: { chat_enabled: true },
+		linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'octocat', sessionId: 'github-octocat', enterprise: false },
 	};
 	const linkedPolicyData = { cloud_session_storage_enabled: undefined, managedSettings: { 'permissions.disableBypassPermissionsMode': 'disable' } };
 
@@ -3037,7 +3038,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		world.nativeManagedSettings = nativeRequirement;
 		await provider.refresh();
 
-		const { entitlementsData: _, ...microsoftAccount } = linkedAccount;
+		const { entitlementsData: _, linkedGitHubAccount: _linked, ...microsoftAccount } = linkedAccount;
 		assert.deepStrictEqual({ account: provider.defaultAccount, asked: world.lookups.some(lookup => lookup.includes(' for ')), requests: world.requests, ...describePolicyState(provider) }, {
 			account: microsoftAccount,
 			asked: true,
@@ -3053,6 +3054,15 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
 
 		world.linkedSessions.delete('alice');
+		await provider.refresh();
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('a failed lookup of the Microsoft account keeps a linked Microsoft default account rather than a separately signed-in GitHub account', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]), githubSessions: [githubSession('hubot')] });
+
+		world.failMicrosoftLookup = true;
 		await provider.refresh();
 
 		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
@@ -3109,7 +3119,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 	test('a failed lookup of the linked GitHub account at startup leaves the Microsoft account as the default account', async () => {
 		const { provider } = await createWorld({ ...linkedAccountOptions, nativeManagedSettings: nativeRequirement, failLinkedLookup: true });
 
-		const { entitlementsData: _, ...microsoftAccount } = linkedAccount;
+		const { entitlementsData: _, linkedGitHubAccount: _linked, ...microsoftAccount } = linkedAccount;
 		assert.deepStrictEqual({ account: provider.defaultAccount, ...describePolicyState(provider) }, {
 			account: microsoftAccount,
 			policyData: null,

@@ -95,13 +95,6 @@ interface IMcpRegistryResponse {
 	readonly mcp_registries: ReadonlyArray<IMcpRegistryProvider>;
 }
 
-/**
- * Whether the account sets the policy state: a GitHub account, or a Microsoft account with linked GitHub data.
- */
-function carriesGitHubPolicy(account: IDefaultAccountData | null | undefined): boolean {
-	return !!asGitHubAccount(account?.defaultAccount) || !!account?.policyData;
-}
-
 function toDefaultAccountConfig(defaultChatAgent: IDefaultChatAgent): IDefaultAccountConfig {
 	return {
 		preferredExtensions: [
@@ -666,7 +659,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 				// A failed lookup is neither a sign-in nor a sign-out: keep the current account.
 				// A GitHub account goes on to the GitHub path below, which resolves it together with its managed settings.
 				const keptAccount = this._defaultAccount;
-				if (!keptAccount || !asGitHubAccount(keptAccount.defaultAccount)) {
+				if (!keptAccount || keptAccount.defaultAccount.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID) {
 					this.blockManagedSettingsFreshnessWithoutToken(refreshRequirement);
 					return keptAccount;
 				}
@@ -703,10 +696,11 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			}
 			const linked = sessions.length ? await this.getDefaultAccountFromAuthenticatedSessions(provider, [...sessions], options, managedSettingsSources) : null;
 			if (linked) {
-				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData: linked.defaultAccount.entitlementsData } };
+				const { authenticationProvider, accountName, sessionId, enterprise, entitlementsData } = linked.defaultAccount;
+				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData, linkedGitHubAccount: { authenticationProvider, accountName, sessionId, enterprise } } };
 			}
 			const kept = this._defaultAccount;
-			if (kept?.defaultAccount.sessionId === microsoftAccount.defaultAccount.sessionId && kept.policyData) {
+			if (kept?.defaultAccount.sessionId === microsoftAccount.defaultAccount.sessionId && asGitHubAccount(kept.defaultAccount)) {
 				return kept;
 			}
 		}
@@ -724,12 +718,12 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			return;
 		}
 
-		// Policy state changes only when a GitHub account, or a Microsoft account with linked GitHub data, is gained, replaced or lost.
-		const hadGitHubAccount = carriesGitHubPolicy(this._defaultAccount);
+		// Policy state changes only when a GitHub account, or a Microsoft account's linked GitHub account, is gained, replaced or lost.
+		const hadGitHubAccount = !!asGitHubAccount(this._defaultAccount?.defaultAccount);
 		this.logService.trace('[DefaultAccount] Updating default account:', account);
 		if (account) {
 			this._defaultAccount = account;
-			if (carriesGitHubPolicy(account)) {
+			if (asGitHubAccount(account.defaultAccount)) {
 				this.setCopilotTokenInfo(account.copilotTokenInfo);
 				this.setPolicyData(account.policyData);
 				this.setManagedSettingsCompatibilityError(account.policyData?.managedSettingsCompatibilityError ?? null);
