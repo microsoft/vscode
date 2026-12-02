@@ -148,12 +148,13 @@ class SessionWorkspaceFolderMount extends Disposable {
 				target = { kind: 'session', workspace: activeChatWorkspace };
 			} else {
 				// A chat without a workspace, such as a quick chat, leaves an editor window on its folder: the Sessions filter folder
-				// or the last shown, not the untitled new session. The last shown folders, or an untrusted filter folder, show once
-				// the user trusts them
+				// or the last shown, not the untitled new session
 				target = this.readFallbackTarget(reader, !activeChat) ?? { kind: 'lastShown' };
-				if (target.kind !== 'session') {
-					this.trustedFoldersChanged.read(reader);
-				}
+			}
+			// An editor window shows what the user trusts: the last shown folders or an untrusted filter folder once they trust
+			// them, and a session's workspace file only while all its folders are trusted
+			if (fallBackWhenNoChat) {
+				this.trustedFoldersChanged.read(reader);
 			}
 			const token = cancelOnDispose(reader.store);
 			this.queue.queue(() => this.updateWorkspaceFolders(target, () => !token.isCancellationRequested && isActive())).catch(onUnexpectedError);

@@ -1028,6 +1028,26 @@ suite('WorkspaceFolderManagementContribution', () => {
 		});
 	});
 
+	test('shows a session\'s whole workspace file once the user trusts its other folder, and only the session\'s folder again once they no longer do', async () => {
+		const { newSession, workspaceEditing, workspaceTrust } = createContribution({ mode: WorkbenchMode.Agents });
+		const untrusted = URI.file('/untrusted');
+		newSession.set(makeDraft({ ...makeWorkspace(localFolder('/filter'), false), workspaceConfig: { uri: URI.file('/work/Personal.code-workspace'), name: 'Personal', folders: [URI.file('/filter'), untrusted] } }), undefined);
+		await settle();
+		const shown = () => ({ folders: mountedPaths(workspaceEditing), workspaceFile: workspaceEditing.getShownWorkspace()?.workspaceFile?.path });
+		const before = shown();
+		workspaceTrust.trust(untrusted);
+		await settle();
+		const trusted = shown();
+		workspaceTrust.distrust(untrusted);
+		await settle();
+
+		assert.deepStrictEqual({ before, trusted, distrusted: shown() }, {
+			before: { folders: ['/filter'], workspaceFile: undefined },
+			trusted: { folders: ['/filter', '/untrusted'], workspaceFile: '/work/Personal.code-workspace' },
+			distrusted: { folders: ['/filter'], workspaceFile: undefined },
+		});
+	});
+
 	test('does not fall back to the untitled new session or the Sessions filter folder in the Agents window', async () => {
 		const { activeSession, newSession, setScope, workspaceEditing } = createContribution({ isSessionsWindow: true });
 		setScope(URI.file('/filter'));
