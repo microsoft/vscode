@@ -40,7 +40,7 @@ import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '.
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
-import { isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
+import { getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
 import { checked, getDevContainerCliErrorResultMessage, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, parseDevContainerErrorResult, prepareDevContainerSample } from './devContainerSamples.js';
 import { IDevContainerSandboxConfiguration, isDevContainerSandboxSupported, parseDevContainerSandboxConfiguration, prepareDevContainerSandboxConfiguration } from './devContainerSandbox.js';
@@ -625,9 +625,17 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		} catch (error) {
 			const attempt = this._connectStages.get(config.connectionId);
 			if (attempt && !isCancellationError(error) && !tokenSource.token.isCancellationRequested) {
-				const cause = attempt.cause ?? getConnectFailureCause(error);
-				// Waiting for the Agent Host to register or its relay to connect timed out.
-				this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause });
+				let cause = attempt.cause ?? getConnectFailureCause(error);
+				// The Dev Containers CLI doesn't print the output of the engine commands it runs, e.g., `wslc ps` when WSLc's
+				// session doesn't start, so these failures have no known cause.
+				const engineErrorCode = engine === 'wslc' && cause === 'other' ? await this._checkWslc(config.connectionId, tokenSource.token) : undefined;
+				if (engineErrorCode !== undefined) {
+					cause = 'daemon';
+				}
+				if (!tokenSource.token.isCancellationRequested) {
+					// Waiting for the Agent Host to register or its relay to connect timed out.
+					this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause, ...engineErrorCode !== undefined ? { engineErrorCode } : {} });
+				}
 			}
 			if (sampleContainerStarted) {
 				try {
@@ -650,6 +658,37 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private _setConnectStage(connectionId: string, stage: DevContainerConnectStage, cause?: DevContainerConnectFailureCause): void {
 		if (this._connectStages.has(connectionId)) {
 			this._connectStages.set(connectionId, { stage, cause });
+		}
+	}
+
+	/**
+	 * Checks whether WSLc works by listing its containers. If it doesn't, reports WSLc's error and returns its error code,
+	 * `unknown` if it printed none, or `timeout` if it didn't answer in time. Returns `undefined` if WSLc works, if the
+	 * check could not run, or if the connection was cancelled.
+	 */
+	private async _checkWslc(connectionId: string, token: CancellationToken): Promise<string | undefined> {
+		const tokenSource = new CancellationTokenSource(token);
+		const timer = setTimeout(() => tokenSource.cancel(), DEV_CONTAINER_ENGINE_LOOKUP_TIMEOUT_MS);
+		try {
+			const result = await this._runDocker(['ps', '--quiet'], tokenSource.token, 'wslc');
+			if (result.code === 0) {
+				return undefined;
+			}
+			this._reportOutput(connectionId, localize('devContainerAgentHost.wslcNotWorking', "WSL containers (wslc) are not working (exit {0}): {1}\n", result.code, result.stderr.trim() || result.stdout.trim()));
+			return getWslcErrorCode(result.stderr) ?? 'unknown';
+		} catch (error) {
+			if (token.isCancellationRequested) {
+				return undefined;
+			}
+			if (isCancellationError(error)) {
+				this._reportOutput(connectionId, localize('devContainerAgentHost.wslcNotResponding', "WSL containers (wslc) did not respond within {0} seconds.\n", DEV_CONTAINER_ENGINE_LOOKUP_TIMEOUT_MS / 1000));
+				return 'timeout';
+			}
+			this._logService.warn(`${LOG_PREFIX} Cannot check whether WSL containers work`, error);
+			return undefined;
+		} finally {
+			clearTimeout(timer);
+			tokenSource.dispose();
 		}
 	}
 
