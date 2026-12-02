@@ -95,9 +95,9 @@ suite('AgentHostBaseBranchOperationContribution', () => {
 			override async refreshSessionGitState(sessionKey: string, _source?: IAgentHostCredentialSource, options?: IRefreshSessionGitStateOptions): Promise<void> {
 				chatRefreshes.push({ sessionKey, immediate: options?.immediate });
 			}
-			override readonly setSessionBaseBranch = async (sessionKey: string, baseBranch: BaseBranch) => {
+			override async setSessionBaseBranch(sessionKey: string, baseBranch: BaseBranch): Promise<void> {
 				publishedBases.push({ sessionKey, baseBranch });
-			};
+			}
 		}();
 		const writes: { session: string; target: string; values: Readonly<Record<string, string | null>> }[] = [];
 		const sessionStateStore = new class extends mock<IAgentHostSessionStateStore>() {

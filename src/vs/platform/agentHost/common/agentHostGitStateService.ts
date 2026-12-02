@@ -98,7 +98,7 @@ export interface IAgentHostGitStateService {
 	 * Publishes and persists a base branch just recorded for a session or chat in its Git state, so it shows before the
 	 * next read of the checkout updates what the base determines, such as the commits ahead of it.
 	 */
-	readonly setSessionBaseBranch?: (sessionKey: string, baseBranch: BaseBranch) => Promise<void>;
+	setSessionBaseBranch?(sessionKey: string, baseBranch: BaseBranch): Promise<void>;
 
 	/**
 	 * Resolves the base branch of a session exactly as recorded (e.g. `refs/remotes/origin/main`), preferring the
