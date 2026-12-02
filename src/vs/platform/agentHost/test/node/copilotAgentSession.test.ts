@@ -14825,6 +14825,25 @@ suite('CopilotAgentSession', () => {
 			} satisfies Extract<PermissionRequest, { kind: 'shell' }>;
 		}
 
+		test('only forwards the runtime read-only classification for native shell requests', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
+			const requests: Extract<PermissionRequest, { kind: 'shell' | 'mcp' }>[] = [
+				{ ...createShellPermissionRequest('runtime-read-only'), readOnly: true },
+				createShellPermissionRequest('command-segment-only'),
+				{ kind: 'mcp', toolCallId: 'mcp-read-only', serverName: 'test', toolName: 'test', toolTitle: 'Test', readOnly: true },
+			];
+			const classifications = [];
+			for (const request of requests) {
+				const pending = runtime.handlePermissionRequest(request);
+				const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === request.toolCallId);
+				assert.ok(signal.kind === 'pending_confirmation');
+				classifications.push(signal.shellReadOnly);
+				session.respondToPermissionRequest(signal.state.toolCallId, false);
+				await pending;
+			}
+			assert.deepStrictEqual(classifications, [true, undefined, undefined]);
+		});
+
 		test('auto-approves reads within applied plugin directories', async () => {
 			const pluginDir = URI.file('/plugins/active');
 			const { runtime, signals } = await createAgentSession(disposables, {
