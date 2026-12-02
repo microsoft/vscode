@@ -228,7 +228,9 @@ suite('ExtensionEditor', () => {
 		assert.deepStrictEqual({
 			// As wide as the extension pages of the Agents window can be.
 			narrow: await showTable(840),
-			wide: await showTable(2000),
+			// Wide enough for the table in the fonts of every test runner, including the larger fonts that tables get in
+			// the quirks mode page of the browser test runner and the wider fonts of Linux.
+			wide: await showTable(3000),
 		}, {
 			narrow: { hidesColumns: false, wrapsLongWords: true },
 			wide: { hidesColumns: false, wrapsLongWords: false },
