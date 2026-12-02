@@ -9,7 +9,7 @@ import * as glob from '../../../../../base/common/glob.js';
 import { IListVirtualDelegate, ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
 import { IProgressService, ProgressLocation, } from '../../../../../platform/progress/common/progress.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { IFileService, FileKind, FileOperationError, FileOperationResult, FileChangeType, FileSystemProviderCapabilities } from '../../../../../platform/files/common/files.js';
+import { IFileService, FileKind, FileOperationError, FileOperationResult, FileChangesEvent, FileChangeType, FileSystemProviderCapabilities } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { isTemporaryWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IDisposable, Disposable, dispose, toDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -1208,22 +1208,7 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 				this.updateConfiguration();
 			}
 		}));
-		this.toDispose.push(this.fileService.onDidFilesChange(e => {
-			for (const [root, reads] of this.ignoreFileReadsPerRoot) {
-				for (const ignoreResource of reads.keys()) {
-					if (e.contains(ignoreResource, FileChangeType.DELETED)) {
-						reads.delete(ignoreResource);
-						const tree = this.ignoreTreesPerRoot.get(root)!;
-						const dir = dirname(ignoreResource);
-						tree.delete(dir);
-						this.updateNestedIgnoreParents(tree, dir);
-						this._onDidChange.fire();
-					} else if (e.contains(ignoreResource, FileChangeType.ADDED, FileChangeType.UPDATED)) {
-						this.processIgnoreFile(root, ignoreResource, true).catch(onUnexpectedError);
-					}
-				}
-			}
-		}));
+		this.toDispose.push(this.fileService.onDidFilesChange(e => this.onDidFilesChange(e)));
 		this.toDispose.push(this.editorService.onDidVisibleEditorsChange(() => {
 			const editors = this.editorService.visibleEditors;
 			let shouldFire = false;
@@ -1259,6 +1244,43 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 
 	get onDidChange(): Event<void> {
 		return this._onDidChange.event;
+	}
+
+	private onDidFilesChange(e: FileChangesEvent): void {
+		let didRemove = false;
+		for (const [root, reads] of this.ignoreFileReadsPerRoot) {
+			const tree = this.ignoreTreesPerRoot.get(root)!;
+			let removedParents: Set<IgnoreFile> | undefined;
+			for (const ignoreResource of reads.keys()) {
+				if (e.contains(ignoreResource, FileChangeType.DELETED)) {
+					reads.delete(ignoreResource);
+					const dir = dirname(ignoreResource);
+					// When the directory itself is deleted, none of its nested matchers survive.
+					if (!e.contains(dir, FileChangeType.DELETED)) {
+						const file = tree.get(dir);
+						if (file) {
+							(removedParents ??= new Set()).add(file);
+						}
+					}
+					tree.delete(dir);
+					didRemove = true;
+				} else if (e.contains(ignoreResource, FileChangeType.ADDED, FileChangeType.UPDATED)) {
+					this.processIgnoreFile(root, ignoreResource, true).catch(onUnexpectedError);
+				}
+			}
+
+			if (removedParents) {
+				for (const [dir, file] of tree) {
+					if (file.parent && removedParents.has(file.parent)) {
+						file.parent = tree.findSubstr(dirname(dir));
+					}
+				}
+			}
+		}
+
+		if (didRemove) {
+			this._onDidChange.fire();
+		}
 	}
 
 	private updateConfiguration(): void {
