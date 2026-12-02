@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
+import { IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -17,7 +18,7 @@ import { IMenuService, MenuItemAction } from '../../../../../../platform/actions
 import { IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService, IMissionControlHost } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, NullRemoteAgentHostService, readWebSocketRemoteAgentHostEntries, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -39,6 +40,10 @@ import { isWindows } from '../../../../../../base/common/platform.js';
 
 suite('SessionEnvironmentPicker', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	// As the Agents window registers it, which opens the Remote Environments editor that Manage Remote Environments opens
+	let remotesEditorCommand: IDisposable | undefined;
+	setup(() => remotesEditorCommand = CommandsRegistry.registerCommand(OPEN_REMOTES_EDITOR_COMMAND_ID, () => { }));
+	teardown(() => remotesEditorCommand?.dispose());
 	const folder = URI.file('/project');
 	const workspace = upcastPartial<ISessionWorkspace>({ uri: folder });
 	const local: ISessionCreationEnvironment = { id: 'local', kind: 'local', label: 'This Computer', icon: Codicon.deviceDesktop, providerIds: [LOCAL_AGENT_HOST_PROVIDER_ID] };
@@ -373,6 +378,44 @@ suite('SessionEnvironmentPicker', () => {
 			{ hover: undefined, aria: 'Other...' },
 			{ hover: 'Add, connect, and manage remote environments', aria: 'Manage Remote Environments..., Add, connect, and manage remote environments' },
 		]);
+	});
+
+	test('a window that cannot open the Remote Environments editor, such as an editor window, offers no Manage Remote Environments and keeps each remote\'s own actions', () => {
+		remotesEditorCommand?.dispose();
+		const instantiation = store.add(new TestInstantiationService());
+		const configuration = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [ENVIRONMENT_PICKER_SETTING]: true, [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: true });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		instantiation.stub(IConfigurationService, configuration);
+		const entry: IRemoteAgentHostEntry = { name: 'SSH', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:remote', hostName: 'remote' } };
+		const remote = upcastPartial<IAgentHostSessionsProvider>({ ...provider('agenthost-remote-0', 'remote'), label: entry.name, remoteAddress: getEntryAddress(entry), connectionStatus: constObservable(RemoteAgentHostConnectionStatus.disconnected) });
+		instantiation.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>(id: string) => (id === remote.id ? remote : undefined) as T | undefined });
+		instantiation.stub(IRemoteAgentHostService, { configuredEntries: [entry] });
+		instantiation.stub(IMissionControlEnvironmentService, { enabled: false, accountKey: undefined, hosts: constObservable([]) });
+		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
+		const telemetry = new TestExperimentTriggerTelemetryService();
+		instantiation.stub(ITelemetryService, telemetry);
+		instantiation.stub(IContextKeyService, new MockContextKeyService());
+		instantiation.stub(IHoverService, NullHoverService);
+		instantiation.stub(IKeybindingService, new MockKeybindingService());
+		instantiation.stub(ICommandService, {});
+		instantiation.stub(IMenuService, { getMenuActions: () => [] });
+		let shown: { label: string | undefined; submenu: string[] | undefined }[] = [];
+		instantiation.stub(IActionWidgetService, upcastPartial<IActionWidgetService>({
+			isVisible: false,
+			hide: () => { },
+			show: (...args: Parameters<IActionWidgetService['show']>) => {
+				shown = args[2].filter(item => item.kind === ActionListItemKind.Action).map(item => ({ label: item.label, submenu: item.submenuActions?.map(action => action.label) }));
+			},
+		}));
+		const environments = getSessionCreationEnvironments([remote]);
+		const picker = store.add(instantiation.createInstance(SessionEnvironmentPicker, constObservable([local, ...environments]), observableValue<ISessionCreationEnvironment | undefined>(store, local), async () => { }, environment => environment.id === local.id ? [] : [toAction({ id: 'manage.ssh', label: 'Manage SSH', run: () => { } })], () => undefined));
+		store.add(picker.render(dom.$('div')));
+		picker.showPicker();
+
+		assert.deepStrictEqual({ shown, triggers: [...telemetry.triggers] }, {
+			shown: [{ label: 'This Computer', submenu: [] }, { label: 'SSH', submenu: ['Manage SSH'] }],
+			triggers: [],
+		});
 	});
 
 	for (const { remotesEnabled, environmentPickerEnabled } of [false, true].flatMap(remotesEnabled => [false, true].map(environmentPickerEnabled => ({ remotesEnabled, environmentPickerEnabled })))) {

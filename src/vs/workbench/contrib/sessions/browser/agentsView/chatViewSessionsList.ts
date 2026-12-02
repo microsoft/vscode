@@ -8,14 +8,18 @@ import { IDropdownMenuActionViewItemOptions } from '../../../../../base/browser/
 import { IAction } from '../../../../../base/common/actions.js';
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IObservable, observableFromEvent } from '../../../../../base/common/observable.js';
+import { derived, IObservable, observableFromEvent } from '../../../../../base/common/observable.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { IStyleOverride } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
 import { IAgentSession } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { IChatViewSessionsList, IChatViewSessionsListControl, IChatViewSessionsListProvider } from '../../../chat/browser/widgetHosts/viewPane/chatViewSessionsList.js';
 import { ISessionsViewGroupings, SessionsView } from '../views/sessionsView.js';
-import { CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS, CHAT_VIEW_SESSIONS_GROUPINGS, createEditorWindowSessionsScope, createEditorWindowSessionsView } from './editorWindowSessionsList.js';
+import { CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS, CHAT_VIEW_ALL_SESSIONS_GROUPINGS, CHAT_VIEW_SESSIONS_GROUPINGS, createEditorWindowSessionsScope, createEditorWindowSessionsView } from './editorWindowSessionsList.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { ACTION_ID_NEW_CHAT } from '../../../chat/browser/actions/chatActions.js';
 import { NEW_CHAT_ICON_VARIANTS } from '../../../chat/browser/actions/chatNewActions.js';
@@ -84,21 +88,36 @@ export class ChatViewSessionsListControl implements IChatViewSessionsListControl
  */
 export class ChatViewSessionsListProvider implements IChatViewSessionsListProvider {
 
-	/** The groupings the list offers, with Inbox, and also by workspace while the window is in the Agents mode, following the mode. */
+	/**
+	 * The groupings the list offers, with Inbox, and also by workspace while the window is in the Agents mode, or while the list
+	 * shows every session with workspaces and Chat enabled, following them. A grouping that is no longer offered shows the
+	 * default meanwhile, keeping the chosen one stored.
+	 */
 	readonly groupings: IObservable<ISessionsViewGroupings>;
 
+	private readonly _scoped: IObservable<boolean>;
+
 	constructor(
-		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
+		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
-		this.groupings = observableFromEvent(this, _workspaceContextService.onDidChangeWorkbenchMode,
-			() => _workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents ? CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS : CHAT_VIEW_SESSIONS_GROUPINGS);
+		this._scoped = createEditorWindowSessionsScope(this, workspaceContextService);
+		const agentsMode = observableFromEvent(this, workspaceContextService.onDidChangeWorkbenchMode, () => workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents);
+		const workspacesEnabled = observableContextKey<boolean>(SessionWorkspacesEnabledContext.key, contextKeyService);
+		const chatEnabled = observableContextKey<boolean>(ChatContextKeys.enabled.key, contextKeyService);
+		this.groupings = derived(this, reader => {
+			if (agentsMode.read(reader)) {
+				return CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS;
+			}
+			return !this._scoped.read(reader) && !!workspacesEnabled.read(reader) && !!chatEnabled.read(reader) ? CHAT_VIEW_ALL_SESSIONS_GROUPINGS : CHAT_VIEW_SESSIONS_GROUPINGS;
+		});
 	}
 
 	create(container: HTMLElement, instantiationService: IInstantiationService, _options: { readonly overrideStyles: IStyleOverride<IListStyles> }): IChatViewSessionsList {
 		// The Sessions view of an editor window, as the Agents viewlet shows it, with the actions of its header in the title of the
 		// Chat view: embedded in the Chat view, whose id it takes, and found by the actions of the list through the locator it registers with.
 		// It offers Inbox, which it remembers apart from the Agents window
-		const view = instantiationService.createInstance(createEditorWindowSessionsView(createEditorWindowSessionsScope(this, this._workspaceContextService), this.groupings, 'title', true), {
+		const view = instantiationService.createInstance(createEditorWindowSessionsView(this._scoped, this.groupings, 'title', true), {
 			id: ChatViewId,
 			title: localize('chatViewSessions.title', "Sessions"),
 			expanded: true,

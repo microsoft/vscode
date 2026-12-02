@@ -47,6 +47,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js';
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
+import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
@@ -569,6 +570,7 @@ export class SessionsView extends ViewPane {
 	private readonly quickChatsInTimeGrouping: boolean;
 	private readonly scoped: IObservable<boolean> | undefined;
 	private readonly windowScope: SessionsWindowScopeController;
+	private readonly windowChats: SessionsWindowChats;
 
 	constructor(
 		options: ISessionsViewOptions,
@@ -608,6 +610,7 @@ export class SessionsView extends ViewPane {
 		this.hideCustomizations = options.showCustomizations === false;
 		this.scoped = options.scoped;
 		this.windowScope = this._register(instantiationService.createInstance(SessionsWindowScopeController));
+		this.windowChats = this._register(instantiationService.createInstance(SessionsWindowChats));
 		this._mainWindowHost = getMainWindowHost(sessionHostService);
 		this.separateNavigation = observableConfigValue(SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING, false, configurationService);
 		this.customizationsAtBottom = observableConfigValue(SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, false, configurationService);
@@ -704,6 +707,8 @@ export class SessionsView extends ViewPane {
 			() => this.sessionsManagementService.getSessions(),
 			this.sessionsManagementService.onDidChangeSessions,
 			this.uriIdentityService.extUri,
+			repositories.workspaceFile,
+			repositories.previousWorkspaceFiles,
 		);
 		const sessionScope = scope.sessionIds;
 		const pendingSessionScope = derived(this, reader => {
@@ -796,6 +801,7 @@ export class SessionsView extends ViewPane {
 			scopePickFixed,
 			otherWorkspaces,
 			toggleOtherWorkspaces: () => this.toggleShowAllWorkspaces(),
+			windowChats: this.windowChats.state,
 			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,

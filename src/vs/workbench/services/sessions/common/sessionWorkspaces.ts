@@ -20,7 +20,7 @@ export class SessionWorkspaceError extends ErrorNoTelemetry {
 	}
 }
 
-/** A workspace known to the Agents window. File-backed names and folders come from the workspace file, never from session metadata. */
+/** A workspace known to the sessions catalogue. File-backed names and folders come from the workspace file, never from session metadata. */
 export interface IRecentSessionWorkspace {
 	/** The workspace file, or the folder URI for a standalone folder, which only a workspace created before workspaces always had a file can be. */
 	readonly uri: URI;

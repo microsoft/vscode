@@ -4,8 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Extensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import product from '../../../../platform/product/common/product.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { registerEnabledConfiguration } from '../../agentsMode/common/agentsModeEnablement.js';
+import { agentsModeEnabledConfiguration } from '../../agentsMode/common/agentsModeEnablement.js';
 
-registerEnabledConfiguration(Registry.as<IConfigurationRegistry>(Extensions.Configuration), product.quality);
+Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration(agentsModeEnabledConfiguration);
