@@ -34,6 +34,7 @@ import { defaultButtonStyles, defaultSelectBoxStyles } from '../../../../../../.
 import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
 import { Link } from '../../../../../../../platform/opener/browser/link.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
+import { IProductService } from '../../../../../../../platform/product/common/productService.js';
 import { StateType } from '../../../../../../../platform/update/common/update.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
@@ -72,8 +73,8 @@ function isComparisonConfigurationValue(value: unknown): value is string | numbe
 	return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
-/** Everything the picker needs for one showing, gathered by the owning widget. */
-export interface ITabbedModelPickerContext {
+/** Everything the list shows and reports, as it works with it. A host gives an {@link ILanguageModelPickerInput}. */
+export interface ILanguageModelPickerContext {
 	readonly agentModelPreferences?: IAgentModelPreferences;
 	readonly comparison?: IModelPickerComparison;
 	readonly models: readonly ILanguageModelChatMetadataAndIdentifier[];
@@ -118,13 +119,19 @@ export interface ITabbedModelPickerContext {
 	readonly onConfigurationChanged: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
 	/** Warning banner shown when switching options mid-session would reset the prompt cache. */
 	readonly cacheBreakHint: { readonly text: string; readonly link: IActionListHeaderLink | undefined; readonly dismiss: () => void } | undefined;
-	readonly configurationCacheBreakHint?: ITabbedModelPickerContext['cacheBreakHint'];
+	readonly configurationCacheBreakHint?: ILanguageModelPickerContext['cacheBreakHint'];
 	/** The "On This Device" tab's rows and direct-row presentation, when the chat's Agent Host offers on-device models. */
 	readonly localModels?: IModelPickerLocalModels;
 }
 
+/**
+ * What a host gives a {@link LanguageModelPicker}: the models, the chosen one and what to do with a
+ * choice. Everything else is a chat's, and is left out by any other host.
+ */
+export type ILanguageModelPickerInput = Pick<ILanguageModelPickerContext, 'models' | 'selectedModelId' | 'onSelect'> & Partial<ILanguageModelPickerContext>;
+
 /** Why the picker closed, so its owner can choose where focus goes next. */
-export interface ITabbedModelPickerHideEvent {
+export interface ILanguageModelPickerHideEvent {
 	/** The picker closed because a guided selection was completed, so the user is ready to write the prompt. */
 	readonly finishedComparison: boolean;
 }
@@ -138,10 +145,14 @@ interface IPickerContextDerivations {
 	modelToProviderGroup?: Map<string, IProviderGroupInfo>;
 }
 
-/** A provider-tabbed picker with Auto leading the Copilot tab and a drill-in configuration page. */
-export class TabbedModelPicker extends Disposable {
+/**
+ * The list of language models to choose from, in a popup beside an anchor: a tab for each provider,
+ * with Auto leading Copilot's, search across them, and a details page for each model's settings.
+ * The caller owns what opens it: the chat input's model chip, or a form's {@link LanguageModelSelectBox}.
+ */
+export class LanguageModelPicker extends Disposable {
 
-	private readonly _onDidHide = this._register(new Emitter<ITabbedModelPickerHideEvent>());
+	private readonly _onDidHide = this._register(new Emitter<ILanguageModelPickerHideEvent>());
 	readonly onDidHide = this._onDidHide.event;
 
 	private readonly _widget: TabbedActionListWidget;
@@ -164,7 +175,9 @@ export class TabbedModelPicker extends Disposable {
 		onDidChange: this._onDidChangePricingDisclosure.event,
 	};
 
-	private _context: ITabbedModelPickerContext | undefined;
+	private _context: ILanguageModelPickerContext | undefined;
+	/** Whether the host said what to do with models the user cannot select yet. Without that, none is offered as an upgrade. */
+	private _offersUpgrades = false;
 	private _anchor: HTMLElement | undefined;
 	private _contextViewLayer: number | undefined;
 	private _activeDestination: string | undefined;
@@ -185,7 +198,7 @@ export class TabbedModelPicker extends Disposable {
 	private _models: readonly ILanguageModelChatMetadataAndIdentifier[] = [];
 	private _comparisonModels: readonly ILanguageModelChatMetadataAndIdentifier[] | undefined;
 	/** Per context, replaced when the configuration some of them read changes. */
-	private _derivations = new WeakMap<ITabbedModelPickerContext, IPickerContextDerivations>();
+	private _derivations = new WeakMap<ILanguageModelPickerContext, IPickerContextDerivations>();
 
 	get isVisible(): boolean {
 		return this._widget.isVisible;
@@ -203,6 +216,7 @@ export class TabbedModelPicker extends Disposable {
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
 		@IEditorService private readonly _editorService: IEditorService,
+		@IProductService private readonly _productService: IProductService,
 	) {
 		super();
 		this._widget = this._register(instantiationService.createInstance(TabbedActionListWidget));
@@ -285,7 +299,9 @@ export class TabbedModelPicker extends Disposable {
 		this._showCurrent(options.initialFilterValue, options.initialFocusItemId);
 	}
 
-	show(anchor: HTMLElement, context: ITabbedModelPickerContext, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
+	show(anchor: HTMLElement, input: ILanguageModelPickerInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
+		const context = this._resolveInput(input);
+		this._offersUpgrades = input.unavailableContext !== undefined;
 		if (!this._widget.isVisible) {
 			this._activeDestination = undefined;
 			this._otherModelsExpandedOnOpen = this._isOtherModelsExpanded();
@@ -424,7 +440,28 @@ export class TabbedModelPicker extends Disposable {
 		this._widget.refreshActiveList(this._context.comparison?.state.get() ? { preserveScrollPosition: true, preserveSize: true } : undefined);
 	}
 
-	private _filterModelsForEntitlement(context: ITabbedModelPickerContext): ITabbedModelPickerContext {
+	/** Fills in what a host left out: the user's own settings for each model, and none of what a chat adds. */
+	private _resolveInput(input: ILanguageModelPickerInput): ILanguageModelPickerContext {
+		return {
+			...input,
+			pinnedModelIds: input.pinnedModelIds ?? [],
+			controlModels: input.controlModels ?? getModelPickerControlModels(this._languageModelsService.getModelsControlManifest(), this._entitlementService.entitlement, input.models),
+			configurationAccess: input.configurationAccess ?? this._languageModelsService,
+			isUBB: input.isUBB ?? !!this._entitlementService.quotas.usageBasedBilling,
+			showManageModels: input.showManageModels ?? false,
+			unavailableContext: input.unavailableContext ?? { show: false, currentVSCodeVersion: this._productService.version, manageSettingsUrl: undefined, updateStateType: StateType.Uninitialized },
+			onUnavailableLinkClick: input.onUnavailableLinkClick ?? (uri => { this._openerService.open(uri, { allowCommands: true }); }),
+			providerPlaceholders: input.providerPlaceholders ?? [],
+			onTogglePin: input.onTogglePin,
+			onManageModels: input.onManageModels ?? (() => { }),
+			onDidToggleOtherModels: input.onDidToggleOtherModels ?? (() => { }),
+			onDidSearch: input.onDidSearch ?? (() => { }),
+			onConfigurationChanged: input.onConfigurationChanged ?? (() => { }),
+			cacheBreakHint: input.cacheBreakHint,
+		};
+	}
+
+	private _filterModelsForEntitlement(context: ILanguageModelPickerContext): ILanguageModelPickerContext {
 		return {
 			...context,
 			models: filterModelPickerModelsForEntitlement(context.models, this._entitlementService.entitlement, this._languageModelsService),
@@ -435,13 +472,13 @@ export class TabbedModelPicker extends Disposable {
 		};
 	}
 
-	private _getActiveContext(context: ITabbedModelPickerContext): ITabbedModelPickerContext {
+	private _getActiveContext(context: ILanguageModelPickerContext): ILanguageModelPickerContext {
 		return context.comparison?.state.get() && context.comparisonModels
 			? this._refreshContextForModels(context, context.comparisonModels)
 			: context;
 	}
 
-	private _refreshContextForModels(context: ITabbedModelPickerContext, models: readonly ILanguageModelChatMetadataAndIdentifier[]): ITabbedModelPickerContext {
+	private _refreshContextForModels(context: ILanguageModelPickerContext, models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelPickerContext {
 		const controlModels = getModelPickerControlModels(
 			this._languageModelsService.getModelsControlManifest(),
 			this._entitlementService.entitlement,
@@ -634,7 +671,7 @@ export class TabbedModelPicker extends Disposable {
 		return this._storageService.getBoolean(OTHER_MODELS_EXPANDED_STORAGE_KEY, StorageScope.APPLICATION, false);
 	}
 
-	private _buildDestinations(context: ITabbedModelPickerContext): IModelPickerDestination[] {
+	private _buildDestinations(context: ILanguageModelPickerContext): IModelPickerDestination[] {
 		const autoModel = this._autoModel(context);
 		const hydraFusionModels = this._hydraFusionModels(context);
 		// Fusion's HydraFusion is never a row of its own, even when Fusion does not offer it.
@@ -666,7 +703,7 @@ export class TabbedModelPicker extends Disposable {
 	 * The "Routers" tab: the chat's model routers, which no other tab lists. With none to list
 	 * it is still shown when the chat can write one, to say what a router is and offer to.
 	 */
-	private _routersDestination(context: ITabbedModelPickerContext): IModelPickerDestination | undefined {
+	private _routersDestination(context: ILanguageModelPickerContext): IModelPickerDestination | undefined {
 		const models = context.models.filter(isModelRouter);
 		const create = this._createModelRouter(context);
 		if (!models.length && !create) {
@@ -688,7 +725,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** Closes the picker and starts a new model router with the user, when the chat offers to. A comparison chooses among what is there. */
-	private _createModelRouter(context: ITabbedModelPickerContext): (() => void) | undefined {
+	private _createModelRouter(context: ILanguageModelPickerContext): (() => void) | undefined {
 		const create = context.onCreateModelRouter;
 		return create && !context.comparison?.state.get() ? () => {
 			this._widget.hide();
@@ -697,7 +734,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** Whether the "On This Device" tab is shown: the chat offers on-device models, outside a comparison. */
-	private _showsOnDeviceTab(context: ITabbedModelPickerContext): boolean {
+	private _showsOnDeviceTab(context: ILanguageModelPickerContext): boolean {
 		return !!context.localModels && !context.comparison?.state.get();
 	}
 
@@ -706,18 +743,18 @@ export class TabbedModelPicker extends Disposable {
 	 * plans can never select them, so they are shown even while Copilot lists nothing
 	 * selectable here, rather than the Copilot tab disappearing behind added providers.
 	 */
-	private _hasBuiltInUpsells(context: ITabbedModelPickerContext): boolean {
+	private _hasBuiltInUpsells(context: ILanguageModelPickerContext): boolean {
 		const entitlement = this._entitlementService.entitlement;
 		return (entitlement === ChatEntitlement.Free || entitlement === ChatEntitlement.EDU)
 			&& this._buildSections({ id: MODEL_PICKER_BUILT_IN_DESTINATION, models: [] }, context).unavailable.length > 0;
 	}
 
 	/** Whether Copilot offers anything selectable, as opposed to only models to unlock. */
-	private _hasBuiltInChoices(context: ITabbedModelPickerContext): boolean {
+	private _hasBuiltInChoices(context: ILanguageModelPickerContext): boolean {
 		return !!(this._autoModel(context) || this._hydraFusionModels(context).length || this._fallbackModel(context));
 	}
 
-	private _autoModel(context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _autoModel(context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		const derived = this._derived(context);
 		derived.autoModel ??= {
 			model: context.models.find(model => isAutoModel(model) && !isUserProvidedModel(model, this._languageModelsService) && !requiresNewerVSCode(model, context.controlModels, context.unavailableContext.currentVSCodeVersion)),
@@ -726,7 +763,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** Whether the picker's Auto model is presented as Copilot Fusion, which the on-device rows and pages then name. */
-	private _isAutoModelFusion(context: ITabbedModelPickerContext): boolean {
+	private _isAutoModelFusion(context: ILanguageModelPickerContext): boolean {
 		return !!this._autoModel(context)?.metadata.autoModelFusion;
 	}
 
@@ -735,7 +772,7 @@ export class TabbedModelPicker extends Disposable {
 	 * The host only offers HydraFusion Max with HydraFusion v2, and Fusion only offers
 	 * HydraFusion as one of the provider's tiers.
 	 */
-	private _hydraFusionModels(context: ITabbedModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
+	private _hydraFusionModels(context: ILanguageModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
 		const derived = this._derived(context);
 		if (!derived.hydraFusionModels) {
 			const auto = this._autoModel(context)?.metadata;
@@ -756,7 +793,7 @@ export class TabbedModelPicker extends Disposable {
 		}
 	}
 
-	private _pinnedVariantIds(modelIdentifier: string, context: ITabbedModelPickerContext): string[] {
+	private _pinnedVariantIds(modelIdentifier: string, context: ILanguageModelPickerContext): string[] {
 		const pair = this._speedVariants.get(modelIdentifier);
 		return context.pinnedModelIds.filter(id => id === modelIdentifier || id === pair?.standard.identifier || id === pair?.fast.identifier);
 	}
@@ -765,7 +802,7 @@ export class TabbedModelPicker extends Disposable {
 	 * Whether HydraFusion is offered among Fusion's tiers, which needs a Fusion with
 	 * tiers to join. Otherwise HydraFusion keeps a row of its own beside Auto.
 	 */
-	private _hostsHydraFusion(context: ITabbedModelPickerContext): boolean {
+	private _hostsHydraFusion(context: ILanguageModelPickerContext): boolean {
 		const auto = this._autoModel(context);
 		return !!auto?.metadata.autoModelFusion && this._hydraFusionModels(context).length > 0 && !!getModelConfigProperty(auto, context.configurationAccess, MODEL_CONFIG_GROUP_EFFORT);
 	}
@@ -774,7 +811,7 @@ export class TabbedModelPicker extends Disposable {
 	 * HydraFusion's own tiers outside Fusion, Default before Max. HydraFusion and
 	 * HydraFusion Max then share one row, and its details choose between them.
 	 */
-	private _hydraFusionTiers(context: ITabbedModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
+	private _hydraFusionTiers(context: ILanguageModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
 		const derived = this._derived(context);
 		if (!derived.hydraFusionTiers) {
 			const models = this._hydraFusionModels(context);
@@ -784,7 +821,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The tier HydraFusion's row stands for: the one in use, else the last one chosen, else the organization default, else Default. */
-	private _hydraFusionRowModel(tiers: readonly ILanguageModelChatMetadataAndIdentifier[], context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier {
+	private _hydraFusionRowModel(tiers: readonly ILanguageModelChatMetadataAndIdentifier[], context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier {
 		const organizationDefault = this._getOrganizationDefaultModel(context);
 		return tiers.find(model => model.identifier === context.selectedModelId)
 			?? tiers.find(model => model.identifier === this._preferredHydraFusionTier)
@@ -793,13 +830,13 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The HydraFusion model selected as one of Auto's tiers, which Auto then represents. */
-	private _selectedHydraFusionTier(context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _selectedHydraFusionTier(context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		return context.selectedModelId && this._hostsHydraFusion(context)
 			? this._hydraFusionModels(context).find(model => model.identifier === context.selectedModelId)
 			: undefined;
 	}
 
-	private _getHydraFusionTier(hydraFusion: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): { readonly label: string; readonly description?: string; readonly replacesTier?: string; readonly selectsTier?: boolean } {
+	private _getHydraFusionTier(hydraFusion: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): { readonly label: string; readonly description?: string; readonly replacesTier?: string; readonly selectsTier?: boolean } {
 		const auto = this._autoModel(context);
 		const label = getFusionTierLabel(auto?.metadata, hydraFusion.metadata.id);
 		if (!label) {
@@ -815,21 +852,21 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The model whose details stand for the given one: Auto's for a Fusion tier, its own for HydraFusion with tiers, none otherwise. */
-	private _getDetailsModel(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _getDetailsModel(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		if (!isHydraFusionModel(model) || this._hydraFusionTiers(context).includes(model)) {
 			return model;
 		}
 		return this._hydraFusionModels(context).includes(model) && this._hostsHydraFusion(context) ? this._autoModel(context) : undefined;
 	}
 
-	private _destinationForSelectedModel(destinations: readonly IModelPickerDestination[], context: ITabbedModelPickerContext): string | undefined {
+	private _destinationForSelectedModel(destinations: readonly IModelPickerDestination[], context: ILanguageModelPickerContext): string | undefined {
 		if (context.selectedModelId === this._autoModel(context)?.identifier || this._hydraFusionModels(context).some(model => model.identifier === context.selectedModelId)) {
 			return MODEL_PICKER_BUILT_IN_DESTINATION;
 		}
 		return destinations.find(destination => destination.models.some(model => model.identifier === context.selectedModelId))?.id;
 	}
 
-	private _buildSections(destination: Pick<IModelPickerDestination, 'id' | 'models'>, context: ITabbedModelPickerContext): IModelPickerSections {
+	private _buildSections(destination: Pick<IModelPickerDestination, 'id' | 'models'>, context: ILanguageModelPickerContext): IModelPickerSections {
 		const isBuiltIn = destination.id === MODEL_PICKER_BUILT_IN_DESTINATION;
 		const sections = buildModelPickerSections({
 			models: destination.models,
@@ -845,7 +882,7 @@ export class TabbedModelPicker extends Disposable {
 			showSuggested: isBuiltIn && !context.agentModelPreferences?.required,
 			// Only the built-in provider has a curated catalogue to compare against.
 			showUnavailable: isBuiltIn && context.unavailableContext.show,
-			alwaysShowUnavailableModelIds: isBuiltIn && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
+			alwaysShowUnavailableModelIds: isBuiltIn && this._offersUpgrades && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
@@ -856,20 +893,20 @@ export class TabbedModelPicker extends Disposable {
 		return sections;
 	}
 
-	private _getOrganizationDefaultModel(context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _getOrganizationDefaultModel(context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		const derived = this._derived(context);
 		derived.organizationDefaultModel ??= { model: getOrganizationDefaultModel(this._configurationService, context.models) };
 		return derived.organizationDefaultModel.model;
 	}
 
 	/** Each model's provider, so search results can name it without rebuilding the map for every row. */
-	private _modelToProviderGroup(context: ITabbedModelPickerContext): Map<string, IProviderGroupInfo> {
+	private _modelToProviderGroup(context: ILanguageModelPickerContext): Map<string, IProviderGroupInfo> {
 		const derived = this._derived(context);
 		derived.modelToProviderGroup ??= buildModelToProviderGroupMap(this._languageModelsService);
 		return derived.modelToProviderGroup;
 	}
 
-	private _derived(context: ITabbedModelPickerContext): IPickerContextDerivations {
+	private _derived(context: ILanguageModelPickerContext): IPickerContextDerivations {
 		let derived = this._derivations.get(context);
 		if (!derived) {
 			derived = {};
@@ -878,7 +915,7 @@ export class TabbedModelPicker extends Disposable {
 		return derived;
 	}
 
-	private _getOrganizationDefaultForModel(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _getOrganizationDefaultForModel(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		const defaultModel = this._getOrganizationDefaultModel(context);
 		const variants = this._speedVariants.get(model.identifier);
 		// HydraFusion's tiers share one row, which carries the organization default of either.
@@ -889,7 +926,7 @@ export class TabbedModelPicker extends Disposable {
 			|| (hydraFusionTiers.includes(model) && hydraFusionTiers.includes(defaultModel))) ? defaultModel : undefined;
 	}
 
-	private _buildTabBarActions(context: ITabbedModelPickerContext): ITabBarAction[] {
+	private _buildTabBarActions(context: ILanguageModelPickerContext): ITabBarAction[] {
 		const actions: ITabBarAction[] = [];
 		const comparison = context.comparison;
 		if (comparison?.available.get()) {
@@ -1045,7 +1082,7 @@ export class TabbedModelPicker extends Disposable {
 		return store;
 	}
 
-	private _buildItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
+	private _buildItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ILanguageModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
 		const isBuiltIn = destination.id === MODEL_PICKER_BUILT_IN_DESTINATION;
 		const items: IActionListItem<IActionWidgetDropdownAction>[] = isBuiltIn ? this._buildRoutingItems(context) : [];
 		// A plan that grants only Auto still lists the models it could unlock, so the
@@ -1123,7 +1160,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The "Routers" tab: its routers as any tab lists its models, then the row that starts another, when the chat can write one. */
-	private _buildRouterItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
+	private _buildRouterItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ILanguageModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
 		const items = this._buildItems(destination, sections, context);
 		const create = this._createModelRouter(context);
 		if (!items.length || !create) {
@@ -1143,7 +1180,7 @@ export class TabbedModelPicker extends Disposable {
 	 * Every model in one destination as flat rows, for searching. Sections would only
 	 * get in the way of a result list, but each row still names its provider.
 	 */
-	private _buildSearchItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
+	private _buildSearchItems(destination: IModelPickerDestination, sections: IModelPickerSections, context: ILanguageModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
 		// On-device models and model routers are found under the name of their tab, which no provider shares.
 		if (destination.id === MODEL_PICKER_ON_DEVICE_DESTINATION || destination.id === MODEL_PICKER_ROUTERS_DESTINATION) {
 			return [...destination.models]
@@ -1160,13 +1197,13 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The installed on-device models' direct rows, listed only in the "On This Device" tab. */
-	private _localDirectModels(context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier[] {
+	private _localDirectModels(context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier[] {
 		const localModels = context.localModels;
 		return localModels ? context.models.filter(model => !!localModels.getDirectModel(model)) : [];
 	}
 
 	/** The "On This Device" tab: a row per family; an installed family's row is also its direct model's, so each model is listed once. */
-	private _buildLocalModelItems(context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
+	private _buildLocalModelItems(context: ILanguageModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
 		return context.localModels?.getItems({
 			models: this._localDirectModels(context),
 			selectedModelId: context.selectedModelId,
@@ -1181,16 +1218,16 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The id of the row of an on-device family: its direct model's, or the family's own. */
-	private _getLocalModelRowId(familyId: string, context: ITabbedModelPickerContext): string {
+	private _getLocalModelRowId(familyId: string, context: ILanguageModelPickerContext): string {
 		return this._getLocalDirectModel(familyId, context)?.identifier ?? `${LOCAL_MODEL_PICKER_ITEM_PREFIX}${familyId}`;
 	}
 
-	private _getLocalDirectModel(familyId: string, context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _getLocalDirectModel(familyId: string, context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		return this._localDirectModels(context).find(candidate => context.localModels?.getDirectModel(candidate)?.familyId === familyId);
 	}
 
 	/** The detail page content of an on-device family, with its direct model and the chat's configuration of it. */
-	private _getLocalModelDetails(familyId: string, context: ITabbedModelPickerContext): ILocalModelDetails | undefined {
+	private _getLocalModelDetails(familyId: string, context: ILanguageModelPickerContext): ILocalModelDetails | undefined {
 		const localDetails = context.localModels?.getDetails(familyId);
 		const details = localDetails && { ...localDetails, autoModelFusion: this._isAutoModelFusion(context) };
 		const model = details && this._getLocalDirectModel(familyId, context);
@@ -1253,7 +1290,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** HydraFusion's rows: one standing for its tiers when it has them, else one per model. */
-	private _hydraFusionRowModels(context: ITabbedModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
+	private _hydraFusionRowModels(context: ILanguageModelPickerContext): readonly ILanguageModelChatMetadataAndIdentifier[] {
 		// HydraFusion is one of Fusion's effort levels, so a Fusion that offers none here, as in inline chat, offers no HydraFusion either.
 		const auto = this._autoModel(context);
 		if (auto?.metadata.autoModelFusion && !getModelConfigProperty(auto, context.configurationAccess, MODEL_CONFIG_GROUP_EFFORT)) {
@@ -1264,7 +1301,7 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** The name a row shows: HydraFusion for either of its tiers, the model's own name otherwise. */
-	private _getRowLabel(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): string {
+	private _getRowLabel(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): string {
 		const tiers = this._hydraFusionTiers(context);
 		return tiers.includes(model) ? tiers[0].metadata.name : model.metadata.name;
 	}
@@ -1274,7 +1311,7 @@ export class TabbedModelPicker extends Disposable {
 	 * HydraFusion among its tiers; otherwise HydraFusion gets a row of its own, with
 	 * Default and Max as its tiers when HydraFusion Max is available.
 	 */
-	private _buildRoutingItems(context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
+	private _buildRoutingItems(context: ILanguageModelPickerContext): IActionListItem<IActionWidgetDropdownAction>[] {
 		const items: IActionListItem<IActionWidgetDropdownAction>[] = [];
 		const auto = this._autoModel(context);
 		const comparing = !!context.comparison?.state.get();
@@ -1302,18 +1339,18 @@ export class TabbedModelPicker extends Disposable {
 		return items;
 	}
 
-	private _getUnavailableReason({ entry, needsUpdate }: IModelPickerUnavailableEntry, context: ITabbedModelPickerContext): ReturnType<typeof getUnavailableReason> {
+	private _getUnavailableReason({ entry, needsUpdate }: IModelPickerUnavailableEntry, context: ILanguageModelPickerContext): ReturnType<typeof getUnavailableReason> {
 		return needsUpdate ? 'update' : getUnavailableReason(entry, this._entitlementService, context.unavailableContext.currentVSCodeVersion);
 	}
 
 	/** Heads models the plan lacks when every one of them is unlocked by upgrading. */
-	private _getUpsellSectionLabel(unavailable: readonly IModelPickerUnavailableEntry[], context: ITabbedModelPickerContext): string | undefined {
+	private _getUpsellSectionLabel(unavailable: readonly IModelPickerUnavailableEntry[], context: ILanguageModelPickerContext): string | undefined {
 		return unavailable.length && unavailable.every(entry => this._getUnavailableReason(entry, context) === 'upgrade')
 			? localize('chat.modelPicker.upgradeForMoreModels', "Upgrade for More Models")
 			: undefined;
 	}
 
-	private _getOrganizationDefaultBadges(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): IActionListItem<IActionWidgetDropdownAction>['additionalBadges'] {
+	private _getOrganizationDefaultBadges(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): IActionListItem<IActionWidgetDropdownAction>['additionalBadges'] {
 		const defaultModel = this._getOrganizationDefaultForModel(model, context);
 		return defaultModel ? [{
 			label: organizationDefaultLabel,
@@ -1324,7 +1361,7 @@ export class TabbedModelPicker extends Disposable {
 
 	private _createModelItem(
 		model: ILanguageModelChatMetadataAndIdentifier,
-		context: ITabbedModelPickerContext,
+		context: ILanguageModelPickerContext,
 		section?: string,
 		providerLabel?: string,
 	): IActionListItem<IActionWidgetDropdownAction> {
@@ -1500,12 +1537,12 @@ export class TabbedModelPicker extends Disposable {
 	 * Shows a queued effort variant in the model's open Details card and in its row, which
 	 * only changes the row's summary, so the popup keeps its size once Details closes.
 	 */
-	private _refreshComparisonVariants(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): void {
+	private _refreshComparisonVariants(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): void {
 		this._getModelCard(model, this._context ?? context).refresh();
 		this._widget.refreshActiveList({ preserveScrollPosition: true, preserveSize: true });
 	}
 
-	private _getModelCard(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext): ModelCard {
+	private _getModelCard(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext): ModelCard {
 		let selectionVersion = this._selectionVersion;
 		const routingModel = isAutoModel(model) || isHydraFusionModel(model);
 		const comparisonStep = context.comparison?.state.get();
@@ -1697,7 +1734,7 @@ export class TabbedModelPicker extends Disposable {
 		this.refresh();
 	}
 
-	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ITabbedModelPickerContext, resetComparison = true): void {
+	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true): void {
 		if (resetComparison) {
 			context.comparison?.reset();
 		}
@@ -1707,14 +1744,14 @@ export class TabbedModelPicker extends Disposable {
 	}
 
 	/** Remembers a HydraFusion tier in use, so HydraFusion's row keeps standing for it once another model is chosen. */
-	private _rememberHydraFusionTier(context: ITabbedModelPickerContext): void {
+	private _rememberHydraFusionTier(context: ILanguageModelPickerContext): void {
 		if (this._hydraFusionTiers(context).some(model => model.identifier === context.selectedModelId)) {
 			this._preferredHydraFusionTier = context.selectedModelId;
 		}
 	}
 
 	/** Restores a usable manual model from Copilot: never a routing model, another provider, or an on-device model (selecting one loads it). */
-	private _fallbackModel(context: ITabbedModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
+	private _fallbackModel(context: ILanguageModelPickerContext): ILanguageModelChatMetadataAndIdentifier | undefined {
 		const isCandidate = (model: ILanguageModelChatMetadataAndIdentifier) => !isAutoModel(model) && !isHydraFusionModel(model)
 			&& !isUserProvidedModel(model, this._languageModelsService)
 			&& !requiresNewerVSCode(model, context.controlModels, context.unavailableContext.currentVSCodeVersion)

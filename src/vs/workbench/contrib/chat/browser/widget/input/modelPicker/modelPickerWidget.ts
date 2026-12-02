@@ -53,7 +53,7 @@ import { createManageModelsAction, getModelPickerControlModels, shouldShowManage
 import { requiresNewerVSCode } from './modelPickerItemPrimitives.js';
 import { renderModelConfigurationButton } from './modelPickerConfiguration.js';
 import { getCompactModelPickerIcon } from './modelProviderIcons.js';
-import { ITabbedModelPickerContext, TabbedModelPicker } from './modelPickerTabbedWidget.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from './languageModelPicker.js';
 import { IModelPickerOpenTrigger, ModelPickerTelemetrySession } from './modelPickerTelemetry.js';
 import { getModelConfigProperty, MODEL_CONFIG_GROUP_EFFORT, whenModelConfigValuesSaved } from './modelPickerModelConfig.js';
 import { IModelPickerProviderPlaceholder } from './modelPickerTabs.js';
@@ -120,7 +120,7 @@ interface IModelPickerAvailability {
  * A model selection dropdown widget.
  *
  * Renders a button showing the currently selected model name, followed by a
- * readout of its configuration. Both open a {@link TabbedModelPicker} with a
+ * readout of its configuration. Both open a {@link LanguageModelPicker} with a
  * tab per provider and a details page for each model.
  *
  * The widget owns its state - set models, selection, and curated IDs via setters.
@@ -150,7 +150,7 @@ export class ModelPickerWidget extends Disposable {
 	private _nameButton: HTMLElement | undefined;
 	private _configButton: HTMLElement | undefined;
 	private _minimumWidth = MODEL_PICKER_MINIMUM_NAME_WIDTH;
-	private readonly _tabbedPicker = this._register(new MutableDisposable<TabbedModelPicker>());
+	private readonly _tabbedPicker = this._register(new MutableDisposable<LanguageModelPicker>());
 	private readonly _tabbedPickerHideListener = this._register(new MutableDisposable());
 	/** The organization support URL the open picker's Contact Admin links use. */
 	private _shownSupportUrl: string | undefined;
@@ -715,8 +715,8 @@ export class ModelPickerWidget extends Disposable {
 		}
 	}
 
-	private _showTabbedPicker(anchor: HTMLElement, context: ITabbedModelPickerContext, telemetrySession: ModelPickerTelemetrySession, detailsModelId?: string, focusConfiguration = false, options?: IModelPickerOpenOptions): void {
-		const picker = this._tabbedPicker.value ?? (this._tabbedPicker.value = this._instantiationService.createInstance(TabbedModelPicker));
+	private _showTabbedPicker(anchor: HTMLElement, context: ILanguageModelPickerContext, telemetrySession: ModelPickerTelemetrySession, detailsModelId?: string, focusConfiguration = false, options?: IModelPickerOpenOptions): void {
+		const picker = this._tabbedPicker.value ?? (this._tabbedPicker.value = this._instantiationService.createInstance(LanguageModelPicker));
 		const previouslyFocusedElement = dom.getActiveElement();
 		const trigger = detailsModelId ? this._configButton : this._nameButton;
 		this._tabbedPickerHideListener.value = picker.onDidHide(({ finishedComparison }) => {

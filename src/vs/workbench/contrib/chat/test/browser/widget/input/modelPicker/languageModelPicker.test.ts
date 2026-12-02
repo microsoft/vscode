@@ -39,12 +39,13 @@ import { MockKeybindingService } from '../../../../../../../../platform/keybindi
 import { ILayoutService } from '../../../../../../../../platform/layout/browser/layoutService.js';
 import { IOpenerService } from '../../../../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../../../../platform/opener/test/common/nullOpenerService.js';
+import { IProductService } from '../../../../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../../../../platform/storage/common/storage.js';
 import { StateType } from '../../../../../../../../platform/update/common/update.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
 import { IResourceEditorInput } from '../../../../../../../../platform/editor/common/editor.js';
-import { ITabbedModelPickerContext, TabbedModelPicker } from '../../../../../browser/widget/input/modelPicker/modelPickerTabbedWidget.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
 import { IModelPickerOrganizationSupport } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../../../common/languageModels.js';
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
@@ -155,12 +156,12 @@ function createHydraFusionMaxModel(): ILanguageModelChatMetadataAndIdentifier {
 	return { ...max, metadata: { ...max.metadata, name: 'HydraFusion Max', modelGroup: { id: 'copilotcli' }, detail: 'Research preview', tooltip: 'HydraFusion Max routes the first eligible turn and may use multiple models.' } };
 }
 
-suite('TabbedModelPicker', () => {
+suite('LanguageModelPicker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const models = [model('First'), model('Second'), model('Fixed', false)];
 
 	function createPicker(options: {
-		agentModelPreferences?: ITabbedModelPickerContext['agentModelPreferences'];
+		agentModelPreferences?: ILanguageModelPickerContext['agentModelPreferences'];
 		models?: ILanguageModelChatMetadataAndIdentifier[];
 		access?: IModelConfigurationAccess;
 		details?: string;
@@ -183,7 +184,7 @@ suite('TabbedModelPicker', () => {
 		showManageModels?: boolean;
 		manageModelsDisabledReason?: string;
 		comparisonKeybinding?: number;
-		providerPlaceholders?: ITabbedModelPickerContext['providerPlaceholders'];
+		providerPlaceholders?: ILanguageModelPickerContext['providerPlaceholders'];
 		beforeSave?: (values: IStringDictionary<unknown>) => Promise<void>;
 		comparison?: IModelPickerComparison;
 		comparisonModels?: ILanguageModelChatMetadataAndIdentifier[];
@@ -245,6 +246,7 @@ suite('TabbedModelPicker', () => {
 		instantiationService.set(IContextViewService, contextView);
 		instantiationService.set(IHoverService, NullHoverService);
 		instantiationService.set(IOpenerService, NullOpenerService);
+		instantiationService.set(IProductService, upcastPartial<IProductService>({ version: '1.140.0' }));
 		instantiationService.set(ILabelService, upcastPartial<ILabelService>({ getUriLabel: resource => resource.path }));
 		const openedEditors: IResourceEditorInput[] = [];
 		instantiationService.stub(IEditorService, {}, 'openEditor', async (input: IResourceEditorInput) => {
@@ -298,10 +300,10 @@ suite('TabbedModelPicker', () => {
 		};
 		const selections: string[] = [];
 		const pins: string[] = [];
-		const configurationChanges: Parameters<ITabbedModelPickerContext['onConfigurationChanged']>[] = [];
+		const configurationChanges: Parameters<ILanguageModelPickerContext['onConfigurationChanged']>[] = [];
 		let hintDismissed = false;
 		const availableModels = options.models ?? models;
-		const context: ITabbedModelPickerContext = {
+		const context: ILanguageModelPickerContext = {
 			agentModelPreferences: options.agentModelPreferences,
 			comparison: options.comparison,
 			localModels: options.localModels,
@@ -323,7 +325,7 @@ suite('TabbedModelPicker', () => {
 			cacheBreakHint: undefined,
 			configurationCacheBreakHint: options.cacheWarm ? { text: 'Changing options resets the prompt cache.', link: undefined, dismiss: () => { hintDismissed = true; } } : undefined,
 		};
-		const picker = disposables.add(instantiationService.createInstance(TabbedModelPicker));
+		const picker = disposables.add(instantiationService.createInstance(LanguageModelPicker));
 		picker.show(anchor, context, options.details, false, options.contextViewLayer);
 		return {
 			picker, popup, anchor, context, selections, pins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
@@ -2351,6 +2353,17 @@ suite('TabbedModelPicker', () => {
 			});
 		});
 	}
+
+	test('a host that says nothing of unavailable models is not offered HydraFusion as an upgrade', () => {
+		const available = [createAutoModel(), createHydraFusionModel(), ...models];
+		const result = createPicker({ models: available, selectedModelId: available[0].identifier, entitlement: ChatEntitlement.Free, showUnavailable: false, controlModels: {} });
+		result.picker.refresh(available);
+		const chat = !!result.popup.querySelector('.chat-model-picker-unavailable');
+		result.picker.hide();
+		result.picker.show(result.anchor, { ...result.context, unavailableContext: undefined });
+		result.picker.refresh(available);
+		assert.deepStrictEqual({ chat, form: !!result.popup.querySelector('.chat-model-picker-unavailable'), rows: listRows(result.popup).includes('Auto') }, { chat: true, form: false, rows: true });
+	});
 
 	test('Free plans do not upsell HydraFusion while Fusion presents it', () => {
 		const fusion = createFusionModel();

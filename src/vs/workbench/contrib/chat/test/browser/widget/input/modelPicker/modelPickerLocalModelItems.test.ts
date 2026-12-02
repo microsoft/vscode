@@ -36,7 +36,7 @@ import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from 
 import { ITerminalService } from '../../../../../../terminal/browser/terminal.js';
 import { buildLocalModelPickerItems, formatLocalModelContextTokens, getLocalModelDirectModelPresentation, getLocalModelRunningAction, getLocalModelStateLabel, ILocalModelPickerHost, matchesLocalModelRowId, ModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ITabbedModelPickerContext, ITabbedModelPickerHideEvent, TabbedModelPicker } from '../../../../../browser/widget/input/modelPicker/modelPickerTabbedWidget.js';
+import { ILanguageModelPickerContext, ILanguageModelPickerHideEvent, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../../common/languageModels.js';
@@ -719,16 +719,16 @@ suite('ModelPickerLocalModelItems', () => {
 			const active = createAgentHostModel(OTHER_MODEL_ID, 'Qwen Coder', TOGGLE_THINKING);
 			const direct = createAgentHostModel(MODEL_ID, 'Example Flash 1.0');
 			const models = [auto, active, direct];
-			let shown: { readonly context: ITabbedModelPickerContext; readonly detailsModelId: string | undefined } | undefined;
+			let shown: { readonly context: ILanguageModelPickerContext; readonly detailsModelId: string | undefined } | undefined;
 			const pickerSelections: (string | undefined)[] = [];
 
 			const instantiationService = store.add(new TestInstantiationService());
 			// The widget only opens the tabbed picker; record the context it is given.
-			const onDidHide = store.add(new Emitter<ITabbedModelPickerHideEvent>());
-			instantiationService.stubInstance(TabbedModelPicker, {
+			const onDidHide = store.add(new Emitter<ILanguageModelPickerHideEvent>());
+			instantiationService.stubInstance(LanguageModelPicker, {
 				onDidHide: onDidHide.event,
 				get isVisible() { return !!shown; },
-				show: (_anchor: HTMLElement, context: ITabbedModelPickerContext, detailsModelId?: string) => { shown = { context, detailsModelId }; },
+				show: (_anchor: HTMLElement, context: ILanguageModelPickerContext, detailsModelId?: string) => { shown = { context, detailsModelId }; },
 				hide: () => {
 					shown = undefined;
 					onDidHide.fire({ finishedComparison: false });
