@@ -11,6 +11,7 @@ import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ChatSessionArchiveActionWording, getChatSessionArchivedSectionLabel } from '../../../../../platform/chat/common/sessionArchiveActions.js';
+import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { ChatInteractivity, ChatOriginKind, getGitHubRepositoryOfUrl, getSessionFolderGitHubRepository, getSessionPresentationWorkspace, getUntitledSessionTitle, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionEnvironment, ISessionWorkspace, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -32,14 +33,68 @@ export const EXTERNAL_SESSIONS_SECTION_ID = 'external';
 export const DATE_SECTION_IDS: readonly string[] = ['recent', 'older'];
 /** The header whose rows are the custom groups, while Group by Workspace separates groups and workspaces. */
 export const GROUPS_SECTION_ID = 'groups';
-/** The header whose rows are the workspaces, while Group by Workspace separates groups and workspaces. */
+/**
+ * The header whose rows are the workspace files, each a set of folders, under Group by Workspace: while workspaces are
+ * on, and while it separates groups and workspaces.
+ */
 export const WORKSPACES_SECTION_ID = 'workspaces';
+/** The header whose rows are the folders, while Group by Workspace separates groups and workspaces. */
+export const FOLDERS_SECTION_ID = 'folders';
 
 export function getChatTitle(chat: IChat, reader?: IReader): string {
 	if (chat.status.read(reader) === SessionStatus.Untitled) {
 		return getUntitledSessionTitle(false);
 	}
 	return chat.title.read(reader).trim() || localize('untitledChat', "Untitled Chat");
+}
+
+/** What a group of sessions has for the user, the most pressing first. A header and a workspace's tab show the same. */
+export const enum SessionHeaderStatus {
+	NeedsInput,
+	FailingCI,
+	Unread,
+}
+
+export function hasUnreadSessionListChat(session: ISession, reader: IReader | undefined): boolean {
+	if (!session.mainChat.read(reader).isRead.read(reader)) {
+		return true;
+	}
+	return getSessionListChats(session, reader).some(chat => !chat.isRead.read(reader));
+}
+
+/**
+ * What `sessions` have for the user, archived ones aside: one that needs input, else one whose pull request has failing
+ * CI checks while it is not in progress, else one with something unread.
+ */
+export function getSessionHeaderStatus(sessions: readonly ISession[], reader: IReader | undefined, sessionsWithFailingCI: ReadonlySet<string> | undefined): SessionHeaderStatus | undefined {
+	let hasFailingCI = false;
+	let hasUnread = false;
+	for (const session of sessions) {
+		if (session.isArchived.read(reader)) {
+			continue;
+		}
+		const status = session.status.read(reader);
+		if (status === SessionStatus.NeedsInput) {
+			return SessionHeaderStatus.NeedsInput;
+		}
+		hasFailingCI ||= status !== SessionStatus.InProgress && sessionsWithFailingCI?.has(session.sessionId) === true;
+		hasUnread ||= hasUnreadSessionListChat(session, reader);
+	}
+	return hasFailingCI ? SessionHeaderStatus.FailingCI : hasUnread ? SessionHeaderStatus.Unread : undefined;
+}
+
+/** How many of `sessions`, archived ones aside, need the user's input. */
+export function countSessionsNeedingInput(sessions: readonly ISession[], reader: IReader | undefined): number {
+	return sessions.filter(session => !session.isArchived.read(reader) && session.status.read(reader) === SessionStatus.NeedsInput).length;
+}
+
+/**
+ * Whether one of `sessions` was created in a workspace. A header that lists such a session shows what waits in its
+ * sessions while it is collapsed wherever workspaces are on, also without the setting for it: a collapsed workspace
+ * must not hide a session that waits.
+ */
+export function hasWorkspaceSession(sessions: readonly ISession[], reader: IReader | undefined): boolean {
+	return sessions.some(session => !!session.workspace.read(reader)?.workspaceConfig);
 }
 
 /**
@@ -489,7 +544,7 @@ export function groupSessionsForList(
 
 	const groupRegular = (): ISessionSection[] => {
 		if (grouping === SessionsGrouping.Workspace && workspaces) {
-			return groupByWorkspaces(regular, workspaces);
+			return groupByWorkspaces(regular, workspaces, listedWorkspaceLabels);
 		} else if (grouping === SessionsGrouping.Inbox) {
 			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
 		} else if (grouping === SessionsGrouping.Workspace) {
@@ -592,7 +647,8 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
 
 /**
  * The workspace group label a session belongs to (matches {@link groupByWorkspace}): the name of the `.code-workspace` file it
- * was created in, else its workspace's label, which a provider can keep as its default folder's.
+ * was created in, else its workspace's label, which a provider can keep as its default folder's. An editor window's
+ * untitled workspace has no name of its own, so a session created in one has its workspace's label.
  */
 export function sessionWorkspaceLabel(session: ISession): string {
 	return sessionWorkspaceGroupLabel(session.workspace.get());
@@ -602,7 +658,8 @@ export function sessionWorkspaceLabel(session: ISession): string {
  * The workspace group label of a session's workspace (see {@link sessionWorkspaceLabel}).
  */
 export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefined): string {
-	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
+	const workspaceConfig = workspace?.workspaceConfig;
+	return (workspaceConfig && hasWorkspaceFileExtension(workspaceConfig.uri) ? workspaceConfig.name : undefined) || workspace?.label || localize('unknown', "Unknown");
 }
 
 /**
@@ -646,25 +703,39 @@ export function groupByWorkspace(sessions: ISession[], listedLabels: readonly st
 	return result;
 }
 
-/** The workspaces that the separate Workspaces header lists sessions under, as the workspaces service knows them. */
+/** The workspaces that Group by Workspace lists sessions under in rows of their own, as the workspaces service knows them. */
 export interface ISessionListWorkspaces {
 	/** The workspace of a `.code-workspace` file or of a folder, also under a file it had before a rename. */
 	getWorkspace(uri: URI): IRecentSessionWorkspace | undefined;
+	/** Whether a workspace is saved in a workspace file, a set of folders, rather than being a folder of its own. */
+	isWorkspaceFile(workspace: IRecentSessionWorkspace): boolean;
 	/** The key that identifies a workspace's file or folder, as the URI identity service compares them. */
 	getKey(uri: URI): string;
 	/** The workspaces listed even without sessions. */
 	readonly listed: readonly IRecentSessionWorkspace[];
+	/**
+	 * Whether only the workspace files have a row, which the Workspaces section lists apart from the folders: what is in
+	 * a folder alone lists by its label, as it does without workspaces. Otherwise, the folders have rows too, as with
+	 * groups and workspaces separate.
+	 */
+	readonly filesOnly?: boolean;
 }
 
+type WorkspaceRow = ISessionSection & { readonly sessions: ISession[] };
+
 /**
- * The workspace rows of the separate Workspaces header: a session lists under its workspace file, else
- * under its default folder, by name; sessions without a folder list under Unknown, last. The name, icon and color come
- * from the workspaces service, never from the session; a folder that the service does not know shows its name.
+ * The workspace rows of Group by Workspace: a session lists under its workspace file, else under its default folder, by
+ * name; sessions without a folder list under Unknown, last. The name, icon and color come from the workspaces service,
+ * never from the session; a folder that the service does not know shows its name.
+ *
+ * Where only the workspace files have rows ({@link ISessionListWorkspaces.filesOnly}), those rows come first and the
+ * other sessions follow by label, as {@link groupByWorkspace} lists them.
+ *
+ * @param listedLabels The labels of the folders that list even without sessions, where folders list by label.
  */
-export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISessionListWorkspaces): ISessionSection[] {
-	const rows = new Map<string, ISessionSection & { readonly sessions: ISession[] }>();
-	const add = (uri: URI): ISession[] => {
-		const row = createWorkspaceRow(uri, workspaces);
+export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISessionListWorkspaces, listedLabels: readonly string[] = []): ISessionSection[] {
+	const rows = new Map<string, WorkspaceRow>();
+	const add = (row: WorkspaceRow): ISession[] => {
 		const existing = rows.get(row.id);
 		if (existing) {
 			return existing.sessions;
@@ -673,21 +744,26 @@ export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISe
 		return row.sessions;
 	};
 	for (const workspace of workspaces.listed) {
-		add(workspace.uri);
+		if (!workspaces.filesOnly || workspaces.isWorkspaceFile(workspace)) {
+			add(createWorkspaceRow(workspace.uri, workspaces));
+		}
 	}
-	const unknown: ISession[] = [];
+	const withoutRow: ISession[] = [];
 	for (const session of sessions) {
-		const uri = getSessionWorkspaceUri(session);
-		if (uri) {
-			add(uri).push(session);
+		const row = createSessionWorkspaceRow(session, workspaces);
+		if (row) {
+			add(row).push(session);
 		} else {
-			unknown.push(session);
+			withoutRow.push(session);
 		}
 	}
 	const result: ISessionSection[] = [...rows.values()];
-	if (unknown.length > 0) {
+	if (workspaces.filesOnly) {
+		return [...result.sort(compareWorkspaceRows), ...groupByWorkspace(withoutRow, listedLabels)];
+	}
+	if (withoutRow.length > 0) {
 		const label = localize('unknown', "Unknown");
-		result.push({ id: `workspace:${label}`, label, sessions: unknown });
+		result.push({ id: `workspace:${label}`, label, sessions: withoutRow });
 	}
 	return result.sort(compareWorkspaceRows);
 }
@@ -695,17 +771,40 @@ export function groupByWorkspaces(sessions: readonly ISession[], workspaces: ISe
 /**
  * A workspace row of {@link groupByWorkspaces}, without sessions: the workspace of a `.code-workspace` file or folder, as
  * the workspaces service knows it, else the folder by its name.
+ *
+ * @param recordedFolders The folders that a session recorded for `uri` as the workspace file it was created in, which
+ * the row of a workspace file that the service does not know names.
  */
-export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces): ISessionSection & { readonly sessions: ISession[] } {
+export function createWorkspaceRow(uri: URI, workspaces: ISessionListWorkspaces, recordedFolders?: readonly URI[]): WorkspaceRow {
 	const workspace = workspaces.getWorkspace(uri);
 	const id = getWorkspaceRowId(uri, workspaces);
+	const folders = workspace ? workspaces.isWorkspaceFile(workspace) ? workspace.folders : undefined : recordedFolders;
 	return {
 		id,
 		collapseStateId: id,
 		label: workspace?.name ?? basename(uri),
 		sessions: [],
-		workspace: { uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace },
+		workspace: { uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace, ...(folders ? { folders } : {}) },
 	};
+}
+
+/**
+ * The row of {@link groupByWorkspaces} that lists a session, without sessions: that of the workspace file it was created
+ * in, else of its default folder. None for a session without a folder, nor for one in a folder alone where only the
+ * workspace files have rows.
+ */
+export function createSessionWorkspaceRow(session: ISession, workspaces: ISessionListWorkspaces): WorkspaceRow | undefined {
+	const uri = getSessionWorkspaceRowUri(session, workspaces);
+	return uri && createWorkspaceRow(uri, workspaces, session.workspace.get()?.workspaceConfig?.folders);
+}
+
+/**
+ * The row of {@link groupByWorkspaces} for a workspace file or folder that no session tells about, such as that of a
+ * comparison without sessions yet. None for what the service does not know as a workspace file where only those have rows.
+ */
+export function createWorkspaceRowWithoutSession(uri: URI, workspaces: ISessionListWorkspaces): WorkspaceRow | undefined {
+	const row = createWorkspaceRow(uri, workspaces);
+	return !workspaces.filesOnly || row.workspace?.folders ? row : undefined;
 }
 
 /** The order of the workspace rows of {@link groupByWorkspaces}: by name, Unknown last. */
@@ -719,15 +818,29 @@ export function getSessionWorkspaceUri(session: ISession): URI | undefined {
 	return workspace?.workspaceConfig?.uri ?? workspace?.folders[0]?.root;
 }
 
+/**
+ * The workspace file or folder whose row of {@link groupByWorkspaces} lists a session, if a row does. An editor window's
+ * untitled workspace is a workspace only as the workspaces service has one for it: without, a session created in one
+ * lists as the sessions of its default folder do.
+ */
+function getSessionWorkspaceRowUri(session: ISession, workspaces: ISessionListWorkspaces): URI | undefined {
+	const workspace = session.workspace.get();
+	const workspaceFile = workspace?.workspaceConfig?.uri;
+	if (workspaceFile && (hasWorkspaceFileExtension(workspaceFile) || workspaces.getWorkspace(workspaceFile))) {
+		return workspaceFile;
+	}
+	return workspaces.filesOnly ? undefined : workspace?.folders[0]?.root;
+}
+
 /** The id of the workspace row of {@link groupByWorkspaces} for a workspace file or folder, also under a former file. */
 function getWorkspaceRowId(uri: URI, workspaces: ISessionListWorkspaces): string {
 	return `workspace:${workspaces.getKey(workspaces.getWorkspace(uri)?.uri ?? uri)}`;
 }
 
-/** The id of the workspace row of {@link groupByWorkspaces} that a session lists under. */
+/** The id of the section of {@link groupByWorkspaces} that a session lists under: a workspace row, or one by label. */
 function getSessionWorkspaceRowId(session: ISession, workspaces: ISessionListWorkspaces): string {
-	const uri = getSessionWorkspaceUri(session);
-	return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
+	const uri = getSessionWorkspaceRowUri(session, workspaces);
+	return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${workspaces.filesOnly ? sessionWorkspaceLabel(session) : localize('unknown', "Unknown")}`;
 }
 
 /** Whether a persisted collapse state id belongs to a grouping-specific section. */

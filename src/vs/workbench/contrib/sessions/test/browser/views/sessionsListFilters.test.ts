@@ -438,8 +438,8 @@ suite('SessionsListFilters', () => {
 		const app = URI.file('/home/user/projects/app');
 		const lib = URI.file('/home/user/projects/lib');
 		const workspaces = { getWorkspace: (uri: URI) => extUri.isEqual(uri, workspaceFile) ? upcastPartial<IRecentSessionWorkspace>({ uri: workspaceFile, folders: [app, lib] }) : undefined };
-		const pending = (id: string, folderUri: URI | undefined, environmentId = 'local', isQuickChat?: boolean): IPendingSessionItem => ({
-			pendingSession: true, id, kind: 'draft', title: id, description: '', folderUri, environmentId, isQuickChat, actions: [], open: async () => { },
+		const pending = (id: string, folderUri: URI | undefined, environmentId = 'local', isQuickChat?: boolean, sessionWorkspaceUri?: URI): IPendingSessionItem => ({
+			pendingSession: true, id, kind: 'draft', title: id, description: '', folderUri, sessionWorkspaceUri, environmentId, isQuickChat, actions: [], open: async () => { },
 		});
 		const items = [
 			pending('inDefaultFolder', app),
@@ -447,13 +447,17 @@ suite('SessionsListFilters', () => {
 			pending('unrelated', URI.file('/home/user/projects/other')),
 			pending('remote', lib, 'ssh:other'),
 			pending('quickChat', undefined, 'local', true),
+			pending('inWorkspace', app, 'local', undefined, workspaceFile),
+			pending('inOtherWorkspace', app, 'local', undefined, getTestWorkspaceFile('other')),
 		];
 		filters.setInboxWorkspace(toLocalWorkspaceRow(workspaceFile, 'Agents'));
-		const matched = (known?: typeof workspaces) => items.filter(item => matchesPendingSession(item, filters, { applyScope: true, ignoreEnvironmentExclusions: false, workspaces: known })).map(item => item.id);
-		assert.deepStrictEqual({ known: matched(workspaces), unknown: matched() }, {
-			known: ['inDefaultFolder', 'inOtherFolder'],
+		const matched = (known?: typeof workspaces, createdInWorkspace?: boolean) => items.filter(item => matchesPendingSession(item, filters, { applyScope: true, ignoreEnvironmentExclusions: false, workspaces: known, createdInWorkspace })).map(item => item.id);
+		assert.deepStrictEqual({ known: matched(workspaces), unknown: matched(), createdInWorkspace: matched(workspaces, true) }, {
+			known: ['inDefaultFolder', 'inOtherFolder', 'inWorkspace', 'inOtherWorkspace'],
 			// Without the workspace known, its folders are not either
 			unknown: [],
+			// A list fixed on the row, as in a window switched to the workspace, lists what starts in that workspace alone
+			createdInWorkspace: ['inWorkspace'],
 		});
 	});
 

@@ -14,7 +14,7 @@ import { isErrorWithActions, toErrorMessage } from '../../../../../base/common/e
 import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, derivedObservableWithCache, disposableObservableValue, IObservable, IReader, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, derivedObservableWithCache, derivedOpts, disposableObservableValue, IObservable, IReader, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -110,6 +110,9 @@ import type { INewSessionInputController } from '../newSessionInputPresentation.
 import { NewChatConnectorRecommendations } from './newChatConnectorRecommendations.js';
 import { FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_WHEN, FOCUS_NEW_SESSION_HARNESS_PICKER_WHEN, FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN } from './newChatPickerKeybinding.js';
 import { WelcomeName } from './welcomeName.js';
+import { ISessionWorkspaceFoldersBarContext, SessionWorkspaceFoldersBar } from './sessionWorkspaceFoldersBar.js';
+import { SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { toSessionWorkspaceConfig } from '../../common/sessionWorkspaces.js';
 import { NewSessionWelcomeGraphic } from './newSessionWelcomeGraphic.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -1194,6 +1197,7 @@ export class NewChatWidget extends Disposable {
 		const banners = this._register(this.instantiationService.createInstance(NewSessionBanners));
 		const chatTipContainer = dom.$(`.new-session-getting-started-tip.new-session-getting-started-tip-below.chat-getting-started-tip-container.${chatInputStackSlotClass}`);
 		belowInputSurfaces.prepend(chatTipContainer);
+		this._renderWorkspaceFoldersBar(belowInputSurfaces);
 		this._register(this.instantiationService.createInstance(NewChatMigrationNotice, belowInputSurfaces, banners, this._session, () => this.focusInput()));
 		if (this.options.newSessionInput?.createComposer) {
 			this._inputController = this._register(this.options.newSessionInput.createComposer(belowInputSurfaces, {
@@ -1295,6 +1299,48 @@ export class NewChatWidget extends Disposable {
 		}
 
 		chatWidgetContainer.classList.add('revealed');
+	}
+
+	/**
+	 * Shows the folders of the workspace the new chat is in under the input, right under it, where the user adds and
+	 * removes them, and the folders to start a workspace that is being added with. Only in the Agents window's own
+	 * composer, while it offers workspaces: its services are created only then.
+	 */
+	private _renderWorkspaceFoldersBar(container: HTMLElement): void {
+		if (this._inEditorWindowHost || this._detached) {
+			return;
+		}
+		const workspaceKeys = new Set(SESSION_WORKSPACE_EDITOR_WHEN?.keys());
+		const offersWorkspaces = observableFromEvent(this,
+			Event.filter(this.contextKeyService.onDidChangeContext, e => e.affectsSome(workspaceKeys)),
+			() => this.contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN));
+		const selectionChanged = observableSignalFromEvent(this, Event.any<unknown>(this._workspacePicker.onDidChangeSelection, this._workspacePicker.onDidSelectWorkspace));
+		const context: ISessionWorkspaceFoldersBarContext = {
+			// A quick chat is in no folder, whatever the picker had selected before
+			workspaceUri: derivedOpts<URI | undefined>({ owner: this, equalsFn: isEqual }, reader => {
+				selectionChanged.read(reader);
+				return this._isQuickChatComposer.read(reader) ? undefined : this._workspacePicker.selectedSessionWorkspace?.uri;
+			}),
+			selectedFolder: derivedOpts<URI | undefined>({ owner: this, equalsFn: isEqual }, reader => {
+				selectionChanged.read(reader);
+				return this._isQuickChatComposer.read(reader) ? undefined : this._workspacePicker.selectedFolderUri;
+			}),
+			visible: derived(this, reader => this._isShown(reader)),
+			selectWorkspace: workspace => {
+				const folderUri = workspace.folders[0];
+				this.selectWorkspace(folderUri, {
+					providerId: this.sessionsManagementService.resolveWorkspace(folderUri)?.providerId,
+					selectionOrigin: WorkspaceSelectionOrigin.User,
+					workspaceConfig: toSessionWorkspaceConfig(workspace),
+				});
+			},
+			focusInput: () => this.focusInput(),
+		};
+		this._register(autorun(reader => {
+			if (offersWorkspaces.read(reader)) {
+				reader.store.add(this.instantiationService.createInstance(SessionWorkspaceFoldersBar, container, context));
+			}
+		}));
 	}
 
 	private async _prepareSessionTypeSelection(pick: IPickedSessionType): Promise<boolean> {
@@ -4364,6 +4410,20 @@ export class NewChatWidget extends Disposable {
 		try {
 			if (folderUri) {
 				this._reconcileWorkspaceEnvironment(options);
+				// The workspace, or the folders, the draft is of: selected first, as the draft is created in what is selected
+				const sessionWorkspace = {
+					...(options.workspaceConfig ? { sessionWorkspaceUri: options.workspaceConfig.uri } : undefined),
+					...(options.folders ? { sessionFolders: options.folders } : undefined),
+				};
+				if (options.workspaceConfig || options.folders) {
+					this._workspacePicker.setSelectedWorkspace(folderUri, {
+						fireEvent: false,
+						providerId: options.providerId,
+						preferDevContainer: options.preferDevContainer,
+						origin: options.selectionOrigin,
+						...sessionWorkspace,
+					});
+				}
 				const result = await this._createNewSession(folderUri, this._newChatInput.sessionTypePicker.getUserPickedSessionType(), {
 					token: cancellation.token, providerId: options.providerId, preferDevContainer: options.preferDevContainer,
 				});
@@ -4378,6 +4438,7 @@ export class NewChatWidget extends Disposable {
 					providerId: result.session.providerId,
 					preferDevContainer: options.preferDevContainer,
 					origin: options.selectionOrigin,
+					...sessionWorkspace,
 				});
 			}
 			if (cancellation.token.isCancellationRequested || this._store.isDisposed) {

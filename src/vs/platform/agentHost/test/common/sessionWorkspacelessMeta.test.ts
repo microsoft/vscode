@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { parseSessionMultiRootMetadata, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, SessionScratchFoldersMetaKey, withSessionScratchFolders, SESSION_META_MULTI_ROOT_KEY, SESSION_META_WORKSPACELESS_KEY, withSessionGitHubStateInput, withSessionMultiRootMetadata, withSessionWorkspaceless } from '../../common/state/sessionState.js';
+import { MAX_SESSION_WORKSPACE_DESCRIPTION_LENGTH, MAX_SESSION_WORKSPACE_NAME_LENGTH, parseSessionMultiRootMetadata, readSessionMultiRootMetadata, readSessionScratchFolders, readSessionWorkspaceless, SessionScratchFoldersMetaKey, withSessionScratchFolders, SESSION_META_MULTI_ROOT_KEY, SESSION_META_WORKSPACELESS_KEY, withSessionGitHubStateInput, withSessionMultiRootMetadata, withSessionWorkspaceless } from '../../common/state/sessionState.js';
 
 suite('Session workspace-less meta', () => {
 
@@ -42,6 +42,38 @@ suite('Session workspace-less meta', () => {
 				readSessionMultiRootMetadata({ [SESSION_META_MULTI_ROOT_KEY]: { workspaceFile: 'relative.code-workspace' } }),
 				parseSessionMultiRootMetadata('{'),
 			], [undefined, undefined]);
+		});
+
+		test('keeps the workspace name and description, trimmed and cut to their caps, and omits malformed ones', () => {
+			const workspaceFile = 'file:///work/shop.code-workspace';
+			const read = (multiRoot: object) => readSessionMultiRootMetadata({ [SESSION_META_MULTI_ROOT_KEY]: multiRoot });
+			const described = read({ workspaceFile, description: ' backend owns the API.\nfrontend calls it.\n', name: ' Shop ', other: true });
+
+			assert.deepStrictEqual({
+				described,
+				tagged: readSessionMultiRootMetadata(withSessionMultiRootMetadata({ other: true }, described)),
+				persisted: parseSessionMultiRootMetadata(JSON.stringify(described)),
+				// The same text whatever order the client wrote the fields in
+				persistedAs: JSON.stringify(described),
+				wrongTypes: read({ workspaceFile, name: 42, description: ['backend owns the API.'] }),
+				blank: read({ workspaceFile, name: '', description: ' \n\t ' }),
+				nameOnly: read({ workspaceFile, name: 'Shop', description: null }),
+				overCap: read({ workspaceFile, name: 'n'.repeat(MAX_SESSION_WORKSPACE_NAME_LENGTH + 50), description: 'd'.repeat(MAX_SESSION_WORKSPACE_DESCRIPTION_LENGTH + 500) }),
+				// Cut before the space and before the emoji that the cap would otherwise leave half of
+				cutAtBoundary: read({ workspaceFile, name: `${'n'.repeat(199)} shop`, description: `${'d'.repeat(999)}\u{1F600}` }),
+				invalidWorkspaceFile: read({ workspaceFile: 'relative.code-workspace', name: 'Shop', description: 'backend owns the API.' }),
+			}, {
+				described: { workspaceFile, name: 'Shop', description: 'backend owns the API.\nfrontend calls it.' },
+				tagged: { workspaceFile, name: 'Shop', description: 'backend owns the API.\nfrontend calls it.' },
+				persisted: { workspaceFile, name: 'Shop', description: 'backend owns the API.\nfrontend calls it.' },
+				persistedAs: '{"workspaceFile":"file:///work/shop.code-workspace","name":"Shop","description":"backend owns the API.\\nfrontend calls it."}',
+				wrongTypes: { workspaceFile },
+				blank: { workspaceFile },
+				nameOnly: { workspaceFile, name: 'Shop' },
+				overCap: { workspaceFile, name: 'n'.repeat(200), description: 'd'.repeat(1000) },
+				cutAtBoundary: { workspaceFile, name: 'n'.repeat(199), description: 'd'.repeat(999) },
+				invalidWorkspaceFile: undefined,
+			});
 		});
 	});
 

@@ -12,7 +12,7 @@ import { ILogService } from '../../../../log/common/log.js';
 import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IDispatchedAction, type IOutgoingTurn, type ISendContribution } from '../../../common/agentHostChatContributionsService.js';
 import { IAgentHostGitService } from '../../../common/agentHostGitService.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { isAhpChatChannel, isSubagentSession, readSessionGitHubState, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { isAhpChatChannel, isSubagentSession, readSessionGitHubState, readSessionMultiRootMetadata, type ISessionMultiRootMetadata, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
 import { IAgentHostSessionStateStore } from '../../../common/agentHostSessionStateStore.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
 import { SessionServerToolName } from '../../../common/serverToolNames.js';
@@ -20,8 +20,8 @@ import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostSt
 import { AgentHostTurnTracker, IAgentHostTurnTracker } from '../../agentHostTurnTracker.js';
 import { readSessionAdditionalWorktrees } from '../../shared/sessionAdditionalWorktrees.js';
 
-/** The folder list last sent to the chat's agent, so that it is sent again only when the folders change. */
-const sentFoldersMemento = createChatMementoKey<string | undefined>('workingDirectoriesContext.sent', () => undefined);
+/** The folders and the workspace name and description last sent to the chat's agent, so that they are sent again only when one of them changes. */
+const sentContextMemento = createChatMementoKey<string | undefined>('workingDirectoriesContext.sent', () => undefined);
 
 /** A working directory as the agent is told about it. */
 interface IWorkingDirectoryContext {
@@ -44,10 +44,12 @@ const REPOSITORY_LOOKUP_CONCURRENCY = 4;
 
 /**
  * Tells the agent about every folder of a chat that works in several folders, as provider SDKs describe only the
- * process working directory. The list goes with the first turn and again with the next turn after the folders change,
- * including when a chat that had several folders is left with one, and once more after a host restart (the record is
- * in memory). A list counts as told only once its turn reached the provider, so a turn cancelled before that sends it
- * again. Chats that only ever had one folder get nothing.
+ * process working directory, and about the workspace the session was created in: its name and what the user wrote to
+ * describe it. A chat of one folder is told too when its workspace has a description. The list goes with the first
+ * turn and again with the next turn after the folders, the name or the description change, including when a chat that
+ * had several folders is left with one or the description is removed, and once more after a host restart (the record
+ * is in memory). A list counts as told only once its turn reached the provider, so a turn cancelled before that sends
+ * it again. Chats that only ever had one folder and no workspace description get nothing.
  */
 export class WorkingDirectoriesContextContribution extends Disposable implements IAgentHostChatContribution {
 
@@ -55,7 +57,7 @@ export class WorkingDirectoriesContextContribution extends Disposable implements
 	/** Precedes the workspace snapshot (175), which lists the same folders' files. */
 	readonly order = 170;
 
-	/** The chats that were told about several folders: only they need a record of what they were told. Dropped with the chat. */
+	/** The chats that were told about their folders: only they need a record of what they were told. Dropped with the chat. */
 	private readonly _toldChats = new Set<ProtocolURI>();
 	/**
 	 * The list each chat's latest turn carries, until that turn reaches the provider, with whether it is still the same
@@ -82,19 +84,22 @@ export class WorkingDirectoriesContextContribution extends Disposable implements
 		const isCurrent = this._stateManager.captureChatValidity(turn.chat);
 		this._preparing.set(turn.chat, turn.turnId);
 		const workingDirectories = turn.workingDirectories ?? [];
-		const told = this._toldChats.has(turn.chat);
-		// Also sent when a chat that was told about several folders is left with one.
-		if (!workingDirectories.length || (workingDirectories.length < 2 && !told)) {
-			this._pending.delete(turn.chat);
-			return undefined;
-		}
-		const key = workingDirectories.map(directory => directory.toString()).join('\n');
-		if (told && this._context.memento(sentFoldersMemento, turn.chat).get() === key) {
-			this._pending.delete(turn.chat);
-			return undefined;
-		}
 		const sessionState = this._stateManager.getSessionState(turn.session);
 		const meta = sessionState?._meta;
+		const workspace = readSessionMultiRootMetadata(meta);
+		const told = this._toldChats.has(turn.chat);
+		// A chat of one folder is told when its workspace has a description, and once more when a chat that was told is
+		// left with one folder or without the description.
+		if (!workingDirectories.length || (workingDirectories.length < 2 && !workspace?.description && !told)) {
+			this._pending.delete(turn.chat);
+			return undefined;
+		}
+		// Structured, so that no folder and no text of the workspace can be taken for another
+		const key = JSON.stringify([workingDirectories.map(directory => directory.toString()), workspace?.name ?? null, workspace?.description ?? null]);
+		if (told && this._context.memento(sentContextMemento, turn.chat).get() === key) {
+			this._pending.delete(turn.chat);
+			return undefined;
+		}
 		const limiter = new Limiter<URI | undefined>(REPOSITORY_LOOKUP_CONCURRENCY);
 		const repositoryRoots = await Promise.all(workingDirectories.map(directory => limiter.queue(async () => {
 			try {
@@ -126,7 +131,7 @@ export class WorkingDirectoriesContextContribution extends Disposable implements
 			return undefined;
 		}
 		this._pending.set(turn.chat, { turnId: turn.turnId, key, isCurrent });
-		return { instructions: [this._renderWorkingDirectories(folders)] };
+		return { instructions: [this._renderWorkingDirectories(folders, workspace)] };
 	}
 
 	/**
@@ -153,7 +158,7 @@ export class WorkingDirectoriesContextContribution extends Disposable implements
 			return;
 		}
 		this._toldChats.add(chat);
-		this._context.memento(sentFoldersMemento, chat).set(pending.key, undefined);
+		this._context.memento(sentContextMemento, chat).set(pending.key, undefined);
 	}
 
 	onDidDispatchAction(dispatched: IDispatchedAction): void {
@@ -171,23 +176,28 @@ export class WorkingDirectoriesContextContribution extends Disposable implements
 		this._pending.delete(chat);
 		this._preparing.delete(chat);
 		if (this._toldChats.delete(chat)) {
-			this._context.deleteMemento(sentFoldersMemento, chat);
+			this._context.deleteMemento(sentContextMemento, chat);
 		}
 	}
 
 	/**
-	 * Renders the folders of a turn, its primary (process) folder first. Paths are JSON-quoted, with `<` and `>` escaped,
-	 * so that a folder name cannot end the block or add lines to it.
+	 * Renders the folders of a turn, its primary (process) folder first, after the name and the description of their
+	 * workspace. Paths and the workspace's text, which may come from someone else's workspace file, are JSON-quoted,
+	 * with `<` and `>` escaped, so that none of them can end the block or add lines to it.
 	 */
-	private _renderWorkingDirectories(folders: readonly IWorkingDirectoryContext[]): string {
-		const quote = (path: string) => JSON.stringify(path).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+	private _renderWorkingDirectories(folders: readonly IWorkingDirectoryContext[], workspace: ISessionMultiRootMetadata | undefined): string {
+		const quote = (text: string) => JSON.stringify(text).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 		const describe = (folder: IWorkingDirectoryContext) => folder.repositoryRoot === undefined
 			? 'Not a Git repository.'
 			: `Git repository root: ${quote(folder.repositoryRoot)}${folder.gitHubRepository ? ` (GitHub: ${folder.gitHubRepository})` : ''}.`;
 		const [primary, ...additional] = folders;
 		return [
 			'<working_directories>',
-			'You have read and write access to all of the following folders. Use absolute paths to work in a folder other than the current working directory.',
+			...(workspace?.name ? [`${additional.length ? 'These folders belong' : 'This folder belongs'} to the workspace ${quote(workspace.name)}.`] : []),
+			...(workspace?.description ? [`The user describes the workspace as: ${quote(workspace.description)}`] : []),
+			additional.length
+				? 'You have read and write access to all of the following folders. Use absolute paths to work in a folder other than the current working directory.'
+				: 'You have read and write access to the following folder.',
 			`* Primary folder: ${quote(primary.path)} (the current working directory). ${describe(primary)}`,
 			...additional.map(folder => `* Additional folder${folder.sharedCheckout ? ' (shared checkout, not isolated)' : ''}: ${quote(folder.path)}. ${describe(folder)}`),
 			...(additional.some(folder => folder.sharedCheckout) ? [

@@ -34,6 +34,7 @@ import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/brows
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
 import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { SessionActivityBarColumn } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
+import { WorkspaceRailColumn } from '../../browser/parts/workspaceRailColumn.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
 import { DesktopMainEditorPart } from '../../browser/parts/desktopEditorPart.js';
 import { MainEditorPart } from '../../browser/parts/editorPart.js';
@@ -1395,6 +1396,43 @@ suite('Sessions - Workbench', () => {
 		const editorNode = topRightSection.data[1] as { size: number; visible: boolean };
 
 		assert.deepStrictEqual({ size: editorNode.size, visible: editorNode.visible }, { size: 300, visible: true });
+	});
+
+	test('desktop descriptor puts the workspace rail column first in the content row, which takes its width from the rest of the row while it shows', () => {
+		const contentRow = (alignment: PanelAlignment, railVisible: boolean) => {
+			const host = createHost({ single: true }) as IGridDescriptorTestHarness & { workspaceRailColumn?: { minimumWidth: number }; workspaceRailVisible?: IObservable<boolean> };
+			host._panelAlignment = alignment;
+			host.workspaceRailColumn = { minimumWidth: 44 };
+			host.workspaceRailVisible = constObservable(railVisible);
+			host.layoutPolicy = {
+				getPartSizes: () => ({ sideBarSize: 280, auxiliaryBarSize: 340, panelSize: 300 }),
+				viewportClass: { get: () => 'desktop' },
+			};
+			host.titleBarPartView = { minimumHeight: 30 };
+			const root = createDesktopGridDescriptor.call(host, 1200, 800).root;
+			const row = root.type === 'branch' ? root.data[1] : undefined;
+			const nodes = row?.type === 'branch' ? row.data : [];
+			const [first, second, third] = nodes;
+			return {
+				first: first?.type === 'leaf' ? first.data : undefined,
+				size: first?.size,
+				visible: first?.visible,
+				second: second?.type === 'leaf' ? second.data : undefined,
+				// The section at the right of the sidebar, which spans the rest of the row where the panel spans it
+				...(alignment === 'justify' ? { rightSection: third?.size } : {}),
+			};
+		};
+
+		const rail = { first: { type: WorkspaceRailColumn.ID }, size: 44, second: { type: Parts.SIDEBAR_PART } };
+		assert.deepStrictEqual({
+			hidden: contentRow('justify', false),
+			shown: contentRow('justify', true),
+			shownCentered: contentRow('center', true),
+		}, {
+			hidden: { ...rail, visible: false, rightSection: 920 },
+			shown: { ...rail, visible: true, rightSection: 876 },
+			shownCentered: { ...rail, visible: true },
+		});
 	});
 
 	test('desktop descriptor supports spanning and chat-aligned panels, with the Session Activity Bar column, hidden, last in the content row', () => {

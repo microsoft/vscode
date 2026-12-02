@@ -80,14 +80,17 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID, registerMobileSheetNavigation }
 import { MobileTitlebarPart } from './parts/mobile/mobileTitlebarPart.js';
 import { observeSessionActivityBarSize, registerSessionActivityBarExternalHost, SessionActivityBarColumn } from '../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { getMobileViewportDimension, IMobileVisualViewport } from './parts/mobile/mobileVisualViewport.js';
-import { autorun, derived, IObservable } from '../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable } from '../../base/common/observable.js';
 import { ISessionsService } from '../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsPartService } from '../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ICustomViewService, ICustomViewDescriptor } from '../../workbench/contrib/sessions/browser/customView.js';
 import { ICustomViewGridPartService } from '../services/customView/browser/customViewGridPartService.js';
 import { ISessionsSetUpService } from './sessionsSetUpService.js';
 import { AGENTS_FLOATING_PANEL_GAP } from '../../workbench/contrib/sessions/common/layoutConstants.js';
-import { DetailsPosition, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { DetailsPosition, observableSessionWorkspaceRailEnabled, SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING } from '../../workbench/contrib/sessions/common/sessionConfig.js';
+import { IProductService } from '../../platform/product/common/productService.js';
+import { IChatEntitlementService } from '../../workbench/services/chat/common/chatEntitlementService.js';
+import { WorkspaceRailColumn } from './parts/workspaceRailColumn.js';
 import { observableConfigValue } from '../../platform/observable/common/platformObservableUtils.js';
 import { logSettingExperimentTrigger } from '../../platform/telemetry/common/experimentTrigger.js';
 import { IThemeService } from '../../platform/theme/common/themeService.js';
@@ -467,6 +470,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	/** The size of the Session Activity Bar in {@link sessionActivityBarColumn}, chosen from its context menu. */
 	private sessionActivityBarSize: IObservable<MenuActivityBarSize> | undefined;
 	private sessionActivityBarSizeKey: IContextKey<string> | undefined;
+	/** The column at the left of the sidebar that shows the workspace rail, in the desktop layout. */
+	private workspaceRailColumn: WorkspaceRailColumn | undefined;
+	/** Whether the window shows the workspace rail in {@link workspaceRailColumn}. */
+	private workspaceRailVisible: IObservable<boolean> = constObservable(false);
 	private _sessionsSidePaneDivider: HTMLElement | undefined;
 
 	/** The editor part container; the auxiliary bar is docked inside it. */
@@ -1348,6 +1355,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		this.storageService = accessor.get(IStorageService);
 		this.configurationService = accessor.get(IConfigurationService);
 		this.telemetryService = accessor.get(ITelemetryService);
+		const workspaceRailEnabled = observableSessionWorkspaceRailEnabled(this.configurationService, accessor.get(IProductService));
+		const chatEntitlementService = accessor.get(IChatEntitlementService);
+		// Not in the phone layout, whose sidebar is a drawer, nor while AI features are hidden. Also before the window has
+		// a workspace, when the rail has Home and Add Workspace, which is how the first one is added.
+		this.workspaceRailVisible = derived(reader => workspaceRailEnabled.read(reader)
+			&& this.layoutPolicy.viewportClass.read(reader) !== 'phone'
+			&& !chatEntitlementService.sentimentObs.read(reader).hidden);
 		this._panelAlignment = this._loadPanelAlignment(this.storageService);
 		accessor.get(ITitleService);
 
@@ -1719,6 +1733,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			}));
 			viewMap[SessionActivityBarColumn.ID] = column;
 			this._register(registerSessionActivityBarExternalHost(this.mainContainer, column));
+			viewMap[WorkspaceRailColumn.ID] = this.workspaceRailColumn = this._register(this.instantiationService.createInstance(WorkspaceRailColumn));
 		}
 
 		const fromJSON = ({ type }: { type: string }) => viewMap[type];
@@ -1739,6 +1754,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}));
 		this._registerGridMaximizationListener();
 		this._registerSessionActivityBarColumn();
+		this._registerWorkspaceRailColumn();
 
 		// If the editor is restored visible, it already has an established
 		// width, so a later reveal must not force an even split over it.
@@ -1877,6 +1893,40 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}));
 	}
 
+	/**
+	 * Shows the workspace rail column while the window shows the rail. Not while a view is maximized, which changing the
+	 * visibility of a view would end: applied once it is not.
+	 */
+	private _registerWorkspaceRailColumn(): void {
+		const column = this.workspaceRailColumn;
+		if (!column) {
+			return;
+		}
+		const apply = () => {
+			const visible = this.workspaceRailVisible.get();
+			if (visible) {
+				column.show();
+			}
+			if (!this.workbenchGrid.hasMaximizedView() && this.workbenchGrid.isViewVisible(column) !== visible) {
+				this.workbenchGrid.setViewVisible(column, visible);
+			}
+		};
+		this._register(autorun(reader => {
+			this.workspaceRailVisible.read(reader);
+			apply();
+		}));
+		this._register(this.workbenchGrid.onDidChangeViewMaximized(maximized => {
+			if (!maximized) {
+				apply();
+			}
+		}));
+	}
+
+	/** The width the workspace rail column takes of the window: none while it is hidden. */
+	private _workspaceRailWidth(): number {
+		return this.workspaceRailColumn && this.workspaceRailVisible.get() ? this.workspaceRailColumn.minimumWidth : 0;
+	}
+
 	private _updateSessionsSidePaneDivider(): void {
 		this._sessionsSidePaneDivider?.classList.remove(SESSIONS_SIDE_PANE_DIVIDER_CLASS);
 		this._sessionsSidePaneDivider = undefined;
@@ -1961,7 +2011,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 		// Calculate right section width — when sidebar is hidden it takes no space
 		const effectiveSideBarWidth = this.partVisibility.sidebar ? sideBarSize : 0;
-		const rightSectionWidth = Math.max(0, width - effectiveSideBarWidth);
+		const rightSectionWidth = Math.max(0, width - this._workspaceRailWidth() - effectiveSideBarWidth);
 		const effectiveAuxBarWidth = this.partVisibility.auxiliaryBar ? auxiliaryBarSize : 0;
 		const effectiveEditorWidth = this.partVisibility.editor ? editorSize : 0;
 		// Prefer the saved chat bar width so the user's preferred chat bar size
@@ -2036,6 +2086,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			visible: false
 		}] : [];
 
+		// The first column of the content row, at the left of the sidebar; shown while the window shows the workspace rail.
+		const workspaceRailColumnNodes: ISerializedLeafNode[] = this.workspaceRailColumn ? [{
+			type: 'leaf',
+			data: { type: WorkspaceRailColumn.ID },
+			size: this.workspaceRailColumn.minimumWidth,
+			visible: this.workspaceRailVisible.get()
+		}] : [];
+
 		// Top right section: Chat Bar | Editor [| Auxiliary Bar] | Custom View Grid (horizontal).
 		// When docked, the auxiliary bar is inside the editor part and
 		// omitted from the grid; otherwise it is its own trailing grid column.
@@ -2065,6 +2123,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 						{
 							type: 'branch',
 							data: [
+								...workspaceRailColumnNodes,
 								sideBarNode,
 								...this._topRightSectionChildren(chatColumn, editorNode, auxiliaryBarNode, customViewGridNode),
 								...sessionActivityBarColumnNodes,
@@ -2089,7 +2148,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// Content section: Sidebar | Right section (horizontal)
 		const contentSection: ISerializedNode = {
 			type: 'branch',
-			data: [sideBarNode, rightSection, ...sessionActivityBarColumnNodes],
+			data: [...workspaceRailColumnNodes, sideBarNode, rightSection, ...sessionActivityBarColumnNodes],
 			size: contentHeight
 		};
 
@@ -3330,7 +3389,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		const titleBarHeight = this.workbenchGrid.getViewSize(this.titleBarPartView).height;
 
 		return new Dimension(
-			this._mainContainerDimension.width - sidebarWidth - auxiliaryBarWidth,
+			this._mainContainerDimension.width - this._workspaceRailWidth() - sidebarWidth - auxiliaryBarWidth,
 			this._mainContainerDimension.height - titleBarHeight - panelHeight
 		);
 	}
@@ -3363,7 +3422,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 					: undefined
 			};
 			this._runWithEditorResizeSyncSuspended(() => {
-				this.workbenchGrid.maximizeView(this.panelPartView, [this.titleBarPartView, this.sideBarPartView]);
+				// The workspace rail stays with the sidebar, at whose left it is
+				this.workbenchGrid.maximizeView(this.panelPartView, [this.titleBarPartView, this.sideBarPartView, ...(this.workspaceRailColumn && this.workspaceRailVisible.get() ? [this.workspaceRailColumn] : [])]);
 			});
 			this._panelMaximizedEditorState = editorState;
 		}

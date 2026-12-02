@@ -64,6 +64,8 @@ import { SessionsManagementService } from '../../../../../workbench/contrib/sess
 import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
+import { TestActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionGridState } from '../../../../../workbench/browser/parts/sessions/sessionGridState.js';
@@ -471,6 +473,8 @@ function createView(
 	instantiationService.stub(IChatHostOpenerService, chatHostOpenerService);
 	const inSidePane = observableValue('sideChatsInSidePane', false);
 	instantiationService.stub(ISideChatPlacementService, { _serviceBrand: undefined, inSidePane } satisfies ISideChatPlacementService);
+	// A window at Home, which is switched to no workspace
+	instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 	const view = disposables.add(instantiationService.createInstance(SessionsService));
 	activeWindowChanges.set(view, onDidChangeActiveWindow);
 	chatHostOpeners.set(view, chatHostOpenerService);

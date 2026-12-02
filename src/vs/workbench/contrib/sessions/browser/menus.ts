@@ -79,6 +79,10 @@ export const Menus = {
 	SessionItemSettings: new MenuId('SessionsSessionItemSettings'),
 	/** Context menu of a section header in the Sessions list. The list merges its own section actions into these groups. */
 	SessionSectionContext: new MenuId('SessionsSessionSectionContext'),
+	/** Context menu of a workspace in the workspace rail of the Agents window, which passes the workspace's URI. */
+	WorkspaceRailContext: new MenuId('SessionsWorkspaceRailContext'),
+	/** Context menu of the workspace rail of the Agents window itself: of Home, Add Workspace and the room around its tabs. */
+	WorkspaceRailViewContext: new MenuId('SessionsWorkspaceRailViewContext'),
 	/** Context menu of a custom or comparison group header in the Sessions list. The list merges its own group actions into these groups. */
 	SessionGroupContext: new MenuId('SessionsSessionGroupContext'),
 	SessionsEditorHeaderPrimary: new MenuId('SessionsEditorHeaderPrimary'),

@@ -792,6 +792,7 @@ export class SessionsView extends ViewPane {
 			pendingSessionScope,
 			scopeBar: scopePickFixed,
 			scopePickFixed,
+			hidesWorkspaces: this.windowScope.hidesWorkspaces,
 			inboxScopeBar,
 			findWidgetContainer,
 			quickChatsInTimeGrouping: this.quickChatsInTimeGrouping,
@@ -849,6 +850,7 @@ export class SessionsView extends ViewPane {
 			derived(reader => scopeEnvironments.read(reader).localEnvironmentIds),
 			inInbox, this.windowScope.windowWorkspaces, scopePickFixed));
 		this.windowScope.setScopeBarFilters(sessionsControl.filters);
+		this._register(runOnChange(this.windowScope.switchedWorkspace, () => this.updateHeaderLayout()));
 		const scopeVisible = derived(this, reader => {
 			const hidden = this.chatEntitlementService.sentimentObs.read(reader).hidden;
 			return inInbox.read(reader) && inboxScopeBar.read(reader) && !hidden && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled);
@@ -1594,7 +1596,8 @@ export class SessionsView extends ViewPane {
 				header.row.classList.toggle('inbox-layout', inbox);
 				header.toolbar?.refresh();
 			}
-			header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : localize('sessionsHeader', "Sessions");
+			// A window switched to a workspace lists that workspace's sessions, so the header names it
+			header.label.textContent = inbox ? localize('inboxHeader', "Inbox") : this.windowScope.switchedWorkspace.get()?.name ?? localize('sessionsHeader', "Sessions");
 			if (this.headerInTitle) {
 				header.row.style.display = this.isFindWidgetOpen ? '' : 'none';
 				header.label.style.display = this.isFindWidgetOpen ? 'none' : '';

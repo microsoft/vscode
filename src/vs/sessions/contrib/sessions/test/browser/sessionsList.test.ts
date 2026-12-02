@@ -107,7 +107,7 @@ import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../
 import { SessionsList, SessionsListSnapshotNode } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
 import { SessionSectionRenderer } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
-import { computeReorderSortChanges, groupByDate, groupByEnvironment, groupByRepository, groupByWorkspace, groupSessionsForList, limitSessionsForList, QUICK_CHATS_SECTION_ID, sortSessions, groupByWorkspaces, getSessionGroupingSectionId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
+import { computeReorderSortChanges, groupByDate, groupByEnvironment, groupByRepository, groupByWorkspace, groupSessionsForList, limitSessionsForList, QUICK_CHATS_SECTION_ID, sortSessions, groupByWorkspaces, getSessionGroupingSectionId, ISessionListWorkspaces } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
 import { ISessionChatItem, ISessionSection, NEW_CANVAS_SESSION_COMMAND_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionSectionHasGitHubRepositoryContext, SessionSectionToolbarMenuId, SessionSectionTypeContext, SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsListFocusedChatItemContext, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { AgentSessionApprovalKind, AgentSessionApprovalModel, IAgentSessionApprovalInfo } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentSessionApprovalModel.js';
@@ -134,7 +134,7 @@ import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
-import { getInboxWorkspaceFilter, getSessionEnvironments } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
+import { getInboxWorkspaceFilter, getSessionEnvironments, SessionsListFilters } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { getSessionInboxSection, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { ISessionAttentionService, IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { ITestSessionWithChat, ITestShownChat, stubSessionHosts, testGridPanes, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
@@ -308,6 +308,83 @@ suite('Sessions - SessionsList', () => {
 			environment: '- - -',
 			workspace: 'chats - chats',
 			repository: 'chats - chats',
+		});
+	});
+
+	test('a list fixed on a workspace\'s row, as in a window switched to that workspace, has no Chats section and says so when it shows no session', () => {
+		const harness = createListHarness(disposables, [createFolderSession('folder', 'repo', 'file:///work/repo')]);
+		void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, true);
+		const provider = upcastPartial<ISessionsProvider>({ supportsQuickChats: true, environment: { id: 'local', label: 'This Computer' } });
+		harness.instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
+			override readonly onDidChangeProviders = Event.None;
+			override getProviders() { return [provider]; }
+			override getProvider() { return undefined; }
+		});
+		const scopePickFixed = observableValue('scopePickFixed', false);
+		let separateGroupsAndWorkspaces = false;
+		const container = harness.createContainer(400, 1400);
+		const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+			grouping: () => SessionsGrouping.Workspace,
+			sorting: () => SessionsSorting.Created,
+			separateGroupsAndWorkspaces: () => separateGroupsAndWorkspaces,
+			scopePickFixed,
+			onSessionOpen: () => { },
+		}));
+		list.layout(1400, 400);
+		const snapshot = () => ({
+			chats: list.getTreeSnapshot().some(node => node.type === 'section' && node.id === QUICK_CHATS_SECTION_ID),
+			sessions: list.getVisibleSessions().length,
+			empty: [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => row.textContent?.trim()).filter(text => text?.startsWith('No ')),
+		});
+		const home = snapshot();
+		list.filters.setInboxScopeFixed(true);
+		list.filters.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(URI.file('/workspaces/app.code-workspace'), 'App'));
+		scopePickFixed.set(true, undefined);
+		const switched = snapshot();
+		// With the workspaces as rows of a section of their own, the list does not say that there are no workspaces either
+		separateGroupsAndWorkspaces = true;
+		list.update();
+
+		assert.deepStrictEqual({ home, switched, separate: snapshot() }, {
+			home: { chats: true, sessions: 1, empty: [] },
+			switched: { chats: false, sessions: 0, empty: ['No sessions to show in this workspace.'] },
+			separate: { chats: false, sessions: 0, empty: ['No sessions to show in this workspace.'] },
+		});
+	});
+
+	test('a list fixed on a workspace\'s row keeps that workspace\'s header open, also when it is collapsed in the list of every workspace', () => {
+		const app: IRecentSessionWorkspace = { uri: URI.file('/workspaces/app.code-workspace'), name: 'App', folders: [URI.file('/work/client'), URI.file('/work/server')], owned: true };
+		const harness = createListHarness(disposables, [createTestSession('in App', { folders: app.folders, workspaceLabel: 'App', workspaceFile: app.uri, recordedWorkspaceName: 'App' }).session], { workspaces: [app] });
+		void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const scopePickFixed = observableValue('scopePickFixed', false);
+		const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), {
+			grouping: () => SessionsGrouping.Workspace,
+			sorting: () => SessionsSorting.Created,
+			scopePickFixed,
+			onSessionOpen: () => { },
+		}));
+		list.layout(800, 400);
+		// The row and the section it is in, if it is in one
+		const state = () => ({
+			headers: list.getTreeSnapshot().flatMap(node => node.type !== 'section' ? [] : node.label === 'App' ? [node] : node.children.flatMap(child => child.type === 'section' && child.label === 'App' ? [{ ...child, label: `${node.label} > App` }] : []))
+				.map(node => `${node.label} ${node.collapsed ? 'collapsed' : 'open'}`),
+			visible: list.getVisibleSessions().length,
+		});
+		list.collapseAllSections();
+		const everyWorkspace = state();
+		list.filters.setInboxScopeFixed(true);
+		list.filters.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(app.uri, app.name));
+		scopePickFixed.set(true, undefined);
+		const fixed = state();
+		// Back in the list of every workspace, the header is as it was left there
+		list.filters.setInboxScopeFixed(false);
+		list.filters.pickInboxWorkspace(undefined);
+		scopePickFixed.set(false, undefined);
+
+		assert.deepStrictEqual({ everyWorkspace, fixed, back: state() }, {
+			everyWorkspace: { headers: ['Workspaces > App collapsed'], visible: 0 },
+			fixed: { headers: ['App open'], visible: 1 },
+			back: { headers: ['Workspaces > App collapsed'], visible: 0 },
 		});
 	});
 
@@ -3276,10 +3353,13 @@ suite('Sessions - SessionsList', () => {
 	suite('collapsed section status indicators', () => {
 		const group: ISessionGroup = { id: 'group-a', name: 'Group A', createdAt: 1 };
 
-		function renderList(sessions: ISession[], options: IListHarnessOptions & { useDefaultSetting?: boolean; screenReader?: boolean } = {}, reducedMotion = false, telemetryService?: ITelemetryService) {
+		function renderList(sessions: ISession[], options: IListHarnessOptions & { useDefaultSetting?: boolean; screenReader?: boolean; workspacesEnabled?: boolean } = {}, reducedMotion = false, telemetryService?: ITelemetryService) {
 			const harness = createListHarness(disposables, sessions, options);
 			if (!options.useDefaultSetting) {
 				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, true);
+			}
+			if (options.workspacesEnabled) {
+				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 			}
 			if (telemetryService) {
 				harness.instantiationService.stub(ITelemetryService, telemetryService);
@@ -3787,6 +3867,36 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ filtered, restored: unreadSections(container) }, {
 				filtered: [],
 				restored: [group.name, 'Workspace'],
+			});
+		});
+
+		test('where workspaces are on, a collapsed header of a workspace\'s sessions shows what waits in them without the setting, which then differs nowhere on that header', () => {
+			const ab: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [URI.file('/work/alpha'), URI.file('/work/beta')], owned: true };
+			const inAB = () => createTestSession('in AB', { folders: ab.folders, workspaceLabel: 'AB', workspaceFile: ab.uri, recordedWorkspaceName: 'AB', status: SessionStatus.NeedsInput }).session;
+			const render = (workspacesEnabled: boolean, sessions: ISession[]) => {
+				const telemetryService = new TestExperimentTriggerTelemetryService();
+				const { list, container } = renderList(sessions, { useDefaultSetting: true, workspacesEnabled, workspaces: [ab] }, true, telemetryService);
+				list.collapseAllSections();
+				// The workspace's row is in the Workspaces section while workspaces are on: its header shows, collapsed
+				if (workspacesEnabled) {
+					list.setHeaderCollapsed('workspaces', false);
+				}
+				return {
+					needsInput: needsInputSections(container),
+					unread: unreadSections(container),
+					aria: [...container.querySelectorAll('.session-section')].map(header => header.closest('.monaco-list-row')?.getAttribute('aria-label')),
+					triggers: telemetryService.triggers,
+				};
+			};
+			// A folder's header shows its status only with the setting
+			const withFolder = (workspacesEnabled: boolean) => render(workspacesEnabled, [inAB(), createTestSession('in gamma', { folders: [URI.file('/work/gamma')], workspaceLabel: 'gamma', isRead: false }).session]);
+			const trigger = [`config.${SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING}`];
+
+			assert.deepStrictEqual({ on: withFolder(true), off: withFolder(false), onWorkspaceAlone: render(true, [inAB()]), offWorkspaceAlone: render(false, [inAB()]) }, {
+				on: { needsInput: ['AB'], unread: [], aria: ['Workspaces, 1, session needs attention', 'AB, workspace with folders alpha, beta, 1, session needs attention', 'gamma, 1'], triggers: trigger },
+				off: { needsInput: [], unread: [], aria: ['AB, 1', 'gamma, 1'], triggers: trigger },
+				onWorkspaceAlone: { needsInput: ['AB'], unread: [], aria: ['Workspaces, 1, session needs attention', 'AB, workspace with folders alpha, beta, 1, session needs attention'], triggers: [] },
+				offWorkspaceAlone: { needsInput: [], unread: [], aria: ['AB, 1'], triggers: trigger },
 			});
 		});
 
@@ -4358,7 +4468,7 @@ suite('Sessions - SessionsList', () => {
 				createTestSession('without folder', { workspaceLabel: 'none' }).session,
 			];
 
-			const listWorkspaces = { getWorkspace: (uri: URI) => workspaces.getWorkspace(uri), getKey: (uri: URI) => uri.toString(), listed: workspaces.managedWorkspaces.get() };
+			const listWorkspaces: ISessionListWorkspaces = { getWorkspace: uri => workspaces.getWorkspace(uri), isWorkspaceFile: workspace => !workspace.folders.some(folder => isEqual(folder, workspace.uri)), getKey: uri => uri.toString(), listed: workspaces.managedWorkspaces.get() };
 			const sections = groupByWorkspaces(sessions, listWorkspaces);
 			// Moving and Mark All Read find a session's row by the same id
 			assert.deepStrictEqual(
@@ -4374,6 +4484,42 @@ suite('Sessions - SessionsList', () => {
 				{ id: 'workspace:file:///work/vscode-docs', label: 'vscode-docs', sessions: ['in docs'], workspace: { uri: '/work/vscode-docs', icon: 'book', color: undefined } },
 				{ id: 'workspace:Unknown', label: 'Unknown', sessions: ['without folder'], workspace: undefined },
 			]);
+		});
+	});
+
+	test('a list that leaves out the workspaces, as at Home in a window with the workspace rail, lists neither them nor the sessions created in them, not even the one the window shows', () => {
+		const ab: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [URI.file('/work/alpha'), URI.file('/work/beta')], owned: true };
+		const empty: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/2/Empty.code-workspace'), name: 'Empty', folders: [URI.file('/work/gamma')], owned: true };
+		// A folder that is listed as a workspace itself has no workspace file: it stays listed as the folder it is
+		const notes: IRecentSessionWorkspace = { uri: URI.file('/work/notes'), name: 'Notes', folders: [URI.file('/work/notes')], owned: true };
+		const render = (separate: boolean) => {
+			const inAB = createTestSession('in AB', { folders: ab.folders, workspaceLabel: 'alpha', workspaceFile: ab.uri, recordedWorkspaceName: 'AB' }).session;
+			const sessions = [
+				inAB,
+				createTestSession('in alpha alone', { folders: [URI.file('/work/alpha')], workspaceLabel: 'alpha' }).session,
+				createTestSession('in notes', { folders: [notes.uri], workspaceLabel: 'notes' }).session,
+			];
+			const harness = createListHarness(disposables, sessions, { workspaces: [ab, empty, notes], activeSession: constObservable({ ...inAB, activeChat: inAB.mainChat }) });
+			void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+			const hidesWorkspaces = observableValue('hidesWorkspaces', false);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), {
+				grouping: () => SessionsGrouping.Workspace,
+				separateGroupsAndWorkspaces: () => separate,
+				sorting: () => SessionsSorting.Created,
+				hidesWorkspaces,
+				onSessionOpen: () => { },
+			}));
+			list.layout(800, 400);
+			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' || node.id === 'folders' ? describe(node.children) : node.id.startsWith('workspace:') ? [`${node.label} ${node.children.filter(child => child.type === 'session').length}`] : []);
+			const all = describe(list.getTreeSnapshot());
+			hidesWorkspaces.set(true, undefined);
+			return { all, withoutWorkspaces: describe(list.getTreeSnapshot()) };
+		};
+
+		assert.deepStrictEqual({ byLabel: render(false), separate: render(true) }, {
+			// The workspaces first, in their section, then the folders
+			byLabel: { all: ['AB 1', 'Empty 0', 'alpha 1', 'notes 1'], withoutWorkspaces: ['alpha 1', 'notes 1'] },
+			separate: { all: ['AB 1', 'Empty 0', 'alpha 1', 'Notes 1'], withoutWorkspaces: ['alpha 1', 'Notes 1'] },
 		});
 	});
 
@@ -4397,7 +4543,7 @@ suite('Sessions - SessionsList', () => {
 				showNavigationShortcuts: () => separateNavigation,
 			}));
 			list.layout(800, 400);
-			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' ? describe(node.children) : node.id.startsWith('workspace:') ? [`${node.label}${node.hidden ? ' (hidden)' : ''}${node.children.length === 0 ? ' (empty)' : ` ${node.children.length}`}`] : []);
+			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' || node.id === 'folders' ? describe(node.children) : node.id.startsWith('workspace:') ? [`${node.label}${node.hidden ? ' (hidden)' : ''}${node.children.length === 0 ? ' (empty)' : ` ${node.children.length}`}`] : []);
 			return describe(list.getTreeSnapshot());
 		};
 		const abRowId = (inAB: readonly URI[], others: readonly ISession[] = []) => {
@@ -4405,7 +4551,9 @@ suite('Sessions - SessionsList', () => {
 			void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), { grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { } }));
 			list.layout(800, 400);
-			return list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.label === 'AB' ? [node.id] : []);
+			const fileRow = `workspace:${harness.instantiationService.get(IUriIdentityService).extUri.getComparisonKey(ab.uri)}`;
+			return list.getTreeSnapshot().flatMap(node => node.type === 'section' && node.id === 'workspaces' ? node.children : [node])
+				.flatMap(node => node.type !== 'session' && node.label === 'AB' ? [node.id === fileRow ? 'the workspace file' : node.id] : []);
 		};
 		// Another workspace file the user has, named the same
 		const usersAB = URI.file('/work/AB.code-workspace');
@@ -4415,23 +4563,25 @@ suite('Sessions - SessionsList', () => {
 			offTreeNavigation: render(false, false),
 			separate: render(true, true),
 			workspacesOff: render(false, true, false),
-			// The row keeps its id once a session starts in the workspace, and lists another file of the name with it, as rows by label do
+			// The row is its workspace file's: it keeps its id once a session starts in the workspace, and another file of the name
+			// has a row of its own
 			rowId: { empty: abRowId([]), firstSession: abRowId([ab.uri]), sameName: abRowId([usersAB]) },
 			sameName: render(false, true, true, [ab.uri, usersAB]),
-			// A folder of the workspace's name lists with it by label, as rows by label do
+			// A folder of the workspace's name lists apart from it, by label, among the folders
 			sameNameFolder: abRowId([], [createTestSession('in folder AB', { folders: [URI.file('/work/AB')], workspaceLabel: 'AB' }).session]),
 		}, {
-			// By label, as their sessions will list: a workspace file's name, a folder's own. Capping keeps the most recent folder
-			// and puts the others after it, behind "+N more"
+			// The workspace file first, in the Workspaces section; then the folders by label, as their sessions will list, a
+			// folder that is a workspace itself among them. Capping keeps the most recent folder and puts the others after it,
+			// behind "+N more"
 			off: ['AB (empty)', 'notes (empty)', 'tools 1', 'docs (hidden) 1', 'site (hidden) 1'],
 			offTreeNavigation: ['AB (empty)', 'notes (empty)', 'tools 1', 'docs (hidden) 1', 'site (hidden) 1'],
-			// The separate Workspaces header caps none
+			// The separate Workspaces and Folders headers cap none
 			separate: ['AB (empty)', 'docs 1', 'Notes (empty)', 'site 1', 'tools 1'],
 			workspacesOff: ['tools 1', 'docs (hidden) 1', 'site (hidden) 1'],
-			rowId: { empty: ['workspace:AB'], firstSession: ['workspace:AB'], sameName: ['workspace:AB'] },
-			// AB's recent sessions keep it in view, so capping keeps no older folder
-			sameName: ['AB 2', 'notes (empty)', 'docs (hidden) 1', 'site (hidden) 1', 'tools (hidden) 1'],
-			sameNameFolder: ['workspace:AB'],
+			rowId: { empty: ['the workspace file'], firstSession: ['the workspace file'], sameName: ['the workspace file'] },
+			// The Workspaces section caps none either, and its sessions do not count towards capping the folders
+			sameName: ['AB 1', 'AB.code-workspace 1', 'notes (empty)', 'tools 1', 'docs (hidden) 1', 'site (hidden) 1'],
+			sameNameFolder: ['the workspace file', 'workspace:AB'],
 		});
 	});
 
@@ -4463,11 +4613,131 @@ suite('Sessions - SessionsList', () => {
 		const rows = (separate: boolean) => {
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 800), { grouping: () => SessionsGrouping.Workspace, separateGroupsAndWorkspaces: () => separate, sorting: () => SessionsSorting.Created, onSessionOpen: () => { } }));
 			list.layout(800, 400);
-			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' ? describe(node.children) : node.id.startsWith('workspace:') ? [`${node.label} ${node.children.length}`] : []);
+			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' || node.id === 'folders' ? describe(node.children) : node.id.startsWith('workspace:') ? [`${node.label} ${node.children.length}`] : []);
 			return describe(list.getTreeSnapshot());
 		};
 
 		assert.deepStrictEqual({ off: rows(false), separate: rows(true) }, { off: ['A 0', 'vscode 1'], separate: ['A 0', 'vscode 1'] });
+	});
+
+	test('while workspaces are on, the workspace files are rows of a Workspaces section, stepped in below it, that name their folders, apart from a folder of a workspace\'s name; without workspaces, both list by label', () => {
+		const storefront: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/storefront.code-workspace'), name: 'storefront', folders: [URI.file('/work/storefront'), URI.file('/work/checkout-api')], owned: true, icon: 'globe', color: 'terminal.ansiBlue' };
+		// A workspace without sessions, or an icon of its own
+		const mobile: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/2/mobile.code-workspace'), name: 'mobile', folders: [URI.file('/work/mobile-app'), URI.file('/work/shared-ui')], owned: true };
+		const rows = (workspacesEnabled: boolean) => {
+			// Each session a minute older than the one before, so that the order does not depend on the clock's resolution
+			const now = Date.now();
+			const harness = createListHarness(disposables, [
+				createTestSession('in the workspace', { folders: storefront.folders, workspaceLabel: 'storefront', workspaceFile: storefront.uri, recordedWorkspaceName: 'storefront', createdAt: new Date(now) }).session,
+				// In the workspace's default folder alone
+				createTestSession('in the folder', { folders: [URI.file('/work/storefront')], workspaceLabel: 'storefront', createdAt: new Date(now - 60_000) }).session,
+				createTestSession('in docs', { folders: [URI.file('/work/docs')], workspaceLabel: 'docs', createdAt: new Date(now - 120_000) }).session,
+			], { workspaces: [storefront, mobile] });
+			void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, workspacesEnabled);
+			const container = harness.createContainer(400, 1000);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, { grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { } }));
+			list.layout(1000, 400);
+			// The headers of the workspaces and folders, each with its icon and how far it steps in, and the sessions
+			return [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].flatMap(row => {
+				const section = row.querySelector<HTMLElement>('.session-section:is([data-section-type="workspaces"], [data-section-type="workspace"])');
+				if (!section) {
+					const title = row.querySelector('.session-title')?.textContent;
+					return title ? [title] : [];
+				}
+				const icon = [...section.querySelector('.session-section-icon')!.classList].find(name => name.startsWith('codicon-'))?.slice('codicon-'.length);
+				const folders = section.querySelector('.session-section-description')?.textContent;
+				return [`${'> '.repeat(Number(section.style.getPropertyValue('--session-group-depth')))}${section.querySelector('.session-section-label')?.textContent} (${icon})${folders ? `: ${folders}` : ''}`];
+			});
+		};
+
+		assert.deepStrictEqual({ on: rows(true), off: rows(false) }, {
+			on: [
+				'Workspaces (collection)',
+				'> mobile (root-folder): mobile-app, shared-ui',
+				'> storefront (globe): storefront, checkout-api',
+				'in the workspace',
+				'docs (folder)',
+				'in docs',
+				'storefront (folder)',
+				'in the folder',
+			],
+			off: [
+				'docs (folder)',
+				'in docs',
+				'storefront (folder)',
+				'in the workspace',
+				'in the folder',
+			],
+		});
+	});
+
+	test('a session created in an editor window\'s untitled workspace lists in the workspace the window has for it, else with the sessions of its default folder, never under the name of its file', () => {
+		const alpha = URI.file('/work/alpha');
+		const untitled = URI.file('/user/Workspaces/1700000000000/workspace.json');
+		const ab: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/alpha + beta.code-workspace'), name: 'alpha + beta', folders: [alpha, URI.file('/work/beta')], owned: true };
+		const rows = (workspacesEnabled: boolean, workspaces: readonly IRecentSessionWorkspace[]) => {
+			const now = Date.now();
+			const harness = createListHarness(disposables, [
+				createTestSession('from the editor window', { folders: ab.folders, workspaceLabel: 'alpha', workspaceFile: untitled, recordedWorkspaceName: 'workspace.json', createdAt: new Date(now) }).session,
+				createTestSession('in alpha', { folders: [alpha], workspaceLabel: 'alpha', createdAt: new Date(now - 60_000) }).session,
+			], { workspaces });
+			void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, workspacesEnabled);
+			const container = harness.createContainer(400, 1000);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, { grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { } }));
+			list.layout(1000, 400);
+			return [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].flatMap(row => {
+				const text = row.querySelector('.session-section-label')?.textContent ?? row.querySelector('.session-title')?.textContent;
+				return text ? [text] : [];
+			});
+		};
+
+		assert.deepStrictEqual({
+			withItsWorkspace: rows(true, [{ ...ab, previousUris: [untitled] }]),
+			// As after the user removed the workspace, or for a workspace of other folders
+			withoutItsWorkspace: rows(true, [ab]),
+			workspacesOff: rows(false, []),
+		}, {
+			withItsWorkspace: ['Workspaces', 'alpha + beta', 'from the editor window', 'alpha', 'in alpha'],
+			withoutItsWorkspace: ['Workspaces', 'alpha + beta', 'alpha', 'from the editor window', 'in alpha'],
+			workspacesOff: ['alpha', 'from the editor window', 'in alpha'],
+		});
+	});
+
+	test('a workspace\'s row in the Workspaces section and a folder do not take each other\'s place, as the workspaces are listed by name, while the folders still move among themselves', () => {
+		const ab: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [URI.file('/work/alpha'), URI.file('/work/beta')], owned: true };
+		const harness = createListHarness(disposables, [
+			createTestSession('in AB', { folders: ab.folders, workspaceLabel: 'AB', workspaceFile: ab.uri, recordedWorkspaceName: 'AB' }).session,
+			...['docs', 'tools'].map(folder => createTestSession(`in ${folder}`, { folders: [URI.file(`/work/${folder}`)], workspaceLabel: folder }).session),
+		], { workspaces: [ab] });
+		void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const container = harness.createContainer(400, 1000);
+		const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, { grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created, onSessionOpen: () => { } }));
+		list.layout(1000, 400);
+		// Drags a header onto the top quarter of another, as the tree's drag and drop reads it
+		const drag = (from: string, to: string) => {
+			const rowOf = (label: string) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].find(row => row.querySelector('.session-section-label')?.textContent === label)!;
+			const dataTransfer = new DataTransfer();
+			const source = rowOf(from);
+			const target = rowOf(to);
+			source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
+			const bounds = target.getBoundingClientRect();
+			for (const type of ['dragover', 'drop']) {
+				const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientX: bounds.left + 10, clientY: bounds.top + 1 });
+				Object.defineProperty(event, 'offsetY', { value: 1 });
+				target.dispatchEvent(event);
+			}
+			source.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+		};
+		drag('AB', 'docs');
+		drag('tools', 'AB');
+		const afterWorkspaceDrags = [...harness.sectionReorders];
+		drag('tools', 'docs');
+
+		assert.deepStrictEqual({ afterWorkspaceDrags, afterFolderDrag: harness.sectionReorders }, {
+			afterWorkspaceDrags: [],
+			// The folders' order has no place for the workspace's row
+			afterFolderDrag: [{ visibleOrder: ['workspace:docs', 'workspace:tools'], draggedId: 'workspace:tools', targetId: 'workspace:docs', position: 'before', promoteId: 'workspace:tools' }],
+		});
 	});
 
 	test('a workspace without sessions lists while the scope filters and workspace bar show but pick nothing, in both layouts, and not while a scope or a picked workspace narrows the list', () => {
@@ -4480,7 +4750,7 @@ suite('Sessions - SessionsList', () => {
 			// The workspace bar picks a workspace, or All Workspaces
 			list.filters.setInboxWorkspace(pickTools ? { environment: 'local', resource: URI.file('/work/tools').toString(), label: 'tools' } : undefined);
 			list.update();
-			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' ? describe(node.children) : node.id.startsWith('workspace:') ? [node.label] : []);
+			const describe = (nodes: readonly SessionsListSnapshotNode[]): string[] => nodes.flatMap(node => node.type === 'session' ? [] : node.id === 'workspaces' || node.id === 'folders' ? describe(node.children) : node.id.startsWith('workspace:') ? [node.label] : []);
 			return describe(list.getTreeSnapshot());
 		};
 		// As the workspace pick scopes the list, with All Workspaces picked
@@ -4551,7 +4821,7 @@ suite('Sessions - SessionsList', () => {
 		// A workspace's row id, comparing its file as the list does: with or without case, as the file system has it
 		const rowId = (harness: ReturnType<typeof createListHarness>, uri: URI) => `workspace:${harness.instantiationService.get(IUriIdentityService).extUri.getComparisonKey(uri)}`;
 
-		function render(configure?: (harness: ReturnType<typeof createListHarness>) => void, separateNavigation?: boolean, separate: () => boolean = () => true, options: { readonly usersAgentsLabel?: string; readonly pinnedTitles?: readonly string[] } = {}) {
+		function render(configure?: (harness: ReturnType<typeof createListHarness>) => void, separateNavigation?: boolean, separate: () => boolean = () => true, options: { readonly pinnedTitles?: readonly string[] } = {}) {
 			// Each session a minute older than the one before, so that the order does not depend on the clock's resolution
 			const now = Date.now();
 			let age = 0;
@@ -4560,7 +4830,7 @@ suite('Sessions - SessionsList', () => {
 				// Not separate, the sessions list by their workspace's label, which the two Agents workspaces share
 				createTestSession('in agents', { folders: [vscode, docs], workspaceFile: agents.uri, workspaceLabel: 'Agents', createdAt: createdAt() }).session,
 				createTestSession('in agents before rename', { folders: [vscode], workspaceFile: oldAgentsFile, workspaceLabel: 'Agents', createdAt: createdAt() }).session,
-				createTestSession('in the user\'s agents', { folders: [docs], workspaceFile: usersAgents.uri, workspaceLabel: options.usersAgentsLabel ?? 'Agents', createdAt: createdAt() }).session,
+				createTestSession('in the user\'s agents', { folders: [docs], workspaceFile: usersAgents.uri, workspaceLabel: 'Agents', createdAt: createdAt() }).session,
 				createTestSession('in a folder', { folders: [URI.file('/work/tools')], workspaceLabel: 'tools', createdAt: createdAt() }).session,
 				createTestSession('in release', { folders: [vscode], workspaceFile: agents.uri, workspaceLabel: 'Agents', createdAt: createdAt() }).session,
 			];
@@ -4599,19 +4869,19 @@ suite('Sessions - SessionsList', () => {
 			const describe = (node: SessionsListSnapshotNode): unknown => node.type === 'session'
 				? node.session.title.get()
 				: { [`${node.label}${node.collapsed ? ' (collapsed)' : ''}`]: node.children.map(describe) };
-			return { list, container, harness, snapshot: () => list.getTreeSnapshot().filter(node => node.type !== 'session' && (node.id === 'groups' || node.id === 'workspaces' || node.id.startsWith('workspace:'))).map(describe) };
+			return { list, container, harness, snapshot: () => list.getTreeSnapshot().filter(node => node.type !== 'session' && (node.id === 'groups' || node.id === 'workspaces' || node.id === 'folders' || node.id.startsWith('workspace:'))).map(describe) };
 		}
 
-		test('lists custom groups, then workspaces by their file, with a renamed file and a comparison in their workspace\'s row, and two workspaces of one name apart', () => {
+		test('lists custom groups, then workspaces by their file, with a renamed file and a comparison in their workspace\'s row, and two workspaces of one name apart, then the folders', () => {
 			assert.deepStrictEqual(render().snapshot(), [
 				{ 'Groups': [{ 'Release': ['in release'] }] },
 				{
 					'Workspaces': [
 						{ 'Agents': ['in agents', 'in agents before rename', { 'Compare: Fix': ['attempt-1', 'attempt-2'] }] },
 						{ 'Agents': ['in the user\'s agents'] },
-						{ 'tools': ['in a folder'] },
 					]
 				},
+				{ 'Folders': [{ 'tools': ['in a folder'] }] },
 			]);
 		});
 
@@ -4629,13 +4899,13 @@ suite('Sessions - SessionsList', () => {
 				placeholders: [...container.querySelectorAll('.session-placeholder-label')].map(label => label.textContent),
 			}, {
 				grouping: true,
-				headers: ['Groups', 'Workspaces (gap)'],
+				headers: ['Groups', 'Workspaces (gap)', 'Folders (gap)'],
 				placeholders: ['No sessions in this workspace'],
 			});
 		});
 
 		test('a workspace row or group row pinned while groups and workspaces are separate, or before, shows once, in Pinned, and returns to its section when unpinned, in both sidebar layouts', () => {
-			const rows = (list: SessionsList) => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && (node.id === 'pinned' || node.id === 'groups' || node.id === 'workspaces')
+			const rows = (list: SessionsList) => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && (node.id === 'pinned' || node.id === 'groups' || node.id === 'workspaces' || node.id === 'folders')
 				? [{ [node.label]: node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) }]
 				: []);
 			const results = [false, true].map(separateNavigation => {
@@ -4656,15 +4926,15 @@ suite('Sessions - SessionsList', () => {
 			});
 
 			const expected = {
-				pinnedBefore: [{ 'Pinned': ['Release'] }, { 'Workspaces': ['Agents', 'Agents', 'tools'] }],
-				pinned: [{ 'Pinned': ['Release', 'Agents'] }, { 'Workspaces': ['Agents', 'tools'] }],
-				unpinned: [{ 'Groups': ['Release'] }, { 'Workspaces': ['Agents', 'Agents', 'tools'] }],
-				groupPinned: [{ 'Pinned': ['Release'] }, { 'Workspaces': ['Agents', 'Agents', 'tools'] }],
+				pinnedBefore: [{ 'Pinned': ['Release'] }, { 'Workspaces': ['Agents', 'Agents'] }, { 'Folders': ['tools'] }],
+				pinned: [{ 'Pinned': ['Release', 'Agents'] }, { 'Workspaces': ['Agents'] }, { 'Folders': ['tools'] }],
+				unpinned: [{ 'Groups': ['Release'] }, { 'Workspaces': ['Agents', 'Agents'] }, { 'Folders': ['tools'] }],
+				groupPinned: [{ 'Pinned': ['Release'] }, { 'Workspaces': ['Agents', 'Agents'] }, { 'Folders': ['tools'] }],
 			};
 			assert.deepStrictEqual(results, [{ separateNavigation: false, ...expected }, { separateNavigation: true, ...expected }]);
 		});
 
-		test('a comparison alone in its workspace gets the workspace\'s row, by the workspace\'s name, in order before Unknown', () => {
+		test('a comparison alone in its workspace gets the workspace\'s row, by the workspace\'s name, apart from Unknown, which lists with the folders', () => {
 			const experimentsFile = URI.file('/work/experiments.code-workspace');
 			// A recent workspace file of the user's, which lists only once it has sessions
 			const experiments: IRecentSessionWorkspace = { uri: experimentsFile, name: 'Experiments', folders: [docs], owned: false, icon: 'beaker' };
@@ -4687,11 +4957,13 @@ suite('Sessions - SessionsList', () => {
 				onSessionOpen: () => { },
 			}));
 			list.layout(1400, 400);
-			const workspaces = list.getTreeSnapshot().find(node => node.type !== 'session' && node.id === 'workspaces');
+			const rows = list.getTreeSnapshot().flatMap(node => node.type !== 'session' && (node.id === 'workspaces' || node.id === 'folders')
+				? node.children.map(child => child.type === 'session' ? child.session.sessionId : `${node.label}: ${child.label} (${child.id})`)
+				: []);
 
-			assert.deepStrictEqual(workspaces?.type !== 'session' ? workspaces?.children.map(node => node.type === 'session' ? node.session.sessionId : `${node.label} (${node.id})`) : undefined, [
-				`Experiments (workspace:${experimentsFile.toString()})`,
-				'Unknown (workspace:Unknown)',
+			assert.deepStrictEqual(rows, [
+				`Workspaces: Experiments (workspace:${experimentsFile.toString()})`,
+				'Folders: Unknown (workspace:Unknown)',
 			]);
 		});
 
@@ -4885,18 +5157,18 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual(rows, ['workspaces: Agents', 'workspaces: Agents', 'workspaces: Other']);
 		});
 
-		test('a pin from before a workspace\'s rename shows on its label while not separate, and unpinning it there clears it', () => {
+		test('a pin from before a workspace\'s rename shows on its row while not separate, and unpinning it there clears it', () => {
 			let formerKey = '';
-			// The user's workspace has a label of its own, so that Agents is the renamed workspace's alone
 			const { list, harness } = render(harness => {
 				formerKey = rowId(harness, oldAgentsFile);
 				harness.instantiationService.get(ISessionsListModelService).pinSection(formerKey);
 				// Workspaces are enabled, with groups and workspaces not separate
 				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
-			}, undefined, () => false, { usersAgentsLabel: 'Agents (mine)' });
+			}, undefined, () => false);
 			const pinned = () => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id === 'pinned' ? node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) : []);
 			const pinnedOff = pinned();
-			list.setHeaderPinned('workspace:Agents', false);
+			// While workspaces are on, a workspace file has a row of its own when not separate too
+			list.setHeaderPinned(rowId(harness, agents.uri), false);
 
 			assert.deepStrictEqual({ pinnedOff, unpinned: pinned(), formerPinned: harness.instantiationService.get(ISessionsListModelService).pinnedSectionIds.get().includes(formerKey) }, {
 				pinnedOff: ['Agents'],
@@ -4905,22 +5177,23 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('a pin from before a workspace\'s rename shows on its label while not separate once the workspace learns of the rename, without another change', async () => {
+		test('a pin from before a workspace\'s rename shows on its row while not separate once the workspace learns of the rename, without another change', async () => {
 			let formerKey = '';
 			const { list, harness } = render(harness => {
 				formerKey = rowId(harness, oldAgentsFile);
 				harness.instantiationService.get(ISessionsListModelService).pinSection(formerKey);
-				// The workspace does not know its former file yet, so that the Agents label has two files' sessions
+				// The workspace does not know its former file yet: the sessions from before the rename have that file's row,
+				// which the pin is on
 				(harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService).managedWorkspaces.set([{ ...agents, previousUris: undefined }], undefined);
 				void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
-			}, undefined, () => false, { usersAgentsLabel: 'Agents (mine)' });
+			}, undefined, () => false);
 			list.setVisible(true);
 			const pinned = () => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && node.id === 'pinned' ? node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) : []);
 			const before = pinned();
 			(harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService).managedWorkspaces.set([agents], undefined);
 			await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve(), -1000)));
 
-			assert.deepStrictEqual({ before, after: pinned() }, { before: [], after: ['Agents'] });
+			assert.deepStrictEqual({ before, after: pinned() }, { before: ['Old.code-workspace'], after: ['Agents'] });
 		});
 
 		test('a session whose workspace changes in place, so that its label is shared, no longer pins one workspace by that label', () => {
@@ -5043,12 +5316,13 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ collapsed, byWorkspace, back: snapshot(), separateHeaders, byWorkspaceHeaders, sameTree: container.querySelector('.monaco-list') === tree }, {
 				collapsed: [
 					{ 'Groups (collapsed)': [{ 'Release': ['in release'] }] },
-					{ 'Workspaces': [{ 'Agents': ['in agents', 'in agents before rename', { 'Compare: Fix': ['attempt-1', 'attempt-2'] }] }, { 'Agents': ['in the user\'s agents'] }, { 'tools (collapsed)': ['in a folder'] }] },
+					{ 'Workspaces': [{ 'Agents': ['in agents', 'in agents before rename', { 'Compare: Fix': ['attempt-1', 'attempt-2'] }] }, { 'Agents': ['in the user\'s agents'] }] },
+					{ 'Folders': [{ 'tools (collapsed)': ['in a folder'] }] },
 				],
 				// Group by Workspace lists by the sessions' workspace label, with the custom group among the sections
 				byWorkspace: ['Release', 'Agents', 'tools'],
 				back: collapsed,
-				separateHeaders: ['Groups 1 false', 'Workspaces 1 true'],
+				separateHeaders: ['Groups 1 false', 'Workspaces 1 true', 'Folders 1 true'],
 				byWorkspaceHeaders: ['Release 1 true', 'Agents 1 true', 'tools 1 true'],
 				sameTree: true,
 			});

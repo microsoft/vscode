@@ -19,9 +19,10 @@ import { withFolderGitState } from '../../../common/agentHostSessionWorkspace.js
 export type AgentHostUriSpaceMapper = (uri: URI) => URI;
 
 /**
- * The workspace configuration a session records in its `multiRoot` metadata, in the client's URI space. The metadata
- * records only the workspace file: the workspace is named after it and takes the session's current folders. Its own
- * name and folders are in the file, which the workspaces service reads.
+ * The workspace configuration a session records in its `multiRoot` metadata, in the client's URI space. Only the
+ * workspace file is read from the metadata: the workspace is named after it and takes the session's current folders.
+ * Its own name and folders are in the file, which the workspaces service reads. The name and description that the
+ * metadata also records are for the agent (see {@link withSessionWorkspaceConfig}).
  *
  * @param toClient Maps a host URI into the client's URI space.
  * @param sessionFolders The session's folders, in the client's URI space.
@@ -42,13 +43,16 @@ export function readSessionWorkspaceConfig(meta: SessionMeta | undefined, toClie
 
 /**
  * Returns `meta` with the session's workspace configuration recorded as its `multiRoot` metadata: its workspace file, in
- * the host's URI space.
+ * the host's URI space, and the workspace's name and description, which the host tells the agent with the session's
+ * folders. They are recorded as the session is created: a session keeps the name and description it started with.
  *
  * @param toHost Maps a client URI into the host's URI space.
  */
 export function withSessionWorkspaceConfig(meta: Record<string, unknown> | undefined, config: ISessionWorkspaceConfig, toHost: AgentHostUriSpaceMapper): Record<string, unknown> | undefined {
 	return withSessionMultiRootMetadata(meta, {
 		workspaceFile: toHost(config.uri).toString(),
+		name: config.name,
+		...(config.description ? { description: config.description } : {}),
 	});
 }
 

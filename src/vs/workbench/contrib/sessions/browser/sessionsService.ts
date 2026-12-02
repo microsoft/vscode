@@ -24,6 +24,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { localize } from '../../../../nls.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, isSessionCreated, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ICreateNewChatInSessionOptions, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
+import { getWorkspaceNewSessionTarget, IActiveSessionWorkspaceService, isSessionInWorkspace } from '../common/activeSessionWorkspace.js';
 import { IChatMovedEvent } from '../common/sessionsProvider.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { prepareSessionForOpen, waitForSession, waitForSessionToLoad } from './sessionOpen.js';
@@ -617,6 +618,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		@IHostService hostService: IHostService,
 		@ISideChatPlacementService private readonly sideChatPlacementService: ISideChatPlacementService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IActiveSessionWorkspaceService private readonly activeSessionWorkspaceService: IActiveSessionWorkspaceService,
 	) {
 		super();
 		this._register(hostService.onDidChangeActiveWindow(windowId => this._onDidChangeActiveWindow(windowId)));
@@ -1040,8 +1042,13 @@ export class SessionsService extends Disposable implements ISessionsService {
 			this._openQuickChat(undefined, 'automatic', preserveFocus);
 		} else {
 			const folderUri = session.workspace.get()?.folders[0]?.root;
+			// In a window that is switched to the session's workspace, or that is not switched between workspaces, the new
+			// session is of that workspace too, whose sessions share its folders, rather than of the session's first folder
+			// alone
+			const activeWorkspace = this.activeSessionWorkspaceService.getNewSessionWorkspace(session);
+			const workspaceTarget = activeWorkspace && isSessionInWorkspace(session, activeWorkspace, this.uriIdentityService.extUri) ? getWorkspaceNewSessionTarget(activeWorkspace) : undefined;
 			await this._openNewSession(folderUri
-				? { folderUri, ...inheritableSessionTarget(this.sessionsManagementService, session, folderUri) }
+				? { folderUri, ...inheritableSessionTarget(this.sessionsManagementService, session, folderUri), ...workspaceTarget }
 				: undefined, token, 'automatic', preserveFocus);
 		}
 	}

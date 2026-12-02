@@ -8,7 +8,7 @@ import '../media/sessionsList.css';
 import '../media/disclosure.css';
 import { ISessionSearchHint } from './sessionsListSearch.js';
 import { CANVASES_SECTION_ID, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, IsSessionPinnedContext, SessionItemStatusContext, SessionChatItemCanArchiveContext, SessionChatItemCanDeleteContext, SessionChatItemIsArchivedContext, SessionChatItemIsUntitledContext, SessionChatItemIsStandaloneContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionItemCanImportContext, SessionSectionTypeContext, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, SessionsGrouping, ISessionSection, ISessionGroupItem, ISessionShowMore, ISessionPlaceholder, ISessionChatItem, SessionListItem, isSessionChatItem, isSessionGroupItem, isSessionSection, isSessionShowMore, isSessionPlaceholder, isSessionItem } from './sessionsListCommon.js';
-import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionListChats, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession } from './sessionsListHelpers.js';
+import { NEW_SESSION_SECTION_ID, AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, EXTERNAL_SESSIONS_SECTION_ID, getChatTitle, getSessionHeaderStatus, hasUnreadSessionListChat, hasWorkspaceSession, SessionHeaderStatus, isShortcutSection, REPOSITORY_SECTION_PREFIX, ENVIRONMENT_SECTION_PREFIX, isSessionGroupingSection, getSessionSectionType, WORKSPACES_SECTION_ID, getSessionRowApproval, QUICK_CHATS_SECTION_ID, isQuickChatSession } from './sessionsListHelpers.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
@@ -21,7 +21,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/filters.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { MarkdownString, MarkdownStringTextNewlineStyle } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
 import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
@@ -30,7 +30,8 @@ import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themable
 import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { OS } from '../../../../../base/common/platform.js';
-import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
+import { basename, getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
@@ -190,6 +191,11 @@ function getSessionRowUpdatedAt(session: ISession, mainChat: IChat, reader: IRea
 	return (grouping === SessionsGrouping.Inbox ? session.updatedAt : mainChat.updatedAt).read(reader);
 }
 
+/** The names of a workspace's folders, as its row lists them after its name. */
+function getWorkspaceFolderNames(folders: readonly URI[]): string {
+	return folders.map(folder => basename(folder)).join(', ');
+}
+
 /** The icon of a section's header. */
 function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
 	switch (sectionId) {
@@ -207,6 +213,8 @@ function getSessionSectionIcon(sectionId: string): ThemeIcon | undefined {
 			return Codicon.clock;
 		case EXTERNAL_SESSIONS_SECTION_ID:
 			return Codicon.chatImport;
+		case WORKSPACES_SECTION_ID:
+			return Codicon.collection;
 		case AUTOMATIONS_SECTION_ID:
 			return Codicon.calendar;
 		case SessionInboxSection.ReadyForYou:
@@ -2255,36 +2263,6 @@ class SessionHeaderLabelColor extends Themable {
 	}
 }
 
-const enum SessionHeaderStatus {
-	NeedsInput,
-	FailingCI,
-	Unread,
-}
-
-function hasUnreadSessionListChat(session: ISession, reader: IReader): boolean {
-	if (!session.mainChat.read(reader).isRead.read(reader)) {
-		return true;
-	}
-	return getSessionListChats(session, reader).some(chat => !chat.isRead.read(reader));
-}
-
-function getSessionHeaderStatus(sessions: readonly ISession[], reader: IReader, sessionsWithFailingCI: ReadonlySet<string> | undefined): SessionHeaderStatus | undefined {
-	let hasFailingCI = false;
-	let hasUnread = false;
-	for (const session of sessions) {
-		if (session.isArchived.read(reader)) {
-			continue;
-		}
-		const status = session.status.read(reader);
-		if (status === SessionStatus.NeedsInput) {
-			return SessionHeaderStatus.NeedsInput;
-		}
-		hasFailingCI ||= status !== SessionStatus.InProgress && sessionsWithFailingCI?.has(session.sessionId) === true;
-		hasUnread ||= hasUnreadSessionListChat(session, reader);
-	}
-	return hasFailingCI ? SessionHeaderStatus.FailingCI : hasUnread ? SessionHeaderStatus.Unread : undefined;
-}
-
 /**
  * Reports where a section header would show a status if
  * {@link SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING} were enabled.
@@ -2313,14 +2291,16 @@ function couldShowSessionHeaderStatus(sessions: readonly ISession[], reader: IRe
 	});
 }
 
-function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: readonly ISession[], icon: ThemeIcon | undefined, showUnreadInCollapsedSections: IObservable<boolean>, sessionsWithFailingCI: IObservable<ReadonlySet<string>>, statusTrigger: ISessionHeaderStatusTrigger, instantiationService: IInstantiationService, iconOverride?: IObservable<ThemeIcon | undefined>, color = icon?.color?.id): void {
+function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: readonly ISession[], icon: ThemeIcon | undefined, showUnreadInCollapsedSections: IObservable<boolean>, sessionsWithFailingCI: IObservable<ReadonlySet<string>>, statusTrigger: ISessionHeaderStatusTrigger, instantiationService: IInstantiationService, iconOverride?: IObservable<ThemeIcon | undefined>, color = icon?.color?.id, showStatusOfWorkspaceSessions: IObservable<boolean> = constObservable(false)): void {
 	const headerColor = color ? template.elementDisposables.add(instantiationService.createInstance(SessionHeaderLabelColor, template, color)) : undefined;
+	// A header of a workspace's sessions shows its status with or without the setting, so it is no place where the setting differs
+	const showsWorkspaceStatus = derived(reader => showStatusOfWorkspaceSessions.read(reader) && hasWorkspaceSession(sessions, reader));
 	template.elementDisposables.add(autorun(reader => {
-		if (statusTrigger.pending.read(reader) && (template.collapsed.read(reader) || statusTrigger.includeExpanded.read(reader)) && couldShowSessionHeaderStatus(sessions, reader)) {
+		if (statusTrigger.pending.read(reader) && !showsWorkspaceStatus.read(reader) && (template.collapsed.read(reader) || statusTrigger.includeExpanded.read(reader)) && couldShowSessionHeaderStatus(sessions, reader)) {
 			statusTrigger.report();
 		}
 	}));
-	const headerStatus = derived(reader => template.collapsed.read(reader) && showUnreadInCollapsedSections.read(reader)
+	const headerStatus = derived(reader => template.collapsed.read(reader) && (showUnreadInCollapsedSections.read(reader) || showsWorkspaceStatus.read(reader))
 		? getSessionHeaderStatus(sessions, reader, sessionsWithFailingCI.read(reader))
 		: undefined);
 	template.elementDisposables.add(autorun(reader => {
@@ -2456,6 +2436,10 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		private readonly isSpacedHeader: (section: ISessionSection) => boolean = () => false,
 		/** Whether the header is a muted label with a compact twistie, such as the top-level headers with groups and workspaces separate. */
 		private readonly isMutedHeader: (section: ISessionSection) => boolean = () => false,
+		/** Whether a collapsed header of a workspace's sessions shows what waits in them, also without the setting; see {@link hasWorkspaceSession}. */
+		private readonly showStatusOfWorkspaceSessions: IObservable<boolean> = constObservable(false),
+		/** The path of a workspace's folder, which the hover of its row lists. */
+		private readonly getFolderLabel: (folder: URI) => string = folder => folder.fsPath,
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionSectionTemplate {
@@ -2593,6 +2577,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		template.container.classList.remove('session-section-new-session');
 		template.container.classList.remove('session-section-customizations');
 		template.container.classList.remove('session-section-pinned-canvas', 'pending', 'unavailable');
+		template.container.classList.remove('session-section-workspace-folders');
 		template.container.classList.remove('active');
 		template.container.closest('.monaco-list-row')?.removeAttribute('aria-current');
 		template.description.textContent = '';
@@ -2681,17 +2666,18 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				}
 			}));
 		} else if (element.workspace) {
-			// A workspace row under the separate Workspaces header: the icon and color of its workspace file
+			// A workspace row: the icon and color of its workspace file, which without an icon is no folder's
 			renderSessionHeaderIcon(
 				template,
 				element.sessions,
-				getSessionWorkspaceIcon(element.workspace.icon),
+				getSessionWorkspaceIcon(element.workspace.icon, !!element.workspace.folders),
 				this.showUnreadInCollapsedSections,
 				this.sessionsWithFailingCI,
 				this.headerStatusTrigger,
 				this.instantiationService,
 				undefined,
 				element.workspace.color,
+				this.showStatusOfWorkspaceSessions,
 			);
 		} else if (!element.pinnedCanvas) {
 			const defaultIcon = getSessionSectionIcon(element.id);
@@ -2709,6 +2695,8 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				this.headerStatusTrigger,
 				this.instantiationService,
 				element.id === CUSTOMIZATIONS_SECTION_ID ? this.customizationsIcon : undefined,
+				icon?.color?.id,
+				this.showStatusOfWorkspaceSessions,
 			);
 		}
 
@@ -2723,6 +2711,15 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 		}
 		if (element.pinnedCanvas) {
 			this.renderPinnedCanvas(element.pinnedCanvas, template);
+		}
+		// A workspace file's row names its folders after its name, which tells the set of folders it is from a folder
+		const folders = element.workspace?.folders;
+		if (folders?.length) {
+			template.container.classList.add('session-section-workspace-folders');
+			template.description.textContent = getWorkspaceFolderNames(folders);
+			template.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(template.description, () => ({
+				content: new MarkdownString().appendText(folders.map(folder => this.getFolderLabel(folder)).join('\n'), MarkdownStringTextNewlineStyle.Break),
+			})));
 		}
 
 		// Set context key for section type so toolbar actions can use when clauses
@@ -2902,6 +2899,8 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 		private readonly contextKeyService: IContextKeyService,
 		private readonly configurationService: IConfigurationService,
 		private readonly hoverService: IHoverService,
+		/** See the option of the same name of {@link SessionSectionRenderer}. */
+		private readonly showStatusOfWorkspaceSessions: IObservable<boolean> = constObservable(false),
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionGroupTemplate {
@@ -2961,7 +2960,7 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 		template.description.classList.toggle('visible', isComparison);
 		this.updateChevron(template, node.collapsible, node.collapsed);
 		// A group's color is a theme color or, as the Workspace editor picks it, a custom one
-		renderSessionHeaderIcon(template, element.subtreeSessions, groupIcon, this.showUnreadInCollapsedSections, this.sessionsWithFailingCI, this.headerStatusTrigger, this.instantiationService, undefined, isComparison ? undefined : element.group.color);
+		renderSessionHeaderIcon(template, element.subtreeSessions, groupIcon, this.showUnreadInCollapsedSections, this.sessionsWithFailingCI, this.headerStatusTrigger, this.instantiationService, undefined, isComparison ? undefined : element.group.color, this.showStatusOfWorkspaceSessions);
 		if (isComparison) {
 			for (const eventType of ['pointerdown', 'pointerup', 'click', 'dblclick'] as const) {
 				template.elementDisposables.add(DOM.addDisposableListener(template.chevron, eventType, event => {
@@ -3079,7 +3078,9 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 function getSessionShowMoreLabel(element: ISessionShowMore): string {
 	if (element.mode === 'less') {
 		return element.kind === 'folders'
-			? localize('showLessWorkspacesCompact', "Show fewer workspaces")
+			? element.foldersApart
+				? localize('showLessFoldersCompact', "Show fewer folders")
+				: localize('showLessWorkspacesCompact', "Show fewer workspaces")
 			: element.kind === 'repositories'
 				? localize('showLessRepositoriesCompact', "Show fewer repositories")
 				: element.kind === 'environments'
@@ -3087,9 +3088,13 @@ function getSessionShowMoreLabel(element: ISessionShowMore): string {
 					: localize('showLessCompact', "Show less");
 	}
 	return element.kind === 'folders'
-		? element.remainingCount === 1
-			? localize('showMoreWorkspaceCompact', "+{0} more workspace", element.remainingCount)
-			: localize('showMoreWorkspacesCompact', "+{0} more workspaces", element.remainingCount)
+		? element.foldersApart
+			? element.remainingCount === 1
+				? localize('showMoreFolderCompact', "+{0} more folder", element.remainingCount)
+				: localize('showMoreFoldersCompact', "+{0} more folders", element.remainingCount)
+			: element.remainingCount === 1
+				? localize('showMoreWorkspaceCompact', "+{0} more workspace", element.remainingCount)
+				: localize('showMoreWorkspacesCompact', "+{0} more workspaces", element.remainingCount)
 		: element.kind === 'repositories'
 			? element.remainingCount === 1
 				? localize('showMoreRepositoryCompact', "+{0} more repository", element.remainingCount)
@@ -3194,6 +3199,8 @@ interface ISessionsAccessibilityProviderOptions extends ICompactInputNeededPrese
 	readonly customizationsBadge?: IObservable<string | undefined>;
 	readonly newSessionKeybindingAriaLabel?: IObservable<string | undefined>;
 	readonly showUnreadInCollapsedSections?: IObservable<boolean>;
+	/** See the option of the same name of {@link SessionSectionRenderer}. */
+	readonly showStatusOfWorkspaceSessions?: IObservable<boolean>;
 	readonly sessionsWithFailingCI?: IObservable<ReadonlySet<string>>;
 	/** Mirrors {@link SessionItemRenderer}'s option of the same name — see there for rationale. */
 	readonly deriveStatusFromMainChat?: boolean;
@@ -3330,12 +3337,19 @@ export class SessionsAccessibilityProvider {
 			if (isShortcutSection(element.id) || element.id === CANVASES_SECTION_ID) {
 				return element.label;
 			}
-			return this.getSectionAriaLabel(element.label, element.summarySessions ?? element.sessions);
+			// A workspace file's row says that it is a workspace and names its folders, as it shows them
+			const folders = element.workspace?.folders;
+			const label = folders?.length
+				? localize('workspaceRowAria', "{0}, workspace with folders {1}", element.label, getWorkspaceFolderNames(folders))
+				: element.label;
+			return this.getSectionAriaLabel(label, element.summarySessions ?? element.sessions);
 		}
 		if (isSessionShowMore(element)) {
 			if (element.mode === 'less') {
 				return element.kind === 'folders'
-					? localize('showLessWorkspacesAria', "Show fewer workspaces")
+					? element.foldersApart
+						? localize('showLessFoldersAria', "Show fewer folders")
+						: localize('showLessWorkspacesAria', "Show fewer workspaces")
 					: element.kind === 'repositories'
 						? localize('showLessRepositoriesAria', "Show fewer repositories")
 						: element.kind === 'environments'
@@ -3343,9 +3357,13 @@ export class SessionsAccessibilityProvider {
 							: localize('showLessAria', "Show fewer sessions");
 			}
 			return element.kind === 'folders'
-				? element.remainingCount === 1
-					? localize('showMoreWorkspaceAria', "Show {0} more workspace", element.remainingCount)
-					: localize('showMoreWorkspacesAria', "Show {0} more workspaces", element.remainingCount)
+				? element.foldersApart
+					? element.remainingCount === 1
+						? localize('showMoreFolderAria', "Show {0} more folder", element.remainingCount)
+						: localize('showMoreFoldersAria', "Show {0} more folders", element.remainingCount)
+					: element.remainingCount === 1
+						? localize('showMoreWorkspaceAria', "Show {0} more workspace", element.remainingCount)
+						: localize('showMoreWorkspacesAria', "Show {0} more workspaces", element.remainingCount)
 				: element.kind === 'repositories'
 					? element.remainingCount === 1
 						? localize('showMoreRepositoryAria', "Show {0} more repository", element.remainingCount)
@@ -3437,7 +3455,7 @@ export class SessionsAccessibilityProvider {
 
 	private getSectionAriaLabel(label: string, sessions: readonly ISession[]): IObservable<string> {
 		return derived(this, reader => {
-			const status = this.options?.showUnreadInCollapsedSections?.read(reader) ? getSessionHeaderStatus(sessions, reader, this.options.sessionsWithFailingCI?.read(reader)) : undefined;
+			const status = this.options?.showUnreadInCollapsedSections?.read(reader) || (this.options?.showStatusOfWorkspaceSessions?.read(reader) && hasWorkspaceSession(sessions, reader)) ? getSessionHeaderStatus(sessions, reader, this.options.sessionsWithFailingCI?.read(reader)) : undefined;
 			switch (status) {
 				case SessionHeaderStatus.NeedsInput:
 					return localize('sessionSectionNeedsInputAria', "{0}, {1}, session needs attention", label, sessions.length);

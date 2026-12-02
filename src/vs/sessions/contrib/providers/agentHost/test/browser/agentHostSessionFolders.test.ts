@@ -85,17 +85,19 @@ suite('agentHostSessionFolders', () => {
 			const clientDocs = kind.toClient(docs);
 			const hostKey = (uri: URI) => getWorkingDirectoryKey(uri.toString());
 
-			test('records only the workspace file, in the host URI space, and reads it named after the file with the session\'s folders', () => {
+			test('records the workspace file, in the host URI space, with the name and description for the agent, and reads it named after the file with the session\'s folders', () => {
 				const config = { uri: kind.toClient(URI.file('/work/project.code-workspace')), name: 'Project', folders: [clientApi, clientWeb] };
 				const meta = withSessionWorkspaceConfig({ other: true }, config, toHost);
 				const read = readSessionWorkspaceConfig(meta, toClient, [clientApi, clientDocs]);
 				assert.deepStrictEqual({
 					recorded: readSessionMultiRootMetadata(meta),
+					recordedWithDescription: readSessionMultiRootMetadata(withSessionWorkspaceConfig(undefined, { ...config, description: 'api serves web.' }, toHost)),
 					read: { uri: read?.uri.toString(), name: read?.name, folders: read?.folders.map(String) },
 					// No folders: no workspace configuration to show
 					withoutFolders: readSessionWorkspaceConfig(meta, toClient, []),
 				}, {
-					recorded: { workspaceFile: URI.file('/work/project.code-workspace').toString() },
+					recorded: { workspaceFile: URI.file('/work/project.code-workspace').toString(), name: 'Project' },
+					recordedWithDescription: { workspaceFile: URI.file('/work/project.code-workspace').toString(), name: 'Project', description: 'api serves web.' },
 					read: { uri: config.uri.toString(), name: 'project', folders: [clientApi, clientDocs].map(String) },
 					withoutFolders: undefined,
 				});

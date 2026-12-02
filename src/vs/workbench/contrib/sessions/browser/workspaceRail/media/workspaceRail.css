@@ -1,0 +1,77 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * The workspace rail of the Agents window: a `.menu-activity-bar` (see `menuActivityBar.css`), which gives its tabs the
+ * look of the Modern UI activity bar, as a full-height column at the left edge of the window rather than a card.
+ */
+.monaco-workbench .workspace-rail-column {
+	width: 100%;
+	height: 100%;
+}
+
+.monaco-workbench .workspace-rail.menu-activity-bar {
+	width: 100%;
+	height: 100%;
+	border-width: 0 var(--vscode-strokeThickness) 0 0;
+	border-color: var(--vscode-agentsActivityBar-border, var(--vscode-sideBar-border, transparent));
+	border-radius: 0;
+	background-color: transparent;
+	gap: var(--menu-activity-bar-gap);
+}
+
+/*
+ * The rail packs what it shows at its start: the tabs take the room of their entries, not the rail's height that an action
+ * bar takes by default, so Add Workspace is right under the last tab, as far from it as the tabs are from each other.
+ * Tabs that do not fit scroll, without a scrollbar in the narrow rail, and Add Workspace stays in view below them.
+ */
+.monaco-workbench .workspace-rail.menu-activity-bar {
+	justify-content: flex-start;
+}
+
+.monaco-workbench .workspace-rail.menu-activity-bar > .monaco-action-bar {
+	height: auto;
+	flex: 0 1 auto;
+	min-height: 0;
+	overflow: hidden auto;
+	scrollbar-width: none;
+}
+
+.monaco-workbench .workspace-rail.menu-activity-bar > .workspace-rail-actions,
+.monaco-workbench .workspace-rail.menu-activity-bar > .workspace-rail-actions > .monaco-action-bar {
+	height: auto;
+	flex: none;
+	margin: 0;
+}
+
+/* A workspace that is being added: outlined, as it is not there yet. */
+.monaco-workbench .workspace-rail .monaco-action-bar.vertical .action-label.workspace-rail-draft::after {
+	outline: var(--vscode-strokeThickness) dashed var(--menu-activity-bar-foreground);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+/* A workspace without an icon of its own shows its initials, in the room of an icon. */
+.monaco-workbench .workspace-rail .monaco-action-bar.vertical .action-label.workspace-rail-initials {
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: var(--menu-activity-bar-item-size);
+	text-decoration: none;
+}
+
+/* Failing CI checks show in the color the Sessions list shows them in. */
+.monaco-workbench .workspace-rail .menu-activity-bar-badge.failing-ci {
+	background-color: var(--vscode-list-warningForeground);
+}
+
+/* A tab's indicator sits at the corner of the tab, clear of the initials that fill it. */
+.monaco-workbench .workspace-rail.menu-activity-bar .monaco-action-bar.vertical .menu-activity-bar-badge {
+	top: var(--vscode-spacing-size40);
+	right: var(--vscode-spacing-size40);
+}
+
+.monaco-workbench .workspace-rail.menu-activity-bar .monaco-action-bar.vertical .menu-activity-bar-badge.count {
+	top: 0;
+	right: 0;
+}

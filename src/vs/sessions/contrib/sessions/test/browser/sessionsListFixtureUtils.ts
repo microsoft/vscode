@@ -80,7 +80,8 @@ import { ICustomViewService } from '../../../../../workbench/contrib/sessions/br
 import { getSessionGroupSectionId, ISessionGroupsService, SessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
-import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
+import { TestActiveSessionWorkspaceService, TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
+import { IActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { IWorkspaceFolderRepositories } from '../../../../../workbench/contrib/sessions/browser/workspaceFolderRepositories.js';
 import { ISessionsListUndoService, SessionsListUndoService } from '../../../../../workbench/contrib/sessions/browser/sessionsListUndoService.js';
@@ -744,6 +745,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 			reg.define(ISessionGroupsService, SessionGroupsService);
 			reg.define(ISessionAgentMergeService, SessionAgentMergeService);
 			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService(state.workspaces));
+			reg.defineInstance(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 			reg.define(ISessionSectionOrderService, SessionSectionOrderService);
 			const reducedMotion = view.reducedMotion;
 			if (reducedMotion !== undefined) {

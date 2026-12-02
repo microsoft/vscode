@@ -174,6 +174,15 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		};
 		ipcRenderer.on('vscode:selectAgentsFolder', handleSelectAgentsFolder);
 		this._register({ dispose: () => ipcRenderer.removeListener('vscode:selectAgentsFolder', handleSelectAgentsFolder) });
+		// An editor window that only focuses this window names its workspace, which is added without navigating
+		const handleAddAgentsWorkspace = (_: unknown, ...args: unknown[]) => {
+			const workspace = this._reviveWorkspace(args[0]);
+			if (workspace) {
+				this._workspaceHandoff.addWorkspace(workspace).catch(err => this.logService.error('[AgentsHandoff] addWorkspace failed', err));
+			}
+		};
+		ipcRenderer.on('vscode:addAgentsWorkspace', handleAddAgentsWorkspace);
+		this._register({ dispose: () => ipcRenderer.removeListener('vscode:addAgentsWorkspace', handleAddAgentsWorkspace) });
 	}
 
 	private _startWindowOpenTelemetry(source: AgentsWindowOpenSource, context: ISessionsWindowOpenContext): SessionsWindowOpenTelemetry | undefined {

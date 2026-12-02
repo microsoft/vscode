@@ -33,6 +33,8 @@ export interface IPendingSessionItem {
 	readonly description: string;
 	readonly runAt?: string;
 	readonly folderUri?: URI;
+	/** The file of the workspace the item is to start in, for one that starts in a workspace rather than in its folder alone. */
+	readonly sessionWorkspaceUri?: URI;
 	readonly providerId?: string;
 	readonly sessionType?: string;
 	readonly harness?: string;
@@ -60,8 +62,10 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 	readonly providerIds?: readonly string[];
 	/** Knows the folders of a picked workspace row. */
 	readonly workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>;
+	/** Whether a picked workspace row lists the items that start in that workspace alone, rather than those in one of its folders. */
+	readonly createdInWorkspace?: boolean;
 }): boolean {
-	const { applyScope, ignoreEnvironmentExclusions, providerIds, workspaces } = options;
+	const { applyScope, ignoreEnvironmentExclusions, providerIds, workspaces, createdInWorkspace } = options;
 	if (providerIds && (!item.providerId || !providerIds.includes(item.providerId))) {
 		return false;
 	}
@@ -84,8 +88,15 @@ export function matchesPendingSession(item: IPendingSessionItem, filters: Sessio
 			}
 			const itemFolder = { environment: item.environmentId, resource: getComparisonKey(item.folderUri) };
 			if (workspace.workspaceRow) {
-				// An unsent item records its folder, not its workspace file: it is of a workspace row when in one of its folders
-				const folders = workspaces?.getWorkspace(URI.parse(workspace.resource))?.folders ?? [];
+				const known = workspaces?.getWorkspace(URI.parse(workspace.resource));
+				if (createdInWorkspace) {
+					// As a session is of the workspace it was created in, also under a URI the workspace's file had before
+					const sessionWorkspaceUri = item.sessionWorkspaceUri;
+					return !!sessionWorkspaceUri && [URI.parse(workspace.resource), ...known ? [known.uri, ...known.previousUris ?? []] : []]
+						.some(uri => filters.isSameInboxWorkspace({ environment: workspace.environment, resource: getComparisonKey(sessionWorkspaceUri) }, { environment: workspace.environment, resource: getComparisonKey(uri) }));
+				}
+				// An unsent item is otherwise of a workspace row when in one of its folders
+				const folders = known?.folders ?? [];
 				return folders.some(folder => filters.isSameInboxWorkspace(itemFolder, { environment: workspace.environment, resource: getComparisonKey(folder) }));
 			}
 			return filters.isSameInboxWorkspace(itemFolder, workspace);

@@ -52,11 +52,11 @@ import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
 import { IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, toSessionWorkspaceConfig } from '../../common/sessionWorkspaces.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { getSessionWorkspaceIcon } from '../workspaceEditor/sessionWorkspaceAppearance.js';
-import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_WORKSPACE_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
 import { getStatusHover, getStatusLabel, removeRemoteHost, showRemoteHostOptions } from '../../providers/remoteAgentHost/browser/remoteHostOptions.js';
@@ -460,7 +460,7 @@ export class WorkspacePicker extends Disposable {
 	get selectedWorkspaceConfig(): ISessionWorkspaceConfig | undefined {
 		const workspace = this.selectedSessionWorkspace;
 		return workspace && !workspace.missing && SessionWorkspaceEditorInput.hasWorkspaceFile(this.uriIdentityService.extUri, workspace)
-			? { uri: workspace.uri, name: workspace.name, folders: workspace.folders }
+			? toSessionWorkspaceConfig(workspace)
 			: undefined;
 	}
 
@@ -3557,7 +3557,7 @@ export class WorkspacePicker extends Disposable {
 
 	/**
 	 * The Workspaces group: the user's workspaces, each selecting its default (first) folder, with
-	 * actions to edit and remove the workspace.
+	 * actions to edit and remove the workspace, and New Workspace... last.
 	 */
 	private _buildSessionWorkspaceItems(providers: readonly { readonly id: string; readonly supportsLocalWorkspaces?: boolean }[]): IActionListItem<IWorkspacePickerItem>[] {
 		if (!this._workspacesEnabled.get()) {
@@ -3627,6 +3627,21 @@ export class WorkspacePicker extends Disposable {
 				toolbarDialogActionIds: ['workspacePicker.sessionWorkspace.edit', 'workspacePicker.sessionWorkspace.remove'],
 			});
 		}
+		// Creates a workspace, starting with the folder that is selected, in a window that has the Workspace editor. Also
+		// without workspaces, which is when the user makes their first. Not while filtering, which looks for one there is.
+		if (!this._workspaceFilter && this.contextKeyService.getContextKeyValue<boolean>(SessionWorkspaceEditorAvailableContext.key)) {
+			const folders = this._selectedFolderUri && !this.selectedSessionWorkspace ? [this._selectedFolderUri] : [];
+			rows.push({
+				kind: ActionListItemKind.Action,
+				label: localize('workspacePicker.newWorkspace', "New Workspace..."),
+				group: { title: '', icon: Codicon.add },
+				item: {
+					id: 'workspacePicker.newWorkspace',
+					ariaLabel: localize('workspacePicker.newWorkspaceAriaLabel', "New Workspace..., asks for its folders"),
+					run: () => void this._runSessionWorkspaceCommand(NEW_SESSION_WORKSPACE_COMMAND_ID, folders),
+				},
+			});
+		}
 		return rows.length > 0
 			? [{ kind: ActionListItemKind.Header, label: localize('workspacePicker.sessionWorkspaces', "Workspaces") }, ...rows]
 			: [];
@@ -3651,10 +3666,11 @@ export class WorkspacePicker extends Disposable {
 		return workspace.folders.map(folder => this.labelService.getUriLabel(folder, { noPrefix: true })).join('\n');
 	}
 
-	private async _runSessionWorkspaceCommand(commandId: string, workspaceUri: URI): Promise<void> {
+	/** @param argument The workspace the command is for, or the folders a new workspace starts with. */
+	private async _runSessionWorkspaceCommand(commandId: string, argument: URI | readonly URI[]): Promise<void> {
 		this.actionWidgetService.hide();
 		try {
-			await this.commandService.executeCommand(commandId, workspaceUri);
+			await this.commandService.executeCommand(commandId, argument);
 		} catch (error) {
 			onUnexpectedError(error);
 		}

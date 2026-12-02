@@ -7,7 +7,7 @@ import assert from 'assert';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { SessionWorkspaceFile } from '../../common/sessionWorkspaceFile.js';
+import { SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH, SessionWorkspaceFile } from '../../common/sessionWorkspaceFile.js';
 import { localDrive, localFile, pathOf } from './sessionWorkspaceTestPaths.js';
 
 suite('SessionWorkspaceFile', () => {
@@ -50,6 +50,28 @@ suite('SessionWorkspaceFile', () => {
 	test('never writes content that is not a workspace file', () => {
 		assert.throws(() => workspaceFile.stringify(file, { icon: 'rocket' }, { existing: '{ "folders": ' }), /is not a valid workspace file/);
 		assert.throws(() => workspaceFile.stringify(file, { name: 'Platform' }), /is not a valid workspace file/);
+	});
+
+	test('reads and writes the description, without the whitespace around it and at most as long as a description may be, and removes an empty one', () => {
+		const content = '{\n\t"folders": [{ "path": "vscode" }],\n\t"settings": {\n\t\t"a": 1\n\t}\n}\n';
+		const written = workspaceFile.stringify(file, { description: '  backend owns the API.\nfrontend calls it.  ' }, { existing: content });
+
+		assert.deepStrictEqual({
+			written,
+			read: parse(written).description,
+			// A file anyone may have written
+			tooLong: parse(`{ "description": "${'a'.repeat(SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH + 10)}", "folders": [] }`).description?.length,
+			notText: parse('{ "description": 5, "folders": [] }').description,
+			emptied: workspaceFile.stringify(file, { description: '  ' }, { existing: written }),
+			removed: workspaceFile.stringify(file, { description: null }, { existing: written }),
+		}, {
+			written: '{\n\t"folders": [{ "path": "vscode" }],\n\t"settings": {\n\t\t"a": 1\n\t},\n\t"description": "backend owns the API.\\nfrontend calls it."\n}\n',
+			read: 'backend owns the API.\nfrontend calls it.',
+			tooLong: SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH,
+			notText: undefined,
+			emptied: content,
+			removed: content,
+		});
 	});
 
 	test('writes the icon and color as properties of a workspace file, keeping its comments and the rest of it, and removes them again', () => {

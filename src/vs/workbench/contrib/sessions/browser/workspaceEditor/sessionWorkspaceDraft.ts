@@ -16,6 +16,8 @@ export interface ISessionWorkspaceDraft {
 	readonly icon?: string;
 	/** A theme color ID or a `#rrggbb` color, or `undefined` for the default color. */
 	readonly color?: string;
+	/** What tells the agent how the folders relate, or `undefined` for none. A group has none. */
+	readonly description?: string;
 }
 
 /**
@@ -28,6 +30,7 @@ export class SessionWorkspaceDraftModel {
 	private _folders: URI[];
 	private _icon: string | undefined;
 	private _color: string | undefined;
+	private _description: string;
 
 	constructor(initial: ISessionWorkspaceDraft, nameEdited: boolean, private readonly isEqual: (a: URI, b: URI) => boolean) {
 		this._name = initial.name;
@@ -35,6 +38,7 @@ export class SessionWorkspaceDraftModel {
 		this._folders = [...initial.folders];
 		this._icon = initial.icon;
 		this._color = initial.color;
+		this._description = initial.description ?? '';
 	}
 
 	get name(): string { return this._nameEdited ? this._name : this._folders.length ? basename(this._folders[0]) : ''; }
@@ -42,12 +46,14 @@ export class SessionWorkspaceDraftModel {
 	get folders(): readonly URI[] { return this._folders; }
 	get icon(): string | undefined { return this._icon; }
 	get color(): string | undefined { return this._color; }
+	/** The description as the user typed it. */
+	get description(): string { return this._description; }
 
 	/** Whether the workspace can be saved: it has a name and a folder. */
 	get isValid(): boolean { return this.name.trim().length > 0 && this._folders.length > 0; }
 
 	get draft(): ISessionWorkspaceDraft {
-		return { name: this.name.trim(), folders: [...this._folders], icon: this._icon, color: this._color };
+		return { name: this.name.trim(), folders: [...this._folders], icon: this._icon, color: this._color, description: this._description.trim() || undefined };
 	}
 
 	setName(name: string): void {
@@ -63,6 +69,10 @@ export class SessionWorkspaceDraftModel {
 	/** Sets the color, or the default color with `undefined`. */
 	setColor(color: string | undefined): void {
 		this._color = color;
+	}
+
+	setDescription(description: string): void {
+		this._description = description;
 	}
 
 	/** Adds the folders that the workspace does not have yet, after its folders, and returns them. */
@@ -97,7 +107,8 @@ export class SessionWorkspaceDraftModel {
 		const foldersChanged = draft.folders.length !== applied.folders.length || draft.folders.some((folder, index) => !this.isEqual(folder, applied.folders[index]));
 		const iconChanged = draft.icon !== applied.icon;
 		const colorChanged = draft.color !== applied.color;
-		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
+		const descriptionChanged = draft.description !== applied.description;
+		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged && !descriptionChanged) {
 			return undefined;
 		}
 		return {
@@ -105,6 +116,7 @@ export class SessionWorkspaceDraftModel {
 			folders: foldersChanged ? draft.folders : undefined,
 			icon: iconChanged ? draft.icon ?? null : undefined,
 			color: colorChanged ? draft.color ?? null : undefined,
+			...(descriptionChanged ? { description: draft.description ?? null } : {}),
 		};
 	}
 }

@@ -34,6 +34,8 @@ import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } fro
 import { SessionWorkspacesContextKeys } from '../sessionWorkspacesContextKeys.js';
 import { SessionWorkspacesService } from '../sessionWorkspacesService.js';
 import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ActiveSessionWorkspaceService } from '../activeSessionWorkspaceService.js';
+import { IActiveSessionWorkspaceService } from '../../common/activeSessionWorkspace.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -111,6 +113,9 @@ registerEditorWindowSessionsSingleton(ISessionGroupsService, SessionGroupsServic
 registerEditorWindowSessionsSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionWorkspacesService, SessionWorkspacesService, InstantiationType.Delayed);
+// The Sessions list, which editor windows share with the Agents window, reads the workspace its window is switched to.
+// An editor window has no workspace rail and is never switched to one: here the service only ever answers "none".
+registerEditorWindowSessionsSingleton(IActiveSessionWorkspaceService, ActiveSessionWorkspaceService, InstantiationType.Delayed);
 registerWorkbenchContribution2(SessionWorkspacesContextKeys.ID, SessionWorkspacesContextKeys, WorkbenchPhase.AfterRestored);
 registerEditorWindowSessionsSingleton(ISessionComparisonService, SessionComparisonService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IAgentHostFilterService, AgentHostFilterService, InstantiationType.Delayed);

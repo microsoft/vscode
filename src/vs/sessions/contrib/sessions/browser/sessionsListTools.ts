@@ -512,7 +512,7 @@ const organizeInputSchema: IJSONSchema & { type: 'object' } = {
 					position: { type: 'string', enum: ['top', 'bottom'], description: 'Position first or last in the destination (moveSessions).' },
 					collapsed: { type: 'boolean', description: 'Whether to collapse (setCollapsed).' },
 					grouping: { type: 'string', enum: Object.values(SessionsGrouping), description: 'Section the list by workspace, repository, environment, or date, or use inbox triage categories (setView). Inbox mode preserves custom organization and presents attention-state categories as collapsible groups, with pinned sessions always visible.' },
-					separateGroupsAndWorkspaces: { type: 'boolean', description: 'Under workspace grouping, list custom groups under a Groups header and workspaces under a Workspaces header instead of together; applies while workspaces are enabled (setView).' },
+					separateGroupsAndWorkspaces: { type: 'boolean', description: 'Under workspace grouping, list custom groups under a Groups header, workspaces under a Workspaces header and folders under a Folders header instead of together; applies while workspaces are enabled (setView).' },
 					sorting: { type: 'string', enum: Object.values(SessionsSorting), description: 'Sort sessions by creation or last update time (setView).' },
 					filters: {
 						type: 'array',

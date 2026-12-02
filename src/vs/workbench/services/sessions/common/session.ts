@@ -398,6 +398,8 @@ export interface ISessionWorkspaceConfig {
 	readonly name: string;
 	/** The folders, the default folder first. Never empty. */
 	readonly folders: readonly URI[];
+	/** What the user wrote to tell the agent how the folders relate, which a session created in the workspace records for the agent. */
+	readonly description?: string;
 }
 
 /** Structural equality for {@link ISessionWorkspaceConfig}. */
@@ -405,7 +407,7 @@ export function sessionWorkspaceConfigEqual(a: ISessionWorkspaceConfig | undefin
 	if (a === b) {
 		return true;
 	}
-	return !!a && !!b && isEqual(a.uri, b.uri) && a.name === b.name && arrayEquals(a.folders, b.folders, isEqual);
+	return !!a && !!b && isEqual(a.uri, b.uri) && a.name === b.name && a.description === b.description && arrayEquals(a.folders, b.folders, isEqual);
 }
 
 /**

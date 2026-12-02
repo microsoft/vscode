@@ -236,6 +236,7 @@ export class SessionDraftsService extends Disposable implements ISessionDraftsSe
 					title: draft.input.inputText.trim().split('\n')[0] || localize('draft.attachmentTitle', "Attached Context"),
 					description: draft.target.folderUri ? basename(draft.target.folderUri) : '',
 					folderUri: draft.target.folderUri,
+					sessionWorkspaceUri: draft.target.sessionWorkspaceUri,
 					providerId: draft.target.providerId,
 					sessionType: draft.target.sessionTypeId,
 					environmentId: draft.target.environmentId,

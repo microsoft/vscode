@@ -88,8 +88,10 @@ suite('GitHubRepositoryResolver', () => {
 				url = https://gitlab.com/owner/project.git
 		`));
 
-		assert.deepStrictEqual(await resolveGitRepositoryFromGitConfig(fileService, ROOT), {
+		const repository = await resolveGitRepositoryFromGitConfig(fileService, ROOT);
+		assert.deepStrictEqual({ gitHub: repository?.gitHub, config: repository?.configUri.path }, {
 			gitHub: undefined,
+			config: joinPath(ROOT, '.git', 'config').path,
 		});
 	});
 });

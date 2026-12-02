@@ -14,6 +14,7 @@ import { distinct } from '../../../../base/common/arrays.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ExtUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, type IExtUri } from '../../../../base/common/resources.js';
+import { truncate } from '../../../../base/common/strings.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { isUUID } from '../../../../base/common/uuid.js';
 import { URI as ResourceURI } from '../../../../base/common/uri.js';
@@ -1163,9 +1164,19 @@ export const SESSION_META_EXTERNAL_KEY = 'vscode.external';
 
 const MAX_WORKSPACE_FILE_LENGTH = 4096;
 
+/** The most characters a session records of its workspace's display name: a longer one is cut to this length. */
+export const MAX_SESSION_WORKSPACE_NAME_LENGTH = 200;
+
+/** The most characters a session records of its workspace's description: a longer one is cut to this length. */
+export const MAX_SESSION_WORKSPACE_DESCRIPTION_LENGTH = 1000;
+
 /** Multi-root workspace provenance attached by the creating client. */
 export interface ISessionMultiRootMetadata {
 	readonly workspaceFile: string;
+	/** The workspace's display name. */
+	readonly name?: string;
+	/** What the user wrote to tell the agent how the workspace's folders relate. */
+	readonly description?: string;
 }
 
 /** Reads validated multi-root workspace provenance from session metadata. */
@@ -1211,7 +1222,27 @@ function validateSessionMultiRootMetadata(value: unknown): ISessionMultiRootMeta
 	} catch {
 		return undefined;
 	}
-	return { workspaceFile: raw.workspaceFile };
+	// The text is optional: a malformed or overlong one must not cost the session its workspace
+	const name = readSessionWorkspaceText(raw.name, MAX_SESSION_WORKSPACE_NAME_LENGTH);
+	const description = readSessionWorkspaceText(raw.description, MAX_SESSION_WORKSPACE_DESCRIPTION_LENGTH);
+	return {
+		workspaceFile: raw.workspaceFile,
+		...(name !== undefined ? { name } : {}),
+		...(description !== undefined ? { description } : {}),
+	};
+}
+
+/**
+ * Reads text a client recorded about a session's workspace, without the whitespace around it and cut to
+ * `maximumLength` characters. `undefined` for a value that is not a string or is blank.
+ */
+function readSessionWorkspaceText(value: unknown, maximumLength: number): string | undefined {
+	if (typeof value !== 'string') {
+		return undefined;
+	}
+	// Trimmed again after the cut, so that reading what was read gives the same text
+	const text = truncate(value.trim(), maximumLength, '').trimEnd();
+	return text.length > 0 ? text : undefined;
 }
 
 /** Latest known prompt-cache state for the model active in an agent session. */

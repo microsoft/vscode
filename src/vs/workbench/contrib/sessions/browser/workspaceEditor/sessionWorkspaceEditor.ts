@@ -21,7 +21,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
@@ -34,6 +34,11 @@ import { IContextViewService } from '../../../../../platform/contextview/browser
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
+import { getWorkspaceFolderCandidates } from '../workspaceRail/addSessionWorkspace.js';
+import { renderSessionWorkspaceFolderIcon, SessionWorkspaceFolderOwners } from './sessionWorkspaceFolderOwners.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -55,10 +60,12 @@ import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/
 import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
+import { SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH } from '../../common/sessionWorkspaceFile.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../common/sessionWorkspaces.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, SESSION_WORKSPACE_COLORS } from './sessionWorkspaceAppearance.js';
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
+import { getSessionWorkspaceFolderNotes } from './sessionWorkspaceFolderNotes.js';
 
 /**
  * The folders table draws no selection, focus or hover fill of its own, as the Profiles editor's tables, but keeps the
@@ -96,6 +103,18 @@ const FOLDER_CELL_PADDING = 4;
 const SET_DEFAULT_FOLDER_ACTION_ID = 'workspaceEditor.setDefaultFolder';
 const REMOVE_FOLDER_ACTION_ID = 'workspaceEditor.removeFolder';
 
+/** How many folders worked in recently the editor offers to add. */
+const MAX_SUGGESTED_FOLDERS = 8;
+/** The height the description grows to as it is typed, before it scrolls. */
+const DESCRIPTION_MAX_HEIGHT = 120;
+/** The suggested folders show their hovers without delay once one shows. */
+const SUGGESTED_FOLDERS_HOVER_GROUP = 'sessionWorkspaceEditor.suggestedFolders';
+
+/** What the hover of a folder says: its `label`, with its GitHub `repository` once that is known. */
+function getFolderHover(label: string, repository: string | undefined): string {
+	return repository ? localize('workspaceEditor.folderWithRepository', "{0} ({1})", label, repository) : label;
+}
+
 /** A folder of the workspace, a row of the folders table. */
 interface IFolderRow {
 	readonly folder: URI;
@@ -113,31 +132,39 @@ interface IFolderRowActions {
 }
 
 interface IFolderNameTemplate {
+	readonly icon: HTMLElement;
 	readonly name: HTMLElement;
 	readonly tag: HTMLElement;
+	/** The GitHub repository of the row's folder once it is known, whose owner the icon shows. */
+	repository: string | undefined;
+	readonly iconRendering: MutableDisposable<IDisposable>;
 	readonly disposables: DisposableStore;
 }
 
-/** The folder's name, with the default folder's tag right after it. */
+/** The folder's name after its icon, with the default folder's tag right after it. */
 class FolderNameColumnRenderer implements ITableRenderer<IFolderRow, IFolderNameTemplate> {
 	static readonly TEMPLATE_ID = 'name';
 	readonly templateId = FolderNameColumnRenderer.TEMPLATE_ID;
 
-	constructor(private readonly hoverService: IHoverService) { }
+	constructor(private readonly hoverService: IHoverService, private readonly folderOwners: SessionWorkspaceFolderOwners) { }
 
 	renderTemplate(container: HTMLElement): IFolderNameTemplate {
 		const element = DOM.append(container, DOM.$('.session-workspace-editor-name'));
+		const icon = DOM.append(element, DOM.$('span.session-workspace-editor-folder-icon', { 'aria-hidden': 'true' }));
 		const name = DOM.append(element, DOM.$('span.session-workspace-editor-name-label'));
 		const tag = DOM.append(element, DOM.$('span.session-workspace-editor-default-tag', { 'aria-hidden': 'true' }, localize('workspaceEditor.default', "Default")));
 		const disposables = new DisposableStore();
-		// The full name, which a narrow column truncates
-		disposables.add(this.hoverService.setupDelayedHover(name, () => ({ content: name.textContent ?? '' })));
-		return { name, tag, disposables };
+		const template: IFolderNameTemplate = { icon, name, tag, repository: undefined, iconRendering: disposables.add(new MutableDisposable()), disposables };
+		// The full name, which a narrow column truncates, with the repository whose owner the icon shows
+		disposables.add(this.hoverService.setupDelayedHover(name, () => ({ content: getFolderHover(name.textContent ?? '', template.repository) })));
+		return template;
 	}
 
 	renderElement(row: IFolderRow, _index: number, template: IFolderNameTemplate): void {
 		template.name.textContent = basename(row.folder);
 		template.tag.hidden = !row.isDefault;
+		template.repository = undefined;
+		template.iconRendering.value = renderSessionWorkspaceFolderIcon(template.icon, row.folder, this.folderOwners, owner => template.repository = `${owner.owner}/${owner.repository}`);
 	}
 
 	disposeTemplate(template: IFolderNameTemplate): void {
@@ -276,6 +303,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly isNew: boolean;
 	/** Whether the editor edits a custom group's name, icon and color, in place of a workspace's; a group has no folders. */
 	private readonly isGroup: boolean;
+	/** Whether the editor edits a workspace that a workspace file keeps, a set of folders, rather than a group or a folder that is a workspace itself. */
+	private readonly hasWorkspaceFile: boolean;
 	/** The custom group the editor edits, `undefined` until a new group is created. */
 	private groupId: string | undefined;
 	/** Whether a new workspace or group is to be created, as the user chose Create. */
@@ -299,6 +328,20 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly addFolderButton: Button;
 	private readonly foldersMessage: HTMLElement;
 	private readonly tableContainer: HTMLElement;
+	/** The folders worked in recently that the workspace does not have, each added with one click. */
+	private readonly suggestions: HTMLElement;
+	private readonly descriptionInput: InputBox;
+	/** What is noted about the folders, under them. */
+	private readonly folderNotes: HTMLElement;
+	/** The notes shown, and the folders they were last asked for: notes that are ready later for other folders are dropped. */
+	private shownFolderNotes = '';
+	private folderNotesRequest = 0;
+	private readonly suggestionDisposables = this._register(new DisposableStore());
+	/** The folders the suggestions are shown for; `undefined` before the first are. */
+	private shownSuggestions: string | undefined;
+	/** The suggestions shown, in their order. */
+	private suggestionButtons: HTMLElement[] = [];
+	private readonly folderOwners: SessionWorkspaceFolderOwners;
 	/** Row actions as wide as a row's widest, Set as Default and Remove Folder, which the actions column is measured by. */
 	private readonly folderActionsProbe: HTMLElement;
 	private folderActionsWidth = 0;
@@ -321,14 +364,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		@IStorageService private readonly storageService: IStorageService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@ISessionsRecentWorkspacesService private readonly recentWorkspacesService: ISessionsRecentWorkspacesService,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 	) {
 		super();
+		this.folderOwners = instantiationService.createInstance(SessionWorkspaceFolderOwners);
 		const isEqual = (a: URI, b: URI) => uriIdentityService.extUri.isEqual(a, b);
 		const initial: ISessionWorkspaceDraft = target.kind === 'edit'
-			? { name: target.workspace.name, folders: target.workspace.folders, icon: target.workspace.icon, color: target.workspace.color }
+			? { name: target.workspace.name, folders: target.workspace.folders, icon: target.workspace.icon, color: target.workspace.color, description: target.workspace.description }
 			: target.kind === 'group'
 				? { name: target.group.name, folders: [], icon: target.group.icon, color: target.group.color }
-				: { name: '', folders: [] };
+				: { name: '', folders: target.kind === 'new' ? target.folders ?? [] : [] };
 		this.model = new SessionWorkspaceDraftModel(initial, target.kind !== 'new', isEqual);
 		if (target.kind === 'edit') {
 			this.workspace = target.workspace;
@@ -339,6 +385,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 		this.isNew = target.kind === 'new' || target.kind === 'newGroup';
 		this.isGroup = target.kind === 'group' || target.kind === 'newGroup';
+		this.hasWorkspaceFile = !this.isGroup && (target.kind !== 'edit' || SessionWorkspaceEditorInput.hasWorkspaceFile(uriIdentityService.extUri, target.workspace));
 		this.validationShown = !this.isNew;
 		this.iconPicker = this._register(instantiationService.createInstance(IconPicker));
 
@@ -424,7 +471,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				{ label: '', tooltip: '', weight: 1, get minimumWidth() { return actionsWidth(); }, get maximumWidth() { return actionsWidth(); }, onDidChangeWidthConstraints: this._onDidChangeFolderActionsWidth.event, templateId: FolderActionsColumnRenderer.TEMPLATE_ID, project: (row: IFolderRow) => row },
 			],
 			[
-				new FolderNameColumnRenderer(this.hoverService),
+				new FolderNameColumnRenderer(this.hoverService, this.folderOwners),
 				folderPathRenderer,
 				new FolderActionsColumnRenderer({ setDefault: folder => this.setDefaultFolder(folder), remove: folder => this.removeFolder(folder) }),
 			],
@@ -453,9 +500,40 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		probe.push(this._register(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"))), { icon: false, label: true });
 		probe.push(this._register(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall))), { icon: true, label: false });
 		this.foldersMessage = DOM.append(foldersRow, DOM.$('.session-workspace-editor-message', { role: 'status' }));
+		this.folderNotes = DOM.append(foldersRow, DOM.$('.session-workspace-editor-notes', { role: 'status' }));
 		const addFolder = this.addFolderButton = this._register(new Button(DOM.append(foldersRow, DOM.$('.session-workspace-editor-add-folder')), { ...defaultButtonStyles, secondary: true }));
 		addFolder.label = localize('workspaceEditor.addFolder', "Add Folder...");
 		this._register(addFolder.onDidClick(() => void this.addFolders()));
+		this.suggestions = DOM.append(foldersRow, DOM.$('.session-workspace-editor-suggestions', { role: 'group', 'aria-label': localize('workspaceEditor.suggestedFolders', "Suggested Folders") }));
+
+		// Description: what the agent is told about the workspace with its sessions
+		const descriptionRow = this.renderRow(body, localize('workspaceEditor.description', "Description"));
+		// A group has no folders to describe, and a folder that is a workspace itself has no workspace file to keep one in
+		descriptionRow.hidden = !this.hasWorkspaceFile;
+		this.descriptionInput = this._register(new InputBox(descriptionRow, contextViewService, {
+			inputBoxStyles: defaultInputBoxStyles,
+			flexibleHeight: true,
+			flexibleMaxHeight: DESCRIPTION_MAX_HEIGHT,
+			ariaLabel: localize('workspaceEditor.descriptionAria', "Workspace Description"),
+		}));
+		this.descriptionInput.inputElement.setAttribute('maxlength', `${SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH}`);
+		this.descriptionInput.value = this.model.description;
+		const descriptionHelp = DOM.append(descriptionRow, DOM.$('.session-workspace-editor-description', { id: 'session-workspace-editor-description-help' }, this.isNew
+			? localize('workspaceEditor.descriptionHelp', "Tell the agent how these folders relate, for example which one owns the API and which ones call it.")
+			// The agent is told as a session starts
+			: localize('workspaceEditor.descriptionHelpExisting', "Tell the agent how these folders relate, for example which one owns the API and which ones call it. Sessions that have started keep the description they started with.")));
+		this.descriptionInput.inputElement.setAttribute('aria-describedby', descriptionHelp.id);
+		this._register(this.descriptionInput.onDidChange(value => {
+			if (value !== this.model.description) {
+				this.model.setDescription(value);
+				this.nameApply.schedule();
+			}
+		}));
+		this._register(this.descriptionInput.onDidHeightChange(() => {
+			this.scrollable.scanDomNode();
+			this._onDidChangeContentHeight.fire();
+		}));
+		this._register(DOM.addDisposableListener(this.descriptionInput.inputElement, DOM.EventType.BLUR, () => this.flushName()));
 
 		// A new workspace is created once the user chooses Create, in the order the platform's dialogs have their buttons
 		if (this.isNew) {
@@ -616,8 +694,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	}
 
 	private renderIconButton(): void {
-		// A group without an icon of its own shows the sessions list's group icon
-		const icon = this.isGroup && !this.model.icon ? Codicon.folderLibrary : getSessionWorkspaceIcon(this.model.icon);
+		// Without an icon of its own, a group shows the sessions list's group icon, and a workspace the one its row has there
+		const icon = this.isGroup && !this.model.icon ? Codicon.folderLibrary : getSessionWorkspaceIcon(this.model.icon, this.hasWorkspaceFile);
 		DOM.clearNode(this.iconButton);
 		const element = DOM.append(this.iconButton, renderIcon(icon));
 		element.setAttribute('aria-hidden', 'true');
@@ -794,9 +872,107 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.tableContainer.classList.toggle('empty', folders.length === 0);
 		this.foldersMessage.textContent = folders.length || !this.validationShown ? '' : localize('workspaceEditor.foldersRequired', "Add a folder: a workspace needs at least one.");
 		this.updateCreateButton();
+		this.renderSuggestions();
+		this.renderFolderNotes();
 		this.layoutFolders();
 		this.scrollable.scanDomNode();
 		this._onDidChangeContentHeight.fire();
+	}
+
+	/**
+	 * Offers the folders worked in recently, and the projects of sessions, that the workspace does not have: each with the
+	 * avatar of its repository's owner on GitHub where it has one, and added with one click.
+	 */
+	private renderSuggestions(): void {
+		const extUri = this.uriIdentityService.extUri;
+		// Once the workspace has a folder, only folders of the same host are offered: a workspace is of one host
+		const host = this.model.folders.at(0);
+		const candidates = this.isGroup ? [] : getWorkspaceFolderCandidates(this.recentWorkspacesService.getRecentWorkspaces(true, true), this.sessionsManagementService.getSessions(), extUri)
+			.filter(candidate => !this.model.folders.some(folder => extUri.isEqual(folder, candidate.folder)))
+			.filter(candidate => !host || (candidate.folder.scheme === host.scheme && candidate.folder.authority === host.authority))
+			.slice(0, MAX_SUGGESTED_FOLDERS);
+		// The same suggestions stay as they are, with the focus and the click one of them is about to take: the folders
+		// are also shown again as the Name field loses focus, which is what focusing or pressing a suggestion does first
+		const shown = candidates.map(candidate => extUri.getComparisonKey(candidate.folder)).join('\n');
+		if (shown === this.shownSuggestions) {
+			return;
+		}
+		this.shownSuggestions = shown;
+		this.suggestionButtons = [];
+		this.suggestionDisposables.clear();
+		DOM.clearNode(this.suggestions);
+		this.suggestions.style.display = candidates.length ? '' : 'none';
+		if (!candidates.length) {
+			return;
+		}
+		DOM.append(this.suggestions, DOM.$('span.session-workspace-editor-suggestions-label', { 'aria-hidden': 'true' }, localize('workspaceEditor.suggested', "Suggested")));
+		for (const candidate of candidates) {
+			const path = this.labelService.getUriLabel(candidate.folder, { relative: false });
+			const suggestion = DOM.append(this.suggestions, DOM.$('button.session-workspace-editor-suggestion', { type: 'button', 'aria-label': localize('workspaceEditor.addSuggestedFolder', "Add Folder {0}, {1}", candidate.label, path) }));
+			const index = this.suggestionButtons.push(suggestion) - 1;
+			const icon = DOM.append(suggestion, DOM.$('span.session-workspace-editor-folder-icon', { 'aria-hidden': 'true' }));
+			DOM.append(suggestion, DOM.$('span.session-workspace-editor-suggestion-label', undefined, candidate.label));
+			let repository: string | undefined;
+			this.suggestionDisposables.add(renderSessionWorkspaceFolderIcon(icon, candidate.folder, this.folderOwners, owner => repository = `${owner.owner}/${owner.repository}`));
+			this.suggestionDisposables.add(this.hoverService.setupDelayedHover(suggestion, () => ({ content: getFolderHover(path, repository), style: HoverStyle.Pointer }), { groupId: SUGGESTED_FOLDERS_HOVER_GROUP }));
+			this.suggestionDisposables.add(DOM.addDisposableListener(suggestion, DOM.EventType.CLICK, () => {
+				this.didAddFolders(this.model.addFolders([candidate.folder]));
+				// The suggestion is gone with its focus: the one that takes its place has it, else the last one, or Add Folder
+				// once there is none
+				const next = this.suggestionButtons.at(Math.min(index, this.suggestionButtons.length - 1));
+				if (next) {
+					next.focus();
+				} else {
+					this.addFolderButton.focus();
+				}
+			}));
+		}
+	}
+
+	/**
+	 * Notes what applies to the folders, under them: at once what the folders themselves tell, and what their
+	 * repositories tell once those are read.
+	 */
+	private renderFolderNotes(): void {
+		// As they are now: the model changes its folders in place
+		const folders = this.isGroup ? [] : [...this.model.folders];
+		const extUri = this.uriIdentityService.extUri;
+		const request = ++this.folderNotesRequest;
+		const show = (repositoryOf: (folder: URI) => string | undefined | null) => {
+			const notes = getSessionWorkspaceFolderNotes(folders, repositoryOf, extUri);
+			const shown = notes.join('\n');
+			// The same notes stay, so that they are not announced again
+			if (shown === this.shownFolderNotes) {
+				return;
+			}
+			this.shownFolderNotes = shown;
+			DOM.clearNode(this.folderNotes);
+			for (const note of notes) {
+				DOM.append(this.folderNotes, DOM.$('.session-workspace-editor-note', undefined, note));
+			}
+			this.scrollable.scanDomNode();
+			this._onDidChangeContentHeight.fire();
+		};
+		// Until the repositories are read, what is known of them stays as it is shown
+		if (!folders.length) {
+			show(() => null);
+		}
+		Promise.all(folders.map(folder => this.folderOwners.getRepositoryKey(folder))).then(repositories => {
+			if (request === this.folderNotesRequest && !this._store.isDisposed) {
+				show(folder => repositories[folders.indexOf(folder)]);
+			}
+		}, error => this.logService.error(error));
+	}
+
+	/** Shows the folders that were added, names a new workspace after its default folder, and applies the change. */
+	private didAddFolders(added: readonly URI[]): void {
+		if (!added.length) {
+			return;
+		}
+		this.renderFolders();
+		this.syncName();
+		status(localize('workspaceEditor.added', "Added {0}", added.map(folder => basename(folder)).join(', ')));
+		void this.apply();
 	}
 
 	/**
@@ -871,14 +1047,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (!folders?.length || this._store.isDisposed) {
 			return;
 		}
-		const added = this.model.addFolders(folders);
-		if (!added.length) {
-			return;
-		}
-		this.renderFolders();
-		this.syncName();
-		status(localize('workspaceEditor.added', "Added {0}", added.map(folder => basename(folder)).join(', ')));
-		void this.apply();
+		this.didAddFolders(this.model.addFolders(folders));
 	}
 
 	/** Until the user names a new workspace, its name follows its default folder. */
@@ -889,6 +1058,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 	}
 
+	/** Applies what the user typed, in the name or the description, without waiting for them to stop typing. */
 	private flushName(): void {
 		if (this.nameApply.isScheduled()) {
 			this.nameApply.cancel();
@@ -917,7 +1087,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			try {
 				let workspace: IRecentSessionWorkspace;
 				if (!this.workspace || !this.applied) {
-					workspace = await this.workspacesService.createWorkspace(draft.name, draft.folders, { icon: draft.icon, color: draft.color });
+					workspace = await this.workspacesService.createWorkspace(draft.name, draft.folders, { icon: draft.icon, color: draft.color }, draft.description);
 				} else {
 					const update = this.model.getUpdate(this.applied);
 					if (!update) {

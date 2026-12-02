@@ -35,6 +35,16 @@
 	color: var(--vscode-descriptionForeground);
 }
 
+/* What is noted about the folders, such as two of one repository */
+.session-workspace-editor-notes {
+	margin-top: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+
+	&:empty {
+		display: none;
+	}
+}
+
 .session-workspace-editor-message {
 	color: var(--vscode-errorForeground);
 
@@ -318,6 +328,41 @@
 	> .monaco-button {
 		width: auto;
 		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	}
+}
+
+/* Folders worked in recently, each added with one click */
+.session-workspace-editor-suggestions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size120);
+}
+
+.session-workspace-editor-suggestions-label {
+	color: var(--vscode-descriptionForeground);
+}
+
+.session-workspace-editor-suggestion {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80) var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-secondaryBorder, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	font: inherit;
+	cursor: pointer;
+
+	&:hover {
+		background-color: var(--vscode-button-secondaryHoverBackground);
+	}
+
+	&:focus-visible {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: var(--vscode-strokeThickness);
 	}
 }
 

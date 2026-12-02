@@ -402,6 +402,11 @@ jsonRegistry.registerSchema(workspaceConfigSchemaId, {
 			type: 'string',
 			description: nls.localize('workspaceConfig.workspaceName.description', "The display name of the workspace."),
 		},
+		'description': {
+			type: 'string',
+			maxLength: 1000,
+			description: nls.localize('workspaceConfig.description.description', "What tells the agent how the folders of the workspace relate. The Agents window sends it to the agent with the sessions of the workspace."),
+		},
 		'icon': {
 			...getIconRegistry().getIconReferenceSchema(),
 			description: nls.localize('workspaceConfig.icon.description', "The icon of the workspace, as a product icon id, for example `rocket`."),

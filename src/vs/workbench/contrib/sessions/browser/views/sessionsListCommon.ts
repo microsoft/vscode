@@ -125,7 +125,10 @@ export interface ISessionSection {
 	 * folder.
 	 */
 	readonly rootFolder?: URI;
-	/** The workspace that a workspace row lists while Group by Workspace separates groups and workspaces. */
+	/**
+	 * The workspace that a workspace row lists: under Group by Workspace, a workspace file's while workspaces are on, and
+	 * a folder's too while groups and workspaces are separate.
+	 */
 	readonly workspace?: ISessionSectionWorkspace;
 }
 
@@ -137,6 +140,11 @@ export interface ISessionSectionWorkspace {
 	readonly color?: string;
 	/** Whether the workspaces service knows the workspace, which it can edit and remove, rather than only its folder. */
 	readonly known: boolean;
+	/**
+	 * The folders of a workspace file, the default folder first, which its row names to tell the set of folders it is from a
+	 * folder: as the workspaces service has them, else as its sessions recorded them. Unset for a folder.
+	 */
+	readonly folders?: readonly URI[];
 }
 
 /** A GitHub repository that sessions work in, whichever environment they run in. */
@@ -175,6 +183,11 @@ export interface ISessionShowMore {
 	readonly showMore: true;
 	/** What the row reveals: a section's sessions, or the grouping sections capping hides. */
 	readonly kind: 'sessions' | 'folders' | 'repositories' | 'environments';
+	/**
+	 * Whether the `folders` that capping hides are called folders rather than workspaces: while workspaces are on, the
+	 * Workspaces section lists the workspaces, apart from the folders, and caps none.
+	 */
+	readonly foldersApart?: boolean;
 	readonly mode: 'more' | 'less';
 	readonly sectionId: string;
 	/** Stable identity of the show more/show less state this row toggles. */

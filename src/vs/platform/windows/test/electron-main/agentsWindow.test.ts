@@ -82,6 +82,13 @@ suite('Agents window reveal intent', () => {
 		});
 	}
 
+	test('a focus-only open tells an existing window the editor window\'s workspace without navigating', () => {
+		const harness = createHarness();
+		const workspace = { file: URI.file('/work/app.code-workspace').toJSON(), folders: [URI.file('/work/client').toJSON(), URI.file('/work/server').toJSON()] };
+		sendAgentsWindowOpenIntent(harness.window, true, { context: OpenContext.API, cli }, { folderUri: folder, source: AgentsWindowOpenSource.CommandPalette, workspace });
+		assert.deepStrictEqual(harness.messages, [{ channel: 'vscode:addAgentsWorkspace', args: [workspace] }]);
+	});
+
 	test('sends the editor window\'s multi-root workspace after the other arguments', () => {
 		const harness = createHarness();
 		const workspace = { file: URI.file('/work/app.code-workspace').toJSON(), folders: [URI.file('/work/client').toJSON(), URI.file('/work/server').toJSON()] };

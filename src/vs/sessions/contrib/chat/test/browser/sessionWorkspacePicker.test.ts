@@ -56,6 +56,7 @@ import { AgentHostFilterConnectionStatus, IAgentHostFilterEntry, IAgentHostFilte
 import { IAgentHostSessionsProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { GITHUB_REMOTE_FILE_SCHEME, IGitHubInfo, ISession, ISessionWorkspace, ISessionWorkspaceBrowseAction, SessionStatus, SessionTypeAuthRequirement, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SESSION_WORKSPACE_GROUP_REMOTE } from '../../../../../workbench/services/sessions/common/session.js';
 import { type IResolvedFolderWorkspace, IWorkspacePickerItem, IWorkspacePickerOptions, WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
+import { NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { WebWorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/webWorkspacePicker.js';
 import { NewSessionWorkspacePreselectionSource } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ISelectNoWorkspaceOptions, WorkspaceSelectionOrigin } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
@@ -407,7 +408,7 @@ function createTestPicker(
 	fileDialogService: Partial<IFileDialogService> = {},
 	workspacesService: IWorkspacesService = { getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None } as unknown as IWorkspacesService,
 	recentWorkspacesService?: ISessionsRecentWorkspacesService,
-	options?: IWorkspacePickerOptions & { readonly configuration?: Record<string, unknown>; readonly quality?: string; readonly telemetryService?: ITelemetryService; readonly hoverService?: IHoverService; readonly commandService?: Partial<ICommandService>; readonly sessionWorkspacesService?: Partial<ISessionWorkspacesService> },
+	options?: IWorkspacePickerOptions & { readonly configuration?: Record<string, unknown>; readonly quality?: string; readonly telemetryService?: ITelemetryService; readonly hoverService?: IHoverService; readonly commandService?: Partial<ICommandService>; readonly sessionWorkspacesService?: Partial<ISessionWorkspacesService>; /** Whether the window has the Workspace editor, which New Workspace... opens. */ readonly workspaceEditorAvailable?: boolean },
 	fileService: IFileService = upcastPartial<IFileService>({
 		onDidFilesChange: Event.None,
 		onDidChangeFileSystemProviderRegistrations: Event.None,
@@ -440,7 +441,11 @@ function createTestPicker(
 		...fileService,
 		onDidFilesChange: fileService.onDidFilesChange ?? Event.None,
 	}));
-	instantiationService.stub(IContextKeyService, new MockContextKeyService());
+	const contextKeyService = new MockContextKeyService();
+	if (options?.workspaceEditorAvailable) {
+		SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(true);
+	}
+	instantiationService.stub(IContextKeyService, contextKeyService);
 	instantiationService.stub(IMenuService, {
 		createMenu: () => ({ onDidChange: Event.None, getActions: () => [], dispose: () => { } }),
 		getMenuActions: () => [],
@@ -541,7 +546,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 	const formerProductUri = URI.file('/ws/old-product.code-workspace');
 	const gone: IRecentSessionWorkspace = { uri: URI.file('/ws/gone.code-workspace'), name: 'Gone', folders: [docs], owned: true, missing: true };
 
-	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService) {
+	function setupPicker(enabled = true, allowedFolders?: IObservable<readonly URI[]>, quality?: string, workspaceList: readonly IRecentSessionWorkspace[] | IObservable<readonly IRecentSessionWorkspace[]> = [product, gone], storage?: TestStorageService, workspaceEditorAvailable = false) {
 		const catalog = Array.isArray(workspaceList) ? constObservable(workspaceList) : workspaceList as IObservable<readonly IRecentSessionWorkspace[]>;
 		const touched: URI[] = [];
 		const commands: [string, unknown][] = [];
@@ -552,6 +557,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			allowedFolders,
 			configuration: { [SESSIONS_WORKSPACES_ENABLED_SETTING]: enabled },
 			quality,
+			workspaceEditorAvailable,
 			commandService: { executeCommand: async (id: string, arg: unknown) => { commands.push([id, arg]); return undefined; } },
 			sessionWorkspacesService: {
 				workspaces: catalog,
@@ -578,6 +584,27 @@ suite('WorkspacePicker - Workspaces group', () => {
 			stable: setupPicker(true, undefined, 'stable').workspaceRows().length,
 			insiders: setupPicker(true, undefined, 'insider').workspaceRows().length,
 		}, { stable: 0, insiders: 2 });
+	});
+
+	test('offers New Workspace... after the workspaces, also without any, in a window with the Workspace editor, starting with the folder that is selected', async () => {
+		const rows = (workspaces: readonly IRecentSessionWorkspace[], workspaceEditorAvailable: boolean) => setupPicker(true, undefined, undefined, workspaces, undefined, workspaceEditorAvailable).workspaceRows().map(row => row.label);
+		const { picker, commands, workspaceRows } = setupPicker(true, undefined, undefined, [product], undefined, true);
+		const create = () => workspaceRows().find(row => row.item?.id === 'workspacePicker.newWorkspace')!.item!;
+		await picker.dispatchItem(create());
+		await picker.dispatchFolder(docs, 'local-agent-host');
+		await picker.dispatchItem(create());
+
+		assert.deepStrictEqual({
+			withWorkspaces: rows([product], true),
+			withoutWorkspaces: rows([], true),
+			withoutEditor: rows([], false),
+			commands: commands.map(([id, folders]) => [id, (folders as readonly URI[]).map(folder => folder.path)]),
+		}, {
+			withWorkspaces: ['Product', 'New Workspace...'],
+			withoutWorkspaces: ['New Workspace...'],
+			withoutEditor: [],
+			commands: [[NEW_SESSION_WORKSPACE_COMMAND_ID, []], [NEW_SESSION_WORKSPACE_COMMAND_ID, ['/work/docs']]],
+		});
 	});
 
 	test('lists workspaces with their folders, and a missing workspace file that cannot be picked', () => {

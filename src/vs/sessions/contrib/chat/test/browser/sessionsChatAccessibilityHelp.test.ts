@@ -38,7 +38,7 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { SessionComparisonAccessibleView, SessionsChatAccessibilityHelp } from '../../browser/sessionsChatAccessibilityHelp.js';
 import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SessionsChatTabsMode, SESSIONS_WORKSPACES_ENABLED_SETTING, SESSIONS_WORKSPACES_LAYOUT_SETTING, SessionWorkspacesLayout } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { EVEN_SESSION_SIZES_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_MOVE_COMMANDS, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
@@ -81,6 +81,20 @@ suite('SessionsChatAccessibilityHelp', () => {
 		}, {
 			authenticate: true, explainCondition: true, artifactSwitch: true, artifactText: true, outcomeGuarantees: false, focusGuarantees: false, visualDetails: false,
 		});
+	});
+
+	test('says how to choose the folders of a workspace where workspaces are on, and how to switch between workspaces only where the window shows them in a rail', () => {
+		assert.deepStrictEqual([
+			{},
+			{ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true },
+			{ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true, [SESSIONS_WORKSPACES_LAYOUT_SETTING]: SessionWorkspacesLayout.Rail },
+		].map(configuration => {
+			const help = getHelp(new TestConfigurationService(configuration));
+			return {
+				folders: help.includes('lists the workspace\'s folders below the input') && help.includes('Use Toggle Workspace Rail<keybinding:sessions.workspaces.toggleRail>'),
+				rail: help.includes('Use Next Workspace<keybinding:sessions.workspaces.next> and Previous Workspace<keybinding:sessions.workspaces.previous> to switch tabs'),
+			};
+		}), [{ folders: false, rail: false }, { folders: true, rail: false }, { folders: true, rail: true }]);
 	});
 
 	test('keeps Inbox keyboard navigation and the screen-reader auto-advance setting', () => {

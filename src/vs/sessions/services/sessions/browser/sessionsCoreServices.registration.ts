@@ -24,6 +24,8 @@ import { ISessionsProvidersService, SessionsProvidersService } from '../../../..
 import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } from '../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionWorkspacesService } from '../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
 import { SessionWorkspacesService } from '../../../../workbench/contrib/sessions/browser/sessionWorkspacesService.js';
+import { IActiveSessionWorkspaceService } from '../../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
+import { ActiveSessionWorkspaceService } from '../../../../workbench/contrib/sessions/browser/activeSessionWorkspaceService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { SessionsManagementService } from '../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
 import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
@@ -51,6 +53,7 @@ registerSingleton(ISessionGroupsService, SessionGroupsService, InstantiationType
 registerSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);
 registerSingleton(ISessionWorkspacesService, SessionWorkspacesService, InstantiationType.Delayed);
+registerSingleton(IActiveSessionWorkspaceService, ActiveSessionWorkspaceService, InstantiationType.Delayed);
 registerSingleton(ISessionComparisonService, SessionComparisonService, InstantiationType.Delayed);
 registerSingleton(ISessionsManagementService, SessionsManagementService, InstantiationType.Eager);
 registerSingleton(ISessionDraftsService, SessionDraftsService, InstantiationType.Delayed);

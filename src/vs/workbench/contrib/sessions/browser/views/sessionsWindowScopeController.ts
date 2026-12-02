@@ -16,6 +16,7 @@ import { IAgentsModeService } from '../../../../services/agentsMode/common/agent
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchWorkspaceContextService } from '../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { IActiveSessionWorkspaceService } from '../../common/activeSessionWorkspace.js';
 import { SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilters.js';
@@ -25,6 +26,9 @@ import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilter
  * folder: it fixes the pick there, so the user cannot change it. A window has one Sessions view, which creates this. On
  * dispose, or once the pick no longer scopes the window, it scopes the window back, unless something else changed the scope
  * since.
+ *
+ * A window switched to a workspace ({@link IActiveSessionWorkspaceService}) fixes the pick on that workspace instead, which
+ * lists the sessions created in it alone. That narrows the list only: the window's own scope is left as it is.
  */
 export class SessionsWindowScopeController extends Disposable {
 
@@ -39,9 +43,10 @@ export class SessionsWindowScopeController extends Disposable {
 	readonly inboxBarEnabled: IObservable<boolean>;
 
 	/**
-	 * Whether the workspace pick scopes the window and the view's lists in every grouping, and is fixed on the window's own
-	 * folder: while a window with folders of its own is in Agents mode, with AI features available. The user cannot change
-	 * the pick: the Inbox bar, where it shows, shows it read-only, and Reset Filters keeps it.
+	 * Whether the workspace pick scopes the view's lists in every grouping, and is fixed: on the window's own folder while a
+	 * window with folders of its own is in Agents mode, which scopes the window too, else on the workspace the window is
+	 * switched to; with AI features available. The user cannot change the pick: the Inbox bar, where it shows, shows it
+	 * read-only, and Reset Filters keeps it.
 	 */
 	readonly scopePickFixed: IObservable<boolean>;
 
@@ -50,6 +55,17 @@ export class SessionsWindowScopeController extends Disposable {
 	 * have sessions; empty otherwise.
 	 */
 	readonly windowWorkspaces: IObservable<readonly IInboxWorkspaceFilter[]>;
+
+	/**
+	 * The workspace the window is switched to while the pick is {@link scopePickFixed fixed} on it, which the view names in
+	 * place of all sessions; `undefined` otherwise, also while the pick is fixed on the window's own folder.
+	 */
+	readonly switchedWorkspace: IObservable<IRecentSessionWorkspace | undefined>;
+	/**
+	 * Whether the window's list leaves out the workspaces and what was created in them: a window that shows its workspaces
+	 * in a rail, while it is at Home. Each workspace's sessions are listed once the window is switched to it.
+	 */
+	readonly hidesWorkspaces: IObservable<boolean>;
 
 	private readonly scopeBarFilters = observableValue<SessionsListFilters | undefined>(this, undefined);
 	private readonly scopeBarPickChanged = observableSignal(this);
@@ -63,6 +79,7 @@ export class SessionsWindowScopeController extends Disposable {
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
 		@IAgentsModeService agentsModeService: IAgentsModeService,
 		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
+		@IActiveSessionWorkspaceService activeSessionWorkspaceService: IActiveSessionWorkspaceService,
 	) {
 		super();
 		const chatEnabled = observableContextKey<boolean>(ChatContextKeys.enabled.key, contextKeyService);
@@ -80,9 +97,13 @@ export class SessionsWindowScopeController extends Disposable {
 			windowChanged.read(reader);
 			return agentsModeService.isActive && agentsModeService.windowFolders.length > 0;
 		});
-		this.scopePickFixed = derived(this, reader => inFolderAgentsMode.read(reader) && aiAvailable.read(reader));
+		// The pick of a window's own folder scopes the window too; the pick of a workspace the window is switched to does not
+		const scopesWindow = derived(this, reader => inFolderAgentsMode.read(reader) && aiAvailable.read(reader));
+		const activeWorkspace = this.switchedWorkspace = derived(this, reader => aiAvailable.read(reader) && !scopesWindow.read(reader) ? activeSessionWorkspaceService.activeWorkspace.read(reader) : undefined);
+		this.scopePickFixed = derived(this, reader => scopesWindow.read(reader) || !!activeWorkspace.read(reader));
+		this.hidesWorkspaces = derived(this, reader => aiAvailable.read(reader) && !scopesWindow.read(reader) && activeSessionWorkspaceService.enabled.read(reader) && !activeWorkspace.read(reader));
 		this.windowWorkspaces = derived(this, reader => {
-			if (!this.scopePickFixed.read(reader)) {
+			if (!scopesWindow.read(reader)) {
 				return [];
 			}
 			return agentsModeService.windowFolders.map(folder => SessionsListFilters.toLocalInboxWorkspace(folder));
@@ -102,7 +123,11 @@ export class SessionsWindowScopeController extends Disposable {
 			if (!filters) {
 				return;
 			}
-			if (this.scopePickFixed.read(reader)) {
+			const workspace = activeWorkspace.read(reader);
+			if (workspace) {
+				filters.setInboxScopeFixed(true);
+				filters.pickInboxWorkspace(SessionsListFilters.toLocalInboxWorkspaceRow(workspace.uri, workspace.name));
+			} else if (this.scopePickFixed.read(reader)) {
 				filters.setInboxScopeFixed(true);
 				// TEMPORARY: a multi-root workspace picks its first folder, as the Agents window has no multi-root workspaces to pick yet
 				const folder = agentsModeService.windowFolders.at(0);
@@ -126,7 +151,7 @@ export class SessionsWindowScopeController extends Disposable {
 		};
 		this._register(autorun(reader => {
 			const filters = this.scopeBarFilters.read(reader);
-			if (!filters || !this.scopePickFixed.read(reader)) {
+			if (!filters || !scopesWindow.read(reader)) {
 				reset();
 				return;
 			}

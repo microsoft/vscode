@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { constObservable } from '../../../../../base/common/observable.js';
-import { isEqual } from '../../../../../base/common/resources.js';
+import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -22,7 +22,7 @@ import { SessionsTitleBarNewSessionEnabledContext } from '../../../../common/age
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IOpenNewSessionOptions, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { ICreateNewSessionOptions, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
@@ -31,6 +31,10 @@ import { NewChatInSessionsWindowAction } from '../../../../../workbench/contrib/
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { appendNewSessionTitleBarMenuItem } from '../../browser/newSessionTitleBarMenu.js';
 import { ITestSessionsService, ITestSessionWithChat, stubMissingSessionHostsFromSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { IActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
+import { IRecentSessionWorkspace } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { TestActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 
 suite('NewChatInSessionsWindowAction', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -134,6 +138,7 @@ suite('NewChatInSessionsWindowAction', () => {
 		instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
 		instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
 		instantiationService.stub(ISessionsProvidersService, { getProvider: () => undefined });
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 		instantiationService.stub(ISessionsManagementService, {
 			getNewSessionTarget: (providerId, sessionResource) => providerId === 'sandbox-backend' && isEqual(sessionResource, backendResource) ? creationTarget : undefined,
 			isNewSessionTargetAvailable: (folder, target) => isEqual(folder, creationTarget.folderUri) && target?.providerId === creationTarget.providerId,
@@ -156,6 +161,54 @@ suite('NewChatInSessionsWindowAction', () => {
 		});
 	});
 
+	test('in a window switched to a workspace, starts the new session in that workspace, with the agent of a session of the workspace only; without the rail, in the workspace of the session it shows', async () => {
+		const app: IRecentSessionWorkspace = { uri: URI.file('/workspaces/app.code-workspace'), name: 'App', folders: [URI.file('/work/client'), URI.file('/work/server')], owned: true };
+		const createSession = (workspaceFile: URI | undefined, folder: URI) => upcastPartial<ITestSessionWithChat>({
+			providerId: 'local', sessionType: 'copilot', resource: URI.parse('local:/existing'),
+			workspace: constObservable(upcastPartial<ISessionWorkspace>({ uri: folder, ...(workspaceFile ? { workspaceConfig: { uri: workspaceFile, name: 'App', folders: app.folders } } : {}) })),
+		});
+		const open = async (active: ITestSessionWithChat, railEnabled = true) => {
+			const instantiationService = store.add(new TestInstantiationService());
+			const opened: (IOpenNewSessionOptions | undefined)[] = [];
+			instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+			instantiationService.stub(INewSessionComposerService, { notifyUserNavigation() { } });
+			instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
+			instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
+			instantiationService.stub(ISessionsProvidersService, { getProvider: () => undefined });
+			instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+			const rail = new TestActiveSessionWorkspaceService([app]);
+			rail.enabled.set(railEnabled, undefined);
+			if (railEnabled) {
+				rail.setActiveWorkspace(app.uri);
+			}
+			instantiationService.stub(IActiveSessionWorkspaceService, rail);
+			instantiationService.stub(ISessionsManagementService, { getNewSessionTarget: () => undefined, isNewSessionTargetAvailable: () => true });
+			instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+				activeSession: constObservable(active),
+				openNewSession: async options => {
+					opened.push(options?.newComposer ? undefined : options);
+					return { session: undefined, trustDeclined: false };
+				},
+			}));
+			stubMissingSessionHostsFromSessionsService(instantiationService);
+			await instantiationService.invokeFunction(accessor => new NewChatInSessionsWindowAction().run(accessor));
+			return opened.map(options => ({ folder: options?.folderUri?.path, workspace: options?.workspaceConfig?.uri.path, folders: options?.workspaceConfig?.folders.map(folder => folder.path), providerId: options?.providerId, sessionTypeId: options?.sessionTypeId }));
+		};
+
+		assert.deepStrictEqual({
+			// The session works in a worktree of the workspace's first folder, which is not where the new session starts
+			fromSessionOfWorkspace: await open(createSession(app.uri, URI.file('/work/client.worktrees/fix'))),
+			fromOtherSession: await open(createSession(undefined, URI.file('/elsewhere'))),
+			withoutRailFromSessionOfWorkspace: await open(createSession(app.uri, URI.file('/work/client.worktrees/fix')), false),
+			withoutRailFromOtherSession: await open(createSession(undefined, URI.file('/elsewhere')), false),
+		}, {
+			fromSessionOfWorkspace: [{ folder: '/work/client', workspace: '/workspaces/app.code-workspace', folders: ['/work/client', '/work/server'], providerId: 'local', sessionTypeId: 'copilot' }],
+			fromOtherSession: [{ folder: '/work/client', workspace: '/workspaces/app.code-workspace', folders: ['/work/client', '/work/server'], providerId: undefined, sessionTypeId: undefined }],
+			withoutRailFromSessionOfWorkspace: [{ folder: '/work/client', workspace: '/workspaces/app.code-workspace', folders: ['/work/client', '/work/server'], providerId: 'local', sessionTypeId: 'copilot' }],
+			withoutRailFromOtherSession: [{ folder: '/elsewhere', workspace: undefined, folders: undefined, providerId: 'local', sessionTypeId: 'copilot' }],
+		});
+	});
+
 	test('does not fall back to another provider when the explicit target is unavailable', async () => {
 		const fixture = createCommand({ available: false, active: true });
 		await assert.rejects(async () => fixture.run({ noWorkspace: true, agentHostProvider: 'copilotcli' }), /unavailable/);
@@ -170,6 +223,7 @@ suite('NewChatInSessionsWindowAction', () => {
 		instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
 		instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
 		instantiationService.stub(ISessionsProvidersService, { getProvider: () => undefined });
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 		instantiationService.stub(ISessionsManagementService, {});
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: constObservable(undefined),

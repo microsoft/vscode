@@ -260,7 +260,7 @@ suite('EditorWindowSessionsList', () => {
 	test('with its header in the view title, the Sessions view shows only the find widget in its header row while Find is open, at the row\'s full width', () => {
 		const update = Reflect.get(SessionsView.prototype, 'updateHeaderLayout') as (this: object) => void;
 		const header = { row: mainWindow.document.createElement('div'), label: mainWindow.document.createElement('div'), actions: mainWindow.document.createElement('div'), toolbar: undefined };
-		const host = { sessionsHeaders: new Set([header]), headerInTitle: true, isFindWidgetOpen: true, grouping: SessionsGrouping.Workspace };
+		const host = { sessionsHeaders: new Set([header]), headerInTitle: true, isFindWidgetOpen: true, grouping: SessionsGrouping.Workspace, windowScope: { switchedWorkspace: constObservable(undefined) } };
 		const display = () => ({ row: header.row.style.display, label: header.label.style.display, actions: header.actions.style.display });
 		update.call(host);
 		const findOpen = display();

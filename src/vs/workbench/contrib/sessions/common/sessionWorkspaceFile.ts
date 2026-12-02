@@ -16,12 +16,20 @@ import { localize } from '../../../../nls.js';
 import { WORKSPACE_SUFFIX } from '../../../../platform/workspace/common/workspace.js';
 import { getStoredWorkspaceFolder, IStoredWorkspaceFolder, isStoredWorkspaceFolder, toWorkspaceFolders } from '../../../../platform/workspaces/common/workspaces.js';
 
-/** The name, icon and color stored in a `.code-workspace` file. */
+/**
+ * The most characters of a workspace's description that are read from its file, which anyone may have written: the
+ * description is sent to the agent with the sessions of the workspace.
+ */
+export const SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH = 1000;
+
+/** The name, icon, color and description stored in a `.code-workspace` file. */
 export interface ISessionWorkspaceFileMetadata {
 	/** The `name` property, or else the file name without its suffix, as VS Code names the workspace. */
 	readonly name: string;
 	readonly icon?: string;
 	readonly color?: string;
+	/** What tells the agent how the workspace's folders relate, at most {@link SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH} characters. */
+	readonly description?: string;
 }
 
 /** The content of a `.code-workspace` file that the Agents window reads. */
@@ -37,17 +45,19 @@ export interface ISessionWorkspaceFileEdit {
 	readonly folders?: readonly URI[];
 	readonly icon?: string | null;
 	readonly color?: string | null;
+	readonly description?: string | null;
 }
 
 const NAME_PROPERTY = 'name';
 const ICON_PROPERTY = 'icon';
 const COLOR_PROPERTY = 'color';
+const DESCRIPTION_PROPERTY = 'description';
 const FOLDERS_PROPERTY = 'folders';
 
 const formattingOptions: FormattingOptions = { insertSpaces: false, tabSize: 4, eol: '\n' };
 
 interface IParsedWorkspaceFile {
-	readonly stored: { readonly name?: unknown; readonly icon?: unknown; readonly color?: unknown };
+	readonly stored: { readonly name?: unknown; readonly icon?: unknown; readonly color?: unknown; readonly description?: unknown };
 	readonly folders: IStoredWorkspaceFolder[];
 	/** The folder entries that are not read: invalid ones, and paths in a local file of a remote workspace. */
 	readonly skipped: unknown[];
@@ -121,6 +131,10 @@ export class SessionWorkspaceFile {
 		if (edit.color !== undefined) {
 			content = applyEdits(content, setProperty(content, [COLOR_PROPERTY], edit.color ?? undefined, formattingOptions));
 		}
+		if (edit.description !== undefined) {
+			// An empty description is no description
+			content = applyEdits(content, setProperty(content, [DESCRIPTION_PROPERTY], edit.description?.trim() || undefined, formattingOptions));
+		}
 		content = content.endsWith('\n') ? content : `${content}\n`;
 		this.parse(content, uri);
 		return content;
@@ -138,7 +152,7 @@ export class SessionWorkspaceFile {
 	private _readWorkspaceFile(content: string, uri: URI, remoteAuthorityOverride: string | undefined): IParsedWorkspaceFile {
 		const invalid = () => new Error(localize('invalidWorkspaceFile', "'{0}' is not a valid workspace file.", basename(uri)));
 		const errors: ParseError[] = [];
-		const stored: { folders?: unknown; remoteAuthority?: unknown; name?: unknown; icon?: unknown; color?: unknown } | undefined = parse(content, errors);
+		const stored: { folders?: unknown; remoteAuthority?: unknown; name?: unknown; icon?: unknown; color?: unknown; description?: unknown } | undefined = parse(content, errors);
 		if (errors.length || !isObject(stored) || !Array.isArray(stored.folders)) {
 			throw invalid();
 		}
@@ -163,11 +177,12 @@ export class SessionWorkspaceFile {
 		return { stored, folders, skipped, remotePaths };
 	}
 
-	/** Reads the name, icon and color of a parsed `.code-workspace` file. */
+	/** Reads the name, icon, color and description of a parsed `.code-workspace` file. */
 	private _readWorkspaceFileMetadata(stored: IParsedWorkspaceFile['stored'], uri: URI): ISessionWorkspaceFileMetadata {
 		const icon = this._readStringProperty(stored.icon);
 		const color = this._readStringProperty(stored.color);
-		return { name: this._readStringProperty(stored.name) ?? this.getBasename(uri), ...(icon ? { icon } : {}), ...(color ? { color } : {}) };
+		const description = this._readStringProperty(stored.description)?.slice(0, SESSION_WORKSPACE_DESCRIPTION_MAX_LENGTH);
+		return { name: this._readStringProperty(stored.name) ?? this.getBasename(uri), ...(icon ? { icon } : {}), ...(color ? { color } : {}), ...(description ? { description } : {}) };
 	}
 
 	private _readStringProperty(value: unknown): string | undefined {

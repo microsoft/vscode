@@ -20380,7 +20380,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				folders: [api.toString(), web.toString()],
 				workspaceConfig: 'Project',
 				created: [[api.toString(), web.toString()]],
-				multiRoot: { workspaceFile: projectFile.toString() },
+				multiRoot: { workspaceFile: projectFile.toString(), name: 'Project' },
 				firstSend: [api.toString(), web.toString()],
 			});
 		});
@@ -20400,7 +20400,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			}, {
 				folders: [api.toString()],
 				firstSend: [api.toString()],
-				firstSendMultiRoot: { workspaceFile: projectFile.toString() },
+				firstSendMultiRoot: { workspaceFile: projectFile.toString(), name: 'Project' },
 				capabilities: undefined,
 			});
 		});

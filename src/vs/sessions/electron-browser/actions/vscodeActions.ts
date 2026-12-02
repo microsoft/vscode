@@ -34,7 +34,10 @@ import { OpenInVSCodeTitleBarWidget } from '../../browser/widget/openInVSCodeWid
 import { IActionViewItemService } from '../../../platform/actions/browser/actionViewItemService.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { getEditorWindowSessionResource, notifyEditorWindowSessionUnsupported, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { getEditorWindowSessionResource, getSessionWorkspaceFileToOpen, notifyEditorWindowSessionUnsupported, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { ISessionWorkspacesService } from '../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { IActiveSessionWorkspaceService } from '../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
+import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
 import { IFolderToOpen, IOpenedMainWindow } from '../../../platform/window/common/window.js';
 import { ILabelService, Verbosity } from '../../../platform/label/common/label.js';
@@ -79,8 +82,12 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 	const tunnelAgentHostService = accessor.get(ITunnelAgentHostService);
 	const notificationService = accessor.get(INotificationService);
 	const labelService = accessor.get(ILabelService);
+	const sessionWorkspacesService = accessor.get(ISessionWorkspacesService);
+	const activeSessionWorkspaceService = accessor.get(IActiveSessionWorkspaceService);
+	const extUri = accessor.get(IUriIdentityService).extUri;
 
-	const folders = (chat ?? session?.mainChat.get())?.workspace.get()?.folders;
+	const workspace = (chat ?? session?.mainChat.get())?.workspace.get();
+	const folders = workspace?.folders;
 	if (!session || !folders?.length) {
 		const remoteAuthority = session && resolveRemoteAuthority(session.providerId, sessionsProvidersService, remoteAgentHostService);
 		return nativeHostService.openWindow(remoteAuthority ? { remoteAuthority } : undefined);
@@ -103,7 +110,10 @@ export async function openSessionInVSCode(accessor: ServicesAccessor, session: I
 	if (typeof editorChatSession === 'string') {
 		notifyEditorWindowSessionUnsupported(notificationService, editorChatSession);
 	}
-	return nativeHostService.openWindow(foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
+	// In a window that shows its workspaces in the rail, a session that works in the folders of the workspace it was
+	// created in opens that workspace itself
+	const workspaceFile = getSessionWorkspaceFileToOpen(workspace, sessionWorkspacesService, activeSessionWorkspaceService, extUri);
+	return nativeHostService.openWindow(workspaceFile ? [{ workspaceUri: workspaceFile }] : foldersToOpen, { forceNewWindow: true, chatSessionToOpen: URI.isUri(editorChatSession) ? editorChatSession : undefined });
 }
 
 /**

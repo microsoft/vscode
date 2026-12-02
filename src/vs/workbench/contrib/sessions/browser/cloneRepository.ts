@@ -9,12 +9,16 @@ import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 
-export async function cloneRepository(commandService: ICommandService, notificationService: INotificationService, url: string): Promise<URI | undefined> {
+/**
+ * Clones the repository of `url` with the Git extension, into a folder of its own in `parentPath`; without one, the Git
+ * extension asks where to. Returns the folder of the clone, or `undefined` when the user cancels or it fails.
+ */
+export async function cloneRepository(commandService: ICommandService, notificationService: INotificationService, url: string, parentPath?: string): Promise<URI | undefined> {
 	try {
 		const repositoryPath = await commandService.executeCommand<string>(
 			'git.clone',
 			url,
-			undefined,
+			parentPath,
 			{ postCloneAction: 'none', returnRepositoryPath: true },
 		);
 		if (repositoryPath?.endsWith('.code-workspace')) {

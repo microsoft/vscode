@@ -63,6 +63,8 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { getSessionsPickerChatWindow, MOVE_CHAT_TO_SESSION_ACTION_ID, MOVE_SESSION_INTO_SESSION_ACTION_ID, NewSessionActionViewItem, NewSessionSplitButtonActionViewItem, openPickedNewSession, openPickedSessionInChatWindow, type NewSessionButtonStyle, PROMOTE_CHAT_TO_SESSION_ACTION_ID, SessionConversationActionsContribution, SessionListActionsExperimentContribution } from '../../browser/sessionsActions.js';
 import '../../../chat/browser/chat.contribution.js';
 import { NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { IActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
+import { TestActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ArchiveChatAction, ArchiveSessionAction } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { createTestSession, TestCommandService } from './sessionsListTestUtils.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
@@ -2248,6 +2250,8 @@ suite('Sessions - Actions', () => {
 	test('New Session prefills a supplied prompt and only inherits available quick-chat targets', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+		// A window at Home, which is switched to no workspace
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 		instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
 		const { session } = createTestSession('prompted');
 		const activeSession = upcastPartial<ITestSessionWithChat>(session);
@@ -2322,6 +2326,8 @@ suite('Sessions - Actions', () => {
 			test(`New Session preserves ${scenario.name} inheritance with toSide=${toSide}`, async () => {
 				const instantiationService = disposables.add(new TestInstantiationService());
 				instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+				// A window at Home, which is switched to no workspace
+				instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 				instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
 				instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
 				const composerService = disposables.add(new NewSessionComposerService());
@@ -2371,6 +2377,8 @@ suite('Sessions - Actions', () => {
 			test(`New Session preserves container intent across repeated New (pending: ${pending}, toSide: ${toSide})`, async () => {
 				const instantiationService = disposables.add(new TestInstantiationService());
 				instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+				// A window at Home, which is switched to no workspace
+				instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 				instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
 				instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
 				const composerService = disposables.add(new NewSessionComposerService());
@@ -2477,6 +2485,8 @@ suite('Sessions - Actions', () => {
 		const run = async (toSide: boolean | undefined, noWorkspaceChecked: boolean) => {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+			// A window at Home, which is switched to no workspace
+			instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 			instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
 			instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
 			const composerService = disposables.add(new NewSessionComposerService());
@@ -2859,6 +2869,8 @@ suite('Sessions - Actions', () => {
 	test('New Session uses the active native canvas for plain invocations and incidental toolbar context', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+		// A window at Home, which is switched to no workspace
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 		instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
 		instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
 		let canvasRequests = 0;
@@ -2927,6 +2939,8 @@ suite('Sessions - Actions', () => {
 	test('New Session uses the displayed custom view for plain invocations and incidental toolbar context', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
+		// A window at Home, which is switched to no workspace
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 		instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
 		let hosted = 0;
 		let opened = 0;
@@ -2954,6 +2968,8 @@ suite('Sessions - Actions', () => {
 	test('New Session propagates opening failures', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const error = new Error('Opening failed');
+		// A window at Home, which is switched to no workspace
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 		instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
 		instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
 			readonly activeSession = constObservable(undefined);

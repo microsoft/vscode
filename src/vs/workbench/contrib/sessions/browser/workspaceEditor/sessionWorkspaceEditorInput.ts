@@ -22,7 +22,8 @@ import { ISessionGroup } from '../sessionGroupsService.js';
  */
 export type SessionWorkspaceEditorTarget =
 	| { readonly kind: 'edit'; readonly workspace: IRecentSessionWorkspace }
-	| { readonly kind: 'new' }
+	/** A new workspace, which starts with `folders`, such as the folder the composer it is created from has selected. */
+	| { readonly kind: 'new'; readonly folders?: readonly URI[] }
 	| { readonly kind: 'group'; readonly group: ISessionGroup }
 	| { readonly kind: 'newGroup' };
 

@@ -7,7 +7,10 @@ import assert from 'assert';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
-import { IOpenedMainWindow, IOpenEmptyWindowOptions, IOpenWindowOptions, IWindowOpenable, isFolderToOpen } from '../../../platform/window/common/window.js';
+import { IOpenedMainWindow, IOpenEmptyWindowOptions, IOpenWindowOptions, IWindowOpenable, isFolderToOpen, isWorkspaceToOpen } from '../../../platform/window/common/window.js';
+import { ISessionWorkspacesService } from '../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { TestActiveSessionWorkspaceService, TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
+import { IActiveSessionWorkspaceService } from '../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
 import { constObservable } from '../../../base/common/observable.js';
 import { hasKey } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
@@ -51,6 +54,10 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(ITunnelAgentHostService, upcastPartial<ITunnelAgentHostService>({ getSelectedServerType: () => undefined }));
 		notifications = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
+		// A window that knows no workspaces, unless a test gives it some
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
+		// A window that shows its workspaces in the rail
+		instantiationService.stub(IActiveSessionWorkspaceService, new TestActiveSessionWorkspaceService());
 	});
 
 	test('shows return action only when there is no other main window', () => {
@@ -127,6 +134,47 @@ suite('VS Code Actions', () => {
 			forceNewWindow: true,
 			chatSessionToOpen: 'test:/multi-folder',
 		}]);
+	});
+
+	test('in a window with the workspace rail, opens the workspace a session was created in, while the session works in exactly that workspace\'s folders', async () => {
+		const file = URI.file('/workspaces/app.code-workspace');
+		const folders = [URI.file('/repo-a'), URI.file('/repo-b')];
+		// A folder that is listed as a workspace itself, as one from before workspaces always had a file, has no file to open
+		const folderEntry = URI.file('/repo-c');
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([{ uri: file, name: 'App', folders, owned: true }, { uri: folderEntry, name: 'repo-c', folders: [folderEntry], owned: false }]));
+		const rail = new TestActiveSessionWorkspaceService();
+		instantiationService.stub(IActiveSessionWorkspaceService, rail);
+		const opened: string[][] = [];
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]): Promise<void> {
+				opened.push(Array.isArray(toOpen) ? toOpen.map(openable => isWorkspaceToOpen(openable) ? `workspace:${openable.workspaceUri.path}` : isFolderToOpen(openable) ? `folder:${openable.folderUri.path}` : 'file') : []);
+			}
+		}());
+
+		for (const session of [
+			createSession('in-workspace', true, [folders[1], folders[0]], undefined, file),
+			createSession('in-worktree', true, [URI.file('/repo-a.worktrees/fix'), folders[1]], undefined, file),
+			createSession('in-one-folder', true, [folders[0]], undefined, file),
+			createSession('unknown-workspace', true, folders, undefined, URI.file('/workspaces/gone.code-workspace')),
+			createSession('folders-alone', true, folders),
+			createSession('in-folder-entry', true, [folderEntry], undefined, folderEntry),
+		]) {
+			await instantiationService.invokeFunction(openSessionInVSCode, session);
+		}
+		rail.enabled.set(false, undefined);
+		await instantiationService.invokeFunction(openSessionInVSCode, createSession('without-rail', true, folders, undefined, file));
+
+		assert.deepStrictEqual(opened, [
+			['workspace:/workspaces/app.code-workspace'],
+			// The worktree the session works in is not a folder of the workspace
+			['folder:/repo-a.worktrees/fix', 'folder:/repo-b'],
+			['folder:/repo-a'],
+			['folder:/repo-a', 'folder:/repo-b'],
+			['folder:/repo-a', 'folder:/repo-b'],
+			['folder:/repo-c'],
+			// A window without the rail opens the folders, as it did before the rail
+			['folder:/repo-a', 'folder:/repo-b'],
+		]);
 	});
 
 	test('opens an empty local editor window without a remote session workspace', async () => {
@@ -368,7 +416,7 @@ function createWindow(id: number): IOpenedMainWindow {
 }
 
 /** A provider's session: created per its status, with no pane state; `folders` are its main chat's workspace. */
-function createSession(id: string, isCreated: boolean, folders?: URI[], resource = URI.from({ scheme: 'test', path: `/${id}` })): ISession {
+function createSession(id: string, isCreated: boolean, folders?: URI[], resource = URI.from({ scheme: 'test', path: `/${id}` }), workspaceFile?: URI): ISession {
 	const workspace = constObservable(folders ? {
 		uri: URI.from({ scheme: 'test', path: `/${id}/workspace` }),
 		label: id,
@@ -381,6 +429,8 @@ function createSession(id: string, isCreated: boolean, folders?: URI[], resource
 		})),
 		requiresWorkspaceTrust: false,
 		isVirtualWorkspace: false,
+		// The workspace the session was created in, with the folders the session has
+		...(workspaceFile ? { workspaceConfig: { uri: workspaceFile, name: id, folders } } : {}),
 	} : undefined);
 	const mainChat = new class extends mock<IChat>() {
 		override readonly resource = URI.from({ scheme: 'test', path: `/${id}/chat` });

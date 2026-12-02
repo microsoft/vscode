@@ -398,6 +398,11 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(folder), label: basename(folder), description: folder.path };
 	}
 
+	/** The {@link IInboxWorkspaceFilter.workspaceRow row} of a workspace file on this computer, which scopes to the sessions created in it. */
+	static toLocalInboxWorkspaceRow(workspaceFile: URI, label: string): IInboxWorkspaceFilter {
+		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(workspaceFile), label, workspaceRow: true };
+	}
+
 	private static isSameWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, extUri: IExtUri): boolean {
 		return a.environment === b.environment && !!a.workspaceRow === !!b.workspaceRow && extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
 	}

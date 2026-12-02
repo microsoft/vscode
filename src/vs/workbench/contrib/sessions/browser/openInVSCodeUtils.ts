@@ -19,6 +19,37 @@ import { Schemas } from '../../../../base/common/network.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
 import { findDevContainerSample } from '../../../../platform/agentHost/common/devContainerSamples.js';
 import { localize } from '../../../../nls.js';
+import { IExtUri } from '../../../../base/common/resources.js';
+import { ISessionWorkspace } from '../../../services/sessions/common/session.js';
+import { IActiveSessionWorkspaceService } from '../common/activeSessionWorkspace.js';
+import { ISessionWorkspacesService } from '../common/sessionWorkspaces.js';
+import { SessionWorkspaceEditorInput } from './workspaceEditor/sessionWorkspaceEditorInput.js';
+
+/**
+ * The `.code-workspace` file an editor window opens for a session or chat that works in `workspace`, in a window that
+ * shows its workspaces in the rail: the file of the workspace it was created in, while it works in exactly that
+ * workspace's folders as they are now. The editor window is then that same workspace, rather than an untitled one of the
+ * same folders, and opening it again returns to its window.
+ *
+ * `undefined` when it was created for folders alone, when it works elsewhere, such as in a worktree of one of the
+ * workspace's folders or in only some of them, or when the workspace is not known, is missing or has no file, or is not
+ * on this computer: the editor window then opens the folders it works in, as a window without the rail always does.
+ */
+export function getSessionWorkspaceFileToOpen(workspace: ISessionWorkspace | undefined, sessionWorkspacesService: ISessionWorkspacesService, activeSessionWorkspaceService: Pick<IActiveSessionWorkspaceService, 'enabled'>, extUri: IExtUri): URI | undefined {
+	const workspaceFile = workspace?.workspaceConfig?.uri;
+	if (!workspace || !workspaceFile || !activeSessionWorkspaceService.enabled.get()) {
+		return undefined;
+	}
+	// As the workspaces service knows it now, such as after a rename or a change of its folders
+	const known = sessionWorkspacesService.getWorkspace(workspaceFile);
+	if (!known || known.missing || known.uri.scheme !== Schemas.file || !SessionWorkspaceEditorInput.hasWorkspaceFile(extUri, known)) {
+		return undefined;
+	}
+	const workingDirectories = new Set(workspace.folders.map(folder => extUri.getComparisonKey(folder.workingDirectory)));
+	return known.folders.length === workingDirectories.size && known.folders.every(folder => workingDirectories.has(extUri.getComparisonKey(folder)))
+		? known.uri
+		: undefined;
+}
 
 export interface IDevContainerSourceWorkspace {
 	readonly folderUri: URI;

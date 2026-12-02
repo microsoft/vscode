@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { constObservable, IObservable } from '../../../../base/common/observable.js';
+import { constObservable, derived, IObservable } from '../../../../base/common/observable.js';
 import type { ResolveSessionConfigResult } from '../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -24,6 +24,28 @@ export function observableSessionWorkspacesEnabled(configurationService: IConfig
 	return productService.quality === 'stable'
 		? constObservable(false)
 		: observableConfigValue(SESSIONS_WORKSPACES_ENABLED_SETTING, false, configurationService);
+}
+
+/** How the Agents window shows its workspaces. Read whether it shows the rail through {@link observableSessionWorkspaceRailEnabled}. */
+export const SESSIONS_WORKSPACES_LAYOUT_SETTING = 'sessions.workspaces.layout';
+
+/** The values of {@link SESSIONS_WORKSPACES_LAYOUT_SETTING}. Both show the same sessions: changing it moves none. */
+export const enum SessionWorkspacesLayout {
+	/** Workspaces are sections of the Sessions list. */
+	Sections = 'sections',
+	/** Workspaces are tabs of a rail at the left of the Sessions list, which lists the sessions of one tab at a time. */
+	Rail = 'rail',
+}
+
+/**
+ * Whether the Agents window shows its workspaces in a rail: where it offers workspaces (see
+ * {@link observableSessionWorkspacesEnabled}), while {@link SESSIONS_WORKSPACES_LAYOUT_SETTING} is
+ * {@link SessionWorkspacesLayout.Rail}.
+ */
+export function observableSessionWorkspaceRailEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
+	const workspacesEnabled = observableSessionWorkspacesEnabled(configurationService, productService);
+	const layout = observableConfigValue<string>(SESSIONS_WORKSPACES_LAYOUT_SETTING, SessionWorkspacesLayout.Sections, configurationService);
+	return derived(reader => workspacesEnabled.read(reader) && layout.read(reader) === SessionWorkspacesLayout.Rail);
 }
 
 export const SESSIONS_CHAT_TABS_SETTING = 'sessions.showChatTabs';

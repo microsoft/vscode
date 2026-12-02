@@ -13,8 +13,12 @@ import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier, isSingleFolderW
 import { IOpenConfiguration, OpenContext } from './windows.js';
 
 export function sendAgentsWindowOpenIntent(window: ICodeWindow, isExistingWindow: boolean, openConfig: IOpenConfiguration, options: IOpenAgentsWindowOptions): void {
-	// A focus-only open must not navigate or cancel a pending reveal in an existing window.
+	// A focus-only open must not navigate or cancel a pending reveal in an existing window. It still tells the window
+	// the workspace of the editor window it comes from, which the window can add to its workspaces without navigating.
 	if (isExistingWindow && openConfig.context === OpenContext.API && options.reveal === undefined) {
+		if (options.workspace) {
+			window.sendWhenReady('vscode:addAgentsWorkspace', CancellationToken.None, options.workspace);
+		}
 		return;
 	}
 

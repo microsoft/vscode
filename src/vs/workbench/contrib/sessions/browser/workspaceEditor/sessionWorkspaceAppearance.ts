@@ -69,7 +69,12 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 	return readable ? color : asCssVariable(foreground);
 }
 
-/** The icon of a workspace: the registered icon it keeps, otherwise a folder. */
-export function getSessionWorkspaceIcon(icon: string | undefined): ThemeIcon {
-	return icon && getIconRegistry().getIcon(icon) ? ThemeIcon.fromId(icon) : Codicon.folder;
+/**
+ * The icon of a workspace: the registered icon it keeps, otherwise a folder.
+ *
+ * @param workspaceFile Whether the workspace is saved in a workspace file, a set of folders, which the sessions list tells
+ * from a folder: without an icon of its own, it has that of a workspace's folders rather than a folder's.
+ */
+export function getSessionWorkspaceIcon(icon: string | undefined, workspaceFile = false): ThemeIcon {
+	return icon && getIconRegistry().getIcon(icon) ? ThemeIcon.fromId(icon) : workspaceFile ? Codicon.rootFolder : Codicon.folder;
 }

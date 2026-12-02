@@ -14,6 +14,7 @@ import { ISessionsPartService } from '../../../services/sessions/browser/session
 import { isEqual } from '../../../../base/common/resources.js';
 import { WorkspaceSelectionOrigin } from '../../../services/sessions/common/workspaceSelection.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../common/sessionsManagement.js';
+import { ISessionWorkspacesService, toSessionWorkspaceConfig } from '../common/sessionWorkspaces.js';
 import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from './mobile/mobileSheetNavigation.js';
 import { INewSessionComposerService } from './newSessionComposerService.js';
 import { ISessionsNavigationService } from './sessionsNavigationService.js';
@@ -30,6 +31,7 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@INewSessionComposerService private readonly newSessionComposerService: INewSessionComposerService,
 		@ICommandService private readonly commandService: ICommandService,
+		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
 	) { }
 
 	get mainWindowHost(): ISessionHost {
@@ -64,7 +66,10 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 		this.sessionsService.focusActiveSession();
 	}
 
-	/** In the new-session view of the grid, picking the workspace of `like`, or with `environmentOnly`, its environment. */
+	/**
+	 * In the new-session view of the grid, picking the workspace of `like`, or with `environmentOnly`, its environment. The
+	 * workspace is the workspace file that `like` was created in, with the folders it has now, else the folder of `like`.
+	 */
 	async openNewSessionLike(like: ISession | undefined, environmentOnly: boolean): Promise<void> {
 		this.newSessionComposerService.notifyUserWorkspaceSelection();
 		await this.sessionsService.openNewSession();
@@ -75,7 +80,13 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 			sessionView?.selectEnvironment(like.providerId);
 		} else if (like && folderUri) {
 			const target = inheritableSessionTarget(this.sessionsManagementService, like, folderUri);
-			sessionView?.selectWorkspace(target.folderUri ?? folderUri, { providerId: target.providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
+			// Not where its provider creates the folder's sessions elsewhere, such as another host's checkout of it
+			const workspace = target.folderUri ? undefined : this.getSessionWorkspace(like);
+			sessionView?.selectWorkspace(workspace?.folders[0] ?? target.folderUri ?? folderUri, {
+				providerId: target.providerId,
+				selectionOrigin: WorkspaceSelectionOrigin.User,
+				...(workspace ? { workspaceConfig: toSessionWorkspaceConfig(workspace) } : undefined),
+			});
 		}
 
 		// On mobile web, the sidebar drawer covers the viewport; close it so the new session view becomes visible after
@@ -85,6 +96,13 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 		}
 
 		this.sessionsService.focusActiveSession();
+	}
+
+	/** The workspace file that a session was created in, as the window has it now, where workspaces are on and it has folders. */
+	private getSessionWorkspace(session: ISession) {
+		const workspaceFile = session.workspace.get()?.workspaceConfig?.uri;
+		const workspace = workspaceFile && this.sessionWorkspacesService.enabled.get() ? this.sessionWorkspacesService.getWorkspace(workspaceFile) : undefined;
+		return workspace && !workspace.missing && workspace.folders.length > 0 ? workspace : undefined;
 	}
 
 	async closeArchivedChat(session: ISession, chat: IChat): Promise<void> {

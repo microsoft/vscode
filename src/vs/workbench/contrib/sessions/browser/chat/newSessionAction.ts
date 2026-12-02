@@ -29,6 +29,8 @@ import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
 import { INewSessionComposerService } from '../newSessionComposerService.js';
 import { ISessionDraftsService } from '../sessionDraftsService.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
+import { getWorkspaceNewSessionTarget, IActiveSessionWorkspaceService, isSessionInWorkspace } from '../../common/activeSessionWorkspace.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 
 /** The folder, provider and agent a new session inherits ({@link getInheritedNewSessionTarget}). */
 export interface IInheritedNewSessionTarget extends Pick<ICreateNewSessionOptions, 'providerId' | 'sessionTypeId'> {
@@ -160,9 +162,16 @@ export class NewChatInSessionsWindowAction extends Action2 {
 			sendPrompt();
 			return;
 		}
+		// A window that is switched to a workspace starts its new session in that workspace, whose sessions share its
+		// folders, rather than in the one folder of the session it shows; one that is not switched between workspaces, in
+		// the workspace of the session it shows. The agent of a session that is not of the workspace is not inherited.
+		const activeWorkspace = accessor.get(IActiveSessionWorkspaceService).getNewSessionWorkspace(activeSession);
+		const workspaceTarget = activeWorkspace && getWorkspaceNewSessionTarget(activeWorkspace);
+		const inheritFrom = isQuickChat || (activeWorkspace && workspaceTarget && !isSessionInWorkspace(activeSession, activeWorkspace, accessor.get(IUriIdentityService).extUri)) ? undefined : activeSession;
 		const { session } = await sessionsService.openNewSession({
 			toSide: options?.toSide,
-			...getInheritedNewSessionTarget(sessionsManagementService, accessor.get(ISessionsProvidersService), isQuickChat ? undefined : activeSession),
+			...getInheritedNewSessionTarget(sessionsManagementService, accessor.get(ISessionsProvidersService), inheritFrom),
+			...workspaceTarget,
 		});
 		sendPrompt();
 		return session?.resource;

@@ -35,6 +35,7 @@ Startup phone windows retain the existing mobile behavior.
 ```text
 Title bar
 Content
+├── Workspace rail column (desktop, experimental)
 ├── Sidebar
 ├── Main region
 │   ├── Sessions Part | Editor | Auxiliary Bar | Custom View Grid
@@ -54,6 +55,7 @@ The workbench omits the standard Activity Bar, Status Bar, and Banner. Part posi
 | Panel | Terminal and other panel views |
 | Custom View Grid | Contributed views that replace session content and keep the desktop bottom Panel |
 | Session Activity Bar column | The active chat's Session Activity Bar; a fixed-width grid view, not a part, shown only while that strip is in it |
+| Workspace rail column | The window's workspaces as a rail of tabs, Home first, at the left of the Sidebar; a fixed-width grid view, not a part, shown only while `sessions.workspaces.layout` is `rail` and `sessions.workspaces.enabled` is on, outside the phone layout. It stays with the Sidebar while the Panel is maximized |
 
 ### Chat windows
 

@@ -200,6 +200,69 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
+	test('an editor window\'s untitled workspace gets the workspace of exactly its folders, which the catalogue has or creates once, so the sessions of either file list together; once that is removed it gets none until a workspace of its folders is added again', async () => {
+		const { service } = await createService();
+		const untitled = localFile('/user/Workspaces/1700000000000/workspace.json');
+		const describe = (workspace: IRecentSessionWorkspace | undefined) => workspace && { name: workspace.name, folders: workspace.folders.map(pathOf), files: workspace.previousUris?.map(pathOf) };
+		// Asked twice at once, as for a session of the editor window and as the Agents window is opened from it
+		const [first, again] = await Promise.all([service.adoptWorkspace(untitled, [vscode, chat]), service.adoptWorkspace(undefined, [chat, vscode])]);
+		// A workspace the catalogue has stands for another untitled workspace of its folders
+		await service.createWorkspace('Docs', [vscode, docs]);
+		const existing = await service.adoptWorkspace(localFile('/user/Workspaces/1700000000001/workspace.json'), [docs, vscode]);
+		const byUntitledFile = service.getWorkspace(untitled)?.name;
+		await service.removeWorkspace(first!.uri);
+		const afterRemoval = await service.adoptWorkspace(untitled, [vscode, chat]);
+		// Opening the Agents window from the editor window again adds a workspace of its folders, which is then its workspace
+		await service.adoptWorkspace(undefined, [vscode, chat]);
+		const afterAddingAgain = await service.adoptWorkspace(untitled, [vscode, chat]);
+
+		assert.deepStrictEqual({
+			first: describe(first),
+			sameWorkspace: extUri.isEqual(first?.uri, again?.uri),
+			existing: describe(existing),
+			byUntitledFile,
+			afterRemoval,
+			afterAddingAgain: describe(afterAddingAgain),
+			// An untitled workspace of one folder is that folder
+			oneFolder: await service.adoptWorkspace(localFile('/user/Workspaces/1700000000002/workspace.json'), [vscode]),
+			workspaces: service.managedWorkspaces.get().map(workspace => workspace.name),
+		}, {
+			first: { name: 'vscode + vscode-copilot-chat', folders: ['/work/vscode', '/work/vscode-copilot-chat'], files: ['/user/Workspaces/1700000000000/workspace.json'] },
+			sameWorkspace: true,
+			existing: { name: 'Docs', folders: ['/work/vscode', '/work/vscode-docs'], files: ['/user/Workspaces/1700000000001/workspace.json'] },
+			byUntitledFile: 'vscode + vscode-copilot-chat',
+			afterRemoval: undefined,
+			afterAddingAgain: { name: 'vscode + vscode-copilot-chat', folders: ['/work/vscode', '/work/vscode-copilot-chat'], files: ['/user/Workspaces/1700000000000/workspace.json'] },
+			oneFolder: undefined,
+			workspaces: ['vscode + vscode-copilot-chat', 'Docs'],
+		});
+	});
+
+	test('a workspace file that a session was created in becomes the workspace it is, unless the user removed it or it cannot be read; a file that is no workspace file is none', async () => {
+		const { service, fileService } = await createService();
+		const app = localFile('/work/app.code-workspace');
+		await fileService.writeFile(app, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }] }'));
+		const adopted = await service.adoptWorkspace(app, [vscode, docs]);
+		const managedAfterAdopting = snapshot(service.managedWorkspaces.get());
+		await service.removeWorkspace(app);
+
+		assert.deepStrictEqual({
+			adopted: adopted?.name,
+			managedAfterAdopting,
+			afterRemoval: await service.adoptWorkspace(app, [vscode, docs]),
+			unreadable: !!await refusal(service.adoptWorkspace(localFile('/work/gone.code-workspace'), [vscode, docs])),
+			noWorkspaceFile: await service.adoptWorkspace(localFile('/work/notes.json'), [vscode, docs]),
+			managed: snapshot(service.managedWorkspaces.get()),
+		}, {
+			adopted: 'app',
+			managedAfterAdopting: [{ name: 'app', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined }],
+			afterRemoval: undefined,
+			unreadable: true,
+			noWorkspaceFile: undefined,
+			managed: [],
+		});
+	});
+
 	test('renaming renames an owned workspace file, which old sessions still find it by, but never a file the user opened', async () => {
 		const fileService = await createFileService();
 		const storage = disposables.add(new TestStorageService());
@@ -228,6 +291,30 @@ suite('SessionWorkspacesService', () => {
 			byOldFile: 'Platform',
 			previousUrisAfterRestart: [pathOf(owned.uri)],
 			externalKeepsItsFile: '/work/external.code-workspace',
+		});
+	});
+
+	test('keeps the description in the workspace file, across edits and restarts, until it is removed, and takes one edited elsewhere', async () => {
+		const { service, fileService, storage } = await createService();
+		const created = await service.createWorkspace('Shop', [vscode, chat], undefined, ' backend owns the API. ');
+		const inFile = JSON.parse(await readFile(fileService, created.uri)).description;
+		// Another change keeps it
+		const renamed = await service.updateWorkspace(created.uri, { name: 'Store' });
+		const edited = await service.updateWorkspace(renamed.uri, { description: 'frontend calls the API.' });
+		const restarted = (await createService({ storage, fileService })).service.managedWorkspaces.get()[0].description;
+		// Edited in the file by someone else
+		await fileService.writeFile(edited.uri, VSBuffer.fromString((await readFile(fileService, edited.uri)).replace('frontend calls the API.', 'Written elsewhere.')));
+		const elsewhere = (await service.resolveWorkspaceFile(edited.uri)).description;
+		const removed = await service.updateWorkspace(edited.uri, { description: null });
+
+		assert.deepStrictEqual({
+			created: created.description, inFile, renamed: renamed.description, edited: edited.description, restarted, elsewhere,
+			removed: removed.description,
+			removedInFile: JSON.parse(await readFile(fileService, removed.uri)).description,
+		}, {
+			created: 'backend owns the API.', inFile: 'backend owns the API.', renamed: 'backend owns the API.', edited: 'frontend calls the API.', restarted: 'frontend calls the API.', elsewhere: 'Written elsewhere.',
+			removed: undefined,
+			removedInFile: undefined,
 		});
 	});
 

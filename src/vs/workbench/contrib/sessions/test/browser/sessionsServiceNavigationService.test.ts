@@ -19,6 +19,7 @@ import { IChat, ISession, ISessionFolder, ISessionWorkspace } from '../../../../
 import { SessionsServiceNavigationService } from '../../browser/sessionsServiceNavigationService.js';
 import { ISessionsService } from '../../browser/sessionsService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
 import { INewSessionComposerService } from '../../browser/newSessionComposerService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ISessionsNavigationService } from '../../browser/sessionsNavigationService.js';
@@ -32,8 +33,8 @@ suite('SessionsServiceNavigationService', () => {
 	const chat = upcastPartial<IChat>({ resource: URI.parse('chat:/a/side') });
 
 	/** The navigation over `sessionsService` and `sessionsPartService`, whose other services do nothing. */
-	function navigation(sessionsService: ISessionsService, sessionsPartService: ISessionsPartService, sessionsManagementService = upcastPartial<ISessionsManagementService>({})) {
-		return new SessionsServiceNavigationService(sessionsService, sessionsPartService, sessionsManagementService, upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => { } }), upcastPartial<ICommandService>({}));
+	function navigation(sessionsService: ISessionsService, sessionsPartService: ISessionsPartService, sessionsManagementService = upcastPartial<ISessionsManagementService>({}), sessionWorkspacesService = upcastPartial<ISessionWorkspacesService>({ enabled: constObservable(false) })) {
+		return new SessionsServiceNavigationService(sessionsService, sessionsPartService, sessionsManagementService, upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => { } }), upcastPartial<ICommandService>({}), sessionWorkspacesService);
 	}
 
 	/** The navigation over a sessions service that records what it is asked, with the grid's active pane showing `active` and its open chats. */
@@ -68,6 +69,7 @@ suite('SessionsServiceNavigationService', () => {
 			[ISessionsManagementService, upcastPartial<ISessionsManagementService>({})],
 			[INewSessionComposerService, upcastPartial<INewSessionComposerService>({})],
 			[ICommandService, upcastPartial<ICommandService>({})],
+			[ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({})],
 			[IEditorGroupsService, upcastPartial<IEditorGroupsService>({})],
 		);
 		const instantiationService = new InstantiationService(services, true);
@@ -159,11 +161,13 @@ suite('SessionsServiceNavigationService', () => {
 			notShown: ['forgetClosedSession a'],
 		});
 	});
-	test('opens a new session like a session in the new-session view: in its folder, or where its provider creates them, else with its environment only', async () => {
+	test('opens a new session like a session in the new-session view: in the workspace file it was created in, as it is now, else in its folder, or where its provider creates them, else with its environment only', async () => {
 		const folder = URI.file('/b');
 		const alternate = URI.parse('sandbox://host/b');
-		const like = (sessionId: string, providerId: string, root: URI | undefined) => upcastPartial<ISession>({ sessionId, providerId, sessionType: `${providerId}-type`, resource: URI.parse(`session:/${sessionId}`), workspace: constObservable(root && upcastPartial<ISessionWorkspace>({ folders: [upcastPartial<ISessionFolder>({ root })] })) });
-		const opened = async (session: ISession | undefined, environmentOnly: boolean) => {
+		// A workspace whose default folder changed since the session was created in it
+		const workspace: IRecentSessionWorkspace = { uri: URI.file('/workspaces/ab.code-workspace'), name: 'AB', folders: [URI.file('/a'), folder], owned: true };
+		const like = (sessionId: string, providerId: string, root: URI | undefined, workspaceFile?: URI) => upcastPartial<ISession>({ sessionId, providerId, sessionType: `${providerId}-type`, resource: URI.parse(`session:/${sessionId}`), workspace: constObservable(root && upcastPartial<ISessionWorkspace>({ folders: [upcastPartial<ISessionFolder>({ root })], workspaceConfig: workspaceFile && { uri: workspaceFile, name: 'AB', folders: [root] } })) });
+		const opened = async (session: ISession | undefined, environmentOnly: boolean, workspacesEnabled = true) => {
 			const calls: string[] = [];
 			const sessionsService = upcastPartial<ISessionsService>({
 				gridHost: upcastPartial<ISessionHost>({ session: constObservable(upcastPartial<ISession>({ sessionId: 'new' })) }),
@@ -172,7 +176,7 @@ suite('SessionsServiceNavigationService', () => {
 			});
 			const sessionsPartService = upcastPartial<ISessionsPartService>({
 				getSessionView: sessionId => upcastPartial<ISessionView>({
-					selectWorkspace: (folderUri, options) => { calls.push(`selectWorkspace ${sessionId} ${folderUri.toString()} ${options?.providerId}`); return undefined!; },
+					selectWorkspace: (folderUri, options) => { calls.push(`selectWorkspace ${sessionId} ${folderUri.toString()} ${options?.providerId}${options?.workspaceConfig ? ` in ${options.workspaceConfig.uri.path} of ${options.workspaceConfig.folders.length} folders` : ''}`); return undefined!; },
 					selectEnvironment: providerId => { calls.push(`selectEnvironment ${sessionId} ${providerId}`); return undefined!; },
 				}),
 			});
@@ -180,18 +184,25 @@ suite('SessionsServiceNavigationService', () => {
 				getNewSessionTarget: providerId => providerId === 'cloud' ? { providerId: 'cloud', sessionTypeId: 'cloud-type', folderUri: alternate } : undefined,
 				isNewSessionTargetAvailable: (_folderUri, target) => target?.providerId !== 'gone',
 			});
-			await navigation(sessionsService, sessionsPartService, sessionsManagementService).openNewSessionLike(session, environmentOnly);
+			const sessionWorkspacesService = upcastPartial<ISessionWorkspacesService>({ enabled: constObservable(workspacesEnabled), getWorkspace: uri => uri.toString() === workspace.uri.toString() ? workspace : undefined });
+			await navigation(sessionsService, sessionsPartService, sessionsManagementService, sessionWorkspacesService).openNewSessionLike(session, environmentOnly);
 			return calls;
 		};
 
 		assert.deepStrictEqual({
 			folder: await opened(like('s', 'local', folder), false),
+			workspaceFile: await opened(like('s', 'local', folder, workspace.uri), false),
+			workspaceFileWithoutWorkspaces: await opened(like('s', 'local', folder, workspace.uri), false, false),
+			unknownWorkspaceFile: await opened(like('s', 'local', folder, URI.file('/workspaces/gone.code-workspace')), false),
 			providerAlternate: await opened(like('s', 'cloud', folder), false),
 			unavailableAgent: await opened(like('s', 'gone', folder), false),
 			environmentOnly: await opened(like('s', 'jobs', undefined), true),
 			none: await opened(undefined, false),
 		}, {
 			folder: ['openNewSession', 'selectWorkspace new file:///b local', 'focusActiveSession'],
+			workspaceFile: ['openNewSession', 'selectWorkspace new file:///a local in /workspaces/ab.code-workspace of 2 folders', 'focusActiveSession'],
+			workspaceFileWithoutWorkspaces: ['openNewSession', 'selectWorkspace new file:///b local', 'focusActiveSession'],
+			unknownWorkspaceFile: ['openNewSession', 'selectWorkspace new file:///b local', 'focusActiveSession'],
 			providerAlternate: ['openNewSession', 'selectWorkspace new sandbox://host/b cloud', 'focusActiveSession'],
 			unavailableAgent: ['openNewSession', 'selectWorkspace new file:///b undefined', 'focusActiveSession'],
 			environmentOnly: ['openNewSession', 'selectEnvironment new jobs', 'focusActiveSession'],

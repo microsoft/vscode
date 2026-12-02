@@ -9,7 +9,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -24,13 +24,14 @@ import { IViewsService } from '../../../../../workbench/services/views/common/vi
 import { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { ISessionsSetUpService } from '../../../../browser/sessionsSetUpService.js';
 import { WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
-import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISession, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IOpenNewSessionOptions, ISessionNavigationRequest, ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { WorkspaceHandoffState } from '../../../sessions/browser/sessionsWindowOpenTelemetry.js';
 import { AgentsWindowWorkspaceHandoff, IAgentsWindowWorkspaceFolders, WORKSPACE_HANDOFF_TIMEOUT_MS } from '../../browser/agentsWindowWorkspaceHandoff.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/contrib/sessions/common/sessionWorkspaces.js';
+import { IActiveSessionWorkspaceService } from '../../../../../workbench/contrib/sessions/common/activeSessionWorkspace.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IChatDraft, reviveChatDraft, serializeChatDraft } from '../../../../../workbench/contrib/chat/common/attachments/chatDraft.js';
@@ -81,8 +82,19 @@ suite('Agents Window workspace handoff', () => {
 		const openedWorkspaceFiles: URI[] = [];
 		let openWorkspace = async (file: URI): Promise<IRecentSessionWorkspace> => { throw new Error(`Cannot read ${file.path}`); };
 		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+		// The folders of the untitled workspaces that the window was asked for a workspace of, which it has or creates
+		const adoptedFolders: string[][] = [];
+		let adoptWorkspace = async (folders: readonly URI[]): Promise<IRecentSessionWorkspace | undefined> => {
+			const name = folders.map(folder => extUri.basename(folder)).sort().join(' + ');
+			return { uri: URI.file(`/owned/${name}.code-workspace`), name, folders, owned: true };
+		};
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 			enabled: workspacesEnabled,
+			adoptWorkspace: (workspaceFile, folders) => {
+				assert.strictEqual(workspaceFile, undefined);
+				adoptedFolders.push(folders.map(folder => folder.path));
+				return adoptWorkspace(folders);
+			},
 			getWorkspace: uri => knownWorkspaces.find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => candidate.toString() === uri.toString())),
 			// Rereads the managed workspaces only, which leaves a VS Code recent as it was
 			refresh: async () => { },
@@ -90,6 +102,13 @@ suite('Agents Window workspace handoff', () => {
 				openedWorkspaceFiles.push(file);
 				return openWorkspace(file);
 			},
+		}));
+		// The workspace rail, which the window does not show unless a test turns it on
+		const railEnabled = observableValue('railEnabled', false);
+		const switchedWorkspaces: (string | undefined)[] = [];
+		instantiationService.stub(IActiveSessionWorkspaceService, upcastPartial<IActiveSessionWorkspaceService>({
+			enabled: railEnabled,
+			setActiveWorkspace: uri => { switchedWorkspaces.push(uri?.path); },
 		}));
 		const sessionsService = upcastPartial<ITestSessionsService>({
 			activeSession,
@@ -180,8 +199,9 @@ suite('Agents Window workspace handoff', () => {
 		const handoff = disposables.add(instantiationService.createInstance(AgentsWindowWorkspaceHandoff, whenStartupProvidersRegistered));
 		return {
 			handoff, composerService, sessionsService, sessionsPartService, activeSession, initialRestoreComplete, onWillSend, states, selections, notifications, openingOptions, storage, drafts,
-			draftOptions, noWorkspaceSelections, notificationMessages, remoteRequests, workspacesEnabled, knownWorkspaces, openedWorkspaceFiles,
+			draftOptions, noWorkspaceSelections, notificationMessages, remoteRequests, workspacesEnabled, knownWorkspaces, openedWorkspaceFiles, railEnabled, switchedWorkspaces, adoptedFolders,
 			set openWorkspaceResult(value: (file: URI) => Promise<IRecentSessionWorkspace>) { openWorkspace = value; },
+			set adoptWorkspaceResult(value: (folders: readonly URI[]) => Promise<IRecentSessionWorkspace | undefined>) { adoptWorkspace = value; },
 			set providerReady(value: boolean) { providerReady = value; },
 			set providerId(value: string) { providerId = value; },
 			set acceptsWorkspace(value: (folder: URI) => boolean) { acceptsWorkspace = value; },
@@ -812,7 +832,8 @@ suite('Agents Window workspace handoff', () => {
 			}, { file, folders }),
 			await run('unknown file is added', harness => harness.openWorkspaceResult = async () => workspace, { file, folders }),
 			await run('unreadable file selects its folders', () => { }, { file, folders }),
-			await run('untitled workspace selects its folders', () => { }, { folders }),
+			await run('untitled workspace selects the workspace of its folders', () => { }, { folders }),
+			await run('untitled workspace whose workspace cannot be created selects its folders', harness => harness.adoptWorkspaceResult = async () => { throw new Error('Cannot write'); }, { folders }),
 			await run('workspace file of one folder', harness => harness.openWorkspaceResult = async () => ({ uri: file, name: 'App', folders: [folders[1]], owned: false }), { file, folders: [folders[1]] }),
 			await run('known workspace, also a VS Code recent, whose file changed while the Agents window was closed', harness => {
 				// The catalogue still has the folders as the file had them, which the file no longer does
@@ -841,7 +862,8 @@ suite('Agents Window workspace handoff', () => {
 			{ name: 'known file is read as it is now', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/client', workspaceConfig: appConfig, folders: undefined },
 			{ name: 'unknown file is added', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/client', workspaceConfig: appConfig, folders: undefined },
 			{ name: 'unreadable file selects its folders', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
-			{ name: 'untitled workspace selects its folders', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
+			{ name: 'untitled workspace selects the workspace of its folders', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: { uri: '/owned/client + server.code-workspace', name: 'client + server', folders: ['/work/client', '/work/server'] }, folders: undefined },
+			{ name: 'untitled workspace whose workspace cannot be created selects its folders', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
 			{ name: 'workspace file of one folder', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/server', workspaceConfig: { uri: '/work/app.code-workspace', name: 'App', folders: ['/work/server'] }, folders: undefined },
 			{ name: 'known workspace, also a VS Code recent, whose file changed while the Agents window was closed', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/server', workspaceConfig: { uri: '/work/app.code-workspace', name: 'App', folders: ['/work/server', '/work/client'] }, folders: undefined },
 			{ name: 'workspace known by its earlier file is read under its current one', state: 'applied', opened: ['/work/app-renamed.code-workspace'], folder: '/work/client', workspaceConfig: { ...appConfig, uri: '/work/app-renamed.code-workspace' }, folders: undefined },
@@ -850,6 +872,120 @@ suite('Agents Window workspace handoff', () => {
 			{ name: 'workspaces disabled', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
 			{ name: 'draft keeps its folder', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
 		]);
+	});
+
+	test('with the workspace rail, the window switches to the editor window\'s workspace, or to Home for a folder', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const run = async (rail: boolean, handedOff: IAgentsWindowWorkspaceFolders) => {
+			const harness = createHarness();
+			harness.railEnabled.set(rail, undefined);
+			harness.openWorkspaceResult = async () => ({ uri: file, name: 'App', folders, owned: false });
+			await harness.openWorkspace(handedOff);
+			return harness.switchedWorkspaces;
+		};
+		assert.deepStrictEqual({
+			workspace: await run(true, { file, folders }),
+			folder: await run(true, { folders: [folders[0]] }),
+			withoutRail: await run(false, { file, folders }),
+		}, {
+			workspace: ['/work/app.code-workspace'],
+			// A folder is no workspace of the window
+			folder: [undefined],
+			withoutRail: [],
+		});
+	});
+
+	test('with the workspace rail, a window that keeps what it shows switches to the editor window\'s workspace only when that is what it shows', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const workspace: IRecentSessionWorkspace = { uri: file, name: 'App', folders, owned: false };
+		/** A new chat with a workspace the user chose, which an inferred default does not replace. */
+		const run = async (shownWorkspaceFile: URI | undefined) => {
+			const harness = createHarness();
+			harness.railEnabled.set(true, undefined);
+			harness.knownWorkspaces.push(workspace);
+			harness.openWorkspaceResult = async () => workspace;
+			harness.defaultAllowed = false;
+			harness.activeSession.set(upcastPartial<ITestSessionWithChat>({
+				resource: URI.parse('test:/draft'),
+				...withCreatedStatus(observableValue('created', false)),
+				workspace: constObservable(shownWorkspaceFile && upcastPartial<ISessionWorkspace>({ workspaceConfig: { uri: shownWorkspaceFile, name: 'Shown', folders } })),
+			}), undefined);
+			await harness.openWorkspace({ file, folders }, undefined, true);
+			return { state: harness.states.at(-1), switched: harness.switchedWorkspaces };
+		};
+
+		assert.deepStrictEqual({
+			sameWorkspace: await run(file),
+			otherWorkspace: await run(URI.file('/work/docs.code-workspace')),
+			foldersAlone: await run(undefined),
+		}, {
+			sameWorkspace: { state: 'preservedSession', switched: ['/work/app.code-workspace'] },
+			otherWorkspace: { state: 'preservedSession', switched: [] },
+			foldersAlone: { state: 'preservedSession', switched: [] },
+		});
+	});
+
+	test('an editor window\'s untitled workspace selects the window\'s workspace of its folders, which a window with the workspace rail switches to', async () => {
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const open = async (rail: boolean) => {
+			const harness = createHarness();
+			harness.railEnabled.set(rail, undefined);
+			await harness.openWorkspace({ folders });
+			return { selected: harness.selections[0]?.options?.workspaceConfig?.uri.path, adopted: harness.adoptedFolders, switched: harness.switchedWorkspaces };
+		};
+
+		assert.deepStrictEqual({ withRail: await open(true), withoutRail: await open(false) }, {
+			withRail: { selected: '/owned/client + server.code-workspace', adopted: [['/work/client', '/work/server']], switched: ['/owned/client + server.code-workspace'] },
+			withoutRail: { selected: '/owned/client + server.code-workspace', adopted: [['/work/client', '/work/server']], switched: [] },
+		});
+	});
+
+	test('an editor window that only focuses the window adds its workspace to the rail without selecting it or switching to it', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const run = async (rail: boolean) => {
+			const harness = createHarness();
+			harness.railEnabled.set(rail, undefined);
+			harness.openWorkspaceResult = async uri => ({ uri, name: 'App', folders, owned: false });
+			await harness.handoff.addWorkspace({ file, folders });
+			await harness.handoff.addWorkspace({ folders });
+			// A folder is no workspace
+			await harness.handoff.addWorkspace({ folders: [folders[0]] });
+			return { opened: harness.openedWorkspaceFiles.map(uri => uri.path), adopted: harness.adoptedFolders, selections: harness.selections.length, switched: harness.switchedWorkspaces };
+		};
+
+		assert.deepStrictEqual({ withRail: await run(true), withoutRail: await run(false) }, {
+			withRail: { opened: ['/work/app.code-workspace'], adopted: [['/work/client', '/work/server']], selections: 0, switched: [] },
+			withoutRail: { opened: [], adopted: [], selections: 0, switched: [] },
+		});
+	});
+
+	test('with the workspace rail, the editor window\'s workspace is added also where the window keeps a restored session, and a draft it takes over starts in it', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const workspace: IRecentSessionWorkspace = { uri: file, name: 'App', folders, owned: false };
+
+		const restored = createHarness();
+		restored.railEnabled.set(true, undefined);
+		restored.openWorkspaceResult = async () => workspace;
+		restored.activeSession.set(upcastPartial<ITestSessionWithChat>({ ...withCreatedStatus(observableValue('created', true)), workspace: constObservable(undefined) }), undefined);
+		await restored.openWorkspace({ file, folders }, undefined, true);
+
+		const draft = createHarness();
+		draft.railEnabled.set(true, undefined);
+		draft.openWorkspaceResult = async () => workspace;
+		await draft.openWorkspace({ file, folders }, { inputText: 'Incoming', attachments: [] });
+
+		assert.deepStrictEqual({
+			restored: { state: restored.states.at(-1), opened: restored.openedWorkspaceFiles.map(uri => uri.path), selections: restored.selections.length, switched: restored.switchedWorkspaces },
+			draft: { state: draft.states.at(-1), opened: draft.openedWorkspaceFiles.map(uri => uri.path), workspace: draft.draftOptions.at(-1)?.workspaceConfig?.uri.path, switched: draft.switchedWorkspaces },
+		}, {
+			// The session it keeps is not of the workspace, so the window stays where it is
+			restored: { state: 'preservedSession', opened: ['/work/app.code-workspace'], selections: 0, switched: [] },
+			draft: { state: 'applied', opened: ['/work/app.code-workspace'], workspace: '/work/app.code-workspace', switched: ['/work/app.code-workspace'] },
+		});
 	});
 
 	test('adds the editor window\'s workspace neither for an inferred default that keeps a restored session nor after the handoff is superseded', async () => {

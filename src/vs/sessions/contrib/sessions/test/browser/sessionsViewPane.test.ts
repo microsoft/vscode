@@ -1381,6 +1381,8 @@ suite('Sessions - SessionsViewPane', () => {
 			}]),
 			layoutService: { mainContainer },
 			isFindWidgetOpen: false,
+			// At Home, where the header names all sessions
+			windowScope: { switchedWorkspace: constObservable(undefined) },
 		};
 
 		updateHeaderLayout.call(host);

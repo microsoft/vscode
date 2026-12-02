@@ -13,6 +13,8 @@ const MAX_PARENT_LOOKUPS = 50;
 
 export interface IResolvedGitRepository {
 	readonly gitHub: IGitHubRemoteInfo | undefined;
+	/** The repository's `config` file, which its worktrees share: two folders of one repository have the same. */
+	readonly configUri: URI;
 }
 
 export async function resolveGitRepositoryFromGitConfig(fileService: IFileService, workspaceUri: URI, supportedHosts?: readonly string[]): Promise<IResolvedGitRepository | undefined> {
@@ -23,6 +25,7 @@ export async function resolveGitRepositoryFromGitConfig(fileService: IFileServic
 	const content = await readFileIfExists(fileService, configUri);
 	return {
 		gitHub: content === undefined ? undefined : parseGitHubRepositoryFromGitConfig(content, supportedHosts),
+		configUri,
 	};
 }
 
