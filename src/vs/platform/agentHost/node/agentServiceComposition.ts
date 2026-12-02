@@ -18,7 +18,8 @@ import { IAgentHostCheckpointService } from '../common/agentHostCheckpointServic
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
-import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, platformSessionSchema, AgentHostArtifactIntegrationsConfigKey, AgentHostAutoReplyEnabledConfigKey } from '../common/agentHostSchema.js';
+import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, platformSessionSchema, AgentHostArtifactIntegrationsConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostWorkPresentationConfigKey } from '../common/agentHostSchema.js';
+import { IFileService } from '../../files/common/files.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, ResponsePartKind } from '../common/state/sessionState.js';
 import { CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AgentProvider, type IAgent } from '../common/agent.js';
@@ -154,6 +155,7 @@ export function createAgentServiceComposition(
 			: undefined;
 		const { callbackAdapter, stateManager, configurationService, authenticationService, gitHubEndpointService } = foundation;
 		const providerService = accessor.get(IAgentHostProviderService);
+		const fileService = accessor.get(IFileService);
 		const sessionRegistry = accessor.get(IAgentSessionRegistry);
 		const core: IAgentServiceCore = {
 			disposables: owned,
@@ -225,6 +227,7 @@ export function createAgentServiceComposition(
 		// The artifact runtime is created after the server-tool host, so its tools bind it late.
 		const hostArtifactIntegrations: { value: IArtifactIntegrationAccess | undefined } = { value: undefined };
 		const isArtifactIntegrationsEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostArtifactIntegrationsConfigKey) === true;
+		const isWorkPresentationEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostWorkPresentationConfigKey) === true;
 		const acquireIntegratedArtifact = (session: string, artifactId: string, chat: string, _turnId: string | undefined) => {
 			if (!hostArtifactIntegrations.value || !isArtifactIntegrationsEnabled()) {
 				throw new Error('Artifact integrations are unavailable in this host.');
@@ -313,17 +316,24 @@ export function createAgentServiceComposition(
 					getIntegrations: () => artifactIntegrationDirectory.integrations.get(),
 					acquireArtifact: acquireIntegratedArtifact,
 				},
+				{
+					isEnabled: isWorkPresentationEnabled,
+					exists: resource => fileService.exists(resource),
+				},
 			),
 		);
 		services.set(IAgentHostServerToolService, serverToolHost);
 		let chatMovesEnabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 		let artifactIntegrationsEnabled = isArtifactIntegrationsEnabled();
+		let workPresentationEnabled = isWorkPresentationEnabled();
 		owned.add(configurationService.onDidRootConfigChange(() => {
 			const enabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 			const integrationsEnabled = isArtifactIntegrationsEnabled();
-			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled) {
+			const presentationEnabled = isWorkPresentationEnabled();
+			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled || presentationEnabled !== workPresentationEnabled) {
 				chatMovesEnabled = enabled;
 				artifactIntegrationsEnabled = integrationsEnabled;
+				workPresentationEnabled = presentationEnabled;
 				for (const session of stateManager.getSessionUris()) {
 					serverToolHost.advertise(session);
 				}
