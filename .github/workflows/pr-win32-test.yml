@@ -137,8 +137,8 @@ jobs:
       # start, so this step runs in bash, and the PowerShell that attaches the image (vhd.ps1) starts
       # while the image downloads. image.ts gives up before the timeout of the step, which could stop it
       # with the image half attached, and then detaches the image as after any other error, so that the
-      # job sets up as without an image. Pull requests to release branches look for images of their own
-      # branch, which pr-workspace-images.yml doesn't build.
+      # job sets up as without an image. Pull requests to release branches use the images of their own
+      # branch, which pr-workspace-images-release.yml builds.
       - name: Restore the workspace image
         id: image
         if: steps.image-scripts.outcome == 'success'

@@ -878,7 +878,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			pingIntervalMs: CLIENT_PING_INTERVAL,
 			timeoutMs: CLIENT_LIVENESS_TIMEOUT,
 			loadEstimator: this._config.loadEstimator,
-			canCheck: () => !!client && transport.transportKind !== AgentHostTransportKind.MessagePort,
+			canCheck: () => !!client && transport.transportKind !== AgentHostTransportKind.MessagePort
+				&& client.telemetryContext.connectionKind !== AgentHostClientConnectionKind.RemoteExtensionHost,
 			onPing: () => transport.send({
 				jsonrpc: '2.0', id: ++this._reverseRequestId, method: 'ping', params: { channel: ROOT_STATE_URI },
 			}),

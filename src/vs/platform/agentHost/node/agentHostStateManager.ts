@@ -1299,6 +1299,14 @@ export class AgentHostStateManager extends Disposable {
 		return this._changesets.hasCompletedResult(changeset);
 	}
 
+	/**
+	 * Forgets that the cached changeset has produced a complete file list, so it reports `Computing` rather than
+	 * `Recomputing` until its next `Ready`. Its files stay for clients to show meanwhile.
+	 */
+	forgetCompletedChangesetResult(changeset: URI): void {
+		this._changesets.forgetCompletedResult(changeset);
+	}
+
 	/** Reconsiders changeset state retention after subscribers or computes release their pins. */
 	onChangesetLivenessChanged(): void {
 		this._changesets.trimEvictableEntries();

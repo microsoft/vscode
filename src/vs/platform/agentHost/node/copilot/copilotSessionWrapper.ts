@@ -98,6 +98,8 @@ export class CopilotSessionWrapper extends Disposable {
 		/** Whether the SDK session was created with session telemetry, which carries its restricted telemetry. */
 		readonly launchSessionTelemetryEnabled: boolean,
 		readonly launchMcpSkillsEnabled: boolean,
+		/** Whether the SDK session was launched with Copilot Connectors, which the runtime decides when a session opens. */
+		readonly launchConnectorsEnabled: boolean,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
