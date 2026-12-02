@@ -15,6 +15,7 @@ import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.j
 import { IDraggedResourceEditorInput, MarkerTransferData, DocumentSymbolTransferData, NotebookCellOutputTransferData } from '../../../../../platform/dnd/browser/dnd.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
 import { MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { isUntitledResourceEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
@@ -64,6 +65,7 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		@IExtensionService private extensionService: IExtensionService,
 		@IDialogService private dialogService: IDialogService,
 		@IBrowserViewWorkbenchService private browserViewService: IBrowserViewWorkbenchService,
+		@ILogService private readonly logService: ILogService,
 	) { }
 
 	// --- EDITORS ---
@@ -333,16 +335,26 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 	}
 
 	private async _countDirectoryImages(directoryUri: URI): Promise<number> {
-		const directories = [directoryUri];
+		const directories = [{ resource: directoryUri, isRoot: true }];
 		let count = 0;
 		while (directories.length) {
-			const stat = await this.fileService.resolve(directories.pop()!);
+			const directory = directories.pop()!;
+			let stat;
+			try {
+				stat = await this.fileService.resolve(directory.resource);
+			} catch (error) {
+				if (directory.isRoot) {
+					throw error;
+				}
+				this.logService.warn('[ChatAttachmentResolveService] Failed to count images in directory', directory.resource, error);
+				continue;
+			}
 			for (const child of stat.children ?? []) {
 				if (child.isSymbolicLink) {
 					continue;
 				}
 				if (child.isDirectory) {
-					directories.push(child.resource);
+					directories.push({ resource: child.resource, isRoot: false });
 				} else if (child.isFile && SUPPORTED_IMAGE_EXTENSIONS_REGEX.test(child.resource.path)) {
 					if (++count > MAX_IMAGE_ATTACHMENT_LIMIT) {
 						return count;

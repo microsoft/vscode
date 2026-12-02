@@ -10,6 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
@@ -80,6 +81,7 @@ suite('ChatAttachmentResolveService', () => {
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		instantiationService.stub(IThemeService, new TestThemeService());
 		instantiationService.stub(IAgentNetworkFilterService, { isEnabled: () => false });
+		instantiationService.stub(ILogService, new NullLogService());
 
 		service = instantiationService.createInstance(ChatAttachmentResolveService);
 
@@ -278,6 +280,37 @@ suite('ChatAttachmentResolveService', () => {
 		assert.deepStrictEqual({ count: await service.countDirectoryImages(root), resolveCalls }, { count: 0, resolveCalls: 2 });
 	});
 
+	test('continues counting after a descendant directory cannot be resolved', async () => {
+		const root = URI.file('/test/root');
+		const missing = URI.file('/test/root/missing');
+		const sibling = URI.file('/test/root/sibling');
+		const warnings: string[] = [];
+		instantiationService.stub(ILogService, new class extends NullLogService {
+			override warn(message: string): void { warnings.push(message); }
+		}());
+		instantiationService.stub(IFileService, {
+			resolve: async (resource: URI) => {
+				if (resource.path === missing.path) {
+					throw new Error('Directory not found');
+				}
+				const children = resource.path === root.path
+					? [
+						{ resource: sibling, isDirectory: true },
+						{ resource: missing, isDirectory: true },
+						...Array.from({ length: 11 }, (_, index) => ({ resource: URI.file(`/test/root/${index}.png`), isFile: true })),
+					]
+					: [{ resource: URI.file('/test/root/sibling/other.jpg'), isFile: true }];
+				return createFileStat(resource, false, false, true, false, children);
+			}
+		});
+		service = instantiationService.createInstance(ChatAttachmentResolveService);
+
+		assert.deepStrictEqual({ count: await service.countDirectoryImages(root), warnings }, {
+			count: 12,
+			warnings: ['[ChatAttachmentResolveService] Failed to count images in directory'],
+		});
+	});
+
 	test('returns empty array for empty directory', async () => {
 		const dirUri = URI.file('/test/empty-dir');
 		directoryTree.set(dirUri.toString(), []);
@@ -428,6 +461,7 @@ suite('ChatAttachmentResolveService - resolveBrowserViewAttachContext', () => {
 			getKnownBrowserViews: () => browserViews as Map<string, BrowserEditorInput>,
 		});
 		instantiationService.stub(IAgentNetworkFilterService, { isEnabled: () => true });
+		instantiationService.stub(ILogService, new NullLogService());
 
 		service = instantiationService.createInstance(ChatAttachmentResolveService);
 	});
