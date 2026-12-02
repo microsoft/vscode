@@ -67,6 +67,7 @@ import { getRemainingTimeInSeconds } from '../../../../base/common/date.js';
 import { isMicrosoftCopilotAccountContext, type CopilotAccountContext } from '../../common/copilotAccountContext.js';
 import { copilotGitHubClientId } from '../../common/copilotEntraAuthentication.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { getCopilotHookPolicyRequirement } from './copilotHookPolicy.js';
 import { toCopilotMessageSource } from './copilotMessageSource.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
 import { hasCopilotManagedAutoPreference, omitCopilotManagedModelDefaults, projectCopilotManagedModelConfiguration } from './copilotManagedModelConfiguration.js';
@@ -9413,6 +9414,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 			?? (entry.requiresExtensionConsentRetry ? 'extensionConsentRetry' : undefined)
 			// Canvas enablement is decided at launch, which can precede the client's configuration, such as a setting its experiment enables later.
 			?? (this._requiresCanvasRuntimeRefresh(entry) ? 'canvasesEnabledChanged' : undefined)
+			// A hooks restriction VS Code policy now requires, and the runtime was not confirmed to enforce at launch, is
+			// re-checked by relaunching, which refuses the turn if the runtime does not report it. Unlike `chat.useHooks`
+			// below it does not wait for background subagents: the next message must not run on the unrestricted runtime.
+			?? (getCopilotHookPolicyRequirement(this._configurationService) > entry.launchHookPolicyRequirement ? 'hookPolicyChanged' : undefined)
 			// `chat.useHooks` decides at launch which hooks the runtime loads and which callbacks VS Code registers. Background
 			// subagents of an earlier turn would stop with the runtime, so the change waits until they finish.
 			?? (!entry.hasActiveSubagents && (entry.hooksEnabled !== false) !== areCopilotHooksEnabled(this._configurationService) ? 'hooksEnabledChanged' : undefined)

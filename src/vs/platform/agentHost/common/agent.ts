@@ -1689,7 +1689,7 @@ export interface IAgentResolveChatConfigParams {
 	readonly config?: Record<string, unknown>;
 }
 
-/** A policy query failed before the provider could apply a selection or send a prompt. */
+/** A policy query failed, or managed policy forbids the request, before the provider could apply a selection or send a prompt. */
 export class AgentPolicyError extends Error {
 	readonly code = 'policyResolutionFailed';
 }

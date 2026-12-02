@@ -116,6 +116,7 @@ import { NonPtyShellTerminalStreams, type INonPtyShellToolCompletion } from './c
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
 import { CopilotGrepSearchNudge } from './copilotGrepSearchNudge.js';
 import { createHookFailureNotification, createHookWarningNotification, createPromptBlockedNotification, CopilotHookWarnings } from './copilotHookNotices.js';
+import { CopilotHookPolicyRequirement } from './copilotHookPolicy.js';
 import { CopilotHookToolDenials } from './copilotHookToolDenials.js';
 import { CopilotSessionSandbox } from './copilotSessionSandbox.js';
 import { reportCopilotRuntimeRestart, type CopilotRuntimeMutation, type CopilotRuntimeRestartEvent } from './copilotRuntimeRestartTelemetry.js';
@@ -1736,6 +1737,8 @@ export class CopilotAgentSession extends Disposable {
 	get hooksEnabled(): boolean { return this._wrapper?.launchHooksEnabled !== false; }
 	/** Whether the SDK session was launched with Copilot Connectors; `undefined` until it has launched. */
 	get connectorsEnabled(): boolean | undefined { return this._wrapper?.launchConnectorsEnabled; }
+	/** The hooks restriction VS Code policy required when this runtime launched, which the runtime confirmed it enforces. */
+	get launchHookPolicyRequirement(): CopilotHookPolicyRequirement { return this._launchHookPolicyRequirement; }
 	/** Reuses persisted history to distinguish restored chats from a chat's first turn. */
 	get completedTurnHistory(): Promise<boolean> | undefined {
 		return this._launchPlan.kind === 'resume'
@@ -2281,6 +2284,8 @@ export class CopilotAgentSession extends Disposable {
 	private _progressUpdatesPromptEligible = false;
 	/** Whether the launched session enabled Copilot Memory with an experiment-controlled placement, fixed with its SDK config at launch. */
 	private _memoryModeEligible = false;
+	/** The hooks restriction VS Code policy required when this runtime launched, which the runtime confirmed it enforces. */
+	private _launchHookPolicyRequirement = CopilotHookPolicyRequirement.None;
 	private _pendingClientToolReplacement: ICopilotClientToolReplacement | undefined;
 	private readonly _appliedPluginSources: ReadonlySet<string>;
 	private readonly _appliedPluginDirectories: readonly URI[];
@@ -6890,6 +6895,7 @@ export class CopilotAgentSession extends Disposable {
 			configureClientTools: configuration => { this._clientToolConfiguration = configuration; },
 			setProgressUpdatesPromptEligible: eligible => { this._progressUpdatesPromptEligible = eligible; },
 			setMemoryModeEligible: eligible => { this._memoryModeEligible = eligible; },
+			setHookPolicyRequirement: requirement => { this._launchHookPolicyRequirement = requirement; },
 			createServerSdkTools: toolSearchActive => this._createServerSdkTools(toolSearchActive),
 			createComputerUseActivationTools: () => this._computerUseActivation.createTools(),
 			createModelRouterTools: () => this._modelRouterTools?.() ?? [],

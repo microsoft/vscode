@@ -72,6 +72,13 @@ export interface IAgentHostConfigurationSync {
 
 	/** Which Agent Host targets receive this setting. Defaults to {@link AgentHostConfigurationSyncScope.All}. */
 	readonly scope?: AgentHostConfigurationSyncScope;
+
+	/**
+	 * Mirror only the policy value, ignoring user and application values. When no policy
+	 * sets the setting, the registered default is mirrored, so removing a policy clears
+	 * the value on the host. Use for hidden settings that only policy is meant to set.
+	 */
+	readonly policyOnly?: boolean;
 }
 
 export const enum AgentHostConfigurationSyncScope {

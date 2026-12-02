@@ -34,6 +34,7 @@ import { Promises } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { CopilotHookPolicyRequirement, createCopilotHookPolicyError, getCopilotHookPolicyRequirement, isCopilotHookPolicyConfirmed } from './copilotHookPolicy.js';
 import { omitCopilotManagedModelDefaults, type CopilotManagedModelPolicy } from './copilotManagedModelConfiguration.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -438,6 +439,8 @@ export interface ICopilotSessionRuntime {
 	 * memory placement experiment applies to it. Independent of the experiment arm, so both arms report the same exposure.
 	 */
 	setMemoryModeEligible?(eligible: boolean): void;
+	/** The hooks restriction VS Code policy required of this launch, which the runtime confirmed it enforces. */
+	setHookPolicyRequirement?(requirement: CopilotHookPolicyRequirement): void;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	createServerSdkTools(toolSearchActive?: boolean): Tool<any>[];
 	/** Tools that let the agent ask the user to turn on Computer Use; empty unless the runtime has it and it is off. */
@@ -1827,7 +1830,13 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
 		const bridgedPermissions = this._managedSettingsService.permissions;
+		const hookPolicyRequirement = getCopilotHookPolicyRequirement(this._configurationService);
 		const resolved = await resolveCopilotSessionManagedSettings(plan, runtime.cancellationToken, runtime.reportManagedSettingsActivity);
+		if (hookPolicyRequirement !== CopilotHookPolicyRequirement.None && !isCopilotHookPolicyConfirmed(hookPolicyRequirement, resolved.resolved)) {
+			this._logService.warn(`[Copilot:${plan.sessionId}] Refusing to launch: VS Code policy restricts hooks (requirement=${hookPolicyRequirement}) but the runtime's managed settings do not report the restriction`);
+			throw createCopilotHookPolicyError(hookPolicyRequirement);
+		}
+		runtime.setHookPolicyRequirement?.(hookPolicyRequirement);
 		runtime.setApprovalPolicy?.(resolved.resolved, bridgedPermissions);
 		const permissionMode = runtime.resolveInitialPermissionMode?.();
 		// The overrides read files without permission checks, so they follow the managed policy that withholds workspace retrieval.

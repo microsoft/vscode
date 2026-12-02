@@ -79,7 +79,7 @@ import { agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
+import { AgentHostAllowManagedHooksOnlyPolicyConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostBrowserUseEnabledConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostStrictPluginOnlyCustomizationPolicyConfigKey, AgentHostSystemProxyEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, telemetryLevelToAgentHostConfigValue } from '../../common/agentHostSchema.js';
 import { IAgentPluginManager, ISyncedCustomization } from '../../common/agentPluginManager.js';
 import { toClientPluginMcpDefaultCwdsMeta, toClientPluginStandaloneMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
@@ -10844,6 +10844,59 @@ suite('CopilotAgent', () => {
 				{ kind: 'resume', repositoryHooks: false, sends: 2 },
 				{ kind: 'resume', repositoryHooks: true, sends: 1 },
 			]);
+		});
+
+		test('refuses a turn while VS Code policy restricts hooks that the runtime does not report, re-checking an open chat at its next message', async () => {
+			let client: TestCopilotClient | undefined;
+			const { agent, launches, configurationService } = setup(undefined, [], [], undefined, { onClientCreated: created => { client = created; } });
+			afterTest(() => disposeAgent(agent));
+			await agent.authenticate('https://api.github.com', 'token');
+			const session = AgentSession.uri('copilotcli', 'hook-policy');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const context = exactChatContext(session, chat, session);
+			await provisionSession(agent, { session, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+			const reportRuntimeSettings = (settings: ManagedSettingsResolveResult['resolved']['settings']) => {
+				client!.managedSettingsResolution = { ...client!.managedSettingsResolution, resolved: { ...client!.managedSettingsResolution.resolved, settings } };
+			};
+			const send = async (turn: string) => {
+				const outcome = await agent.chats.sendMessage(chat, turn, [directory], undefined, turn, undefined, context).then(() => 'sent', (error: Error) => `${getErrorCode(error) === 'policyResolutionFailed' ? 'policy: ' : ''}${error.message}`);
+				chatEntriesBySdkId(agent).get(launches.at(-1)!.sessionId)?.chatSession.discardActiveTurn();
+				return outcome;
+			};
+			const outcomes: Record<string, string> = {};
+			outcomes.noPolicy = await send('first');
+			// The restriction now required takes effect at the next message, even while background subagents run.
+			const subagents = stub(chatEntriesBySdkId(agent).get(launches[0].sessionId)!.chatSession, 'hasActiveSubagents').get(() => true);
+			configurationService.updateRootConfig({ [AgentHostAllowManagedHooksOnlyPolicyConfigKey]: true });
+			outcomes.managedOnlyUnconfirmed = await send('second');
+			subagents.restore();
+			// The plugin-only restriction from the runtime does not confirm the stricter organization-only one.
+			reportRuntimeSettings({ strictPluginOnlyCustomization: true });
+			outcomes.managedOnlyWithRuntimePluginOnly = await send('third');
+			reportRuntimeSettings({ allowManagedHooksOnly: true, strictPluginOnlyCustomization: ['hooks'] });
+			outcomes.managedOnlyConfirmed = await send('fourth');
+			// A launch the runtime confirmed for the stricter policy also covers the plugin-only one.
+			configurationService.updateRootConfig({ [AgentHostAllowManagedHooksOnlyPolicyConfigKey]: false, [AgentHostStrictPluginOnlyCustomizationPolicyConfigKey]: true });
+			outcomes.pluginOnlyAfterConfirmedManagedOnly = await send('fifth');
+			configurationService.updateRootConfig({ [AgentHostStrictPluginOnlyCustomizationPolicyConfigKey]: false });
+			reportRuntimeSettings(undefined);
+			outcomes.policyRemoved = await send('sixth');
+
+			assert.deepStrictEqual({ outcomes, launches: launches.map(launch => ({ kind: launch.kind, sends: launch.runtime.sendCalls })) }, {
+				outcomes: {
+					noPolicy: 'sent',
+					managedOnlyUnconfirmed: 'policy: Your organization only allows hooks it provides. Copilot sessions can\'t apply this restriction yet, so this chat can\'t start. Use the Local agent instead, or ask your administrator to also set `allowManagedHooksOnly` in Copilot managed settings.',
+					managedOnlyWithRuntimePluginOnly: 'policy: Your organization only allows hooks it provides. Copilot sessions can\'t apply this restriction yet, so this chat can\'t start. Use the Local agent instead, or ask your administrator to also set `allowManagedHooksOnly` in Copilot managed settings.',
+					managedOnlyConfirmed: 'sent',
+					pluginOnlyAfterConfirmedManagedOnly: 'sent',
+					policyRemoved: 'sent',
+				},
+				launches: [
+					{ kind: 'create', sends: 1 },
+					{ kind: 'resume', sends: 3 },
+				],
+			});
 		});
 
 		test('restores released scoped canvases on observation once a client contributes, across repeated releases', async () => {
