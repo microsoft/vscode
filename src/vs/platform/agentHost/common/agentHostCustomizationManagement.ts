@@ -4,19 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { vArray, vBoolean, vEnum, vObj, vOptionalProp, vString, type IValidator, type ValidatorType } from '../../../base/common/validation.js';
-import type { IAgentHostManagementService } from './agentService.js';
+import type { URI } from '../../../base/common/uri.js';
+import type { AgentProvider, IAgentPluginInstallation, IAgentPluginInstallRequest, IAgentPluginMarketplace, IAgentPluginMarketplaceItem, IAgentPluginMarketplaceRefreshResult, IAgentPluginMarketplaceRemoveResult, IAgentPluginUninstallRequest } from './agent.js';
 
-export type IAgentHostCustomizationManagementService = Pick<IAgentHostManagementService,
-	| 'installPlugin'
-	| 'listPluginInstallations'
-	| 'uninstallPlugin'
-	| 'setPluginEnabled'
-	| 'listPluginMarketplaces'
-	| 'addPluginMarketplace'
-	| 'browsePluginMarketplace'
-	| 'removePluginMarketplace'
-	| 'refreshPluginMarketplaces'
->;
+export interface IAgentHostCustomizationManagementService {
+	installPlugin(provider: AgentProvider, request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void>;
+	listPluginInstallations(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
+	uninstallPlugin(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
+	setPluginEnabled(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
+	listPluginMarketplaces(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginMarketplace[]>;
+	addPluginMarketplace(provider: AgentProvider, session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace>;
+	browsePluginMarketplace(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]>;
+	removePluginMarketplace(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
+	refreshPluginMarketplaces(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+}
 
 export const InstallPluginExtensionMethod = 'vscode/installPlugin';
 export const ListPluginInstallationsExtensionMethod = 'vscode/listPluginInstallations';
