@@ -143,8 +143,8 @@ import { getCopilotHomePath, ICopilotHomeService } from '../../../environment/co
 import { TestCopilotHomeService } from '../../../environment/test/common/testCopilotHomeService.js';
 import { readMcpServerControllingSetting, readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
-import { COMPUTER_USE_STATUS_KEY } from '../../common/computerUse.js';
-import { readComputerUseStatus } from '../../common/meta/computerUse.js';
+import { COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_STATUS_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY } from '../../common/computerUse.js';
+import { readComputerUseAvailability, readComputerUseStatus } from '../../common/meta/computerUse.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { createUnmanagedCopilotSettings, toSessionEvents } from './copilotTestEvents.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
@@ -181,7 +181,7 @@ import { ShimLocalModelProvider } from '../../node/copilot/localModelBridge/shim
 import { readLocalModelRowMeta } from '../../common/meta/localModelStatus.js';
 import { createIdleShimLocalModelProviderHost, createSentinelContribution, FakeLocalModelProvider, MAI_ROW } from './localModelBridge/fakeLocalModelProvider.js';
 import { CopilotApiError, CopilotApiService, ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
-import type { IAgentHostInternalTelemetryContext, IAgentHostRestrictedTelemetryContext } from '../../node/agentHostRestrictedTelemetry.js';
+import { AgentHostRestrictedTelemetrySender, type IAgentHostInternalTelemetryContext, type IAgentHostRestrictedTelemetryContext } from '../../node/agentHostRestrictedTelemetry.js';
 import { MockAgent, ScriptedMockAgent } from './mockAgent.js';
 import { requireMintedTestChatOwner } from '../common/mintedChatUri.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
@@ -319,6 +319,13 @@ async function materializeLegacyDefaultChat(agent: CopilotAgent, session: URI): 
 	const context = exactChatContext(session, chat, session);
 	const recovered = await agent.recoverLegacyChat(chat, context);
 	await agent.materializeChat(chat, context, recovered.providerData);
+}
+
+/** Observes completion without making the SDK callback wait for routing. */
+function observeGitHubTelemetryRouting(agent: CopilotAgent) {
+	const route = spy(agent['_routeGitHubTelemetry']);
+	agent['_routeGitHubTelemetry'] = route;
+	return route;
 }
 
 function chatEntriesBySdkId(agent: CopilotAgent): Map<string, { chatSession: CopilotAgentSession; dispose(): void }> {
@@ -8250,11 +8257,14 @@ suite('CopilotAgent', () => {
 			restricted: true,
 			event: { kind: 'engine.messages.length', properties: {}, metrics: {} },
 		};
-		await forward(notification);
+		const route = observeGitHubTelemetryRouting(agent);
+		forward(notification);
+		await route.lastCall.returnValue;
 
 		// Swapping the current auth token to opted-out token-b: later events resolve context from it and emit nothing.
 		await agent.authenticate('https://api.github.com', 'token-b');
-		await forward(notification);
+		forward(notification);
+		await route.lastCall.returnValue;
 
 		assert.deepStrictEqual({
 			enhancedContexts: telemetryService.enhancedContexts,
@@ -8384,7 +8394,8 @@ suite('CopilotAgent', () => {
 	});
 
 	test('applies restricted telemetry on authentication when user discovery for the token is already cached', async () => {
-		const copilotApiService = disposables.add(new CopilotApiService(async () => new Response(JSON.stringify({
+		let rejectRefresh = false;
+		const copilotApiService = disposables.add(new CopilotApiService(async () => rejectRefresh ? new Response(null, { status: 403 }) : new Response(JSON.stringify({
 			access_type_sku: 'no_access',
 			analytics_tracking_id: 'tid-1',
 			restricted_telemetry: true,
@@ -8408,6 +8419,9 @@ suite('CopilotAgent', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual(enabledStates, [false, true]);
+		rejectRefresh = true;
+		await assert.rejects(copilotApiService.refreshCopilotUser('active-token', 'tid-1', 'free'));
+		assert.deepStrictEqual(enabledStates, [false, true, false]);
 	});
 
 	test('advertises Copilot as its display name', async () => {
@@ -9540,8 +9554,8 @@ suite('CopilotAgent', () => {
 	});
 
 	suite('scoped credentials', () => {
-		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void }) {
-			const { agent, configurationService, authenticationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), sessionDataService, useRealResumePath: true, rootConfig, telemetryService: fixture?.telemetryService, logService: fixture?.logService, gitHubEndpointService: fixture?.gitHubEndpointService });
+		function setup(sessionDataService = disposables.add(new TestSessionDataService()), metadata: TestCopilotSessionMetadata[] = [], history: SessionEvent[] = [], rootConfig?: Record<string, unknown>, fixture?: { telemetryService?: ITelemetryService; copilotApiService?: ICopilotApiService; logService?: ILogService; gitHubEndpointService?: IAgentHostGitHubEndpointService; onClientCreated?: (client: TestCopilotClient, options: SpawnedCopilotClientOptions) => void }) {
+			const { agent, configurationService, authenticationService } = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([]), sessionDataService, useRealResumePath: true, rootConfig, telemetryService: fixture?.telemetryService, copilotApiService: fixture?.copilotApiService, logService: fixture?.logService, gitHubEndpointService: fixture?.gitHubEndpointService });
 			const clients: TestCopilotClient[] = [];
 			const options: SpawnedCopilotClientOptions[] = [];
 			const launches: { readonly kind: string; readonly sessionId: string; readonly config: CreateSessionOptions; readonly runtime: MockCopilotSession }[] = [];
@@ -9568,6 +9582,52 @@ suite('CopilotAgent', () => {
 			});
 			disposables.add(toDisposable(() => factory.restore()));
 			return { agent, clients, options, launches, configurationService, authenticationService };
+		}
+
+		for (const allowed of [false, true]) {
+			test(`host-produced and SDK restricted telemetry follow the scoped credential (allowed: ${allowed})`, async () => {
+				const copilotApiService = new TestCopilotApiService();
+				for (const [token, enabled] of [['host', !allowed], ['chat', allowed]] as const) {
+					copilotApiService.restrictedTelemetryContexts.set(token, {
+						restrictedTelemetryEnabled: enabled, trackingId: token, telemetryEndpoint: `https://${token}.example`,
+					});
+				}
+				const sent: { event: string; trackingId: string; endpoint: string }[] = [];
+				const sender = new AgentHostRestrictedTelemetrySender({}, new NullLogService(), undefined, undefined, async (endpoint, init) => {
+					const { name, properties }: { name: string; properties: { copilot_trackingId: string } } = JSON.parse(String(init?.body)).data.baseData;
+					if (name === 'copilot-chat/conversation.messageText' || name === 'copilot-chat/engine.messages') {
+						sent.push({ event: name, trackingId: properties.copilot_trackingId, endpoint: String(endpoint) });
+					}
+					return new Response(null, { status: 200 });
+				});
+				const telemetryService = disposables.add(new AgentHostTelemetryService(TelemetryService.createWithLevel({
+					telemetryLevel: TelemetryLevel.USAGE, appenders: [],
+				}, TEST_PRODUCT_SERVICE), sender));
+				const { agent, options, launches } = setup(undefined, [], [], undefined, { copilotApiService, telemetryService });
+				afterTest(() => disposeAgent(agent));
+				await agent.authenticate('https://api.github.com', 'host');
+				const session = AgentSession.uri('copilotcli', 'scoped-telemetry');
+				const chat = defaultChatUri(session);
+				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'chat', expiresAt: undefined, revision: 1 }) };
+				const directory = URI.file(process.cwd());
+				await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
+				await agent.chats.sendMessage(chat, 'hello', [directory], undefined, 'turn', undefined, { ...exactChatContext(session, chat, session), credentials });
+				const { runtime, sessionId } = launches[0];
+				const report = spy(chatEntriesBySdkId(agent).get(sessionId)!.chatSession['_telemetryReporter'], 'userMessageText');
+				assert.strictEqual(agent.restrictedTelemetryEnabled, !allowed);
+				runtime.emit({ id: 'msg', timestamp: '2026-01-01T00:00:00Z', parentId: null, type: 'user.message', data: { content: 'hello', messageId: 'msg' } } as SessionEventPayload<'user.message'>);
+				await report.firstCall.returnValue;
+				const forward = options.find(o => o.github?.token === 'chat')?.github?.onTelemetry;
+				assert.ok(forward);
+				const route = observeGitHubTelemetryRouting(agent);
+				const result = forward({ sessionId, restricted: true, event: { kind: 'engine.messages', properties: {}, metrics: {} } });
+				assert.strictEqual(result, undefined);
+				await route.lastCall.returnValue;
+
+				assert.deepStrictEqual(sent, allowed ? ['copilot-chat/conversation.messageText', 'copilot-chat/engine.messages'].map(event => ({
+					event, trackingId: 'chat', endpoint: 'https://chat.example/telemetry',
+				})) : []);
+			});
 		}
 
 		for (const enterprise of [false, true]) {
@@ -10312,8 +10372,8 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('connector and index settings apply to a scoped runtime at the next idle boundary', async () => {
-			const { agent, clients, options, launches, configurationService } = setup();
+		test('a turn after a Connector setting change runs on a replaced scoped session, without restarting its runtime', async () => {
+			const { agent, clients, options, launches, configurationService } = setup(undefined, [], [], { [AgentHostMcpConnectorsEnabledConfigKey]: true });
 			const session = AgentSession.uri('copilotcli', 'scoped-forced-off-config');
 			const chat = defaultChatUri(session);
 			const directory = URI.file(process.cwd());
@@ -10323,18 +10383,16 @@ suite('CopilotAgent', () => {
 			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [directory] });
 			await agent.chats.sendMessage(chat, 'first', [directory], undefined, 'first', undefined, context);
 			chatEntriesBySdkId(agent).get(launches[0].sessionId)!.chatSession.discardActiveTurn();
-			configurationService.updateRootConfig({
-				[AgentHostMcpConnectorsEnabledConfigKey]: true,
-				[CopilotCliConfigKey.LocalIndexEnabled]: true,
-			});
-			await agent.chats.sendMessage(chat, 'same runtime', [directory], undefined, 'second', undefined, context);
+			configurationService.updateRootConfig({ [AgentHostMcpConnectorsEnabledConfigKey]: false });
+			await agent.chats.sendMessage(chat, 'after disable', [directory], undefined, 'second', undefined, context);
 			assert.deepStrictEqual({
 				scopedStarts: options.filter(options => options.github?.token !== undefined).length,
 				scopedStops: clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount),
-				launches: launches.map(launch => launch.kind),
-				sessionStore: launches.at(-1)?.config.state?.enableCrossSessionStore,
-				connectors: launches.at(-1)?.config.experiments?.flags?.CONNECTORS,
-			}, { scopedStarts: 2, scopedStops: [1, 0], launches: ['create', 'resume'], sessionStore: true, connectors: true });
+				launches: launches.map(launch => ({ kind: launch.kind, connectors: launch.config.experiments?.flags?.CONNECTORS, sends: launch.runtime.sendCalls })),
+			}, {
+				scopedStarts: 1, scopedStops: [0],
+				launches: [{ kind: 'create', connectors: true, sends: 1 }, { kind: 'resume', connectors: false, sends: 1 }],
+			});
 		});
 
 		for (const profile of ['credential', 'storage'] as const) {
@@ -18356,6 +18414,41 @@ suite('CopilotAgent', () => {
 			]);
 		});
 
+		test('publishes Computer Use availability and turns it on for a client only from the local agent host while Computer Use is on', async () => {
+			const results = [];
+			for (const [enabled, isLocalAgentHost] of [[true, true], [false, true], [true, false]]) {
+				const client = new TestCopilotClient([]);
+				const plugin = { name: 'computer-use', marketplace: '', source: 'builtin', enabled: false };
+				client.pluginInstallations = [plugin];
+				const enabledPlugins: string[][] = [];
+				client.rpc.plugins.enable = async ({ names }) => {
+					enabledPlugins.push(names);
+					plugin.enabled = true;
+				};
+				const { agent, configurationService } = createComputerUseAgent(enabled, isLocalAgentHost, client);
+				try {
+					const availability = () => readComputerUseAvailability(configurationService.getRootConfigValues?.()[COMPUTER_USE_AVAILABILITY_KEY]);
+					await agent.listChatsToMigrate();
+					await timeout(0);
+					const beforeToken = availability();
+					await agent.authenticate('https://api.github.com', 'token');
+					await timeout(0);
+					const started = availability();
+					configurationService.updateRootConfig({ [COMPUTER_USE_TURN_ON_REQUEST_KEY]: { nonce: 'turn-on' } });
+					await timeout(0);
+					results.push({ enabled, isLocalAgentHost, beforeToken, started, requested: availability(), enabledPlugins });
+				} finally {
+					await disposeAgent(agent);
+				}
+			}
+
+			assert.deepStrictEqual(results, [
+				{ enabled: true, isLocalAgentHost: true, beforeToken: undefined, started: 'off', requested: 'on', enabledPlugins: [['computer-use']] },
+				{ enabled: false, isLocalAgentHost: true, beforeToken: undefined, started: undefined, requested: undefined, enabledPlugins: [] },
+				{ enabled: true, isLocalAgentHost: false, beforeToken: undefined, started: undefined, requested: undefined, enabledPlugins: [] },
+			]);
+		});
+
 		test('starts without Computer Use while the plugin downloads and restarts once it is installed', async () => {
 			const client = new StopCountingClient([]);
 			const fake = createDownloadingComputerUsePlugin();
@@ -19534,29 +19627,37 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		test('waits for Connector enablement at startup while another chat is busy', async () => {
+		test('a Connector setting change closes each stale session when it is idle, without restarting or waiting for a busy chat', async () => {
 			const client = new StopCountingClient([]);
 			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
-			const busy = busyChatStub();
+			const live = (hasActiveTurn: boolean) => ({
+				hasActiveTurn,
+				hasActiveSubagents: false,
+				connectorsEnabled: false,
+				isDisposed: false,
+				destroyed: 0,
+				async destroySession() { this.destroyed++; },
+				dispose() { this.isDisposed = true; },
+			});
+			const busy = live(true);
+			const idle = live(false);
+			const state = () => ({ busy: busy.destroyed, idle: idle.destroyed, stopCount: client.stopCount });
 			try {
 				await agent.authenticate('https://api.github.com', 'connector-token');
 				await agent.listChatsToMigrate();
 				setDefaultSessionStub(agent, 'busy', busy);
+				setDefaultSessionStub(agent, 'idle', idle);
 				configurationService.updateRootConfig({ [AgentHostMcpConnectorsEnabledConfigKey]: true });
-				let acquired = false;
-				const acquire = (agent as unknown as { _ensureClientForSession(): Promise<CopilotClient> })._ensureClientForSession().then(() => { acquired = true; });
+				await (agent as unknown as { _ensureClientForSession(): Promise<CopilotClient> })._ensureClientForSession();
 				await timeout(0);
-				const duringTurn = { acquired, stopCount: client.stopCount, disposed: busy.disposed };
+				const duringTurn = state();
 
 				busy.hasActiveTurn = false;
 				reportChatTurnEnded(agent);
-				await acquire;
-				assert.deepStrictEqual({
-					duringTurn,
-					afterTurn: { acquired, stopCount: client.stopCount, disposed: busy.disposed },
-				}, {
-					duringTurn: { acquired: false, stopCount: 0, disposed: false },
-					afterTurn: { acquired: true, stopCount: 1, disposed: true },
+				await timeout(0);
+				assert.deepStrictEqual({ duringTurn, afterTurn: state() }, {
+					duringTurn: { busy: 0, idle: 1, stopCount: 0 },
+					afterTurn: { busy: 1, idle: 1, stopCount: 0 },
 				});
 			} finally {
 				busy.hasActiveTurn = false;
@@ -34013,7 +34114,7 @@ suite('CopilotAgent', () => {
 							? internals._resumeSession(sessionId, sessionBackedChat(sessionId))
 							: agent.chats.getMessages(chat, exactChatContext(session, chat, session));
 						await started.p;
-						configurationService.updateRootConfig({ [AgentHostMcpConnectorsEnabledConfigKey]: true });
+						configurationService.updateRootConfig({ [CopilotCliConfigKey.LocalIndexEnabled]: false });
 						await replacementClient.startCalled.p;
 						release.complete();
 						await restore;

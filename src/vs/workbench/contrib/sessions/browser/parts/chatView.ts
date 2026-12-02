@@ -128,6 +128,21 @@ export interface INewSessionDraftHost {
 	readonly onDidRetarget?: Event<INewSessionTarget>;
 	/** How its workspace picker shows one of its {@link allowedFolders}, such as a linked checkout of a window's folder. */
 	getFolderPresentation?(folderUri: URI): IAllowedFolderPresentation | undefined;
+	/**
+	 * The `.code-workspace` file whose default folder is the first of its {@link allowedFolders}, such as that of a multi-root
+	 * window: its workspace picker selects that folder as this workspace, so the composer creates its sessions in it.
+	 */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
+	/**
+	 * Whether the composer offers New Worktree itself with its {@link allowedFolders}, in its folder picker or as a checkbox;
+	 * otherwise its agent's isolation picker does, as in the Agents window. It does unless the host says otherwise.
+	 */
+	readonly offersNewWorktree?: IObservable<boolean>;
+	/**
+	 * Whether the composer offers a chat without a workspace (Chat) beside its {@link allowedFolders}, as in the Agents window.
+	 * It does not unless the host says so.
+	 */
+	readonly offersQuickChat?: IObservable<boolean>;
 	/** Opens a session the composer started in the background, in the composer's own window. */
 	openStartedSession(session: ISession): Promise<void>;
 	/**

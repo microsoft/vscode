@@ -9,6 +9,7 @@ import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEv
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IMarkdownString, MarkdownString, isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
+import { Lazy } from '../../../../../../base/common/lazy.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -43,6 +44,7 @@ import { ITerminalChatService } from '../../../../terminal/browser/terminal.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
+import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { getCompactCodicon } from '../../chatIcons.js';
 import { CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton } from '../chatCard.js';
 import { ChatCardListbox } from '../chatCardListbox.js';
@@ -903,6 +905,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return true;
 	}
 
+	/** Renders question text as chat markdown, with tables that scroll sideways instead of being clipped by the card. */
+	private renderQuestionMarkdown(selector: string, markdown: IMarkdownString, store: DisposableStore): HTMLElement {
+		const container = dom.$(selector);
+		const rendered = store.add(this._markdownRenderer.render(markdown, { markedOptions: { gfm: true, breaks: true } }));
+		container.appendChild(rendered.element);
+
+		const layoutParticipants = new Lazy(() => {
+			const participants = new Set<() => void>();
+			const observer = store.add(new dom.DisposableResizeObserver('ChatQuestionCarouselPart.tableLayout', () => participants.forEach(layout => layout()), dom.getWindow(this.domNode)));
+			store.add(observer.observe(container));
+			return participants;
+		});
+		store.add(wrapTablesWithScrollable(container, layoutParticipants));
+		return container;
+	}
+
 	private renderCurrentQuestion(focusContainerForScreenReader: boolean = false): void {
 		if (!this._questionContainer) {
 			return;
@@ -936,10 +954,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Render carousel-level message if present (e.g. from MCP elicitation)
 		if (this.carousel.message && this._currentIndex === 0) {
 			const messageMd = isMarkdownString(this.carousel.message) ? MarkdownString.lift(this.carousel.message) : new MarkdownString(this.carousel.message);
-			const carouselMessage = dom.$('.chat-question-carousel-message');
-			const renderedMessage = questionRenderStore.add(this._markdownRenderer.render(messageMd, { markedOptions: { gfm: true, breaks: true } }));
-			carouselMessage.appendChild(renderedMessage.element);
-			bodyContent.appendChild(carouselMessage);
+			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-carousel-message', messageMd, questionRenderStore));
 		}
 
 		// Only the short heading is pinned; a long message scrolls with the body so it can't crowd out the answers.
@@ -952,7 +967,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			title.setAttribute('aria-label', messageContent);
 
 			const titleValue = escapeLeadingMarkdownBlockSyntax(rawValue);
-			const suffixed = question.required ? `${titleValue} *` : titleValue;
+			// The asterisk is an MCP form convention; agent questions are not forms.
+			const suffixed = question.required && this.carousel.source?.type === 'mcp' ? `${titleValue} *` : titleValue;
 			const md = isMarkdownString(headingText)
 				? MarkdownString.lift({ ...headingText, value: suffixed })
 				: new MarkdownString(suffixed);
@@ -986,10 +1002,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			if (messageValue.trim() && !shownTexts.includes(messageValue.trim())) {
 				shownTexts.push(messageValue.trim());
 				const messageMd = isMarkdownString(question.message) ? MarkdownString.lift(question.message) : new MarkdownString(question.message);
-				const messageEl = dom.$('.chat-question-message');
-				const renderedMessage = questionRenderStore.add(this._markdownRenderer.render(messageMd, { markedOptions: { gfm: true, breaks: true } }));
-				messageEl.appendChild(renderedMessage.element);
-				bodyContent.appendChild(messageEl);
+				bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-message', messageMd, questionRenderStore));
 			}
 		}
 
@@ -1013,10 +1026,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const detailedMd = isMarkdownString(question.detailedMessage)
 				? MarkdownString.lift(question.detailedMessage)
 				: new MarkdownString(question.detailedMessage);
-			const detailedMessageEl = dom.$('.chat-question-detailed-message');
-			const renderedDetailedMessage = questionRenderStore.add(this._markdownRenderer.render(detailedMd, { markedOptions: { gfm: true, breaks: true } }));
-			detailedMessageEl.appendChild(renderedDetailedMessage.element);
-			bodyContent.appendChild(detailedMessageEl);
+			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-detailed-message', detailedMd, questionRenderStore));
 		}
 
 		if (question.note) {

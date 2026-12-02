@@ -118,7 +118,8 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 					category: { label: '', order: 0, showHeader: false },
 					run: async () => select(undefined),
 				};
-				return [all, ...changes.repositoriesObs.get().map((repository): IActionWidgetDropdownAction => {
+				// A folder in no Git repository is grouped on its own but can't be picked
+				return [all, ...changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
 					const failure = changesViewService.findRepositoryFailure(repository, failures);
 					return {
 						...action,
