@@ -12,16 +12,17 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { ProductQualityContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { defaultMenuStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { ChatPartEnabledContext, RemoteNameContext } from '../../../../common/contextkeys.js';
+import { AgentsModeActive } from '../../../../contrib/chat/browser/agentSessions/agentsModeActions.js';
 import { ChatViewId } from '../../../../contrib/chat/browser/chat.js';
 import { ChatContextKeys } from '../../../../contrib/chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../../../contrib/chat/common/constants.js';
 import '../../../../contrib/sessions/browser/chatView/chatViewOpenInChatPart.contribution.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
 
-function renderShowChatIn({ container, disposableStore, theme }: ComponentFixtureContext, stacked = false): void {
+function renderShowChatIn({ container, disposableStore, theme }: ComponentFixtureContext, { stacked = false, agentsMode = false } = {}): void {
 	const configuration = new TestConfigurationService({
 		[ChatConfiguration.AgentEnabled]: true,
-		[ChatConfiguration.ChatViewSessionsOpenChatIn]: stacked ? ChatViewSessionsOpenChatIn.ChatArea : ChatViewSessionsOpenChatIn.ChatPanel,
+		[ChatConfiguration.ChatViewSessionsOpenChatIn]: stacked || agentsMode ? ChatViewSessionsOpenChatIn.ChatArea : ChatViewSessionsOpenChatIn.ChatPanel,
 		[ChatConfiguration.ChatViewSessionsOrientation]: stacked ? 'stacked' : 'sideBySide',
 	});
 	const context = disposableStore.add(new ContextKeyService(configuration));
@@ -30,14 +31,16 @@ function renderShowChatIn({ container, disposableStore, theme }: ComponentFixtur
 	ProductQualityContext.bindTo(context).set('insider');
 	ChatContextKeys.enabled.bindTo(context).set(true);
 	ChatPartEnabledContext.bindTo(context).set(true);
+	AgentsModeActive.bindTo(context).set(agentsMode);
 
 	const instantiationService = createEditorServices(disposableStore, { colorTheme: theme });
 	const menuService = disposableStore.add(instantiationService.createInstance(MenuService));
 	const submenu = menuService.getMenuActions(MenuId.ViewTitle, context).flatMap(([, actions]) => actions)
 		.find((action): action is SubmenuItemAction => action instanceof SubmenuItemAction && action.item.submenu === MenuId.ChatViewShowChatIn);
-	if (!submenu || submenu.actions.length !== 3 || !(submenu.actions[0] instanceof MenuItemAction) || !submenu.actions[0].checked
+	const checked = agentsMode ? 1 : 0;
+	if (!submenu || submenu.actions.length !== 3 || !(submenu.actions[checked] instanceof MenuItemAction) || !submenu.actions[checked].checked
 		|| submenu.actions[1].enabled === stacked) {
-		throw new Error('Expected Chat Panel checked and Chat Area enabled only in the side-by-side layout');
+		throw new Error('Expected Chat Panel checked and Chat Area enabled only in the side-by-side layout, and Chat Area checked and enabled in Agents mode');
 	}
 
 	container.classList.add('monaco-workbench');
@@ -64,6 +67,11 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 	ShowChatInStacked: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast'],
-		render: context => renderShowChatIn(context, true),
+		render: context => renderShowChatIn(context, { stacked: true }),
+	}),
+	ShowChatInAgentsMode: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast'],
+		render: context => renderShowChatIn(context, { agentsMode: true }),
 	}),
 });

@@ -11,7 +11,6 @@ import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { ICodeEditor, IEditorMouseEvent, IOverlayWidget, IOverlayWidgetPosition } from '../../../../editor/browser/editorBrowser.js';
 import { IEditorContribution, IEditorDecorationsCollection } from '../../../../editor/common/editorCommon.js';
 import { ITextModel } from '../../../../editor/common/model.js';
-import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
 import { Position } from '../../../../editor/common/core/position.js';
@@ -88,7 +87,7 @@ export class AgentFeedbackInputWidget extends Disposable implements IOverlayWidg
 			secondaryAction: {
 				label: localize('agentFeedback.addAndSubmit', "Add and Submit"),
 				icon: Codicon.send,
-				keybindingLabel: localize('altEnter', "Alt+Enter"),
+				keybindingLabel: altEnterKeybinding.getLabel() ?? localize('altEnter', "Alt+Enter"),
 				menuKeybinding: altEnterKeybinding,
 			},
 			contextMenuProvider: contextMenuService,
@@ -994,4 +993,3 @@ class AddFeedbackAtCurrentLineAction extends Action2 {
 }
 
 registerAction2(AddFeedbackAtCurrentLineAction);
-registerEditorContribution(AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorInputContribution, EditorContributionInstantiation.Eventually);

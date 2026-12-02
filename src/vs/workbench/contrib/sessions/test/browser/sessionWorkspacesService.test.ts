@@ -39,7 +39,7 @@ import { SessionWorkspacesService } from '../../browser/sessionWorkspacesService
 import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../common/sessionConfig.js';
 import { SessionWorkspaceFile } from '../../common/sessionWorkspaceFile.js';
-import { IRecentSessionWorkspace, SessionWorkspaceError } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { localDrive, localFile, pathOf } from '../common/sessionWorkspaceTestPaths.js';
 
 suite('SessionWorkspacesService', () => {
@@ -1170,24 +1170,24 @@ suite('SessionWorkspacesService', () => {
 		assert.deepStrictEqual({ atStartup, afterChange: contextKeyService.getContextKeyValue(SessionWorkspacesEnabledContext.key) }, { atStartup: true, afterChange: false });
 	});
 
-	test('workspaces stay disabled in Stable, also with the setting written by hand, and follow the setting elsewhere', async () => {
+	test('workspaces follow the setting in Stable as elsewhere, and are on by default except in Stable', async () => {
 		const observe = async (quality: string) => {
-			const configuration = new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true });
+			const configuration = new TestConfigurationService();
 			const contextKeyService = disposables.add(new MockContextKeyService());
 			disposables.add(new SessionWorkspacesContextKeys(contextKeyService, configuration, upcastPartial<IProductService>({ quality })));
 			const { service } = await createService({ configuration, quality });
 			const state = () => ({ contextKey: contextKeyService.getContextKeyValue(SessionWorkspacesEnabledContext.key), service: service.enabled.get() });
 			const steps = [state()];
-			changeConfiguration(configuration, false);
-			steps.push(state());
 			changeConfiguration(configuration, true);
+			steps.push(state());
+			changeConfiguration(configuration, false);
 			steps.push(state());
 			return steps;
 		};
 
 		assert.deepStrictEqual({ stable: await observe('stable'), insider: await observe('insider') }, {
-			stable: [{ contextKey: false, service: false }, { contextKey: false, service: false }, { contextKey: false, service: false }],
-			insider: [{ contextKey: true, service: true }, { contextKey: false, service: false }, { contextKey: true, service: true }],
+			stable: [{ contextKey: false, service: false }, { contextKey: true, service: true }, { contextKey: false, service: false }],
+			insider: [{ contextKey: true, service: true }, { contextKey: true, service: true }, { contextKey: false, service: false }],
 		});
 	});
 });

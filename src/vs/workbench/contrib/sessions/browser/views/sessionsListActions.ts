@@ -10,6 +10,7 @@ import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize, localize2 } from '../../../../../nls.js';
@@ -60,6 +61,7 @@ import { SessionsListNotificationFocused } from './sessionsListNotification.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxSection, SessionInboxAction, SessionInboxSection } from '../../common/sessionInbox.js';
 import { ISessionAttentionService, InboxTab } from '../../common/sessionAttentionService.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
 /**
  * Throws the failures of a batch archive: a single failure as itself, so a cancellation stays
@@ -1187,15 +1189,21 @@ function createSessionsListActions(): DisposableStore {
 		}
 		async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
 			const hostService = accessor.get(IHostService);
-			if (accessor.get(IAgentsModeService).isActive) {
-				const sectionType = section && getSessionSectionType(section.id);
-				const agentsModeScope = sectionType === 'workspace' || sectionType === 'repository' ? section?.workspace?.uri ?? section?.rootFolder : undefined;
-				if (agentsModeScope?.scheme === Schemas.file) {
-					await hostService.openWindow({ agentsModeScope });
-				}
+			// In Agents mode, a workspace row opens its `.code-workspace` file or folder, which a row under the Workspaces header
+			// has in place of a root folder. The new window is an ordinary window, in the mode as the setting puts every window in it
+			const isWorkspaceSection = !!section && getSessionSectionType(section.id) === 'workspace';
+			const workspace = accessor.get(IAgentsModeService).isActive && isWorkspaceSection ? section.workspace?.uri : undefined;
+			// A workspace section of sessions created in a `.code-workspace` file opens that file, in and outside the mode, where it
+			// is now, such as after a rename of the workspace
+			const recordedWorkspaceFile = isWorkspaceSection ? section.workspaceFile : undefined;
+			const workspaceFile = workspace?.scheme === Schemas.file && hasWorkspaceFileExtension(workspace)
+				? workspace
+				: recordedWorkspaceFile && (accessor.get(ISessionWorkspacesService).getWorkspace(recordedWorkspaceFile)?.uri ?? recordedWorkspaceFile);
+			if (workspaceFile) {
+				await hostService.openWindow([{ workspaceUri: workspaceFile }], { forceNewWindow: true });
 				return;
 			}
-			const folderUri = section?.rootFolder;
+			const folderUri = workspace?.scheme === Schemas.file ? workspace : section?.rootFolder;
 			if (folderUri) {
 				await hostService.openWindow([{ folderUri }], { forceNewWindow: true });
 			}
@@ -1415,13 +1423,17 @@ function createSessionsListActions(): DisposableStore {
 				category: SessionsCategories.Sessions,
 				toggled: SessionsViewSeparateGroupsAndWorkspacesContext,
 				precondition: when,
-				// The Agents window's Sessions view; the phone offers it in its sort and group sheet, and the Chat view's sessions list
-				// does not group by workspace
+				// The Agents window's Sessions view and the Chat view's sessions list; the phone offers it in its sort and group sheet
 				menu: [{
 					id: Menus.SidebarSessionsHeader,
 					group: '1_view',
-					order: 1,
+					order: 0.5,
 					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate()),
+				}, {
+					id: MenuId.ViewTitle,
+					group: '1_view',
+					order: 0.5,
+					when: ContextKeyExpr.and(when, IsPhoneLayoutContext.negate(), ChatViewSessionsListTitleContext),
 				}]
 			});
 		}

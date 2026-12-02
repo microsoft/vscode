@@ -35,7 +35,6 @@ import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, GitRefType, type
 import type { ISessionGitState } from '../../common/state/sessionState.js';
 import { AgentHostGitService } from '../../node/agentHostGitService.js';
 import { parseGitBlobUri } from '../../node/gitDiffContent.js';
-import { gitServiceArguments } from './agentHostGitServiceTestUtils.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { GitRepositoryRootsContribution } from '../../node/chatContributions/gitRepositoryRoots/gitRepositoryRootsContribution.js';
 import type { IAgentHostChatContributionContext, ITurnEnd } from '../../common/agentHostChatContributionsService.js';
@@ -61,7 +60,7 @@ function createGitService(disposables: Pick<DisposableStore, 'add'>, logService:
 	const fileService = disposables.add(new FileService(logService));
 	disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(logService))));
 	const env: Partial<INativeEnvironmentService> = { tmpDir: URI.file(tmpdir()) };
-	return disposables.add(new ctor(...gitServiceArguments(disposables, fileService, env as INativeEnvironmentService, logService)));
+	return new ctor(fileService, env as INativeEnvironmentService, logService);
 }
 
 /** Times git commands out after 300ms by default, so that tests can observe the default timeout quickly. */
@@ -71,8 +70,8 @@ class ShortTimeoutGitService extends AgentHostGitService {
 
 /** Runs git as if the user's environment selected French, which translates the lock file message, unlike German. */
 class FrenchLocaleGitService extends AgentHostGitService {
-	protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }, onTimedOut?: () => void): Promise<string | undefined> {
-		return super._spawnGit(workingDirectory, args, { ...options, env: { LANGUAGE: 'fr', LC_ALL: 'fr_FR.UTF-8', ...options?.env } }, onTimedOut);
+	protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }): Promise<string | undefined> {
+		return super._spawnGit(workingDirectory, args, { ...options, env: { LANGUAGE: 'fr', LC_ALL: 'fr_FR.UTF-8', ...options?.env } });
 	}
 }
 
@@ -2052,7 +2051,7 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		const { dir } = initRepoWithMissingGitLfs();
 		const lockIndexOnRefresh = (releaseAfterMs: number | undefined) => createGitService(disposables, undefined, class extends AgentHostGitService {
 			private _locked = false;
-			protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }, onTimedOut?: () => void): Promise<string | undefined> {
+			protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }): Promise<string | undefined> {
 				if (!this._locked && args.includes('update-index')) {
 					this._locked = true;
 					const gitDir = readFileSync(join(workingDirectory.fsPath, '.git'), 'utf8').replace(/^gitdir: /, '').trim();
@@ -2062,7 +2061,7 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 						setTimeout(() => rmSync(lock, { force: true }), releaseAfterMs);
 					}
 				}
-				return super._spawnGit(workingDirectory, args, options, onTimedOut);
+				return super._spawnGit(workingDirectory, args, options);
 			}
 		});
 		const released = join(dir, '..', `wt-lfs-released-${Date.now()}`);

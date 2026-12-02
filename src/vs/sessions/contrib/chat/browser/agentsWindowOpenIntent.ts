@@ -150,7 +150,7 @@ export type DefaultDevContainerConfigFile = '.devcontainer/devcontainer.json' | 
 /**
  * Whether a Dev Containers authority selects the container of a default configuration file of its source folder on the
  * default Docker host, which this window uses for the folder if the Dev Containers CLI selects that file for the folder.
- * Only the JSON form of the configuration can name a configuration file or another Docker host. Reopen in Container
+ * Only the JSON form of the configuration can name a configuration file or Docker settings. Reopen in Container
  * names the configuration file it opened. Returns the default configuration file it names, if any, or `undefined` if it
  * selects another container.
  */
@@ -168,8 +168,8 @@ export function getDefaultDevContainerSelection(remoteAuthority: string): { read
 		if (typeof parsed !== 'object' || parsed === null) {
 			return undefined;
 		}
-		const { hostPath, localDocker, configFile, ...others } = parsed as Record<string, unknown>;
-		if (typeof hostPath !== 'string' || !hostPath || Object.keys(others).length || localDocker) {
+		const { hostPath, localDocker, settings, configFile, ...others } = parsed as Record<string, unknown>;
+		if (typeof hostPath !== 'string' || !hostPath || Object.keys(others).length || localDocker || !isDefaultDockerHostSettings(settings)) {
 			return undefined;
 		}
 		if (configFile === undefined) {
@@ -180,6 +180,23 @@ export function getDefaultDevContainerSelection(remoteAuthority: string): { read
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * Whether the Docker settings of a Dev Containers authority select the default Docker host, which this window's Docker
+ * commands use. Unless configured otherwise, Dev Containers names the Docker CLI's active context there when it isn't
+ * `default`, e.g., `desktop-linux` with Docker Desktop, and this window uses the active context too. Settings with a
+ * Docker host, as from `DOCKER_HOST`, select another one.
+ */
+function isDefaultDockerHostSettings(settings: unknown): boolean {
+	if (settings === undefined) {
+		return true;
+	}
+	if (typeof settings !== 'object' || settings === null) {
+		return false;
+	}
+	const { context, ...others } = settings as Record<string, unknown>;
+	return typeof context === 'string' && !!context && !Object.keys(others).length;
 }
 
 /** Which of its folder's default configuration files the configuration file of a Dev Containers authority, a URI as JSON, is. */
