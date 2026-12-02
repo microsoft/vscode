@@ -1701,7 +1701,7 @@ suite('RemotesWidget', () => {
 		});
 	});
 
-	test('Last Activity shows only time and caps unavailable ages strictly beyond seven days, retaining sessions in hovers', () => {
+	test('Last Activity shows only the shared relative time for every status, retaining sessions in hovers', () => {
 		const now = 1_800_000_000_000;
 		const clock = useFakeTimers({ now, toFake: ['Date'] });
 		store.add(toDisposable(() => clock.restore()));
@@ -1713,8 +1713,7 @@ suite('RemotesWidget', () => {
 			{ ...base, metadata: { observedAt: now, observedSessionCount: 0, lastActivityAt: now - 60_000 } },
 			{ ...base, metadata: { observedAt: now, observedSessionCount: 2, lastActivityAt: now - 8 * day } },
 			{ ...base, connectionStatus: RemoteAgentHostConnectionStatus.disconnected, metadata: { observedAt: now, observedSessionCount: 2, lastActivityAt: now - 60_000 } },
-			{ ...base, availability: 'offline' as const, connectionStatus: RemoteAgentHostConnectionStatus.disconnected, metadata: { observedAt: now, lastConnectedAt: now - 7 * day } },
-			{ ...base, availability: 'offline' as const, connectionStatus: RemoteAgentHostConnectionStatus.disconnected, metadata: { observedAt: now, lastConnectedAt: now - 7 * day - 1 } },
+			{ ...base, availability: 'offline' as const, connectionStatus: RemoteAgentHostConnectionStatus.disconnected, metadata: { observedAt: now, lastConnectedAt: now - 30 * day } },
 			{ ...base, availability: 'unknown' as const, connectionStatus: RemoteAgentHostConnectionStatus.disconnected, lastHeartbeatAt: now - 8 * day, reportedSessionCount: 5 },
 			{ ...base, connectionStatus: RemoteAgentHostConnectionStatus.disconnected, metadata: undefined },
 		].map(remote => {
@@ -1731,9 +1730,8 @@ suite('RemotesWidget', () => {
 			{ label: '1 min ago', detailsRetained: true, sessions: '0 sessions' },
 			{ label: '1 wk ago', detailsRetained: true, sessions: '2 sessions' },
 			{ label: '1 min ago', detailsRetained: true, sessions: undefined },
-			{ label: '7 days ago', detailsRetained: true, sessions: undefined },
-			{ label: '>7 days ago', detailsRetained: true, sessions: undefined },
-			{ label: '>7 days ago', detailsRetained: true, sessions: '5 sessions' },
+			{ label: '1 mo ago', detailsRetained: true, sessions: undefined },
+			{ label: '1 wk ago', detailsRetained: true, sessions: '5 sessions' },
 			{ label: '', detailsRetained: true, sessions: undefined },
 		]);
 	});
