@@ -10,6 +10,7 @@ import { CancellationError } from '../../../../../base/common/errors.js';
 import { createCommandUri, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { LRUCache } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { isMacintosh } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -22,7 +23,7 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { CountTokensCallback, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostService, isDevContainerHandoffEnabled, isDevContainerWslcEnabled, LocalDevContainerEnvironmentHost } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, DevContainerAppleContainerEnabledSettingId, IDevContainerAgentHostService, isDevContainerAppleContainerEnabled, isDevContainerHandoffEnabled, isDevContainerWslcEnabled, LocalDevContainerEnvironmentHost } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { getDevContainerSourceEntry } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/devContainerSource.js';
 import { IRemoteSessionService, IRemoteSessionWorkspace } from '../../../remoteSessions/common/remoteSessions.js';
@@ -90,7 +91,7 @@ export class CreateDevContainerTool implements IToolImpl {
 			toolReferenceName: 'create_dev_container',
 			displayName: localize('createDevContainer.displayName', "Create Dev Container"),
 			userDescription: localize('createDevContainer.userDescription', "Create a Dev Container with an agent host running inside"),
-			modelDescription: 'Create a Linux Dev Container from the Ubuntu base image with an agent host running inside, on this computer or on a connected SSH, Tunnel, or WSL host with Docker or WSL containers. Use when work should continue in an isolated container. The container persists, keeps its files in a container volume, and is listed in Remote Environments, where the user can delete it. `host` defaults to the host this session runs on (for a session in a Dev Container, the host that runs that container), or to this computer when that host cannot run Dev Containers. Returns the container\'s `hostId` and its empty `workspace` folder once it can start sessions; to continue there, call create_remote_session with that `hostId` and `workspace: { uri: workspace, isolation: "folder" }`. `engine` is the container engine that runs it, `docker` or `wslc` (WSL containers), whose CLI on that host lists and inspects it. When `status` is `notReady`, the container exists but cannot start sessions yet: follow its `guidance` instead of creating another. Building can take minutes. Normal approval applies. Each call creates another container, so do not retry a failed creation without addressing its error.',
+			modelDescription: 'Create a Linux Dev Container from the Ubuntu base image with an agent host running inside, on this computer or on a connected SSH, Tunnel, or WSL host with Docker, WSL containers or Apple container. Use when work should continue in an isolated container. The container persists, keeps its files in a container volume, and is listed in Remote Environments, where the user can delete it. `host` defaults to the host this session runs on (for a session in a Dev Container, the host that runs that container), or to this computer when that host cannot run Dev Containers. Returns the container\'s `hostId` and its empty `workspace` folder once it can start sessions; to continue there, call create_remote_session with that `hostId` and `workspace: { uri: workspace, isolation: "folder" }`. `engine` is the container engine that runs it, `docker`, `wslc` (WSL containers) or `appleContainer` (Apple\'s `container` CLI), whose CLI on that host lists and inspects it. When `status` is `notReady`, the container exists but cannot start sessions yet: follow its `guidance` instead of creating another. Building can take minutes. Normal approval applies. Each call creates another container, so do not retry a failed creation without addressing its error.',
 			source: ToolDataSource.Internal,
 			icon: Codicon.remoteExplorer,
 			when: ContextKeyExpr.and(
@@ -109,7 +110,7 @@ export class CreateDevContainerTool implements IToolImpl {
 				additionalProperties: false,
 				properties: {
 					host: { type: 'string', description: '`local` for this computer, or the exact ID of an SSH, Tunnel, or WSL host from list_agent_hosts. Omit to use the host this session runs on.' },
-					engine: { type: 'string', enum: ['docker', 'wslc'], description: 'The container engine, `docker` or `wslc` (WSL containers), only when the user asked for one. Omit to use the user\'s configured engine.' },
+					engine: { type: 'string', enum: ['docker', 'wslc', 'appleContainer'], description: 'The container engine, `docker`, `wslc` (WSL containers) or `appleContainer` (Apple container on macOS), only when the user asked for one. Omit to use the user\'s configured engine.' },
 				},
 			},
 		};
@@ -126,7 +127,7 @@ export class CreateDevContainerTool implements IToolImpl {
 			confirmationMessages: {
 				title: localize('createDevContainer.confirmationTitle', "Create Dev Container?"),
 				message: new MarkdownString().appendText(engine
-					? localize('createDevContainer.confirmationWithEngine', "Create a Dev Container from the Ubuntu base image on {0} with {1}? It keeps its files in a container volume until you delete it in Remote Environments.", host.label, engine === 'wslc' ? localize('createDevContainer.wslc', "WSL containers") : 'Docker')
+					? localize('createDevContainer.confirmationWithEngine', "Create a Dev Container from the Ubuntu base image on {0} with {1}? It keeps its files in a container volume until you delete it in Remote Environments.", host.label, engine === 'wslc' ? localize('createDevContainer.wslc', "WSL containers") : engine === 'appleContainer' ? 'Apple container' : 'Docker')
 					: localize('createDevContainer.confirmation', "Create a Dev Container from the Ubuntu base image on {0}? It keeps its files in a container volume until you delete it in Remote Environments.", host.label)),
 			},
 		};
@@ -210,7 +211,7 @@ export class CreateDevContainerTool implements IToolImpl {
 	private resolveEngine(parameters: unknown): DevContainerEngine | undefined {
 		const engine: unknown = typeof parameters === 'object' && parameters !== null ? Reflect.get(parameters, 'engine') : undefined;
 		if (engine !== undefined && !isDevContainerEngine(engine)) {
-			throw new Error(localize('createDevContainer.invalidEngine', "{0} must be {1} or {2}.", 'engine', 'docker', 'wslc'));
+			throw new Error(localize('createDevContainer.invalidEngine', "{0} must be {1}, {2} or {3}.", 'engine', 'docker', 'wslc', 'appleContainer'));
 		}
 		this.ensureEngineEnabled(engine);
 		return engine;
@@ -220,6 +221,9 @@ export class CreateDevContainerTool implements IToolImpl {
 	private ensureEngineEnabled(engine: DevContainerEngine | undefined): void {
 		if (engine === 'wslc' && !isDevContainerWslcEnabled(this.configurationService)) {
 			throw new Error(localize('createDevContainer.wslcDisabled', "New Dev Containers cannot use WSL containers (wslc) while {0} is disabled.", DevContainerWslcEnabledSettingId));
+		}
+		if (engine === 'appleContainer' && !isDevContainerAppleContainerEnabled(this.configurationService)) {
+			throw new Error(localize('createDevContainer.appleContainerDisabled', "New Dev Containers cannot use Apple container (appleContainer) while {0} is disabled.", DevContainerAppleContainerEnabledSettingId));
 		}
 	}
 
@@ -236,10 +240,14 @@ export class CreateDevContainerTool implements IToolImpl {
 		}
 		const hosts = this.getHosts();
 		const wslcEnabled = isDevContainerWslcEnabled(this.configurationService);
+		// Apple's container only runs on macOS, where WSLc is not available.
+		const appleContainerEnabled = isMacintosh && isDevContainerAppleContainerEnabled(this.configurationService);
 		if (!hosts.length) {
-			throw new Error(wslcEnabled
-				? localize('createDevContainer.noHosts', "No host can run Dev Containers. Start Docker or install WSL containers on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.")
-				: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Start Docker on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker."));
+			throw new Error(appleContainerEnabled
+				? localize('createDevContainer.noHostsWithAppleContainer', "No host can run Dev Containers. Start Docker or install Apple container on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.")
+				: wslcEnabled
+					? localize('createDevContainer.noHosts', "No host can run Dev Containers. Start Docker or install WSL containers on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.")
+					: localize('createDevContainer.noHostsWithoutWslc', "No host can run Dev Containers. Start Docker on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker."));
 		}
 		const sessionHostAddress = requested === undefined ? this.getSessionHostAddress(chatResource) : undefined;
 		const host = requested !== undefined ? hosts.find(host => host.id === requested)
@@ -249,9 +257,11 @@ export class CreateDevContainerTool implements IToolImpl {
 			const available = JSON.stringify(hosts.map(({ id, label }) => ({ id, label })));
 			throw new Error(requested !== undefined
 				? localize('createDevContainer.unknownHost', "Dev Containers cannot be created on {0} now. Available hosts: {1}", requested, available)
-				: wslcEnabled
-					? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Choose a host: {0}", available)
-					: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Choose a host: {0}", available));
+				: appleContainerEnabled
+					? localize('createDevContainer.hostRequiredWithAppleContainer', "Neither Docker nor Apple container is available on this computer. Choose a host: {0}", available)
+					: wslcEnabled
+						? localize('createDevContainer.hostRequired', "Neither Docker nor WSL containers are available on this computer. Choose a host: {0}", available)
+						: localize('createDevContainer.hostRequiredWithoutWslc', "Docker is not available on this computer. Choose a host: {0}", available));
 		}
 		return host;
 	}
