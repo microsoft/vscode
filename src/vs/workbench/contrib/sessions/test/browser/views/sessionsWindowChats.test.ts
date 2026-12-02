@@ -81,4 +81,17 @@ suite('SessionsWindowChats', () => {
 			emptyWindowRecorded: [],
 		});
 	});
+
+	test('keeps the chats a window started however many sessions it starts after them, until they are deleted', () => {
+		const window = create(disposables.add(new TestStorageService()));
+
+		window.start('first');
+		for (let i = 0; i < 501; i++) {
+			window.start(`later${i}`);
+		}
+		const kept = window.own('first');
+		window.remove('first');
+
+		assert.deepStrictEqual({ kept, deleted: window.own('first') }, { kept: ['first'], deleted: [] });
+	});
 });

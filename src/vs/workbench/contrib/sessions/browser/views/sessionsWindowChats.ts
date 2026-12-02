@@ -14,8 +14,6 @@ import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 /** The resources of the sessions a window started, the latest last; stored with the window. */
 const STARTED_STORAGE_KEY = 'sessions.windowStartedSessions';
-/** How many sessions a window remembers. */
-const MAX_STARTED = 500;
 
 /** Which chats without a workspace a window's sessions list shows: see {@link SessionsWindowChats}. */
 export interface IWindowChatsState {
@@ -106,7 +104,7 @@ export class SessionsWindowChatsContribution extends Disposable implements IWork
 
 	private updateStarted(update: (keys: readonly string[]) => readonly string[]): void {
 		const keys = SessionsWindowChats.readStarted(this.storageService);
-		const updated = update(keys).slice(-MAX_STARTED);
+		const updated = update(keys);
 		if (updated.length !== keys.length || updated.some((key, index) => key !== keys[index])) {
 			this.storageService.store(STARTED_STORAGE_KEY, JSON.stringify(updated), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		}
