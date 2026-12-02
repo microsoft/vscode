@@ -12633,7 +12633,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 	}
 
 	for (const waitFor of ['first', 'second'] as const) {
-		test(`captures a peer added while the ${waitFor} bulk deletion is pending`, async () => {
+		test(`captures a peer added while the ${waitFor} bulk deletion is pending`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			agentHost.addSession(createSession('late-peer-first'));
 			agentHost.addSession(createSession('late-peer-second'));
 			const provider = createProvider(disposables, agentHost);
@@ -12668,7 +12668,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			await timeout(100);
 
 			assert.ok(changes.flatMap(event => event.deleted ?? []).find(session => session.sessionId === second.sessionId)?.chatResources.some(resource => resource.toString() === peer.resource.toString()));
-		});
+		}));
 	}
 
 	test('publishes confirmed partial deletions before a later target fails', async () => {

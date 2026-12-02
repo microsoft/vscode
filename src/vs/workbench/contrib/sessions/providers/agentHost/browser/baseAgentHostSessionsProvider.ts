@@ -9182,7 +9182,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return chatResources;
 	}
 
-	/** Resolves with the deletions the host confirmed, also announced as `deleted` in {@link onDidChangeSessions}. */
+	/** Resolves with the deletions the host confirmed, also announced as `deleted` in {@link onDidChangeSessions} unless the session is re-added within its debounce window. */
 	async deleteSessions(sessionIds: readonly string[]): Promise<readonly ISessionDeletion[] | void> {
 		const connection = this.connection;
 		if (!connection) {

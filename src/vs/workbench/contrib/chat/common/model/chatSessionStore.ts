@@ -505,6 +505,9 @@ export class ChatSessionStore extends Disposable {
 
 	async deleteSession(sessionId: string): Promise<void> {
 		await this.storeQueue.queue(async () => {
+			if (!this.internalGetIndex().entries[sessionId]) {
+				return;
+			}
 			await this.internalDeleteSession(sessionId);
 			await this.flushIndex();
 		});
