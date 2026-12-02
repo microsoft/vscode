@@ -717,6 +717,9 @@ export const AgentHostChatResourcesConfigKey = 'chatResources';
 export const AgentHostArtifactIntegrationsConfigKey = 'artifactIntegrations';
 export const AgentHostGitHubArtifactIgnoredChecksConfigKey = 'githubArtifactMarkReadyIgnoredChecks';
 
+/** Root config key forwarded from the renderer for the `present_work` tool. */
+export const AgentHostWorkPresentationConfigKey = 'workPresentation';
+
 /** Root config key controlling Canvas extensions in Copilot sessions. */
 export const AgentHostCanvasesEnabledConfigKey = 'canvasesEnabled';
 
@@ -1145,6 +1148,12 @@ export const platformRootSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.artifactTools.title', "Artifact Tools"),
 		description: localize('agentHost.config.artifactTools.description', "Whether agents can record artifacts — pull requests, issues, commits, websites, files and other resources — with the artifact tools."),
+		default: false,
+	}),
+	[AgentHostWorkPresentationConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.workPresentation.title', "Work Presentations"),
+		description: localize('agentHost.config.workPresentation.description', "Whether agents can present finished work to the user with the `present_work` tool."),
 		default: false,
 	}),
 	[AgentHostChatResourcesConfigKey]: schemaProperty<boolean>({

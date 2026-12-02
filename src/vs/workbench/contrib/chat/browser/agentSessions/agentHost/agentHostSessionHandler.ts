@@ -7052,7 +7052,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** Completes a live invocation and publishes its edit results and response text on every observation path. */
 	private _finalizeToolInvocation(invocation: ChatToolInvocation, toolCall: ICompletedToolCall, opts: IObserveTurnOptions): void {
 		const edits = finalizeToolInvocation(invocation, toolCall, opts.backendSession, this._config.connectionAuthority, this._config.connection.resourceUris);
-		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId);
+		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId, this._config.connection.resourceUris);
 		if (responseMarkdown) {
 			opts.sink([responseMarkdown]);
 		}

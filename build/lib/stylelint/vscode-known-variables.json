@@ -1434,6 +1434,7 @@
 		"--session-input-banner-anim-duration",
 		"--session-input-banner-working-border-color",
 		"--chat-send-button-anim-angle",
+		"--chat-wp-swatch",
 		"--chat-setup-dialog-glow-angle",
 		"--vscode-chat-font-family",
 		"--vscode-chat-font-size-body-l",
