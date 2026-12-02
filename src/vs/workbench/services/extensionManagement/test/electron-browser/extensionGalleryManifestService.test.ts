@@ -2029,7 +2029,7 @@ suite('WorkbenchExtensionGalleryManifestService', () => {
 		}
 	}
 
-	for (const challenge of ['Bearer realm="marketplace"', 'Bearer error="invalid_token', 'Basic realm="other", Bearer error="invalid_token"']) {
+	for (const challenge of ['Bearer realm="marketplace"', 'Bearer error="invalid_token", ERROR="other"', 'Basic realm="other", Bearer error="invalid_token"']) {
 		test(`preserves legacy recovery for an absent or unusable error: ${challenge}`, async () => {
 			fakeClock();
 			configurationService.setUserConfiguration(ExtensionGalleryAuthProviderConfigKey, 'microsoft');
