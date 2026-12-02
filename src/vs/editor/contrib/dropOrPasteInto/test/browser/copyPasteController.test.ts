@@ -8,9 +8,13 @@ import sinon from 'sinon';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { createStringDataTransferItem, VSDataTransfer } from '../../../../../base/common/dataTransfer.js';
 import { HierarchicalKind } from '../../../../../base/common/hierarchicalKind.js';
+import { Mimes } from '../../../../../base/common/mime.js';
+import { isLinux, isNative } from '../../../../../base/common/platform.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -22,6 +26,40 @@ import { CopyPasteController } from '../../browser/copyPasteController.js';
 
 suite('CopyPasteController - paste edit session', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	(isLinux && isNative ? test : test.skip)('does not mix PRIMARY text with Explorer resources, but still pastes the resources from an empty event', async () => {
+		const resource = URI.file('/other.txt');
+		const received: { text?: string; uriList?: string }[] = [];
+		await withAsyncTestCodeEditor('', {}, async (editor, _viewModel, instantiationService) => {
+			instantiationService.stub(createDecorator<{ add(): () => void }>('IEditorCancelService'), { add: () => () => { } });
+			instantiationService.stub(IBulkEditService, {});
+			instantiationService.stub(IQuickInputService, {});
+			instantiationService.stub(IProgressService, {});
+			await instantiationService.get(IClipboardService).writeResources([resource]);
+
+			const provider: DocumentPasteEditProvider = {
+				copyMimeTypes: [],
+				pasteMimeTypes: [Mimes.text, Mimes.uriList],
+				providedPasteEditKinds: [],
+				async provideDocumentPasteEdits(_model, _selections, data) {
+					received.push({ text: await data.get(Mimes.text)?.asString(), uriList: await data.get(Mimes.uriList)?.asString() });
+					return undefined;
+				}
+			};
+			const controller = disposables.add(instantiationService.createInstance(CopyPasteController, editor));
+			const selection = new VSDataTransfer();
+			selection.append(Mimes.text, createStringDataTransferItem('beta'));
+			for (const transfer of [selection, new VSDataTransfer()]) {
+				// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
+				controller['doPasteInline']([provider], editor.getSelections(), transfer, undefined, undefined);
+				await controller.finishedPaste();
+			}
+		});
+		assert.deepStrictEqual(received, [
+			{ text: 'beta', uriList: undefined },
+			{ text: undefined, uriList: resource.toString() },
+		]);
+	});
 
 	for (const endInteraction of ['dismiss', 'cursor', 'content', 'model', 'dispose', 'noSelector', 'singleEdit', 'cancelReplacement', 'failedUndo'] as const) {
 		let name = `resolves alternatives after the initial paste and releases edits on ${endInteraction}`;
@@ -90,12 +128,12 @@ suite('CopyPasteController - paste edit session', () => {
 				// The test editor has no clipboard view, so start the inline paste directly.
 				// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
 				controller['doPasteInline']([provider], editor.getSelections(), dataTransfer, undefined, undefined);
-				await controller.finishedPaste();
+				const applied = await controller.finishedPaste();
 				if (endInteraction === 'noSelector' || endInteraction === 'singleEdit') {
-					assert.deepStrictEqual({ text: editor.getValue(), released, resolves }, { text: 'PLAIN', released: 1, resolves: 1 });
+					assert.deepStrictEqual({ text: editor.getValue(), released, resolves, applied }, { text: 'PLAIN', released: 1, resolves: 1, applied: true });
 					return;
 				}
-				assert.deepStrictEqual({ text: editor.getValue(), released, resolves }, { text: 'PLAIN', released: 0, resolves: 1 });
+				assert.deepStrictEqual({ text: editor.getValue(), released, resolves, applied }, { text: 'PLAIN', released: 0, resolves: 1, applied: true });
 
 				controller.changePasteType();
 				assert.ok(selectEdit);
@@ -139,4 +177,37 @@ suite('CopyPasteController - paste edit session', () => {
 			});
 		});
 	}
+
+	test('finishedPaste reports cancellation of an explicit paste', async () => {
+		await withAsyncTestCodeEditor('', {}, async (editor, _viewModel, instantiationService) => {
+			instantiationService.stub(createDecorator<{ add(): () => void }>('IEditorCancelService'), { add: () => () => { } });
+			instantiationService.stub(IBulkEditService, {});
+			instantiationService.stub(IQuickInputService, {});
+			instantiationService.stub(IProgressService, { withProgress: async (_options, task) => task({ report: () => { } }) });
+			const controller = disposables.add(instantiationService.createInstance(CopyPasteController, editor));
+			const entered = new DeferredPromise<void>();
+			const finish = new DeferredPromise<void>();
+			const provider: DocumentPasteEditProvider = {
+				id: 'test',
+				copyMimeTypes: [],
+				pasteMimeTypes: ['text/plain'],
+				providedPasteEditKinds: [],
+				async provideDocumentPasteEdits() {
+					entered.complete();
+					await finish.p;
+					return undefined;
+				},
+			};
+			const dataTransfer = new VSDataTransfer();
+			dataTransfer.append('text/plain', createStringDataTransferItem('PLAIN'));
+			// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
+			controller['showPasteAsPick']({ providerId: provider.id! }, [provider], editor.getSelections(), dataTransfer, undefined);
+			await entered.p;
+			const pendingPaste = controller.finishedPaste();
+			editor.getModel().setValue('Changed draft');
+			await finish.complete();
+
+			assert.deepStrictEqual({ text: editor.getValue(), applied: await pendingPaste }, { text: 'Changed draft', applied: false });
+		});
+	});
 });

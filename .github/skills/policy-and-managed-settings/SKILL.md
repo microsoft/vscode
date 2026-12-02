@@ -27,10 +27,12 @@ Supporting references:
 - New Copilot controls go directly in the shared managed-settings schema/SDK contract. Do not add a VS Code setting to mirror or bridge one.
 - Closed to new properties (existing entries stay for compatibility): GitHub token/account `IPolicyData` fields consumed by `AccountPolicyService`, the legacy VS Code setting bridge, and pre-1.133 permission translation.
 - Split controls: add the runtime capability first and keep existing editor behavior until it ships. Keep both projections semantically aligned; keep permission authorization separate from sandbox containment; make create/resume/removal/peer/subagent/cloud behavior explicit.
-- Every VS Code or extension policy change needs an `agentHostPolicySupport` entry and `npm run export-policy-data`. Never hand-edit `build/lib/policies/policyData.jsonc`.
+- Every VS Code or extension policy change needs an `agentHostPolicySupport` entry and `pnpm run export-policy-data`. Never hand-edit `build/lib/policies/policyData.jsonc`.
 - Never log raw enterprise rules/values or add telemetry containing them.
 - Trust source and tests over these docs. Document decisions and invariants; link to source instead of copying it.
 
 ## Policy-disabled UI
 
-Prefer an option that stays visible but disabled, with the briefcase managed-policy indicator, a localized reason, and an accessible next step, over silently hiding it ([design guidance](../design-philosophy/SKILL.md#make-unavailable-features-understandable)). Use policy provenance to distinguish prohibition from unsupported, feature-gated, or pending states. Presentation never changes authorization: a disabled option must not re-enter the runtime's allowed set or bypass create/resume/write validation. Test policy refresh/removal, keyboard and pointer activation, and stale menus; preserve AI-hiding behavior.
+Follow the [design principles for unavailable features](../design-system/foundations/principles.design.md#make-unavailable-features-understandable) and the [accessibility workflow](../accessibility/SKILL.md#explaining-unavailable-options) for presentation and interaction. For a policy prohibition, use the existing briefcase managed-policy indicator and authoritative policy provenance; do not label unsupported, feature-gated, or pending states as policy.
+
+Presentation never changes authorization: a disabled option must not re-enter the runtime's allowed set or bypass create/resume/write validation. Test policy refresh/removal and stale actions, and preserve explicit AI-hiding choices.

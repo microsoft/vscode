@@ -30,7 +30,7 @@ import { ISessionDataService } from '../../common/sessionDataService.js';
 import { IAgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostFileMonitorService, IAgentHostFileMonitorService } from '../../node/agentHostFileMonitorService.js';
-import { IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
+import { AgentHostProxyResolver, IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentService } from '../../node/agentService.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
@@ -54,6 +54,7 @@ import { IAgentHostWorktreeCleanupService } from '../../node/agentHostWorktreeCl
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { IByokLmBridgeRegistry, NullByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
 import { AgentHostUtilityModelService, IAgentHostUtilityModelService } from '../../node/agentHostUtilityModelService.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
 
 const compositions = new WeakMap<AgentService, IAgentServiceComposition>();
 const chatPersistenceServices = new WeakMap<AgentService, IAgentHostPeerChatPersistenceService>();
@@ -189,6 +190,16 @@ export function createTestAgentHostWorktreeIsolation(overrides: Partial<IAgentHo
 	});
 }
 
+/**
+ * An {@link AgentHostProxyResolver} that ignores the test process's proxy environment variables, such as those of a CI
+ * agent behind a proxy, so that proxies come only from its configuration and clients.
+ */
+export class ProxyEnvironmentIsolatedAgentHostProxyResolver extends AgentHostProxyResolver {
+	protected override _getProxyEnvironment(): NodeJS.ProcessEnv {
+		return {};
+	}
+}
+
 export function createTestAgentHostProxyResolver(fetchFn: typeof globalThis.fetch = globalThis.fetch): IAgentHostProxyResolver {
 	return {
 		_serviceBrand: undefined,
@@ -200,8 +211,14 @@ export function createTestAgentHostProxyResolver(fetchFn: typeof globalThis.fetc
 		onDidRegisterConnection: Event.None,
 		onDidChangeConfiguration: Event.None,
 		register: () => Disposable.None,
+		registerSharedNetworkClient: () => Disposable.None,
+		notifySharedNetworkClientChanged: () => { },
+		lookupClientKerberosAuthorization: async () => undefined,
+		lookupKerberosAuthorization: async () => undefined,
+		lookupBasicAuthorization: async () => undefined,
 		getConfigurationValue: () => undefined,
 		resolveProxy: async () => undefined,
+		resolveProxyByURL: async () => ({ url: undefined, type: 'DIRECT', source: 'remote', result: 'DIRECT' }),
 		fetch: fetchFn,
 		createWebSocket: (url, protocol) => new globalThis.WebSocket(url, protocol),
 	};
@@ -293,6 +310,7 @@ export function createTestAgentService(
 	}
 	services.set(IAgentHostWorktreeIsolation, worktreeIsolation.service);
 	services.set(IByokLmBridgeRegistry, new NullByokLmBridgeRegistry());
+	services.set(IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false));
 	services.set(IAgentHostUtilityModelService, new SyncDescriptor(AgentHostUtilityModelService, [true]));
 	const instantiationService = new InstantiationService(services, /*strict*/ true);
 	const gitHubService = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostGitHubService));

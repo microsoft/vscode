@@ -17,7 +17,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
+import { FileSystemProviderCapabilities, FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { McpServerType, type IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
@@ -253,7 +253,7 @@ suite('SyncedCustomizationBundler', () => {
 			const root = URI.parse(result.ref.uri);
 			const parsed = await parsePlugin(root, fileService, undefined, URI.from({ scheme: Schemas.inMemory, path: '/home' }), root, { deduplicateAgentsByName: false });
 			const expanded = await new AgentCustomizationContentExpander(fileService, new NullLogService())
-				.expandPluginContents(root, 'test', true, AICustomizationSources.extension, undefined, CancellationToken.None);
+				.expandPluginContents(root, 'syncedFromClient', true, AICustomizationSources.extension, undefined, CancellationToken.None);
 			const agents = await Promise.all(parsed.agents.map(async agent => ({
 				name: agent.name,
 				source: serializeOrigin(bundler.getOrigin(agent.uri)),
@@ -271,7 +271,7 @@ suite('SyncedCustomizationBundler', () => {
 			}, {
 				agents: files.map(file => ({
 					name: hasName ? 'Reviewer' : 'reviewer',
-					source: { uri: file.uri.toString(), source: 'extension', extensionId: file.extensionId, pluginUri: undefined },
+					source: { uri: file.uri.toString(), source: 'extension', extensionId: file.extensionId, extensionLabel: undefined, pluginUri: undefined },
 					content: `${hasName ? '---\nname: Reviewer\n---\n' : ''}${file.extensionId}`,
 				})),
 				expanded: files.map(file => ({ name: hasName ? 'Reviewer' : 'reviewer', source: file.uri.toString() })),
@@ -390,6 +390,88 @@ suite('SyncedCustomizationBundler', () => {
 			scheme: SYNCED_CUSTOMIZATION_SCHEME,
 			path: '/test-agent/skills/worktree/.git',
 		})), false);
+	});
+
+	test('excludes files ignored by .gitignore files in skill directories', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.gitignore', '# local data\ncache/\n*.pyc\n');
+		const cacheFile = await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/scripts/run.py', 'script');
+		await seedFile('/skills/triage/scripts/run.pyc', 'bytecode');
+		await seedFile('/skills/triage/references/.gitignore', 'draft.md\n/local.md\n');
+		await seedFile('/skills/triage/references/draft.md', 'draft');
+		await seedFile('/skills/triage/references/guide.md', 'guide');
+		await seedFile('/skills/triage/references/old.pyc', 'bytecode');
+		await seedFile('/skills/triage/references/local.md', 'local');
+		await seedFile('/skills/triage/references/notes/local.md', 'notes');
+
+		const result = await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+		await fileService.writeFile(cacheFile, VSBuffer.fromString('cached again'));
+		const updated = await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({
+			cache: await synced('cache/data.ndjson'),
+			bytecode: await synced('scripts/run.pyc'),
+			nestedIgnored: await synced('references/draft.md'),
+			inheritedIgnored: await synced('references/old.pyc'),
+			nestedAnchoredIgnored: await synced('references/local.md'),
+			nestedAnchoredDeeper: await synced('references/notes/local.md'),
+			script: await synced('scripts/run.py'),
+			reference: await synced('references/guide.md'),
+			nonceUnchanged: updated?.ref.nonce === result?.ref.nonce,
+		}, {
+			cache: false,
+			bytecode: false,
+			nestedIgnored: false,
+			inheritedIgnored: false,
+			nestedAnchoredIgnored: false,
+			nestedAnchoredDeeper: true,
+			script: true,
+			reference: true,
+			nonceUnchanged: true,
+		});
+	});
+
+	test('finds a differently cased .gitignore on a case-insensitive source', async () => {
+		const capabilities = memFs.capabilities & ~FileSystemProviderCapabilities.PathCaseSensitive;
+		sinon.stub(memFs, 'capabilities').get(() => capabilities);
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.GitIgnore', 'cache/\n');
+		await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/guide.md', 'guide');
+
+		await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({ cache: await synced('cache/data.ndjson'), guide: await synced('guide.md') }, { cache: false, guide: true });
+	});
+
+	test('applies skill .gitignore files without re-including base exclusions or ignoring case on case-sensitive sources', async () => {
+		const bundler = createBundler();
+		const skill = await seedFile('/skills/triage/SKILL.md', 'skill content');
+		await seedFile('/skills/triage/.gitignore', '!.git\n!node_modules/\ncache/\n');
+		await seedFile('/skills/triage/.git', 'gitdir: ../../.git/worktrees/triage');
+		await seedFile('/skills/triage/node_modules/pkg/index.js', 'module');
+		await seedFile('/skills/triage/cache/data.ndjson', 'cached');
+		await seedFile('/skills/triage/Cache/asset.txt', 'asset');
+
+		await bundler.bundle([{ uri: skill, type: PromptsType.skill }]);
+
+		const synced = (path: string) => fileService.exists(URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/test-agent/skills/triage/${path}` }));
+		assert.deepStrictEqual({
+			git: await synced('.git'),
+			nodeModules: await synced('node_modules/pkg/index.js'),
+			cache: await synced('cache/data.ndjson'),
+			differentlyCasedAsset: await synced('Cache/asset.txt'),
+		}, {
+			git: false,
+			nodeModules: false,
+			cache: false,
+			differentlyCasedAsset: true,
+		});
 	});
 
 	test('includes a symlinked SKILL.md entrypoint but excludes nested symlinks', async () => {
@@ -882,7 +964,7 @@ suite('SyncedCustomizationBundler', () => {
 			deletes: del.callCount,
 		}, {
 			reused: true,
-			origin: { uri: second.toString(), source: 'plugin', extensionId: undefined, pluginUri: undefined },
+			origin: { uri: second.toString(), source: 'plugin', extensionId: undefined, extensionLabel: undefined, pluginUri: undefined },
 			writes: 0,
 			deletes: 0,
 		});
@@ -1229,7 +1311,7 @@ suite('SyncedCustomizationBundler', () => {
 		const pluginUri = URI.from({ scheme: Schemas.inMemory, path: '/plugins/my-skill' });
 
 		await bundler.bundle([
-			{ uri: extUri, type: PromptsType.instructions, source: 'extension', extensionId: 'pub.ext' },
+			{ uri: extUri, type: PromptsType.instructions, source: 'extension', extensionId: 'pub.ext', extensionLabel: 'Pub Extension' },
 			{ uri: skillMd, type: PromptsType.skill, source: 'plugin', pluginUri },
 		]);
 
@@ -1238,6 +1320,7 @@ suite('SyncedCustomizationBundler', () => {
 			uri: extUri.toString(),
 			source: 'extension',
 			extensionId: 'pub.ext',
+			extensionLabel: 'Pub Extension',
 			pluginUri: undefined,
 		});
 
@@ -1247,6 +1330,7 @@ suite('SyncedCustomizationBundler', () => {
 			uri: skillMd.toString(),
 			source: 'plugin',
 			extensionId: undefined,
+			extensionLabel: undefined,
 			pluginUri: pluginUri.toString(),
 		});
 
@@ -1255,6 +1339,7 @@ suite('SyncedCustomizationBundler', () => {
 			uri: skillReference.toString(),
 			source: 'plugin',
 			extensionId: undefined,
+			extensionLabel: undefined,
 			pluginUri: pluginUri.toString(),
 		});
 
