@@ -267,7 +267,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		}
 		const desiredAddresses = new Set<string>();
 		for (const entry of entries) {
-			const remoteAuthorities = resolveRemoteAgentHostTrustAuthorities(entry);
+			const remoteAuthorities = resolveRemoteAgentHostTrustAuthorities(entry, entries);
 			if (!remoteAuthorities) {
 				continue;
 			}

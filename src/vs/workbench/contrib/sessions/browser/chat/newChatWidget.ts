@@ -2849,6 +2849,9 @@ export class NewChatWidget extends Disposable {
 			|| (automaticFallback && !options && environment && !optOutTarget && this.sessionsManagementService.isQuickChatTargetAvailable())
 			? this._createQuickChat(options ?? optOutTarget, selectionOptions?.preserveNavigation)
 			: this._openQuickChat(options, selectionOptions?.preserveNavigation);
+		if (session && automaticFallback && !userSelection) {
+			this._createdSessionId = session.sessionId;
+		}
 		if (session && environment && (environment.kind === 'container' || !environment.providerIds.includes(session.providerId))) {
 			this._reconcileWorkspaceEnvironment({ providerId: session.providerId });
 		}

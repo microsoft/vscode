@@ -1685,6 +1685,68 @@ suite('Workspace Trust', () => {
 			});
 		});
 
+		test('separate Agents and Editor trust services share verified remote trust without leaking across ambiguous tunnels or distinct SSH ports', async () => {
+			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
+			workspaceService.setWorkspace(new Workspace('empty-workspace'));
+
+			// Agents window trust service registers host authority mappings.
+			const agentsTrust = await initializeTestObject();
+			const hexPlainMybox = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'mybox' })))}`;
+			const explicitPort22 = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'box.example.com', user: 'dev', port: 22 })))}`;
+			const omittedPort = `ssh-remote+${encodeHex(VSBuffer.fromString(JSON.stringify({ hostName: 'box.example.com', user: 'dev' })))}`;
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__mybox',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'ssh-remote+mybox',
+				alternateTargetAuthorities: [hexPlainMybox],
+			}));
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'ssh__box22',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: explicitPort22,
+			}));
+			// Two tunnels sharing a display label register only their unique tunnelId.clusterId primary authorities.
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__gh1',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+gh1.usw2',
+			}));
+			store.add(agentsTrust.registerTrustAuthorityMapping({
+				scheme: AGENT_HOST_SCHEME,
+				authority: 'tunnel__ms2',
+				targetScheme: Schemas.vscodeRemote,
+				targetAuthority: 'tunnel+ms2.eus',
+			}));
+
+			await agentsTrust.setUrisTrust([
+				toAgentHostUri(URI.file('/home/dev/repo'), 'ssh__mybox'),
+				toAgentHostUri(URI.file('/srv/app'), 'ssh__box22'),
+				toAgentHostUri(URI.file('/work/project'), 'tunnel__gh1'),
+			], true);
+
+			// Separate Editor window trust service sharing the same APPLICATION_SHARED storage, with NO registered mappings.
+			const editorTrust = await initializeTestObject();
+
+			assert.deepStrictEqual({
+				editorPlainSsh: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev/repo' }))).trusted,
+				editorHexSsh: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: hexPlainMybox, path: '/home/dev/repo' }))).trusted,
+				editorExplicitPort22: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: explicitPort22, path: '/srv/app' }))).trusted,
+				editorOmittedPort: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: omittedPort, path: '/srv/app' }))).trusted,
+				editorTunnelGh1: (await editorTrust.getUriTrustInfo(URI.from({ scheme: Schemas.vscodeRemote, authority: 'tunnel+gh1.usw2', path: '/work/project' }))).trusted,
+				agentsOtherTunnelMs2: (await agentsTrust.getUriTrustInfo(toAgentHostUri(URI.file('/work/project'), 'tunnel__ms2'))).trusted,
+			}, {
+				editorPlainSsh: true,
+				editorHexSsh: true,
+				editorExplicitPort22: true,
+				editorOmittedPort: false,
+				editorTunnelGh1: true,
+				agentsOtherTunnelMs2: false,
+			});
+		});
+
 		test('setWorkspaceTrust waits for trust transition participants before resolving', async () => {
 			await configurationService.setUserConfiguration('security', getUserSettings(true, true));
 			workspaceService.setWorkspace(new Workspace('folder-workspace', [toWorkspaceFolder(URI.parse('file:///Folder'))]));

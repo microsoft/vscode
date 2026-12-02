@@ -2678,6 +2678,8 @@ suite('RemoteAgentHostService', () => {
 			const trustService = disposables.add(testInstantiation.createInstance(AgentsWindowRemoteAgentHostService));
 			const knownSsh = observableValue<readonly IRemoteAgentHostEntry[]>('knownSsh', [
 				{ name: 'mybox', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:mybox', sshConfigHost: 'mybox', hostName: '10.0.0.5' } },
+				{ name: 'dev@box:22', connection: { type: RemoteAgentHostEntryType.SSH, address: 'dev@box.example.com:22', hostName: 'box.example.com', user: 'dev', port: 22 } },
+				{ name: 'MyBox', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:MyBox', sshConfigHost: 'MyBox', hostName: '10.0.0.6' } },
 			]);
 			const sshFactory: IRemoteAgentHostConnectionFactory = {
 				kind: RemoteAgentHostEntryType.SSH,
@@ -2699,18 +2701,23 @@ suite('RemoteAgentHostService', () => {
 			sandboxFactory.publishEntry({ name: 'Sandbox', connection: { type: RemoteAgentHostEntryType.CloudSandbox, address: 'cloudsandbox:env1', environmentId: 'env1' } });
 			configService.setEntries([{ name: 'Socket', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host1:8080' } }]);
 
-			const registered = [...mappings].map(m => ({
+			const snapshot = () => [...mappings].map(m => ({
 				scheme: m.scheme,
 				authority: m.authority,
 				targetScheme: m.targetScheme,
 				targetAuthority: m.targetAuthority,
 				alternates: m.alternateTargetAuthorities,
 			}));
+			const registered = snapshot();
+
+			// Adding a second tunnel with the same display label makes the label ambiguous and strips it from both mappings.
+			tunnelFactory.publishEntry({ name: 'Laptop', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'def', clusterId: 'eus', label: 'My-Laptop' } });
+			const withCollidingTunnel = snapshot().filter(m => m.targetAuthority.startsWith('tunnel+'));
 
 			sshReg.dispose();
 			const afterSshRemoved = [...mappings].map(m => m.authority);
 
-			assert.deepStrictEqual({ registered, afterSshRemoved }, {
+			assert.deepStrictEqual({ registered, withCollidingTunnel, afterSshRemoved }, {
 				registered: [
 					{
 						scheme: AGENT_HOST_SCHEME,
@@ -2718,6 +2725,20 @@ suite('RemoteAgentHostService', () => {
 						targetScheme: Schemas.vscodeRemote,
 						targetAuthority: 'ssh-remote+mybox',
 						alternates: ['ssh-remote+7b22686f73744e616d65223a226d79626f78227d'],
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('dev@box.example.com:22'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'ssh-remote+7b22686f73744e616d65223a22626f782e6578616d706c652e636f6d222c2275736572223a22646576222c22706f7274223a32327d',
+						alternates: undefined,
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('ssh:MyBox'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'ssh-remote+7b22686f73744e616d65223a224d79426f78227d',
+						alternates: undefined,
 					},
 					{
 						scheme: AGENT_HOST_SCHEME,
@@ -2730,11 +2751,27 @@ suite('RemoteAgentHostService', () => {
 						scheme: AGENT_HOST_SCHEME,
 						authority: agentHostAuthority('tunnel:abc'),
 						targetScheme: Schemas.vscodeRemote,
-						targetAuthority: 'tunnel+my-laptop',
-						alternates: ['tunnel+abc.usw2'],
+						targetAuthority: 'tunnel+abc.usw2',
+						alternates: ['tunnel+my-laptop'],
 					},
 				],
-				afterSshRemoved: [agentHostAuthority('wsl:Ubuntu'), agentHostAuthority('tunnel:abc')],
+				withCollidingTunnel: [
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('tunnel:abc'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'tunnel+abc.usw2',
+						alternates: undefined,
+					},
+					{
+						scheme: AGENT_HOST_SCHEME,
+						authority: agentHostAuthority('tunnel:def'),
+						targetScheme: Schemas.vscodeRemote,
+						targetAuthority: 'tunnel+def.eus',
+						alternates: undefined,
+					},
+				],
+				afterSshRemoved: [agentHostAuthority('wsl:Ubuntu'), agentHostAuthority('tunnel:abc'), agentHostAuthority('tunnel:def')],
 			});
 		});
 	});

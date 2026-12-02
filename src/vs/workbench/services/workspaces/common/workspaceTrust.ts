@@ -16,6 +16,7 @@ import { IRemoteAuthorityResolverService, ResolverResult } from '../../../../pla
 import { getRemoteAuthority } from '../../../../platform/remote/common/remoteHosts.js';
 import { isVirtualResource } from '../../../../platform/workspace/common/virtualWorkspace.js';
 import { AGENT_HOST_SCHEME, isAgentHostFileUri } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { canonicalizeSSHRemoteAuthority, getAlternateSSHRemoteAuthority } from '../../../../platform/agentHost/common/remoteAgentHostAuthority.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ISingleFolderWorkspaceIdentifier, isSavedWorkspace, isSingleFolderWorkspaceIdentifier, isTemporaryWorkspace, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, toWorkspaceIdentifier, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { WorkspaceTrustRequestOptions, IWorkspaceTrustAuthorityMapping, IWorkspaceTrustManagementService, IWorkspaceTrustInfo, IWorkspaceTrustUriInfo, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, WorkspaceTrustUriResponse, IWorkspaceTrustEnablementService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
@@ -291,6 +292,12 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 		if (authorityMapping && (canonicalUri.scheme !== AGENT_HOST_SCHEME || isAgentHostFileUri(canonicalUri))) {
 			canonicalUri = canonicalUri.with({ scheme: authorityMapping.targetScheme, authority: authorityMapping.targetAuthority });
 		}
+		if (canonicalUri.scheme === Schemas.vscodeRemote) {
+			const canonicalSSH = canonicalizeSSHRemoteAuthority(canonicalUri.authority);
+			if (canonicalSSH) {
+				canonicalUri = canonicalUri.with({ authority: canonicalSSH });
+			}
+		}
 
 		// Ignore query and fragment sections of URIs.
 		return this.normalizeTrustUri(canonicalUri).with({ query: null, fragment: null });
@@ -314,6 +321,17 @@ export class WorkspaceTrustManagementService extends Disposable implements IWork
 				candidates.push(normalized);
 			}
 		};
+
+		if (uri.scheme === Schemas.vscodeRemote) {
+			const canonicalSSH = canonicalizeSSHRemoteAuthority(uri.authority);
+			if (canonicalSSH) {
+				addCandidate(uri.with({ authority: canonicalSSH }));
+			}
+			const alternateSSH = getAlternateSSHRemoteAuthority(uri.authority);
+			if (alternateSSH) {
+				addCandidate(uri.with({ authority: alternateSSH }));
+			}
+		}
 
 		for (const mapping of this._authorityMappings) {
 			const matchesTarget = uri.scheme === mapping.targetScheme && (
