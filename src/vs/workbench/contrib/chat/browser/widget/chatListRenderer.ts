@@ -95,6 +95,7 @@ import { ChatArtifactActionContentPart, getArtifactRequestPresentation } from '.
 import { ChatAnonymousRateLimitedPart } from './chatContentParts/chatAnonymousRateLimitedPart.js';
 import { ChatAttachmentsContentPart } from './chatContentParts/chatAttachmentsContentPart.js';
 import { ChatAutoModeResolutionContentPart } from './chatContentParts/chatAutoModeResolutionContentPart.js';
+import { ChatModelRouterDecisionContentPart } from './chatContentParts/chatModelRouterDecisionContentPart.js';
 import { ChangesSummaryFileListPool, ChatCheckpointFileChangesSummaryContentPart } from './chatContentParts/chatChangesSummaryPart.js';
 import { ChatTurnPillsContentPart, IChatTurnPillsDisclosureState } from './chatContentParts/chatTurnPillsPart.js';
 import { ChatCodeCitationContentPart } from './chatContentParts/chatCodeCitationContentPart.js';
@@ -353,7 +354,8 @@ function isEditOnlyMarkdown(part: IChatRendererContent): boolean {
 }
 
 function isKeptVisiblePart(part: IChatContentPart | undefined): boolean {
-	return (part instanceof ChatAutoModeResolutionContentPart || part instanceof ChatSystemNotificationContentPart) && part.keepVisible;
+	return part instanceof ChatModelRouterDecisionContentPart
+		|| (part instanceof ChatAutoModeResolutionContentPart || part instanceof ChatSystemNotificationContentPart) && part.keepVisible;
 }
 
 function isSessionCreatedOutcomeTool(part: IChatRendererContent): boolean {
@@ -1001,6 +1003,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private stickyProgressResponse: IChatResponseViewModel | undefined;
 	private stickyProgressAnchor: ChatWorkingProgressAnchor | undefined;
 	private isWorkingProgressOutsideViewport: ((response: IChatResponseViewModel, anchor: HTMLElement | undefined) => boolean) | undefined;
+	private workingProgressScrollAlignment = 0;
 
 	/** Track pending question carousels by session resource for auto-skip on chat submission */
 	private readonly pendingQuestionCarousels = new ResourceMap<Set<ChatQuestionCarouselPart>>();
@@ -1268,6 +1271,31 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const rounding = `${roundChatItemHeight(template.currentElement, measuredHeight) - measuredHeight}px`;
 		if (progress.domNode.style.getPropertyValue('--chat-response-height-rounding') !== rounding) {
 			progress.domNode.style.setProperty('--chat-response-height-rounding', rounding);
+		}
+		this.updateWorkingProgressScrollAlignment(progress);
+	}
+
+	/**
+	 * Tells working progress how far the list moved its rows to put them on whole device pixels. Progress
+	 * that holds its place at the bottom of the list moves back by as much, so that it stays where it is.
+	 */
+	setWorkingProgressScrollAlignment(alignment: number): void {
+		if (alignment === this.workingProgressScrollAlignment) {
+			return;
+		}
+		this.workingProgressScrollAlignment = alignment;
+		for (const template of this.templateDataByRequestId.values()) {
+			const progress = this.getWorkingProgressContentPart(template);
+			if (progress) {
+				this.updateWorkingProgressScrollAlignment(progress);
+			}
+		}
+	}
+
+	private updateWorkingProgressScrollAlignment(progress: ChatWorkingProgressContentPart): void {
+		const alignment = this.workingProgressScrollAlignment ? `${this.workingProgressScrollAlignment}px` : '';
+		if (progress.domNode.style.getPropertyValue('--chat-list-scroll-alignment') !== alignment) {
+			progress.domNode.style.setProperty('--chat-list-scroll-alignment', alignment);
 		}
 	}
 
@@ -1907,6 +1935,14 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const resizeObservation = templateDisposables.add(new MutableDisposable<IDisposable>());
 		connectionObserver.onDidConnect = () => {
 			resizeObservation.value = resizeObserver.observe(rowContainer);
+			// A row that moves in the DOM without rendering again, as when the workbench moves the part that shows the chat,
+			// remounts its parts so that their webviews load again. The list renders a row right after attaching it, which
+			// remounts them itself
+			queueMicrotask(() => {
+				if (!templateDisposables.isDisposed) {
+					this.remountRenderedParts(template);
+				}
+			});
 		};
 		connectionObserver.onDidDisconnect = () => {
 			template.renderedPartsMounted = false;
@@ -5464,7 +5500,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			} else if (content.kind === 'confirmation') {
 				return this.renderConfirmation(context, content, templateData);
 			} else if (content.kind === 'warning') {
-				return this.instantiationService.createInstance(ChatErrorContentPart, ChatErrorLevel.Warning, content.content, content, this.chatContentMarkdownRenderer);
+				return this.instantiationService.createInstance(ChatErrorContentPart, content.isError ? ChatErrorLevel.Error : ChatErrorLevel.Warning, content.content, content, this.chatContentMarkdownRenderer);
 			} else if (content.kind === 'info') {
 				return this.instantiationService.createInstance(ChatErrorContentPart, ChatErrorLevel.Info, content.content, content, this.chatContentMarkdownRenderer);
 			} else if (content.kind === 'hook') {
@@ -5525,6 +5561,9 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 				// left to say, so drop it instead of leaving a stuck "Auto routing task".
 				if (!content.resolved && context.element.isComplete) {
 					return this.renderNoContent(other => other.kind === content.kind && !other.resolved);
+				}
+				if (content.resolved && content.decisionChat) {
+					return this.instantiationService.createInstance(ChatModelRouterDecisionContentPart, { ...content, decisionChat: content.decisionChat }, context);
 				}
 				return this.instantiationService.createInstance(ChatAutoModeResolutionContentPart, content, context);
 			}

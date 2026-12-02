@@ -41,10 +41,12 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
 import { formatCopilotCreditsLabel } from '../../../common/chatService/chatService.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration } from '../../../common/constants.js';
-import { AUTO_RAW_MODEL_ID, ILanguageModelsService } from '../../../common/languageModels.js';
+import { AUTO_RAW_MODEL_ID, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../common/languageModels.js';
 import { IChatWidgetService } from '../../chat.js';
 import { getChatMarkdownRenderOptions } from '../chatContentMarkdownRenderer.js';
 import { getModelConfigDisplayValues, getModelConfigProperty, getModelConfigValueLabel, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../input/modelPicker/modelPickerModelConfig.js';
+import { getModelProviderLogo } from '../input/modelPicker/modelProviderIcons.js';
+import { createModelProviderLogo, observeModelLogosEnabled, setModelProviderLogo } from './chatModelProviderLogo.js';
 import { renderFileWidgets } from './chatInlineAnchorWidget.js';
 import { IChatMarkdownAnchorService } from './chatMarkdownAnchorService.js';
 import { getCompactCodicon } from '../../chatIcons.js';
@@ -55,7 +57,11 @@ export interface IOpenSubagentChatContext {
 	readonly isChatAvailable?: boolean;
 	readonly parentSessionResource?: string;
 	readonly title?: string;
+	/** The chat keeps the title it has, where `title` only labels the pill. */
+	readonly keepChatTitle?: boolean;
 	readonly agentType?: string;
+	/** The pill's icon, when what opens the chat has one of its own. */
+	readonly icon?: ThemeIcon;
 	/** Open the subagent chat to the side (in a new group) rather than in place. */
 	readonly toSide?: boolean;
 	readonly confirmationCount?: number;
@@ -279,7 +285,7 @@ function createEditorOpenSubagentAction(action: IAction, chatWidgetService: ICha
 		await chatWidgetService.openSession(resource, SIDE_GROUP, {
 			pinned: true,
 			revealIfOpened: true,
-			title: context.title ? { preferred: context.title } : undefined,
+			title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
 		});
 	});
 }
@@ -313,7 +319,7 @@ class OpenSubagentChatAction extends Action2 {
 		await chatWidgetService.openSession(resource, SIDE_GROUP, {
 			pinned: true,
 			revealIfOpened: true,
-			title: context.title ? { preferred: context.title } : undefined,
+			title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
 		});
 	}
 }
@@ -347,6 +353,10 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 	private _agentTypeElement: HTMLElement | undefined;
 	private _pillContentElement: HTMLElement | undefined;
 	private _modelElement: HTMLElement | undefined;
+	private _modelIconElement: HTMLElement | undefined;
+	private _modelNameElement: HTMLElement | undefined;
+	private _renderedModelLogo: ThemeIcon | undefined;
+	private readonly _modelLogosEnabled: IObservable<boolean>;
 	private _creditsElement: HTMLElement | undefined;
 	private _durationElement: HTMLElement | undefined;
 	private _activeToolElement: HTMLElement | undefined;
@@ -408,9 +418,12 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 		const modelsChanged = OpenSubagentChatActionViewItem.modelChanges.get(languageModelsService)
 			?? observableSignalFromEvent('subagentModelsChanged', languageModelsService.onDidChangeLanguageModels);
 		OpenSubagentChatActionViewItem.modelChanges.set(languageModelsService, modelsChanged);
+		this._modelLogosEnabled = observeModelLogosEnabled(configurationService);
 		this._register(autorun(reader => {
 			modelsChanged.read(reader);
+			this._modelLogosEnabled.read(reader);
 			this._updateModelConfiguration();
+			this._updateModelLogo();
 			this.updateTooltip();
 		}));
 	}
@@ -426,6 +439,9 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 		this._agentTypeElement = $('span.chat-subagent-pill-agent-type.hidden');
 		this._labelElement = $('span.chat-subagent-pill-label');
 		this._modelElement = $('span.chat-subagent-pill-model.hidden');
+		this._modelIconElement = createModelProviderLogo();
+		this._modelNameElement = $('span.chat-subagent-pill-model-name');
+		this._modelElement.append(this._modelIconElement, this._modelNameElement);
 		this._failureLabelElement = $('span.chat-subagent-pill-failure.hidden');
 		this._failureLabelElement.textContent = localize('chat.subagent.failed', "Failed");
 		this._failureLabelElement.setAttribute('aria-hidden', 'true');
@@ -519,6 +535,13 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 		return this.pillContext?.modelName;
 	}
 
+	/** The registered model the pill names, when its model is registered. */
+	protected get model(): ILanguageModelChatMetadataAndIdentifier | undefined {
+		const identifier = this.pillContext?.modelId;
+		const metadata = identifier ? this.languageModelsService.lookupLanguageModel(identifier) : undefined;
+		return identifier && metadata ? { identifier, metadata } : undefined;
+	}
+
 	protected get showModel(): boolean {
 		const context = this.pillContext;
 		const parentModel = context?.parentModelId ? this.languageModelsService.lookupLanguageModel(context.parentModelId) : undefined;
@@ -599,10 +622,28 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 	}
 
 	private _setModelName(modelName: string | undefined): void {
-		if (this._modelElement) {
-			this._modelElement.textContent = modelName ?? '';
+		if (this._modelElement && this._modelNameElement) {
+			this._modelNameElement.textContent = modelName ?? '';
 			this._modelElement.classList.toggle('hidden', !modelName);
 		}
+		this._updateModelLogo();
+	}
+
+	/** Shows the logo of the model's provider beside the model's name, when the provider has one and chat shows model logos. */
+	private _updateModelLogo(): void {
+		if (!this._modelIconElement) {
+			return;
+		}
+		const modelName = this._reportedModelName;
+		const model = this.model;
+		const logo = modelName && this._modelLogosEnabled.get()
+			? getModelProviderLogo(modelName, model?.identifier ?? this.pillContext?.modelId, model?.metadata)
+			: undefined;
+		if (logo?.id === this._renderedModelLogo?.id) {
+			return;
+		}
+		this._renderedModelLogo = logo;
+		setModelProviderLogo(this._modelIconElement, logo);
 	}
 
 	private _updateModelConfiguration(): void {
@@ -670,7 +711,7 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 	}
 
 	protected get statusIcon(): ThemeIcon {
-		return this.status === 'failed' ? Codicon.error : Codicon.commentDiscussion;
+		return this.status === 'failed' ? Codicon.error : this.pillContext?.icon ?? Codicon.commentDiscussion;
 	}
 
 	private _updateStatus(): void {

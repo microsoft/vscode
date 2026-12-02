@@ -57,9 +57,10 @@ import { markOnboardingTarget } from '../../../../../../onboarding/browser/spotl
 import { SpotlightPresentation } from '../../../../../../onboarding/browser/spotlight/spotlightPresentation.js';
 import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../../../onboarding/browser/spotlight/spotlightTypes.js';
 import { IOnboardingScenario, OnboardingOutcome } from '../../../../../../onboarding/common/onboardingScenario.js';
-import { TestHostService, TestLayoutService } from '../../../../../../../test/browser/workbenchTestServices.js';
+import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../../../test/browser/workbenchTestServices.js';
 import '../../../../../browser/widget/input/modelPicker/media/modelPicker.css';
 import { NullTelemetryService } from '../../../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestDialogService } from '../../../../../../../../platform/dialogs/test/common/testDialogService.js';
 
 function model(id: string, configurable = true): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -188,6 +189,7 @@ suite('TabbedModelPicker', () => {
 		comparisonModels?: ILanguageModelChatMetadataAndIdentifier[];
 		localModels?: IModelPickerLocalModels;
 		onCreateModelRouter?: () => void;
+		onEditModelRouter?: (file: URI) => void;
 	} = {}) {
 		const container = dom.append(document.body, dom.$('.monaco-workbench.monaco-reduce-motion'));
 		container.style.cssText = '--vscode-spacing-size60: 6px; --vscode-spacing-size160: 16px; --vscode-spacing-size200: 20px; --vscode-spacing-size280: 28px;';
@@ -314,6 +316,7 @@ suite('TabbedModelPicker', () => {
 			onTogglePin: (id, pinned) => { if (pinned) { pins.push(id); } },
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
+			onEditModelRouter: options.onEditModelRouter,
 			onDidToggleOtherModels: () => { },
 			onDidSearch: () => { },
 			onConfigurationChanged: (...change) => configurationChanges.push(change),
@@ -710,7 +713,7 @@ suite('TabbedModelPicker', () => {
 			const layout = new class extends TestLayoutService {
 				override getContainer() { return document.body; }
 			}();
-			const presentation = disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService));
+			const presentation = disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService, new TestDialogService(), new TestQuickInputService()));
 			const scenario: IOnboardingScenario<ISpotlightPayload> = {
 				id: 'test.compareModels',
 				trigger: { kind: 'auto' },
@@ -1609,6 +1612,19 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
+	test('a model router\'s Details open the router where routers are changed, when the chat offers that', () => {
+		const resource = URI.file('/routers/daily.model-router.yaml');
+		const router: ILanguageModelChatMetadataAndIdentifier = {
+			identifier: 'copilot/model-router:daily',
+			metadata: { ...model('Daily Driver', false).metadata, id: 'model-router:daily', detailsResource: resource, modelRouterRoutes: [{ model: 'First' }] },
+		};
+		const edited: string[] = [];
+		const { popup, picker, openedEditors } = createPicker({ models: [...models, router], selectedModelId: router.identifier, onEditModelRouter: file => edited.push(file.toString()) });
+		openDetails(popup, 'Daily Driver');
+		element(popup, '.chat-model-card-definition-file a').click();
+		assert.deepStrictEqual({ edited, opened: openedEditors, visible: picker.isVisible }, { edited: [resource.toString()], opened: [], visible: false });
+	});
+
 	test('required models without a source still explain the restriction', () => {
 		const { popup } = createPicker({ agentModelPreferences: { models: ['First'], required: true } });
 		const notice = element(popup, '.chat-model-picker-agent-notice');
@@ -1616,6 +1632,19 @@ suite('TabbedModelPicker', () => {
 			text: 'Models defined by the current agent', link: false,
 		});
 	});
+
+	for (const required of [false, true]) {
+		test(`agent ${required ? 'required' : 'preferred'} models ${required ? 'are all listed' : 'keep the shortlist'} when the picker opens`, () => {
+			const older = model('example-5.5');
+			const newer = model('example-5.6');
+			const { popup } = createPicker({
+				models: [older, newer],
+				selectedModelId: newer.identifier,
+				agentModelPreferences: { models: [older.metadata.id, newer.metadata.id], required },
+			});
+			assert.deepStrictEqual(listRows(popup), required ? ['example-5.6', 'example-5.5'] : ['example-5.6', 'Other Models']);
+		});
+	}
 
 	test('preferred models do not show a required-model explanation', () => {
 		const { popup } = createPicker({ agentModelPreferences: { models: ['First'], required: false } });
@@ -2936,6 +2965,24 @@ suite('TabbedModelPicker', () => {
 			afterNewRouter: { role: 'menuitem', created: 1, visible: false },
 			copilot: ['Auto', '--', 'First', 'Fixed', 'Fourth', 'Second', 'Third'],
 			found: [{ title: 'Daily', badge: 'Routers', description: '' }],
+		});
+	});
+
+	test('a model router with a warning shows it on its row, and beside its description in its Details', () => {
+		const daily = routerModel('Daily', 'First to build, Second for quick questions.');
+		const warning = 'Route 2 (gone) is skipped.';
+		const warned: ILanguageModelChatMetadataAndIdentifier = { ...daily, metadata: { ...daily.metadata, statusIcon: Codicon.warning, warningText: { modelRouter: warning } } };
+		const { popup } = createPicker({ models: [...copilotModels, warned], selectedModelId: warned.identifier });
+		const row = Array.from(popup.querySelectorAll('.chat-model-picker-tabbed .monaco-list-row .detail'), detail => detail.textContent).filter(Boolean);
+		openDetails(popup, 'Daily');
+		assert.deepStrictEqual({
+			row,
+			description: element(popup, '.chat-model-card-description').textContent,
+			warning: element(popup, '.chat-model-card .chat-model-hover-warning-text').textContent,
+		}, {
+			row: [warning],
+			description: 'First to build, Second for quick questions.',
+			warning,
 		});
 	});
 

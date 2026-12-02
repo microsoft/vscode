@@ -46,10 +46,11 @@ import { IModelCardOptions, IPricingDisclosure, ModelCard } from './modelPickerC
 import { ModelRouterDetails } from './modelPickerRouterDetails.js';
 import { getPreferredSpeedVariant, IModelSpeedVariants } from './modelPickerVariants.js';
 import { getModelBadge, getOrganizationDefaultDescription, getOrganizationDefaultModel, organizationDefaultLabel } from './modelPickerBadges.js';
-import { buildModelToProviderGroupMap, createModelAction, createUnavailableModelItem, getUnavailableReason, IModelPickerOrganizationSupport, IProviderGroupInfo, requiresNewerVSCode } from './modelPickerItemPrimitives.js';
+import { buildModelToProviderGroupMap, createModelAction, createUnavailableModelItem, getModelRouterWarning, getUnavailableReason, IModelPickerOrganizationSupport, IProviderGroupInfo, requiresNewerVSCode } from './modelPickerItemPrimitives.js';
 import { getModelPickerAccessibilityProvider, getModelPickerControlModels, NEW_MODEL_ROUTER_ACTION_ID } from './modelPickerItems.js';
 import { compareModelNames } from './modelPickerLineage.js';
 import { filterModelPickerControlModelsForEntitlement, filterModelPickerModelsForEntitlement, getFusionDiscountPercent, getFusionTierLabel, getHydraFusionTierLabel, getRoutingModelBadge, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isModelComparisonSupported, isModelRouter } from './modelPickerPresentation.js';
+import { modelRouterIcon } from './modelProviderIcons.js';
 import { buildModelPickerDestinations, buildModelPickerSections, getModelProviderLabel, hasPromotedModels, IModelPickerDestination, IModelPickerProviderPlaceholder, IModelPickerSections, IModelPickerUnavailableEntry, MODEL_PICKER_BUILT_IN_DESTINATION, MODEL_PICKER_ON_DEVICE_DESTINATION, MODEL_PICKER_ROUTERS_DESTINATION } from './modelPickerTabs.js';
 import { ModelPickerWelcome } from './modelPickerWelcome.js';
 import { IAgentModelPreferences, resolveAgentModelPreferences } from '../../../../common/promptSyntax/languageProviders/promptModelResolver.js';
@@ -108,6 +109,8 @@ export interface ITabbedModelPickerContext {
 	readonly onManageModels: () => void;
 	/** Starts a new model router with the user. When set, the "Routers" tab offers it, and is shown even with no routers to list. */
 	readonly onCreateModelRouter?: () => void;
+	/** Opens the model router that a file defines, where routers are changed. When set, a router's details link there rather than to its file. */
+	readonly onEditModelRouter?: (file: URI) => void;
 	readonly onDidToggleOtherModels: (collapsed: boolean) => void;
 	/** Reports that the user opened search or typed a search query. */
 	readonly onDidSearch: () => void;
@@ -673,7 +676,7 @@ export class TabbedModelPicker extends Disposable {
 		return {
 			id: MODEL_PICKER_ROUTERS_DESTINATION,
 			label,
-			icon: Codicon.typeHierarchySub,
+			icon: modelRouterIcon,
 			models,
 			placeholders: models.length || !create ? [] : [{
 				vendor: COPILOT_VENDOR_ID,
@@ -836,8 +839,10 @@ export class TabbedModelPicker extends Disposable {
 			controlModels: isBuiltIn ? context.controlModels : {},
 			preferredSpeedVariants: this._preferredSpeedVariants,
 			// Only the built-in provider curates a shortlist. A provider the user added
-			// gets a tab of its own, which is already the whole of what it offers.
-			showSuggested: isBuiltIn,
+			// gets a tab of its own, which is already the whole of what it offers. An agent
+			// that requires models has already narrowed the list to the ones it allows,
+			// so none of them is folded away.
+			showSuggested: isBuiltIn && !context.agentModelPreferences?.required,
 			// Only the built-in provider has a curated catalogue to compare against.
 			showUnavailable: isBuiltIn && context.unavailableContext.show,
 			alwaysShowUnavailableModelIds: isBuiltIn && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
@@ -1402,10 +1407,11 @@ export class TabbedModelPicker extends Disposable {
 			&& !getModelConfigProperty(model, context.configurationAccess, MODEL_CONFIG_GROUP_EFFORT, useModelConfigurationSchema)
 			&& !getModelConfigProperty(model, context.configurationAccess, MODEL_CONFIG_GROUP_CONTEXT, useModelConfigurationSchema);
 		const hasDetails = (!isHydraFusionModel(model) || !!ownTierLabel) && !fusionWithoutConfiguration;
-		// A router's description, or its error, is shown on the row as well as in its details: as a
+		// A router's warning, or else its description, is shown on the row as well as in its details: as a
 		// second line in its tab, and in the tooltip of a search result, which stays on one line.
 		const fileDescription = model.metadata.detailsResource ? model.metadata.tooltip : undefined;
-		const descriptionLine = providerLabel ? undefined : fileDescription;
+		const fileLine = getModelRouterWarning(model) ?? fileDescription;
+		const descriptionLine = providerLabel ? undefined : fileLine;
 		return {
 			item: {
 				...action,
@@ -1447,7 +1453,7 @@ export class TabbedModelPicker extends Disposable {
 			toolbarDialogActionIds: [MODEL_DETAILS_ACTION_ID, LOCAL_MODEL_DETAILS_ACTION_ID],
 			tooltip: isAutoModel(model) && model.metadata.autoModelFusion
 				? [ILanguageModelChatMetadata.getFusionSummary(), defaultDescription].filter(Boolean).join('\n')
-				: [rowLabel, summary, defaultDescription, fileDescription].filter(Boolean).join(' \u00b7 '),
+				: [rowLabel, summary, defaultDescription, fileLine].filter(Boolean).join(' \u00b7 '),
 		};
 	}
 
@@ -1511,12 +1517,19 @@ export class TabbedModelPicker extends Disposable {
 			: [];
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		const ownTiers = hydraFusionTiers.includes(model) ? hydraFusionTiers : [];
-		const routerFile = model.metadata.detailsResource;
+		const routerFile = model.metadata.detailsResource ? URI.revive(model.metadata.detailsResource) : undefined;
+		const editModelRouter = context.onEditModelRouter;
 		const cardOptions: IModelCardOptions = {
 			model,
-			// A model router's details also list its routes, say whether it switches between them, and link to its file.
+			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
 			renderAdditionalSections: routerFile
-				? card => this.instantiationService.createInstance(ModelRouterDetails, card, { routes: model.metadata.modelRouterRoutes ?? [], switching: model.metadata.modelRouterSwitching, definitionFile: URI.revive(routerFile), onWillOpenDefinitionFile: () => this.hide() })
+				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
+					routes: model.metadata.modelRouterRoutes ?? [],
+					switching: model.metadata.modelRouterSwitching,
+					definitionFile: routerFile,
+					editRouter: editModelRouter && (() => editModelRouter(routerFile)),
+					onWillOpenDefinitionFile: () => this.hide(),
+				})
 				: undefined,
 			name: ownTiers.length ? this._getRowLabel(model, context) : undefined,
 			// Both tiers share HydraFusion's description.

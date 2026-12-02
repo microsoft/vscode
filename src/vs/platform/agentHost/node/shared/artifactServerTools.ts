@@ -19,7 +19,7 @@ import { assertArtifactChangesAllowed } from './artifactIntegrationServerTools.j
 import { getArtifactChangeOwner, SessionArtifacts } from './sessionArtifacts.js';
 import type { IAgentHostArtifactRecordedReport, IAgentHostArtifactRemovedReport } from '../agentHostTelemetryReporter.js';
 
-const artifactClassification = 'An issue or pull request you create or attempt to fix, change, or unblock is an artifact; inspection or review alone makes it a reference.';
+const artifactClassification = 'An issue or pull request you create or attempt to fix, change, or unblock is an artifact, including one you only comment on, label, assign, close, or reopen; inspection or review alone makes it a reference.';
 
 const artifactInputSchema: NonNullable<ToolDefinition['inputSchema']> = {
 	type: 'object',
@@ -85,7 +85,7 @@ export const artifactServerToolDefinitions: IAgentServerToolDefinition[] = [
 	{
 		name: ArtifactServerToolName.AddArtifactOrReference,
 		title: 'Add Artifact or Reference',
-		description: `Record one or more artifacts or references so they are surfaced next to the chat input. Use \`items\` and batch related entries in one call when practical. Registration is optional, not an inventory of everything saved; default to no registration. ${artifactClassification} Other artifacts are deliverables the user requested or standalone results they are clearly likely to reopen, download, or reuse, such as a report or plan the user asked for. References are noteworthy existing resources the user will likely want to view. Generated images are listed as artifacts automatically; do not register them again. Do not record routine files, scratch files, caches, logs, intermediate results, or configuration snapshots unless the user asked for them as deliverables; persistence or location outside the workspace is not an eligibility signal. Do not record incidental resources, commits you create unless the user asks, or sessions and chats created with session-management tools. Never create, copy, or relocate a file solely to have an artifact to register. Adding an artifact promotes a matching reference, preserving its id; duplicates never downgrade artifacts.`,
+		description: `Record one or more artifacts or references so they are surfaced next to the chat input. Use \`items\` and batch related entries in one call when practical. ${artifactClassification} Record each such artifact issue or pull request as soon as you create or change it. Beyond those issues and pull requests, registration is optional, not an inventory of everything saved; default to no registration. Other artifacts are deliverables the user requested or standalone results they are clearly likely to reopen, download, or reuse, such as a report or plan the user asked for. References are noteworthy existing resources the user will likely want to view. Generated images are listed as artifacts automatically; do not register them again. Do not record routine files, scratch files, caches, logs, intermediate results, or configuration snapshots unless the user asked for them as deliverables; persistence or location outside the workspace is not an eligibility signal. Do not record incidental resources, commits you create unless the user asks, or sessions and chats created with session-management tools. Never create, copy, or relocate a file solely to have an artifact to register. Adding an artifact promotes a matching reference, preserving its id; duplicates never downgrade artifacts.`,
 		inputSchema: createAddArtifactInputSchema(artifactInputSchema),
 		annotations: { readOnlyHint: false },
 		deferLoading: false,
@@ -126,6 +126,8 @@ export interface IArtifactServerToolAccessor {
 	readonly reportAssociationError?: (error: unknown) => void;
 	/** Reports each entry an add call recorded, promoted or found already recorded, once the change is persisted. */
 	readonly reportArtifactRecorded?: (report: IAgentHostArtifactRecordedReport) => void;
+	/** Announces the entries an add call recorded, promoted or found already recorded, once the change is persisted. */
+	readonly didRecordArtifacts?: (recorded: { readonly session: string; readonly chat: string; readonly turnId: string | undefined; readonly artifactIds: readonly string[] }) => void;
 	/** Reports an entry the remove tool removed, once the change is persisted. */
 	readonly reportArtifactRemoved?: (report: IAgentHostArtifactRemovedReport) => void;
 }
@@ -268,6 +270,12 @@ export function createArtifactServerToolGroup(accessor?: IArtifactServerToolAcce
 							accessor.reportArtifactRecorded({ ...shared, source: 'agentTool', kind: artifact.type, isArtifact: input.isArtifact, outcome, isGitHub: artifact.isGitHub === true, batchSize: result.recordings.length });
 						}
 					}
+					accessor.didRecordArtifacts?.({
+						session: getArtifactChangeOwner(stateManager, context.chatUri, context.sessionUri).session,
+						chat: context.chatUri,
+						turnId: context.turnId,
+						artifactIds: result.recordings.map(recording => recording.artifact.id),
+					});
 					if (accessor.associatePullRequests && result.pullRequestUrls.size) {
 						try {
 							const associated = await accessor.associatePullRequests(context.chatUri, [...result.pullRequestUrls]);
