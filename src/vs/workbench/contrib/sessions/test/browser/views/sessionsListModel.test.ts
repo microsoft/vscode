@@ -115,7 +115,7 @@ suite('Sessions - SessionsListModel', () => {
 			sorting: SessionsSorting.Updated,
 			separateGroupsAndWorkspaces: false,
 			listWorkspaces: undefined,
-			listedWorkspaceLabels: [],
+			listedWorkspaces: [],
 			labelWorkspaces: undefined,
 			scoped: false,
 			hasSessionScope: false,
@@ -603,26 +603,43 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('lists empty listedWorkspaceLabels with placeholder without capping them behind "+N more"', () => {
+	test('lists empty listedWorkspaces with placeholder without capping them behind "+N more"', () => {
 		const oldA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 20_000 });
 
 		const result = buildSessionsListModel(createInput({
 			grouping: SessionsGrouping.Workspace,
 			sessions: [oldA, oldB],
-			listedWorkspaceLabels: ['FreshEmpty'],
+			// Two workspaces of the same name list in one row, which keeps both to start a session in
+			listedWorkspaces: [
+				{ label: 'FreshEmpty', uri: URI.file('/FreshEmpty.code-workspace') },
+				{ label: 'Product', uri: URI.file('/a/Product.code-workspace') },
+				{ label: 'Product', uri: URI.file('/b/Product.code-workspace') },
+				// A workspace named like the row of sessions without a workspace, which lists last
+				{ label: 'Unknown', uri: URI.file('/Unknown.code-workspace') },
+			],
 		}));
 
 		assert.deepStrictEqual({
 			tree: describeNodes(result.children),
 			moreFolders: [...result.snapshot.moreFolderSectionIds],
+			listed: result.children.map(node => node.element).filter(isSessionSection).map(section => [section.id, section.listedWorkspaces?.map(uri => uri.path)]),
 		}, {
 			tree: [
 				{ section: 'workspace:Alpha', children: [{ session: 'a1' }] },
 				{ section: 'workspace:Beta', children: [{ session: 'b1' }] },
 				{ section: 'workspace:FreshEmpty', children: [{ placeholder: 'workspace:FreshEmpty' }] },
+				{ section: 'workspace:Product', children: [{ placeholder: 'workspace:Product' }] },
+				{ section: 'workspace:Unknown', children: [{ placeholder: 'workspace:Unknown' }] },
 			],
 			moreFolders: [],
+			listed: [
+				['workspace:Alpha', undefined],
+				['workspace:Beta', undefined],
+				['workspace:FreshEmpty', ['/FreshEmpty.code-workspace']],
+				['workspace:Product', ['/a/Product.code-workspace', '/b/Product.code-workspace']],
+				['workspace:Unknown', ['/Unknown.code-workspace']],
+			],
 		});
 	});
 
@@ -650,7 +667,10 @@ suite('Sessions - SessionsListModel', () => {
 				createSession('personal', { workspaceLabel: 'Personal' }),
 				createSession('folder', { workspaceLabel: 'vscode' }),
 			],
-			listedWorkspaceLabels: ['Fresh', 'Repo'],
+			listedWorkspaces: [
+				{ label: 'Fresh', uri: URI.file('/workspaces/Fresh') },
+				{ label: 'Repo', uri: URI.file('/workspaces/Repo') },
+			],
 			groups: createGroups([comparisonGroup]),
 			comparisons: [comparison],
 			labelWorkspaces: {

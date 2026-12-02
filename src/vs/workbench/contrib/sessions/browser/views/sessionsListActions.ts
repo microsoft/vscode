@@ -12,6 +12,10 @@ import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../..
 import { Schemas } from '../../../../../base/common/network.js';
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { coalesce } from '../../../../../base/common/arrays.js';
+import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -22,7 +26,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../platf
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
-import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
@@ -37,7 +41,7 @@ import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_
 import { IsPhoneLayoutContext, SessionSupportsDeleteContext, SessionSupportsRenameContext, SessionActiveChatCanArchiveContext, SessionActiveChatIsUntitledContext, SessionHeaderTargetsChatContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsReadContext, SessionItemIsMultiSelectionContext, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { canStartNewSessionLike, getNewSessionSources, getSessionListChats, getSessionSectionType, GROUPS_SECTION_ID, isAutomationSession, WORKSPACES_SECTION_ID } from './sessionsListHelpers.js';
 import { SessionItemInboxStateContext, SessionItemCanAcknowledgeContext, SessionItemCanMergePullRequestContext, SessionItemCanImportContext, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionItemOrganizeMenuGroup, SessionItemHasUnreadNestedSessionsContext, SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionHasSessionsContext, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionGroupHasVisibleSessionsContext, SessionGroupIsEmptyContext, SessionGroupIsComparisonContext, IsSessionPinnedContext, SessionsGrouping, SessionsSorting, ISessionSection, ISessionGroupItem, ISessionChatItem, SessionChatItemCanArchiveContext, SessionChatItemCanMoveDownContext, SessionChatItemCanMoveUpContext, SessionChatItemCanSetReadStateContext, SessionChatItemIsArchivedContext, SessionChatItemIsReadContext, SessionChatItemIsStandaloneContext, SessionChatItemIsUntitledContext, SessionsListFocusedChatItemContext, SessionsListSearchOpenContext } from './sessionsListCommon.js';
-import { getChatCapabilities, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { getChatCapabilities, IChat, ISession, ISessionWorkspaceConfig, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
@@ -920,14 +924,17 @@ export function registerSessionsListAccessibilityHelp(): IDisposable {
 	});
 }
 
-// A section of the grouping with sessions to start a new one like; the row of a workspace without any has none
-const SessionGroupingSectionContext = ContextKeyExpr.and(
-	ContextKeyExpr.or(
-		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
-		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
-		ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
+// A section of the grouping with sessions to start a new one like, or the row of a workspace the user listed without any, which starts in that workspace
+const SessionGroupingSectionContext = ContextKeyExpr.or(
+	ContextKeyExpr.and(
+		ContextKeyExpr.or(
+			ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'),
+			ContextKeyExpr.equals(SessionSectionTypeContext.key, 'repository'),
+			ContextKeyExpr.equals(SessionSectionTypeContext.key, 'environment'),
+		),
+		SessionSectionHasSessionsContext,
 	),
-	SessionSectionHasSessionsContext,
+	ContextKeyExpr.and(ContextKeyExpr.equals(SessionSectionTypeContext.key, 'workspace'), SessionWorkspacesEnabledContext),
 );
 
 // The Agents window, or an editor window in the Agents mode
@@ -961,7 +968,7 @@ export function registerSessionsListActions(): IDisposable {
 function createSessionsListActions(): DisposableStore {
 	const store = new DisposableStore();
 
-	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike`.
+	// The New Session action of the sections of the Sessions list and its command for one environment of a section. Both open the new session where the window opens it, see `ISessionsNavigationService.openNewSessionLike` and `openNewSessionInWorkspace`.
 	store.add(registerAction2(class NewSessionForWorkspaceAction extends Action2 {
 		constructor() {
 			super({
@@ -996,8 +1003,15 @@ function createSessionsListActions(): DisposableStore {
 			});
 		}
 		async run(accessor: ServicesAccessor, context?: ISessionSection): Promise<void> {
-			if (!context || !context.sessions || context.sessions.length === 0) {
+			if (!context?.sessions) {
 				return;
+			}
+			const isWorkspaceSection = !context.repository && !context.environment;
+			const navigationService = accessor.get(ISessionsNavigationService);
+			if (context.sessions.length === 0) {
+				// A workspace the user listed starts its first session in itself
+				const workspace = isWorkspaceSection ? await this.pickListedWorkspace(context, accessor.get(ISessionWorkspacesService), accessor.get(IQuickInputService), accessor.get(ILabelService), accessor.get(INotificationService)) : undefined;
+				return workspace ? navigationService.openNewSessionInWorkspace(workspace, undefined) : undefined;
 			}
 			const sessionsManagementService = accessor.get(ISessionsManagementService);
 			const latest = (sessions: readonly ISession[]) => sessions.reduce<ISession | undefined>((latest, session) => !latest || session.createdAt.getTime() > latest.createdAt.getTime() ? session : latest, undefined);
@@ -1006,10 +1020,46 @@ function createSessionsListActions(): DisposableStore {
 				? latest(getNewSessionSources(context.sessions, accessor.get(ISessionsProvidersService), sessionsManagementService).map(({ session }) => session))
 				: undefined;
 			const like = source ?? context.sessions.find(session => canStartNewSessionLike(session, sessionsManagementService));
+			// A workspace section of sessions created in a workspace the user still has starts in that workspace, not in its default folder only
+			const likeWorkspaceUri = isWorkspaceSection ? like?.workspace.get()?.workspaceConfig?.uri : undefined;
+			const likeWorkspace = likeWorkspaceUri && this.getAvailableWorkspace(accessor.get(ISessionWorkspacesService), likeWorkspaceUri);
+			if (likeWorkspace) {
+				return navigationService.openNewSessionInWorkspace(likeWorkspace, like);
+			}
 			// A workspace or environment section whose sessions have no workspace to start in, such as those of an extension's
 			// host of jobs, still starts in their environment. A repository section spans environments, so it keeps the composer's.
-			const navigationService = accessor.get(ISessionsNavigationService);
 			return like || context.repository ? navigationService.openNewSessionLike(like, false) : navigationService.openNewSessionLike(latest(context.sessions), true);
+		}
+
+		/** The workspace at `uri` that the workspaces service has and new sessions can start in, while workspaces are enabled. */
+		private getAvailableWorkspace(workspacesService: ISessionWorkspacesService, uri: URI): ISessionWorkspaceConfig | undefined {
+			const workspace = workspacesService.enabled.get() ? workspacesService.getWorkspace(uri) : undefined;
+			// A missing workspace file only opens for editing, as in the workspace picker
+			return workspace && !workspace.missing && workspace.folders.length > 0 ? { uri: workspace.uri, name: workspace.name, folders: workspace.folders } : undefined;
+		}
+
+		/**
+		 * The workspace that a workspace section without sessions starts its first session in: the row's own while Group by
+		 * Workspace separates groups and workspaces, else the one the user picks of those listed under the section's label.
+		 * Tells the user when none can start a session, such as when its workspace file was deleted.
+		 */
+		private async pickListedWorkspace(section: ISessionSection, workspacesService: ISessionWorkspacesService, quickInputService: IQuickInputService, labelService: ILabelService, notificationService: INotificationService): Promise<ISessionWorkspaceConfig | undefined> {
+			const listed = section.workspace ? [section.workspace.uri] : section.listedWorkspaces ?? [];
+			if (listed.length === 0 || !workspacesService.enabled.get()) {
+				return undefined;
+			}
+			const available = coalesce(listed.map(uri => this.getAvailableWorkspace(workspacesService, uri)));
+			if (available.length === 0) {
+				notificationService.warn(localize('newSessionWorkspaceUnavailable', "Cannot start a session in the workspace '{0}' because it no longer exists or has no folders.", section.label));
+				return undefined;
+			}
+			if (available.length === 1) {
+				return available[0];
+			}
+			const picked = await quickInputService.pick<IQuickPickItem & { readonly workspace: ISessionWorkspaceConfig }>(
+				available.map(workspace => ({ label: workspace.name, description: labelService.getUriLabel(workspace.uri), workspace })),
+				{ placeHolder: localize('newSessionPickWorkspace', "Select the workspace to start the new session in") });
+			return picked?.workspace;
 		}
 	}));
 

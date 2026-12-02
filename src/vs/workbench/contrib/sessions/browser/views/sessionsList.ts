@@ -1840,8 +1840,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const narrowed = this.isListNarrowedByScope();
 		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed) : undefined;
 		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
-		const listedWorkspaceLabels = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
-			? this.workspacesService.managedWorkspaces.get().map(workspace => this.getListedWorkspaceLabel(workspace))
+		const listedWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
+			? this.workspacesService.managedWorkspaces.get().map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri }))
 			: [];
 		const labelWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() ? this.createLabelWorkspaces() : undefined;
 		const scopedProviderIds = this._agentHostFilterService.selectedHost?.providerIds;
@@ -1877,7 +1877,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			sorting,
 			separateGroupsAndWorkspaces,
 			listWorkspaces,
-			listedWorkspaceLabels,
+			listedWorkspaces,
 			labelWorkspaces,
 			scoped,
 			hasSessionScope,
