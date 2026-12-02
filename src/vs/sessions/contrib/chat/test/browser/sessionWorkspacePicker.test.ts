@@ -576,7 +576,7 @@ suite('WorkspacePicker - Workspaces group', () => {
 			const end = items.findIndex((item, index) => index > header && item.kind !== ActionListItemKind.Action);
 			return items.slice(header + 1, end);
 		};
-		return { picker, touched, commands, workspaceRows };
+		return { picker, providersService, touched, commands, workspaceRows };
 	}
 
 	test('lists workspaces in Stable when they are enabled, as in Insiders', () => {
@@ -669,6 +669,61 @@ suite('WorkspacePicker - Workspaces group', () => {
 			{ colors: ['#e91e63', undefined], preserveHover: true },
 		]);
 	});
+
+	test('draws a workspace icon in the foreground where its color is unreadable on the picker, its focused row or behind the composer pill', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		const colorsOn = (background: string) => {
+			themeService.setTheme(new TestColorTheme({ [background]: '#e91e63' }, ColorScheme.LIGHT));
+			return { row: workspaceRows()[0].iconColor, pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color };
+		};
+		assert.deepStrictEqual({
+			picker: colorsOn('menu.background'),
+			focusedRow: colorsOn('list.hoverBackground'),
+			sessionView: colorsOn('activeSessionView.background'),
+		}, {
+			picker: { row: 'var(--vscode-foreground)', pill: 'rgb(233, 30, 99)' },
+			focusedRow: { row: 'var(--vscode-foreground)', pill: 'rgb(233, 30, 99)' },
+			sessionView: { row: '#e91e63', pill: 'var(--vscode-foreground)' },
+		});
+	});
+
+	test('draws no color on the icon of a workspace whose provider is unavailable, so that it looks disabled', () => {
+		const { providersService, workspaceRows } = setupPicker(true, undefined, undefined, [{ ...product, color: '#e91e63' }]);
+		const rows = () => workspaceRows().map(row => ({ disabled: !!row.disabled, color: row.iconColor }));
+		const available = rows();
+		providersService.setProviders([{ ...createMockProvider('agenthost-offline', { group: SESSION_WORKSPACE_GROUP_LOCAL, connectionStatus: observableValue('status', RemoteAgentHostConnectionStatus.disconnected) }), supportsLocalWorkspaces: true }]);
+		assert.deepStrictEqual({ available, unavailable: rows() }, {
+			available: [{ disabled: false, color: '#e91e63' }],
+			unavailable: [{ disabled: true, color: undefined }],
+		});
+	});
+
+	test('keeps the phone workspace sheet open when the theme changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const workbench = document.createElement('div');
+		workbench.classList.add('phone-layout');
+		document.body.append(workbench);
+		store.add(toDisposable(() => workbench.remove()));
+		const providersService = store.add(new MockSessionsProvidersService());
+		const provider = createMockProvider('local');
+		providersService.setProviders([provider]);
+		const themeService = new TestThemeService(new TestColorTheme({}, ColorScheme.LIGHT));
+		const picker = createTestPicker(store, providersService, undefined, undefined, TestWebWorkspacePicker, undefined, undefined, undefined, { restoreFromSessions: false, themeService },
+			undefined, undefined, undefined,
+			upcastPartial<IAgentHostFilterService>({ onDidChange: Event.None, selectedHost: hostEntry(provider.id), isDiscovering: false, rediscover: async () => true }),
+			upcastPartial<IWorkbenchLayoutService>({ mainContainer: workbench }));
+		picker.showPicker(false, workbench.appendChild(document.createElement('button')));
+		const isOpen = () => !!workbench.querySelector('.mobile-picker-sheet-search-input');
+		const before = isOpen();
+		themeService.setTheme(new TestColorTheme({}, ColorScheme.DARK));
+		// The sheet would close after its closing animation
+		await timeout(300);
+		assert.deepStrictEqual({ before, after: isOpen() }, { before: true, after: true });
+	}));
 
 	test('shows no Workspaces group while workspaces are off', () => {
 		const { workspaceRows } = setupPicker(false);

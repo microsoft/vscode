@@ -57,6 +57,9 @@ import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.j
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { buttonSecondaryBackground, editorBackground, listHoverBackground, menuBackground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { SIDE_BAR_BACKGROUND } from '../../../../common/theme.js';
+import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../common/agentsColors.js';
 import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
@@ -98,6 +101,12 @@ const FILTER_THRESHOLD = 10;
  * picker's chip at one.
  */
 const WORKSPACE_PICKER_WORKTREE_ICON = Codicon.worktree;
+
+/** What paints behind a workspace row's icon, top layer first: the picker, and its focused row. */
+const WORKSPACE_PICKER_ROW_SURFACES = [[menuBackground], [listHoverBackground, menuBackground]];
+
+/** What paints behind the composer's workspace pill, top layer first: the session view, over a chat background, or the chat view. */
+const WORKSPACE_PILL_SURFACES = [[activeSessionViewBackground], [inactiveSessionViewBackground], [buttonSecondaryBackground, activeSessionViewBackground], [SIDE_BAR_BACKGROUND], [editorBackground]];
 
 /** How workspace picker rows are laid out: the folder name, then its location as a description that truncates first. */
 export const WORKSPACE_PICKER_LIST_OPTIONS = {
@@ -806,11 +815,10 @@ export class WorkspacePicker extends Disposable {
 		}));
 
 		this._pickerGroupContext = SessionWorkspacePickerGroupContext.bindTo(this.contextKeyService);
-		// The selected workspace's icon color depends on the theme
-		// Workspace colors resolve against the theme, so redraw the pill and an open picker's rows
+		// Workspace colors resolve against the theme, so redraw the pill and an open picker's rows, in place
 		this._register(this.themeService.onDidColorThemeChange(() => {
 			this._updateTriggerLabel();
-			this._refreshPickerItems();
+			this._refreshRecentWorkspaces();
 		}));
 		this._register(this._devContainerAvailabilityLimiter.onDrained(() => this._devContainerAvailabilityRefresh.schedule()));
 		this._register(autorun(reader => {
@@ -3456,15 +3464,15 @@ export class WorkspacePicker extends Disposable {
 		const workspace = this.selectedSessionWorkspace;
 		return workspace && {
 			icon: getSessionWorkspaceIcon(workspace.icon),
-			iconColor: this._getSessionWorkspaceIconColor(workspace),
+			iconColor: this._getSessionWorkspaceIconColor(workspace, WORKSPACE_PILL_SURFACES),
 			label: workspace.name,
 			description: localize('workspacePicker.sessionWorkspace.chipDescription', "Workspace {0}: {1}", workspace.name, workspace.folders.map(folder => this.labelService.getUriLabel(folder, { noPrefix: true })).join(', ')),
 		};
 	}
 
-	/** The CSS color of a workspace's icon, as the sessions list draws it: readable on the picker and the composer. */
-	private _getSessionWorkspaceIconColor(workspace: IRecentSessionWorkspace): string | undefined {
-		return getSessionWorkspaceCssColor(workspace.color, this.themeService.getColorTheme());
+	/** The CSS color of a workspace's icon, as the sessions list draws it: readable on each of the given surfaces. */
+	private _getSessionWorkspaceIconColor(workspace: IRecentSessionWorkspace, surfaces: readonly (readonly string[])[]): string | undefined {
+		return getSessionWorkspaceCssColor(workspace.color, this.themeService.getColorTheme(), surfaces);
 	}
 
 	/**
@@ -3632,6 +3640,7 @@ export class WorkspacePicker extends Disposable {
 				? localize('workspacePicker.sessionWorkspace.missing', "Workspace file missing")
 				: this._getSessionWorkspaceFoldersDescription(workspace);
 			const id = `workspacePicker.sessionWorkspace.${getOrSet(this._workspaceItemIds, `workspace:${extUri.getComparisonKey(workspace.uri)}`, this._workspaceItemIds.size)}`;
+			const unavailable = !workspace.missing && this._isProviderUnavailable(providerId);
 			const ariaLabel = workspace.missing
 				? localize('workspacePicker.sessionWorkspace.missingAriaLabel', "Workspace {0}, {1}, activate to open Edit Workspace", name, description)
 				: localize('workspacePicker.sessionWorkspace.ariaLabel', "Workspace {0}, {1}", name, description);
@@ -3640,8 +3649,9 @@ export class WorkspacePicker extends Disposable {
 				label: name,
 				description,
 				group: { title: '', icon: workspace.missing ? Codicon.warning : getSessionWorkspaceIcon(workspace.icon) },
-				iconColor: workspace.missing ? undefined : this._getSessionWorkspaceIconColor(workspace),
-				disabled: !workspace.missing && this._isProviderUnavailable(providerId),
+				// A missing or unavailable workspace keeps the icon of its state
+				iconColor: workspace.missing || unavailable ? undefined : this._getSessionWorkspaceIconColor(workspace, WORKSPACE_PICKER_ROW_SURFACES),
+				disabled: unavailable,
 				hover: { content: this._getSessionWorkspaceFoldersHover(workspace), tabThroughPanel: true },
 				// A missing workspace cannot be picked: it opens for editing, to repair or remove it
 				item: workspace.missing
