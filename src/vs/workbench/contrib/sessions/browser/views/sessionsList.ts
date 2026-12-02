@@ -5170,7 +5170,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return undefined;
 		}
 		let entry = this._sessionTagsService.getEntry(session.sessionId, reader);
-		if (entry?.priority !== undefined && this.isGroupedByPriority(reader)) {
+		// Under priority sections a row's section names its priority, but a session lifted into Needs You keeps its badge.
+		if (entry?.priority !== undefined && this.isGroupedByPriority(reader) && !(this.isNeedsYouSectionShown(reader) && getSessionNeedsYou(session, reader))) {
 			entry = { tags: entry.tags, suggestedTags: entry.suggestedTags };
 		}
 		if (entry && entry.tags.length > 1) {
