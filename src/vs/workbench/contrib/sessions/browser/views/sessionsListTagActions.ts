@@ -12,13 +12,13 @@ import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../p
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { SessionsCategories } from '../../common/categories.js';
 import { formatSessionPriority, parseSessionQuery } from '../../common/sessionQuery.js';
-import { SessionsPrototypeTagsEnabled } from '../sessionsPrototypes.js';
+import { SessionItemHasSuggestedTagsContext, SessionsPrototypeTagsEnabled } from '../sessionsPrototypes.js';
 import { ISessionTagsService, normalizeSessionTag } from '../sessionTagsService.js';
-import { ISessionViewsService } from '../sessionViewsService.js';
+import { ALL_SESSIONS_VIEW_ID, ISessionViewsService } from '../sessionViewsService.js';
 import { getSessionActionTargets } from './sessionsListActions.js';
 import { getActiveSessionsView, SessionsViewFocusedContext } from './sessionsView.js';
 import { SessionItemContextMenuId, SessionItemOrganizeMenuGroup } from './sessionsListCommon.js';
@@ -84,7 +84,7 @@ registerAction2(class extends Action2 {
 			precondition: SessionsPrototypeTagsEnabled,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyMod.Alt | KeyCode.KeyP,
+				primary: KeyMod.Shift | KeyCode.KeyP,
 				when: ContextKeyExpr.and(SessionsPrototypeTagsEnabled, SessionsViewFocusedContext),
 			},
 		});
@@ -124,7 +124,7 @@ registerAction2(class extends Action2 {
 			precondition: SessionsPrototypeTagsEnabled,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyMod.Alt | KeyCode.KeyT,
+				primary: KeyMod.Shift | KeyCode.KeyT,
 				when: ContextKeyExpr.and(SessionsPrototypeTagsEnabled, SessionsViewFocusedContext),
 			},
 			menu: [{ id: SessionItemContextMenuId, group: SessionItemOrganizeMenuGroup, order: 11, when: SessionsPrototypeTagsEnabled }],
@@ -139,6 +139,7 @@ registerAction2(class extends Action2 {
 		const quickInputService = accessor.get(IQuickInputService);
 		const sessionIds = sessions.map(session => session.sessionId);
 		const tagsOfSession = sessionIds.map(id => new Set(tagsService.getEntry(id)?.tags ?? []));
+		const suggested = new Set(sessionIds.flatMap(id => tagsService.getEntry(id)?.suggestedTags ?? []));
 		const initiallyPicked = new Set(tagsService.knownTags.get().filter(tag => tagsOfSession.some(tags => tags.has(tag))));
 
 		type TagItem = IQuickPickItem & { readonly tag: string };
@@ -154,8 +155,10 @@ registerAction2(class extends Action2 {
 			return {
 				tag,
 				label: `#${tag}`,
-				iconClass: ThemeIcon.asClassName(Codicon.tag),
-				description: partial ? localize('someSessions', "some of the sessions") : undefined,
+				iconClass: ThemeIcon.asClassName(suggested.has(tag) ? Codicon.sparkle : Codicon.tag),
+				description: suggested.has(tag)
+					? localize('suggestedByAgent', "suggested by an agent")
+					: partial ? localize('someSessions', "some of the sessions") : undefined,
 			};
 		};
 		const known = tagsService.knownTags.get().map(toItem);
@@ -196,6 +199,24 @@ registerAction2(class extends Action2 {
 		if (removed.length) {
 			tagsService.removeTags(sessionIds, removed);
 		}
+		// The user reviewed the tags, so those an agent suggested become theirs.
+		tagsService.confirmSuggestions(sessionIds, 'tags');
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'sessions.prototype.acceptSuggestedTags',
+			title: localize2('acceptSuggestedTags', "Accept Suggested Tags"),
+			category: SessionsCategories.Sessions,
+			precondition: SessionsPrototypeTagsEnabled,
+			menu: [{ id: SessionItemContextMenuId, group: SessionItemOrganizeMenuGroup, order: 12, when: ContextKeyExpr.and(SessionsPrototypeTagsEnabled, SessionItemHasSuggestedTagsContext) }],
+		});
+	}
+	run(accessor: ServicesAccessor, context?: ISession | ISession[]): void {
+		const sessions = getSessionActionTargets(accessor, context);
+		accessor.get(ISessionTagsService).confirmSuggestions(sessions.map(session => session.sessionId));
 	}
 });
 
@@ -212,9 +233,11 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const viewsService = accessor.get(ISessionViewsService);
 		const quickInputService = accessor.get(IQuickInputService);
-		const list = getActiveSessionsView(accessor)?.sessionsControl;
+		const sessionsView = getActiveSessionsView(accessor);
+		const list = sessionsView?.sessionsControl;
 		const active = viewsService.activeView.get();
-		const items = viewsService.views.get().map((view, index) => ({
+		type ViewItem = IQuickPickItem & { readonly id: string; readonly run?: () => unknown };
+		const views: ViewItem[] = viewsService.views.get().map((view, index) => ({
 			id: view.id,
 			label: view.icon ? `$(${view.icon}) ${view.label}` : view.label,
 			description: [
@@ -224,12 +247,22 @@ registerAction2(class extends Action2 {
 			detail: view.query || undefined,
 			ariaLabel: view.label,
 		}));
-		const picked = await quickInputService.pick(items, {
+		const separator: IQuickPickSeparator = { type: 'separator' };
+		const actions: ViewItem[] = [
+			{ id: 'new', label: `$(add) ${localize('newViewItem', "New View...")}`, run: () => sessionsView?.viewsBar?.newView() },
+			...(active.id !== ALL_SESSIONS_VIEW_ID ? [
+				{ id: 'edit', label: `$(edit) ${localize('editViewItem', "Edit Filter of {0}...", active.label)}`, run: () => sessionsView?.viewsBar?.editQuery(active) },
+				{ id: 'group', label: active.groupBy === 'priority' ? `$(list-flat) ${localize('ungroupViewItem', "Stop Grouping {0} by Priority", active.label)}` : `$(list-tree) ${localize('groupViewItem', "Group {0} by Priority", active.label)}`, run: () => viewsService.updateView(active.id, { groupBy: active.groupBy === 'priority' ? undefined : 'priority' }) },
+			] : []),
+		];
+		const picked = await quickInputService.pick<ViewItem>([...views, separator, ...actions], {
 			placeHolder: localize('switchViewPlaceholder', "Show the sessions of a saved view"),
-			activeItem: items.find(item => item.id === active.id),
+			activeItem: views.find(item => item.id === active.id),
 			matchOnDetail: true,
 		});
-		if (picked) {
+		if (picked?.run) {
+			await picked.run();
+		} else if (picked) {
 			viewsService.setActiveView(picked.id);
 		}
 	}
@@ -247,6 +280,25 @@ registerAction2(class extends Action2 {
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
 		await getActiveSessionsView(accessor)?.viewsBar?.newView();
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'sessions.prototype.showAllSessions',
+			title: localize2('showAllSessionsView', "Show All Sessions"),
+			category: SessionsCategories.Sessions,
+			precondition: SessionsPrototypeTagsEnabled,
+			keybinding: {
+				weight: KeybindingWeight.WorkbenchContrib,
+				primary: KeyMod.Alt | KeyCode.Digit0,
+				when: ContextKeyExpr.and(SessionsPrototypeTagsEnabled, SessionsViewFocusedContext),
+			},
+		});
+	}
+	run(accessor: ServicesAccessor): void {
+		accessor.get(ISessionViewsService).setActiveView(ALL_SESSIONS_VIEW_ID);
 	}
 });
 

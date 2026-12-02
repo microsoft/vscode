@@ -53,7 +53,7 @@ export interface ITestSessionSpec {
 	/** The current branch of the workspace's first folder. */
 	readonly branch?: string;
 	/** A pull request of {@link repository}. */
-	readonly pullRequest?: { readonly number: number; readonly title: string };
+	readonly pullRequest?: { readonly number: number; readonly title: string; readonly state?: 'open' | 'closed' | 'merged' };
 	readonly isQuickChat?: boolean;
 	readonly status?: SessionStatus;
 	/** Status of the main chat when it differs from the session status. */
@@ -116,7 +116,7 @@ export function buildTestWorkspace(label: string, folderLabels: readonly [string
 	if (git.pullRequest && !repository) {
 		throw new Error(`Pull request #${git.pullRequest.number} needs the repository it belongs to.`);
 	}
-	const pullRequests = git.pullRequest && [{ owner, repo, number: git.pullRequest.number, uri: URI.parse(`https://github.com/${repository}/pull/${git.pullRequest.number}`), title: git.pullRequest.title }];
+	const pullRequests = git.pullRequest && [{ owner, repo, number: git.pullRequest.number, uri: URI.parse(`https://github.com/${repository}/pull/${git.pullRequest.number}`), title: git.pullRequest.title, ...(git.pullRequest.state ? { state: git.pullRequest.state } : {}) }];
 	const folders = folderLabels.map((folderLabel, index) => {
 		const root = URI.file(`/home/user/projects/${folderLabel}`);
 		const gitRepository = (repository || git.branch) && index === 0

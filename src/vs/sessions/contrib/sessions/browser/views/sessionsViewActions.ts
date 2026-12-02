@@ -38,6 +38,7 @@ import { AppearanceCustomizationEnabledContext } from '../../../../../workbench/
 
 import { SessionsArchiveActionsContribution, openNewSessionLikeLatest, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import '../../../../../workbench/contrib/sessions/browser/views/sessionsListTagActions.js';
+import '../../../../../workbench/contrib/sessions/browser/views/sessionsListPrototypeActions.js';
 
 registerSessionsListActions();
 registerSessionsListReadStateActions();

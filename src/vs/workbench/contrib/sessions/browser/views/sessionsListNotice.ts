@@ -46,6 +46,8 @@ export interface ISessionsListNoticeOptions {
 	readonly description: string;
 	readonly label: string;
 	readonly disableLabel: string;
+	/** The tooltip of the close button; "Dismiss Suggestion" by default. */
+	readonly dismissLabel?: string;
 	readonly dismiss: () => void;
 	readonly run: () => void;
 	readonly disable: () => void;
@@ -60,7 +62,7 @@ export class SessionsListNotice extends Disposable {
 		this.domNode = DOM.$('.agent-sessions-list-notice', { role: 'region', 'aria-label': options.label });
 		const content = DOM.append(this.domNode, DOM.$('.agent-sessions-list-notice-content'));
 		DOM.append(content, DOM.$('.agent-sessions-list-notice-description')).textContent = options.description;
-		const dismissLabel = localize('sessionsListNotice.dismiss', "Dismiss Suggestion");
+		const dismissLabel = options.dismissLabel ?? localize('sessionsListNotice.dismiss', "Dismiss Suggestion");
 		const dismiss = this._register(new Button(content, { ...defaultButtonStyles, secondary: true, title: dismissLabel, ariaLabel: dismissLabel }));
 		dismiss.element.classList.add('agent-sessions-list-notice-dismiss');
 		dismiss.icon = Codicon.close;

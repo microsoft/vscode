@@ -23,6 +23,8 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionTagsEntry, ISessionTagsService } from '../../../../../workbench/contrib/sessions/browser/sessionTagsService.js';
 import { ISessionViewsService } from '../../../../../workbench/contrib/sessions/browser/sessionViewsService.js';
+import { ISessionAutoDoneService } from '../../../../../workbench/contrib/sessions/browser/sessionAutoDoneService.js';
+import { SESSION_DONE_WHEN_VALUES, SessionDoneWhen } from '../../../../../workbench/contrib/sessions/common/sessionAutoDone.js';
 import { IPathService } from '../../../../../workbench/services/path/common/pathService.js';
 import { getMockSessionId, IMockSessionData, IMockSessionsFile, MockSessionActivity, MockSessionsProvider } from './mockSessionsProvider.js';
 import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
@@ -94,6 +96,7 @@ class MockSessionsContribution extends Disposable implements IWorkbenchContribut
 		@IMockSessionsService private readonly _mockSessionsService: IMockSessionsService,
 		@ISessionTagsService private readonly _sessionTagsService: ISessionTagsService,
 		@ISessionViewsService private readonly _sessionViewsService: ISessionViewsService,
+		@ISessionAutoDoneService private readonly _sessionAutoDoneService: ISessionAutoDoneService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@ILogService private readonly _logService: ILogService,
 		@ICommandService commandService: ICommandService,
@@ -141,11 +144,22 @@ class MockSessionsContribution extends Disposable implements IWorkbenchContribut
 
 	private _seed(mockData: ReadonlyMap<string, IMockSessionData>): void {
 		const tags = new Map<string, ISessionTagsEntry>();
+		const doneWhen = new Map<string, SessionDoneWhen>();
 		for (const [sessionId, data] of mockData) {
 			const priority = /^[pP]([0-3])$/.exec(data.priority ?? '');
-			tags.set(sessionId, { tags: data.tags ?? [], ...(priority ? { priority: Number(priority[1]) } : {}) });
+			const byAgent = data.tagsBy === 'agent';
+			tags.set(sessionId, {
+				tags: data.tags ?? [],
+				...(priority ? { priority: Number(priority[1]) } : {}),
+				...(byAgent ? { suggestedTags: data.tags ?? [], suggestedPriority: !!priority } : {}),
+			});
+			const when = SESSION_DONE_WHEN_VALUES.find(value => value === data.doneWhen);
+			if (when) {
+				doneWhen.set(sessionId, when);
+			}
 		}
 		this._sessionTagsService.seed(tags);
+		this._sessionAutoDoneService.seed(doneWhen);
 	}
 }
 
@@ -186,6 +200,7 @@ registerAction2(class extends Action2 {
 				{ label: localize('activity.finished', "Finish with an Unread Result"), activity: 'finished' },
 				{ label: localize('activity.failed', "Fail"), activity: 'failed' },
 				{ label: localize('activity.working', "Start Working"), activity: 'working' },
+				{ label: localize('activity.merged', "Merge Its Pull Request"), activity: 'merged' },
 			];
 			activity = (await quickInputService.pick(activities, { placeHolder: localize('pickActivity', "What should the agent do?") }))?.activity;
 		}
