@@ -182,7 +182,7 @@ import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnS
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
-import { findBestMatchingModel } from '../../widget/input/chatInputModelUtils.js';
+import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
@@ -7982,9 +7982,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return languageModelIdentifier.substring(targetSessionType.length + 1);
 		}
 		if (languageModelIdentifier.includes('/')) {
-			// Another pool's model, e.g. regular chat's: run it as this host publishes it, billed the same way.
+			// Another pool's model, e.g. regular chat's: run it only as this host publishes that same model.
 			const metadata = this._languageModelsService.lookupLanguageModel(languageModelIdentifier);
-			const equivalent = metadata && findBestMatchingModel({ identifier: languageModelIdentifier, metadata }, getRegisteredLanguageModels(this._languageModelsService)
+			const equivalent = metadata && findSameModel({ identifier: languageModelIdentifier, metadata }, getRegisteredLanguageModels(this._languageModelsService)
 				.filter(model => vendors.some(vendor => model.identifier.startsWith(`${vendor}:`))));
 			if (equivalent) {
 				return this._extractRawModelId(equivalent.identifier);
