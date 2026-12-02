@@ -24,7 +24,8 @@ import { AgentSession, IAgent } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
-import { SessionInputRequestKind } from '../../common/state/protocol/state.js';
+import { withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { CustomizationType, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
 import { ActionType, type ChatAction } from '../../common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete } from '../common/chatActionBuilders.js';
 import { buildDefaultChatUri, buildSubagentChatUri, ChatInputQuestionKind, MessageKind, ResponsePartKind, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind } from '../../common/state/sessionState.js';
@@ -834,6 +835,26 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			toolId: e.data.toolId,
 			toolSourceKind: e.data.toolSourceKind,
 		})), [{ toolId: `sha256:${createHash('sha256').update('lookup').digest('hex')}`, toolSourceKind: 'mcp' }]);
+	}));
+
+	test('reports a hung tool of an MCP server bundled with the runtime by name', () => runWithFakedTimers({}, async () => {
+		setupSession();
+		stateManager.setSessionCustomizations(sessionKey, [{
+			type: CustomizationType.McpServer,
+			id: 'computer-use',
+			uri: 'mcp://computer-use/server',
+			name: 'computer-use',
+			state: { kind: McpServerStatus.Ready },
+			_meta: withMcpServerSourceMeta(undefined, 'builtin'),
+		}]);
+		startTurn('turn-bundled');
+		fire(chatToolCallStart('turn-bundled', 'tc-bundled', 'computer-use-click', 'computer-use-click', { contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'computer-use' } }));
+		await timeout(TURN_HANG_THRESHOLD_MS);
+
+		assert.deepStrictEqual(hangEvents().map(e => ({
+			toolId: e.data.toolId,
+			toolSourceKind: e.data.toolSourceKind,
+		})), [{ toolId: 'computer-use-click', toolSourceKind: 'mcp' }]);
 	}));
 
 	test('names the tool the blocker gates, not another tool that happens to be running', () => runWithFakedTimers({}, async () => {

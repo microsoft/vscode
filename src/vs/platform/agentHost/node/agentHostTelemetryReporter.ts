@@ -895,6 +895,8 @@ export interface IAgentHostTurnHungReport extends IAgentHostTurnAttributedReport
 	blockedOn: SessionInputRequestKind | undefined;
 	toolId: string | undefined;
 	toolSourceKind: string | undefined;
+	/** Configuration source of the stuck MCP tool, used only to decide whether its name can be reported. */
+	mcpSourceKind?: McpServerSource;
 	inFlightToolCallCount: number;
 	quietTimeMs: number;
 	turnElapsedMs: number;
@@ -1313,6 +1315,8 @@ export interface IAgentHostToolCallDetailsReport extends IAgentHostTurnAttribute
 	responseType: AgentHostToolCallResponseType;
 	/** Count of invocations keyed by tool name, across all rounds in the turn. */
 	toolCounts: Record<string, number>;
+	/** Counted tool names whose calls came from MCP servers the runtime reports as bundled, used only to report them by name. */
+	bundledMcpToolNames?: readonly string[];
 	/** Names of the tools offered to the model for this turn. */
 	availableTools: readonly string[];
 	/** Number of model-call rounds in the turn, including the final tool-free response round (matches the extension's `toolCallRounds.length`). */
@@ -1333,6 +1337,8 @@ export interface IAgentHostToolApprovalReport extends IAgentHostTurnAttributedRe
 	turnId: string;
 	toolId: string;
 	toolSourceKind: string;
+	/** Configuration source of an MCP tool, used only to decide whether its name can be reported. */
+	mcpSourceKind?: McpServerSource;
 	confirmKind: AgentHostToolApprovalConfirmKind;
 	decisionSource?: string;
 	permissionResult?: string;
@@ -2122,6 +2128,7 @@ export class AgentHostTelemetryReporter {
 		const chatSessionId = getTelemetryChatSessionId(report.chat);
 		// `availableTools` lists the client tools the session offered, so their counted calls are client-contributed.
 		const clientToolNames = new Set(report.availableTools);
+		const bundledMcpToolNames = new Set(report.bundledMcpToolNames);
 		const countTools = (normalize: (toolName: string) => string) => {
 			const counts = new Map<string, number>();
 			for (const [toolName, count] of Object.entries(report.toolCounts)) {
@@ -2140,7 +2147,9 @@ export class AgentHostTelemetryReporter {
 			conversationId,
 			requestId: report.turnId,
 			responseType: report.responseType,
-			toolCounts: countTools(toolName => toTelemetryToolId(toolName, clientToolNames.has(toolName) ? 'client' : undefined)),
+			toolCounts: countTools(toolName => bundledMcpToolNames.has(toolName)
+				? toTelemetryToolId(toolName, 'mcp', 'builtin')
+				: toTelemetryToolId(toolName, clientToolNames.has(toolName) ? 'client' : undefined)),
 			model: report.model,
 			numRequests: report.numRequests,
 			turnIndex: report.turnIndex,
@@ -2193,7 +2202,7 @@ export class AgentHostTelemetryReporter {
 			isSubagentSession: isSubagentSession(session),
 			chatSessionId: agentSessionId,
 			requestId: report.turnId,
-			toolId: toTelemetryToolId(report.toolId, report.toolSourceKind),
+			toolId: toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind),
 			toolExtensionId: undefined,
 			toolSourceKind: report.toolSourceKind,
 			confirmKind: report.confirmKind,
@@ -2551,7 +2560,7 @@ export class AgentHostTelemetryReporter {
 			} : {}),
 			initiatorClientConnectionState: report.initiatorClientConnectionState,
 			blockedOn: report.blockedOn,
-			toolId: report.toolId === undefined ? undefined : toTelemetryToolId(report.toolId, report.toolSourceKind),
+			toolId: report.toolId === undefined ? undefined : toTelemetryToolId(report.toolId, report.toolSourceKind, report.mcpSourceKind),
 			toolSourceKind: report.toolSourceKind,
 			inFlightToolCallCount: report.inFlightToolCallCount,
 			quietTimeMs: report.quietTimeMs,

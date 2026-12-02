@@ -998,10 +998,18 @@ suite('AgentHostTelemetryReporter', () => {
 			const stalled = { ...common, toolCallId: 'call', blockerKind: SessionInputRequestKind.ToolConfirmation, executorClientConnectionState: undefined } as const;
 			reporter.toolCallStalled({ ...stalled, stalledTimeMs: 1 });
 			reporter.stalledToolCallCompleted({ ...stalled, result: 'success', totalTimeMs: 2, timeAfterStallMs: 1 });
+			reporter.toolApproval({ ...common, turnId: 'turn', confirmKind: 'confirmationNotNeeded', confirmationNotNeededReason: undefined, requestUnsandboxedExecution: undefined });
+			reporter.turnHung({
+				...common, turnId: 'turn', messageOriginKind: undefined, hangReason: 'runningTool', hadAnyProgress: true,
+				lastActivityKind: 'none', currentStage: 'provider', providerDiagnosticState: 'unsupported', providerDiagnosticSnapshot: undefined,
+				initiatorClientConnectionState: 'unknown', blockedOn: undefined, inFlightToolCallCount: 1,
+				quietTimeMs: 1, turnElapsedMs: 2, model: undefined, modelTelemetryKind: undefined, modelSelectionKind: 'default', permissionLevel: undefined,
+			});
 		}
 		await reporter.toolCallDetails({
 			provider: 'copilotcli', session, owner: session, chat, turnId: 'turn', clientType: AgentHostClientType.Unknown,
-			model: undefined, responseType: 'success', toolCounts: { listAutomations: 1, 'private-extension-tool': 2, grep: 3 },
+			model: undefined, responseType: 'success', toolCounts: { listAutomations: 1, 'private-extension-tool': 2, grep: 3, 'computer-use-click': 4, 'private-mcp-tool': 5 },
+			bundledMcpToolNames: ['computer-use-click'],
 			availableTools: ['listAutomations', 'private-extension-tool'],
 			numRequests: 1, turnIndex: 0, turnDuration: 1, messageCharLen: undefined,
 			totalToolCalls: 6, parallelToolCallRounds: 0, parallelToolCallsTotal: 0,
@@ -1010,11 +1018,11 @@ suite('AgentHostTelemetryReporter', () => {
 		assert.deepStrictEqual({
 			toolIds: events.filter(event => event.eventName !== 'toolCallDetails').map(event => event.data?.toolId),
 			toolCounts: JSON.parse(events.find(event => event.eventName === 'toolCallDetails')!.data!.toolCounts as string),
-			emitsMcpSourceKindOnStalls: events.some(event => event.eventName.includes('talled') && event.data?.mcpSourceKind !== undefined),
+			emitsMcpSourceKindOnNewEvents: events.some(event => event.eventName !== 'languageModelToolInvoked' && event.eventName !== 'agentHost.toolInvoked' && event.data?.mcpSourceKind !== undefined),
 		}, {
-			toolIds: sources.flatMap(source => Array(4).fill(source === 'builtin' ? 'computer-use-click' : hashed('computer-use-click'))),
-			toolCounts: { listAutomations: 1, [hashed('private-extension-tool')]: 2, grep: 3 },
-			emitsMcpSourceKindOnStalls: false,
+			toolIds: sources.flatMap(source => Array(6).fill(source === 'builtin' ? 'computer-use-click' : hashed('computer-use-click'))),
+			toolCounts: { listAutomations: 1, [hashed('private-extension-tool')]: 2, grep: 3, 'computer-use-click': 4, [hashed('private-mcp-tool')]: 5 },
+			emitsMcpSourceKindOnNewEvents: false,
 		});
 	});
 
