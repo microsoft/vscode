@@ -22,17 +22,20 @@ import { openNewSearchEditor } from '../../../../workbench/contrib/searchEditor/
 import { IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
 import { EditorsOrder, isEditorCommandsContext } from '../../../../workbench/common/editor.js';
-import { ActiveEditorContext, AuxiliaryBarVisibleContext, EditorTabsVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
-import { IsQuickChatSessionContext, DesktopChangesTabAvailableContext, DesktopChangesTabMissingContext, DesktopFilesTabAvailableContext, DesktopFilesTabMissingContext, SessionWithWorkspaceContext } from '../../../common/contextkeys.js';
-import { SessionsCategories } from '../../../common/categories.js';
-import { CHAT_WINDOW_OPEN_BROWSER_COMMAND_ID, CHAT_WINDOW_OPEN_CHANGES_COMMAND_ID, CHAT_WINDOW_OPEN_FILES_COMMAND_ID, NEW_FILE_TAB_COMMAND_ID } from '../../../common/sessionCommands.js';
-import { ISessionChangesService } from '../../changes/browser/sessionChangesService.js';
-import { SessionChangesEditorInput } from '../../changes/browser/sessionChangesEditorInput.js';
-import { getMainWindowHost, ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
-import { EmptyFileEditorInput } from './emptyFileEditorInput.js';
-import { Menus, SessionActivityBarGroup } from '../../../browser/menus.js';
+import { ActiveAuxiliaryContext, ActiveEditorContext, AuxiliaryBarVisibleContext, EditorTabsVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext } from '../../../../workbench/common/contextkeys.js';
+import { IsQuickChatSessionContext, SessionWithWorkspaceContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { DesktopChangesTabAvailableContext, DesktopChangesTabMissingContext, DesktopFilesTabAvailableContext, DesktopFilesTabMissingContext } from '../../../common/agentsWindowContextKeys.js';
+import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
+import { CHAT_WINDOW_OPEN_BROWSER_COMMAND_ID, CHAT_WINDOW_OPEN_CHANGES_COMMAND_ID, CHAT_WINDOW_OPEN_FILES_COMMAND_ID, NEW_FILE_TAB_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ISessionChangesService } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
+import { SessionChangesEditorInput } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
+import { getMainWindowHost, ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { EmptyFileEditorInput } from '../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
+import { Menus, SessionActivityBarGroup } from '../../../../workbench/contrib/sessions/browser/menus.js';
+import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { ChatWindowLayoutCommandsContext, resolveChatWindowOfContext } from '../../../../workbench/contrib/chatWindow/browser/chatWindowLayoutActions.js';
 import { IChatWindow, IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
+import { SESSIONS_FILES_CONTAINER_ID } from '../../../../workbench/contrib/files/common/files.js';
 
 export const NEW_BROWSER_TAB_COMMAND_ID = 'workbench.action.agentSessions.newBrowserTab';
 export const OPEN_BROWSER_COMMAND_ID = 'workbench.action.agentSessions.openBrowser';
@@ -127,12 +130,12 @@ export class NewFileTabAction extends Action2 {
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyE,
 			},
 			menu: [{
-				id: Menus.SessionsEditorTabsBarAddTab,
+				id: AgentsWindowMenus.SessionsEditorTabsBarAddTab,
 				group: 'navigation',
 				order: 1,
 				when: filesAddTabWhen
 			}, {
-				id: Menus.SessionsEmptyEditorGroupAddTab,
+				id: AgentsWindowMenus.SessionsEmptyEditorGroupAddTab,
 				group: 'navigation',
 				order: 1,
 				when: filesAddTabWhen
@@ -176,12 +179,12 @@ export class NewBrowserTabAction extends Action2 {
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyB,
 			},
 			menu: [{
-				id: Menus.SessionsEditorTabsBarAddTab,
+				id: AgentsWindowMenus.SessionsEditorTabsBarAddTab,
 				group: 'navigation',
 				order: 2,
 				when: addTabLayoutWhen
 			}, {
-				id: Menus.SessionsEmptyEditorGroupAddTab,
+				id: AgentsWindowMenus.SessionsEmptyEditorGroupAddTab,
 				group: 'navigation',
 				order: 2,
 				when: addTabLayoutWhen
@@ -263,7 +266,7 @@ export class NewSearchTabAction extends Action2 {
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF,
 			},
 			menu: {
-				id: Menus.SessionsEditorTabsBarAddTab,
+				id: AgentsWindowMenus.SessionsEditorTabsBarAddTab,
 				group: 'navigation',
 				order: 3,
 				// Only offered from the Add Tab dropdown.
@@ -300,12 +303,12 @@ export class NewChangesTabAction extends Action2 {
 				mac: { primary: KeyMod.WinCtrl | KeyMod.Shift | KeyCode.KeyG },
 			},
 			menu: [{
-				id: Menus.SessionsEditorTabsBarAddTab,
+				id: AgentsWindowMenus.SessionsEditorTabsBarAddTab,
 				group: 'navigation',
 				order: 0,
 				when: changesAddTabWhen
 			}, {
-				id: Menus.SessionsEmptyEditorGroupAddTab,
+				id: AgentsWindowMenus.SessionsEmptyEditorGroupAddTab,
 				group: 'navigation',
 				order: 0,
 				when: changesAddTabWhen
@@ -358,7 +361,10 @@ export function registerSessionActivityBarTabEntries(): IDisposable {
 				title: localize2('newFileTab', "Files"),
 				icon: EmptyFileEditorInput.ICON,
 				precondition: filesTabActionWhen,
-				toggled: sessionActivityBarEntryToggled(EmptyFileEditorInput.EDITOR_ID),
+				toggled: ContextKeyExpr.or(
+					sessionActivityBarEntryToggled(EmptyFileEditorInput.EDITOR_ID),
+					ContextKeyExpr.and(AuxiliaryBarVisibleContext, ActiveAuxiliaryContext.isEqualTo(SESSIONS_FILES_CONTAINER_ID)),
+				),
 			},
 			group: SessionActivityBarGroup.SidePanel,
 			order: 2,

@@ -9,82 +9,61 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError, getErrorMessage } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
-import { escapeIcons } from '../../../../../../base/common/iconLabels.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { waitForState } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationChoice, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentCustomizationInstallationValuePrompt, IAgentPluginInstallation } from '../../../../../../platform/agentHost/common/agent.js';
+import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation } from '../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { configuredNumberPattern, configuredVariableReferencePattern, maxConfiguredValueBytes } from '../../../../../../platform/agentHost/common/customizationInstallationValues.js';
 import { CustomizationMarketplaceMediaType, CustomizationMarketplaceRecoveryGroup, ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceSources } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
+import { IMcpGalleryManifestService } from '../../../../../../platform/mcp/common/mcpGalleryManifest.js';
+import { IMcpGalleryService, McpGalleryResolveStatus } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import type { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IRecordedCustomizationMarketplaceResource, ICustomizationMarketplaceInstallProvider } from '../../../common/customizationMarketplaceInstallService.js';
 import { ICustomizationMarketplaceInfo, ICustomizationMarketplaceManagementProvider, ICustomizationMarketplaceSearchProvider, ICustomizationMcpConfigurationProvider, ICustomizationPluginInstallProvider } from '../../../common/customizationHarnessService.js';
+import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
+import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
 import { getGitHubMcpRegistryIcon } from '../../aiCustomization/githubMcpRegistryIcons.js';
 import { ContributionEnablementState } from '../../../common/enablement.js';
-import { IAgentPlugin, IAgentPluginService, setAgentPluginEnablement } from '../../../common/plugins/agentPluginService.js';
+import { getCopilotCliPluginSourceId, IAgentPlugin, IAgentPluginService, setAgentPluginEnablement } from '../../../common/plugins/agentPluginService.js';
 
 const maxCachedReceiptSessions = 50;
 const maxCatalogAssociations = 1000;
 const githubLoginPattern = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+/** The shape of an MCP registry server name: a reverse-DNS namespace and a name, such as `io.github.owner/server`. */
+const mcpRegistryServerNamePattern = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\/[A-Za-z0-9._-]+$/;
+/** How long to wait before asking the registry again about a server it could not answer for. */
+const registryNameRetryDelay = 5 * 60 * 1000;
+/**
+ * Shows a command and its arguments on one line. A part that is empty or contains whitespace or a
+ * quote is quoted, so where one argument ends and the next begins can always be told.
+ */
+function formatCommandLine(parts: readonly string[]): string {
+	return parts.map(part => /^[^\s"]+$/.test(part) ? part : JSON.stringify(part)).join(' ');
+}
+
 type AppliedPluginIdentity = Extract<IAgentCustomizationInstallationApplyResult, { readonly kind: 'plugin' }>;
-const maxPromptLabelLength = 200;
-
-/** The user's answers to a configuration request and the choice they answer. */
-type ICustomizationInstallationAnswers = Omit<IAgentCustomizationInstallationAnswers, 'choiceId'> & { readonly choice: IAgentCustomizationInstallationChoice };
-
-/** Renders untrusted plan text as a bounded plain-text label. Quick Input turns `[text](command:…)` into links, so `](` is split apart. */
-function toPlainLabel(value: string): string {
-	const singleLine = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\]\(/g, '] (');
-	return escapeIcons(singleLine.length > maxPromptLabelLength ? `${singleLine.slice(0, maxPromptLabelLength)}…` : singleLine);
-}
-
-/** UI validation for one configured value; the host revalidates and the runtime remains authoritative. */
-function validateConfiguredValue(value: IAgentCustomizationInstallationValuePrompt, input: string, omittable: boolean): string | undefined {
-	if (!input) {
-		return omittable ? undefined : localize('agentHost.customizationInstall.valueRequired', "A value is required.");
-	}
-	if (input.includes('\0') || new TextEncoder().encode(input).byteLength > maxConfiguredValueBytes) {
-		return localize('agentHost.customizationInstall.valueInvalid', "This value is not allowed.");
-	}
-	if (value.valueType === 'number') {
-		return configuredNumberPattern.test(input) ? undefined : localize('agentHost.customizationInstall.numberInvalid', "Enter a number, for example 42 or -1.5e3.");
-	}
-	return configuredVariableReferencePattern.test(input)
-		? localize('agentHost.customizationInstall.variableReference', "Variable references such as $NAME or ${NAME} are not allowed.")
-		: undefined;
-}
-
-/** UI validation for a secret, matching the host's checks. Never echoes the secret. */
-function validateSecret(input: string): string | undefined {
-	if (!input) {
-		return localize('agentHost.customizationInstall.secretRequired', "A value is required.");
-	}
-	if (input.includes('\0')) {
-		return localize('agentHost.customizationInstall.secretInvalid', "This secret contains characters that are not allowed.");
-	}
-	return new TextEncoder().encode(input).byteLength > maxConfiguredValueBytes
-		? localize('agentHost.customizationInstall.secretTooLong', "This secret is longer than {0} bytes.", maxConfiguredValueBytes)
-		: undefined;
-}
-
 export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements ICustomizationMarketplaceInstallProvider, ICustomizationMarketplaceSearchProvider, ICustomizationMarketplaceManagementProvider, ICustomizationMcpConfigurationProvider, ICustomizationPluginInstallProvider {
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	private readonly _onDidChangeMarketplaces = this._register(new Emitter<void>());
 	private readonly receiptInstallations = new ResourceMap<readonly IRecordedCustomizationMarketplaceResource[]>();
 	private readonly unavailableCatalogItems = new Map<string, string>();
 	private readonly catalogAssociations = new Map<string, ICustomizationMarketplaceResource>();
-	private readonly pendingCatalogAssociations: { readonly identity: AppliedPluginIdentity; readonly resource: ICustomizationMarketplaceResource }[] = [];
+	private readonly pendingCatalogAssociations: { readonly identity: AppliedPluginIdentity; readonly directSourceId: string; readonly resource: ICustomizationMarketplaceResource }[] = [];
 	private readonly catalogAuthenticationRequired = new Set<string>();
+	/**
+	 * What the current MCP registry calls configured servers whose configuration key is a registry
+	 * server name. An entry without a name records that the registry has none, or when to ask it
+	 * again. Replaced when the registry changes, so answers from the previous one are not used.
+	 */
+	private registryNames = new Map<string, { readonly displayName?: string; readonly retryAt?: number }>();
 	readonly onDidChange: Event<void>;
 	readonly onDidChangeMarketplaces: Event<void>;
 
@@ -97,11 +76,18 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		@IDialogService private readonly dialogService: IDialogService,
 		@ILogService private readonly logService: ILogService,
 		@IAgentPluginService private readonly agentPluginService: IAgentPluginService,
-		@IQuickInputService private readonly quickInputService: IQuickInputService,
+		@ICustomizationInstallationConfigurationService private readonly configurationService: ICustomizationInstallationConfigurationService,
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
+		@IMcpGalleryService private readonly mcpGalleryService: IMcpGalleryService,
+		@IMcpGalleryManifestService mcpGalleryManifestService: IMcpGalleryManifestService,
 	) {
 		super();
+		// Fires only when the registry's address or version changes.
+		this._register(mcpGalleryManifestService.onDidChangeMcpGalleryManifest(() => {
+			this.registryNames = new Map();
+			this._onDidChange.fire();
+		}));
 		this.onDidChange = Event.any(
 			this._onDidChange.event,
 			this.agentHostCustomizationService.onDidChangeCustomizations,
@@ -167,11 +153,16 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 	}
 
-	async add(sessionResource: URI, source: string) {
+	async add(sessionResource: URI | undefined, source: string) {
 		if (!this.agentHostService.addPluginMarketplace) {
 			throw new Error(localize('agentHost.marketplaceManagement.addUnavailable', "The selected agent does not support adding marketplaces."));
 		}
-		const result = await this.agentHostService.addPluginMarketplace(this.providerId, this.getBackendSession(sessionResource), source, this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+		const result = await this.agentHostService.addPluginMarketplace(
+			this.providerId,
+			sessionResource ? this.getBackendSession(sessionResource) : undefined,
+			source,
+			sessionResource ? this.agentHostCustomizationService.getBackendChatResource?.(sessionResource) : undefined,
+		);
 		this.fireMarketplacesChanged();
 		return result;
 	}
@@ -186,9 +177,9 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		}
 		const plugins = await this.agentHostService.browsePluginMarketplace(this.providerId, this.getBackendSession(sessionResource), marketplace.name, this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 		this.throwIfCancelled(token);
-		const query = options.query?.trim().toLowerCase();
+		const query = options.query?.trim() ?? '';
 		const matching = query
-			? plugins.filter(plugin => plugin.name.toLowerCase().includes(query) || plugin.description?.toLowerCase().includes(query))
+			? plugins.filter(plugin => customizationSearchMatchesAny(query, [plugin.name, plugin.description]))
 			: plugins;
 		const offset = Number(options.cursor ?? 0);
 		const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
@@ -375,6 +366,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 			return [...receiptInstallations, ...pluginInstallations];
 		}
 		this.throwIfCancelled(token);
+		void this.resolveRegistryNames(installations);
 		const receiptInstallations = installations.map(installation => this.toRecordedInstallation(sessionResource, installation));
 		this.receiptInstallations.set(backendSession, receiptInstallations);
 		while (this.receiptInstallations.size > maxCachedReceiptSessions) {
@@ -556,102 +548,11 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		}
 	}
 
-	/** Collects the transport choice, values and secrets in plan order. Returns `undefined` when the user cancels. */
-	private async collectConfiguration(request: IAgentCustomizationInstallationConfigurationRequest, token: CancellationToken): Promise<ICustomizationInstallationAnswers | undefined> {
-		const title = localize('agentHost.customizationInstall.configureTitle', "Configure '{0}'", toPlainLabel(request.displayName));
-		let choice = request.choices.length === 1 ? request.choices[0] : undefined;
-		if (!choice) {
-			const items = request.choices.map(candidate => ({
-				label: toPlainLabel(candidate.transport),
-				description: candidate.choiceId === request.recommendedChoiceId ? localize('agentHost.customizationInstall.recommended', "Recommended") : undefined,
-				detail: candidate.endpointSummary !== undefined ? toPlainLabel(candidate.endpointSummary) : undefined,
-				choice: candidate,
-			}));
-			const picked = await this.quickInputService.pick(items, {
-				title,
-				placeHolder: localize('agentHost.customizationInstall.pickTransport', "Select how to connect to this MCP server"),
-				activeItem: items.find(item => item.choice.choiceId === request.recommendedChoiceId),
-				ignoreFocusLost: true,
-			}, token);
-			choice = picked?.choice;
-		}
-		if (!choice) {
-			return undefined;
-		}
-		if (choice.values.some(value => value.isRepeated)) {
-			throw new Error(localize('agentHost.customizationInstall.repeatedUnsupported', "This MCP server requires configuration that cannot be collected yet."));
-		}
-		const inputs: IAgentCustomizationInstallationAnswers['inputs'][number][] = [];
-		for (const value of choice.values) {
-			const answer = await this.collectValue(title, value, token);
-			if (answer === undefined) {
-				return undefined;
-			}
-			if (answer.value !== undefined) {
-				inputs.push({ key: value.key, category: value.category, value: answer.value });
-			}
-		}
-		const secrets: IAgentCustomizationInstallationAnswers['secrets'][number][] = [];
-		for (const secret of choice.secrets) {
-			const value = await this.quickInputService.input({
-				title,
-				prompt: localize('agentHost.customizationInstall.secretPrompt', "Enter the secret for {0}. It is stored by the Agent Host and never shown again.", toPlainLabel(secret.title ?? secret.key)),
-				password: true,
-				ignoreFocusLost: true,
-				validateInput: async input => validateSecret(input),
-			}, token);
-			if (!value) {
-				return undefined;
-			}
-			secrets.push({ placeholder: secret.placeholder, value });
-		}
-		return { choice, inputs, secrets };
-	}
-
-	/** Returns `{ value: undefined }` for an omitted field and `undefined` when the user cancels. */
-	private async collectValue(title: string, value: IAgentCustomizationInstallationValuePrompt, token: CancellationToken): Promise<{ readonly value: string | undefined } | undefined> {
-		const label = toPlainLabel(value.title ?? value.key);
-		const prompt = value.description !== undefined ? `${label}: ${toPlainLabel(value.description)}` : label;
-		const omittable = !value.required || value.defaultValue !== undefined;
-		if (value.valueType === 'enum' || value.valueType === 'boolean') {
-			const values = value.valueType === 'enum' ? value.enumValues ?? [] : ['true', 'false'];
-			const items: (IQuickPickItem & { readonly value: string | undefined })[] = values.map(candidate => ({
-				label: escapeIcons(candidate),
-				description: candidate === value.defaultValue ? localize('agentHost.customizationInstall.default', "Default") : undefined,
-				value: candidate,
-			}));
-			if (omittable) {
-				items.unshift({
-					label: value.defaultValue !== undefined
-						? localize('agentHost.customizationInstall.useDefault', "Use Default")
-						: localize('agentHost.customizationInstall.leaveUnset', "Leave Unset"),
-					value: undefined,
-				});
-			}
-			const picked = await this.quickInputService.pick(items, { title, placeHolder: prompt, ignoreFocusLost: true }, token);
-			return picked ? { value: picked.value } : undefined;
-		}
-		const entered = await this.quickInputService.input({
-			title,
-			prompt: value.valueType === 'path'
-				? localize('agentHost.customizationInstall.pathPrompt', "{0} (a path on the Agent Host machine)", prompt)
-				: prompt,
-			placeHolder: value.defaultValue !== undefined
-				? localize('agentHost.customizationInstall.defaultPlaceholder', "Default: {0}", toPlainLabel(value.defaultValue))
-				: undefined,
-			ignoreFocusLost: true,
-			validateInput: async input => validateConfiguredValue(value, input, omittable),
-		}, token);
-		if (entered === undefined) {
-			return undefined;
-		}
-		return { value: entered === '' ? undefined : entered };
-	}
-
 	/**
-	 * Confirms and applies a prepared installation. A configuration request is
-	 * answered first; its values and secrets are sent once with the apply, only
-	 * after the user confirms. Apply is never resent after a failure.
+	 * Confirms and applies a prepared installation. An MCP server installation is
+	 * confirmed in the form that shows what will be configured and collects the
+	 * values and secrets it needs, if any; those are sent once with the apply.
+	 * Everything else is confirmed in a dialog. Apply is never resent after a failure.
 	 */
 	private async confirmAndApply(
 		preparation: IAgentCustomizationInstallationPreparation,
@@ -661,15 +562,40 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		const review = preparation.kind === 'review' ? preparation.review : undefined;
 		const activatePlugin = review?.action === 'install' && review.kind === 'plugin';
 		let answers: IAgentCustomizationInstallationAnswers | undefined;
-		if (review) {
-			await this.confirm(review.action, activatePlugin, review.displayName, this.getReviewDetail(review), token);
-		} else if (preparation.kind === 'configuration') {
-			const collected = await this.collectConfiguration(preparation, token);
-			if (!collected) {
+		if (preparation.kind === 'configuration') {
+			answers = await this.configurationService.collect(preparation, token);
+			this.throwIfCancelled(token);
+			if (!answers) {
 				throw new CancellationError();
 			}
-			await this.confirm('install', false, preparation.displayName, this.getConfiguredDetail(preparation, collected), token);
-			answers = { choiceId: collected.choice.choiceId, inputs: collected.inputs, secrets: collected.secrets };
+		} else if (preparation.review.kind === 'mcp' && preparation.review.action === 'install') {
+			// Nothing to fill in: the same form shows what will be configured, and a review is applied without answers.
+			const { review, hostGeneration, ownershipToken } = preparation;
+			const confirmed = await this.configurationService.collect({
+				kind: 'configuration',
+				operationId: review.operationId,
+				hostGeneration,
+				ownershipToken,
+				displayName: review.displayName,
+				serverName: review.serverName,
+				target: review.target,
+				choices: [{
+					choiceId: review.operationId,
+					transport: review.command !== undefined ? 'stdio' : 'http',
+					...(review.command !== undefined
+						? { command: formatCommandLine([review.command, ...(review.args ?? [])]), ...(review.env ? { env: review.env } : {}) }
+						: { endpointSummary: review.endpoint }),
+					configurationFields: review.configurationFields,
+					values: [],
+					secrets: [],
+				}],
+			}, token);
+			this.throwIfCancelled(token);
+			if (!confirmed) {
+				throw new CancellationError();
+			}
+		} else {
+			await this.confirm(preparation.review.action, activatePlugin, preparation.review.displayName, this.getReviewDetail(preparation.review), token);
 		}
 		if (!this.agentHostService.applyCustomizationInstallation) {
 			throw new Error(localize('agentHost.customizationInstall.applyUnavailable', "The selected agent cannot apply this installation."));
@@ -727,22 +653,14 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		}
 	}
 
-	/** Review detail for a configured MCP install: value and secret names only, never their values. */
-	private getConfiguredDetail(request: IAgentCustomizationInstallationConfigurationRequest, answers: ICustomizationInstallationAnswers): string {
-		const choice = answers.choice;
-		const none = localize('agentHost.customizationInstall.none', "None");
-		const values = answers.inputs.map(input => `${toPlainLabel(input.key)} (${input.category})`).join(', ') || none;
-		const secrets = choice.secrets.map(secret => toPlainLabel(secret.key)).join(', ') || none;
-		return localize('agentHost.customizationInstall.mcpConfiguredInstallDetail', "MCP servers can run tools and access external services. Only install resources from sources you trust.\n\nServer: {0}\nDestination: {1}\nEndpoint (from the installation plan): {2}\nConfigured values: {3}\nSecrets: {4}\nConfiguration fields: {5}", toPlainLabel(request.serverName), toPlainLabel(request.target), choice.endpointSummary !== undefined ? toPlainLabel(choice.endpointSummary) : localize('agentHost.customizationInstall.notApplicable', "Not applicable"), values, secrets, choice.configurationFields.map(toPlainLabel).join(', ') || none);
-	}
-
 	private async activateInstalledPlugin(identity: AppliedPluginIdentity, token: CancellationToken): Promise<void> {
 		this.throwIfCancelled(token);
 		const disposables = new DisposableStore();
 		const cancellation = disposables.add(new CancellationTokenSource(token));
 		try {
 			disposables.add(disposableTimeout(() => cancellation.cancel(), 10_000));
-			const matches = this.agentPluginService.plugins.map(plugins => plugins.filter(plugin => matchesAppliedPlugin(plugin, identity)));
+			const directSourceId = await getAppliedPluginSourceId(identity);
+			const matches = this.agentPluginService.plugins.map(plugins => plugins.filter(plugin => matchesAppliedPlugin(plugin, identity, directSourceId)));
 			const plugins = await waitForState(matches, plugins => plugins.length > 0, undefined, cancellation.token).catch(error => {
 				this.throwIfCancelled(token);
 				if (cancellation.token.isCancellationRequested) {
@@ -767,7 +685,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	}
 
 	private async confirmAndApplyCatalogResource(prepared: IAgentCustomizationInstallationPreparation, resource: ICustomizationMarketplaceResource, token: CancellationToken): Promise<void> {
-		await this.confirmAndApply(prepared, token, result => {
+		await this.confirmAndApply(prepared, token, async result => {
 			const installation = resource.installation;
 			if (installation?.kind !== 'providerCatalog' && installation?.kind !== 'mcpGallery') {
 				return;
@@ -777,7 +695,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 				return;
 			}
 			if (result?.kind === 'plugin') {
-				this.pendingCatalogAssociations.push({ identity: result, resource });
+				this.pendingCatalogAssociations.push({ identity: result, directSourceId: await getAppliedPluginSourceId(result), resource });
 				while (this.pendingCatalogAssociations.length > maxCatalogAssociations) {
 					this.pendingCatalogAssociations.shift();
 				}
@@ -785,6 +703,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		});
 	}
 
+	/** Describes what a dialog asks the user to confirm. */
 	private getReviewDetail(review: IAgentCustomizationInstallationReview): string {
 		if (review.kind === 'skill') {
 			const modifiedDetail = review.filesModified
@@ -801,12 +720,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 				: '';
 			return localize('agentHost.customizationInstall.pluginInstallDetail', "Plugins can supply agents, skills, hooks, and MCP servers. Only install resources from sources you trust.\n\nSource: {0}\nDestination: {1}\nFiles: {2}\nSize: {3} bytes\n\n{4}{5}", review.source, review.target, review.fileCount, review.totalBytes, status, mcpServers);
 		}
-		if (review.action === 'install') {
-			if (review.command !== undefined) {
-				return localize('agentHost.customizationInstall.mcpLocalInstallDetail', "MCP servers can run tools and access local files. Only install resources from sources you trust.\n\nServer: {0}\nDestination: {1}\nCommand: {2}\nArguments: {3}\nEnvironment: {4}\nConfiguration fields: {5}", review.serverName, review.target, review.command, JSON.stringify(review.args ?? []), JSON.stringify(review.env ?? {}), review.configurationFields.join(', ') || localize('agentHost.customizationInstall.none', "None"));
-			}
-			return localize('agentHost.customizationInstall.mcpInstallDetail', "MCP servers can run tools and access external services. Only install resources from sources you trust.\n\nServer: {0}\nDestination: {1}\nEndpoint: {2}\nConfiguration fields: {3}", review.serverName, review.target, review.endpoint ?? localize('agentHost.customizationInstall.notApplicable', "Not applicable"), review.configurationFields.join(', ') || localize('agentHost.customizationInstall.none', "None"));
-		}
+		// An MCP server installation is reviewed in the install form instead.
 		return localize('agentHost.customizationInstall.mcpUninstallDetail', "Server: {0}\nRestores previous configuration: {1}\nShared authentication is preserved: {2}", review.serverName, review.restoresPreviousConfiguration ? localize('agentHost.customizationInstall.yes', "Yes") : localize('agentHost.customizationInstall.no', "No"), review.preservesSharedAuthentication ? localize('agentHost.customizationInstall.yes', "Yes") : localize('agentHost.customizationInstall.no', "No"));
 	}
 
@@ -825,7 +739,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return {
 			sourceId: this.getSourceId(catalogue?.source),
 			identifier: catalogue?.resourceId ?? catalogue?.itemUrl ?? (installation.kind === 'mcp' ? installation.serverName : installation.installationId),
-			displayName: catalogue?.displayName ?? (installation.kind === 'skill' ? installation.name : installation.serverName),
+			displayName: catalogue?.displayName ?? (installation.kind === 'skill' ? installation.name : this.registryNames.get(installation.serverName)?.displayName ?? installation.serverName),
 			description: catalogue?.description ?? '',
 			mediaType: installation.mediaType,
 			tags: [],
@@ -838,6 +752,51 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 			publisherUrl: publisher?.profile,
 			icon: publisher?.avatar ?? registryIcon,
 		};
+	}
+
+	/**
+	 * Asks the MCP registry what it calls configured servers that have no catalog metadata, such
+	 * as Gallery servers installed before this window opened. Inventory does not wait for the
+	 * answer: a name that is found refreshes it.
+	 */
+	private async resolveRegistryNames(installations: readonly IAgentCustomizationInstallation[]): Promise<void> {
+		const registryNames = this.registryNames;
+		const now = Date.now();
+		const names = [...new Set(installations.flatMap(installation => {
+			// Only a key shaped like a registry server name is sent to the registry.
+			if (installation.kind !== 'mcp' || installation.catalogue || !mcpRegistryServerNamePattern.test(installation.serverName)) {
+				return [];
+			}
+			const known = registryNames.get(installation.serverName);
+			return known && (known.retryAt === undefined || known.retryAt > now) ? [] : [installation.serverName];
+		}))];
+		if (!names.length) {
+			return;
+		}
+		const retry = { retryAt: now + registryNameRetryDelay };
+		for (const name of names) {
+			// Claimed, so inventory read in the meantime does not ask again.
+			registryNames.set(name, retry);
+		}
+		let found = false;
+		try {
+			const resolved = await this.mcpGalleryService.resolveMcpServersFromGallery(names.map(name => ({ name })));
+			for (const name of names) {
+				const result = resolved.get(name);
+				if (result?.status === McpGalleryResolveStatus.Found) {
+					registryNames.set(name, { displayName: result.server.displayName });
+					found = true;
+				} else if (result?.status === McpGalleryResolveStatus.NotFound) {
+					registryNames.set(name, {});
+				}
+			}
+		} catch (error) {
+			this.logService.trace('[AgentHostCustomizationMarketplace] Unable to look up MCP registry names', error);
+		}
+		// An answer from a registry that was replaced in the meantime says nothing about the current one.
+		if (found && registryNames === this.registryNames && !this._store.isDisposed) {
+			this._onDidChange.fire();
+		}
 	}
 
 	private rememberCatalogAssociation(installationId: string, resource: ICustomizationMarketplaceResource): void {
@@ -910,7 +869,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		if (!installation) {
 			return;
 		}
-		const pendingIndex = this.pendingCatalogAssociations.findIndex(candidate => matchesAppliedPlugin(plugin, candidate.identity));
+		const pendingIndex = this.pendingCatalogAssociations.findIndex(candidate => matchesAppliedPlugin(plugin, candidate.identity, candidate.directSourceId));
 		if (pendingIndex !== -1) {
 			const { resource } = this.pendingCatalogAssociations.splice(pendingIndex, 1)[0];
 			this.rememberCatalogAssociation(getPluginInstallationId(installation), resource);
@@ -953,16 +912,20 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 
 }
 
-function matchesAppliedPlugin(plugin: IAgentPlugin, identity: AppliedPluginIdentity): boolean {
+function getAppliedPluginSourceId(identity: AppliedPluginIdentity): Promise<string> {
+	return getCopilotCliPluginSourceId({ kind: 'github', repository: identity.repository, sha: identity.ref, path: identity.path });
+}
+
+function matchesAppliedPlugin(plugin: IAgentPlugin, identity: AppliedPluginIdentity, directSourceId: string): boolean {
 	const installation = plugin.copilotCliInstallation;
 	const source = installation?.source;
 	return !!installation?.directSourceId
 		&& !installation.marketplace
 		&& installation.name === identity.name
-		&& source?.kind === 'github'
-		&& source.repository.toLowerCase() === identity.repository.toLowerCase()
-		&& (source.sha ?? source.ref) === identity.ref
-		&& (source.path ?? '') === identity.path;
+		&& (installation.directSourceId === directSourceId || source?.kind === 'github'
+			&& source.repository.toLowerCase() === identity.repository.toLowerCase()
+			&& (source.sha ?? source.ref) === identity.ref
+			&& (source.path ?? '') === identity.path);
 }
 
 function toPluginMarketplaceResource(installation: IAgentPluginInstallation, logService: ILogService, plugin?: IAgentPlugin): ICustomizationMarketplaceResource {

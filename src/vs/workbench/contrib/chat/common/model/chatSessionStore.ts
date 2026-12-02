@@ -65,8 +65,7 @@ export class ChatSessionStore extends Disposable {
 	) {
 		super();
 
-		const workspace = this.workspaceContextService.getWorkspace();
-		const isEmptyWindow = !workspace.configuration && workspace.folders.length === 0;
+		const isEmptyWindow = this.isEmptyWindow();
 		const workspaceId = this.workspaceContextService.getWorkspace().id;
 		this.storageRoot = isEmptyWindow ?
 			joinPath(this.userDataProfilesService.defaultProfile.globalStorageHome, 'emptyWindowChatSessions') :
@@ -430,9 +429,13 @@ export class ChatSessionStore extends Disposable {
 	}
 
 	private getIndexStorageScope(): StorageScope {
+		return this.isEmptyWindow() ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+	}
+
+	/** A window without folders and without a workspace file. */
+	private isEmptyWindow(): boolean {
 		const workspace = this.workspaceContextService.getWorkspace();
-		const isEmptyWindow = !workspace.configuration && workspace.folders.length === 0;
-		return isEmptyWindow ? StorageScope.APPLICATION : StorageScope.WORKSPACE;
+		return workspace.folders.length === 0 && !workspace.configuration;
 	}
 
 	private async trimEntries(): Promise<void> {
@@ -922,10 +925,6 @@ export interface IChatTransfer {
 	toWorkspace: URI;
 	sessionResource: URI;
 	timestampInMilliseconds: number;
-}
-
-export interface IChatTransfer2 extends IChatTransfer {
-	chat: ISerializableChatData;
 }
 
 type IChatTransferDto = Dto<IChatTransfer>;

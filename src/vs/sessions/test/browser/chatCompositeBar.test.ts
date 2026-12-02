@@ -9,6 +9,7 @@ import { $, addDisposableListener, append, EventType, scheduleAtNextAnimationFra
 import { mainWindow } from '../../../base/browser/window.js';
 import { Separator } from '../../../base/common/actions.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { Color } from '../../../base/common/color.js';
 import { timeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { ResolvedKeybinding } from '../../../base/common/keybindings.js';
@@ -22,6 +23,7 @@ import { IAccessibilityService } from '../../../platform/accessibility/common/ac
 import { TestAccessibilityService } from '../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
+import { extractChatReferenceDropData } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../platform/actions/common/actions.js';
@@ -29,27 +31,36 @@ import { DEFAULT_EDITOR_PART_OPTIONS } from '../../../workbench/browser/parts/ed
 import { IEditorPartOptions, IEditorPartOptionsChangeEvent } from '../../../workbench/common/editor.js';
 import { IEditorGroupsService } from '../../../workbench/services/editor/common/editorGroupsService.js';
 import { workbenchInstantiationService } from '../../../workbench/test/browser/workbenchTestServices.js';
-import { ChatCompositeBar, IChatCompositeBarDelegate } from '../../browser/parts/chatCompositeBar.js';
-import { Menus } from '../../browser/menus.js';
-import { getSessionChatDragData, isSessionChatDrag, registerSessionChatDragEndHandler } from '../../browser/dnd.js';
-import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
-import { ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../common/sessionCommands.js';
-import { ISessionsProvidersService } from '../../services/sessions/browser/sessionsProvidersService.js';
-import { ISessionsListModelService } from '../../services/sessions/browser/sessionsListModelService.js';
-import { ISessionsPartService } from '../../services/sessions/browser/sessionsPartService.js';
-import { ISessionsService } from '../../services/sessions/browser/sessionsService.js';
-import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCapabilities, SessionStatus } from '../../services/sessions/common/session.js';
-import { IActiveSession, ISessionsManagementService } from '../../services/sessions/common/sessionsManagement.js';
-import { ISessionsProvider } from '../../services/sessions/common/sessionsProvider.js';
-import '../../browser/parts/media/chatGroupsView.css';
-import '../../browser/parts/media/sessionsPart.css';
-import '../../browser/parts/media/sessionView.css';
+import { ChatCompositeBar, IChatCompositeBarDelegate } from '../../../workbench/contrib/sessions/browser/parts/chatCompositeBar.js';
+import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
+import { getSessionChatDragData, isSessionChatDrag, registerSessionChatDragEndHandler } from '../../../workbench/contrib/sessions/browser/dnd.js';
+import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
+import { ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../workbench/common/chatSessionCommands.js';
+import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsListModelService } from '../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
+import { ISessionsPartService } from '../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { ISessionsService } from '../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCapabilities, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
+import { ISessionsManagementService } from '../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ITestSessionWithChat } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { ISessionsProvider } from '../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import '../../../workbench/contrib/sessions/browser/parts/media/chatGroupsView.css';
+import '../../../workbench/browser/parts/sessions/media/sessionsPart.css';
+import '../../../workbench/contrib/sessions/browser/parts/media/sessionsGridContent.css';
+import '../../../workbench/contrib/sessions/browser/parts/media/sessionView.css';
 import '../../browser/media/workbench.css';
-import '../../services/chatBackground/browser/media/chatBackground.css';
+import '../../../workbench/contrib/sessions/browser/media/chatBackground.css';
 // eslint-disable-next-line local/code-import-patterns -- Test the presentation supplied by the editor contribution.
 import '../../../workbench/contrib/modernUI/browser/media/tabs.css';
 // eslint-disable-next-line local/code-import-patterns -- Test the presentation supplied by the editor contribution.
 import '../../../workbench/contrib/modernUI/browser/connectedEditorTabs.js';
+import { ISessionHost } from '../../../workbench/services/sessions/browser/sessionHost.js';
+import { ISessionPaneTabs } from '../../../workbench/services/sessions/common/sessionPane.js';
+import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
+import { applySessionViewThemeColors } from '../../../workbench/contrib/sessions/browser/parts/sessionBarStyles.js';
+import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../workbench/contrib/sessions/common/theme.js';
+import { EDITOR_GROUP_HEADER_TABS_BACKGROUND, TAB_ACTIVE_BACKGROUND } from '../../../workbench/common/theme.js';
 
 class TestResizeObserver implements ResizeObserver {
 	static instance: TestResizeObserver | undefined;
@@ -81,6 +92,9 @@ class TestResizeObserver implements ResizeObserver {
 		}], this);
 	}
 }
+
+/** The command context of the pane the bar is in, which its menus and tab actions pass. */
+const testPaneContext = { sessionHostId: 'test-pane' };
 
 class TestCommandService extends mock<ICommandService>() {
 	readonly calls: { readonly commandId: string; readonly args: readonly unknown[] }[] = [];
@@ -152,23 +166,25 @@ function createChat(id: string, title: string, status: SessionStatus = SessionSt
 	}();
 }
 
-function createSession(chats: readonly IChat[], activeChat: IChat, isQuickChat = false, supportsRename = true): IActiveSession {
+/** A session fake that carries the chat its pane shows and its tab strip. */
+function createSession(chats: readonly IChat[], activeChat: IChat, isQuickChat = false, supportsRename = true): ITestSessionWithChat & Omit<ISessionPaneTabs, 'lastClosedChat'> {
 	const resource = URI.parse('test-session://session');
-	return new class extends mock<IActiveSession>() {
+	return new class extends mock<ISession>() {
 		override readonly sessionId = 'session';
 		override readonly harness = 'copilot';
 		override readonly resource = resource;
 		override readonly providerId = 'test';
 		override readonly title = observableValue(this, 'Parent Session');
 		override readonly chats: IObservable<readonly IChat[]> = constObservable(chats);
-		override readonly openChats: IObservable<readonly IChat[]> = constObservable(chats);
-		override readonly closedChats: IObservable<readonly IChat[]> = constObservable([]);
-		override readonly visibleChatTabs: IObservable<readonly IChat[]> = constObservable(chats);
-		override readonly shouldShowChatTabs: IObservable<boolean> = constObservable(true);
+		readonly openChats: IObservable<readonly IChat[]> = constObservable(chats);
+		readonly closedChats: IObservable<readonly IChat[]> = constObservable([]);
+		readonly visibleChatTabs: IObservable<readonly IChat[]> = constObservable(chats);
+		readonly shouldShowChatTabs: IObservable<boolean> = constObservable(true);
 		override readonly mainChat: IObservable<IChat> = constObservable(chats[0]);
-		override readonly activeChat: IObservable<IChat> = constObservable(activeChat);
+		readonly activeChat: IObservable<IChat> = constObservable(activeChat);
 		override readonly capabilities: IObservable<ISessionCapabilities> = constObservable({ supportsMultipleChats: true, supportsRename });
-		override readonly isCreated: IObservable<boolean> = constObservable(true);
+		readonly isCreated: IObservable<boolean> = constObservable(true);
+		override readonly status = this.isCreated.map(created => created ? SessionStatus.Completed : SessionStatus.Untitled);
 		override readonly isArchived: IObservable<boolean> = constObservable(false);
 		override readonly isQuickChat: IObservable<boolean> = constObservable(isQuickChat);
 	}();
@@ -183,17 +199,20 @@ interface IChatCompositeBarHarness {
 	readonly editorGroupsService: TestEditorGroupsService;
 	readonly bar: ChatCompositeBar;
 	readonly container: HTMLElement;
-	readonly session: IActiveSession;
+	readonly session: ReturnType<typeof createSession>;
 	readonly tabs: readonly HTMLElement[];
 	readonly chats: ISettableObservable<readonly IChat[]>;
 	readonly activeChatResource: ISettableObservable<string>;
 	readonly visible: ISettableObservable<boolean>;
 	readonly showSessionActions: ISettableObservable<boolean>;
+	readonly renamedChats: readonly string[];
 }
 
-function createHarness(disposables: Pick<DisposableStore, 'add'>, options?: { readonly isAgentHost?: boolean; readonly isQuickChat?: boolean; readonly standaloneChat?: boolean; readonly resizeObserverCtor?: typeof ResizeObserver; readonly mainIsRead?: boolean; readonly secondaryIsRead?: boolean; readonly secondaryArchived?: boolean; readonly secondaryCanArchive?: boolean; readonly terminalControls?: boolean; readonly sessionSupportsRename?: boolean; readonly secondaryHarness?: string; readonly knownHarnesses?: IObservable<readonly string[]>; readonly accessibilityService?: IAccessibilityService }): IChatCompositeBarHarness {
+function createHarness(disposables: Pick<DisposableStore, 'add'>, options?: { readonly isAgentHost?: boolean; readonly isQuickChat?: boolean; readonly standaloneChat?: boolean; readonly resizeObserverCtor?: typeof ResizeObserver; readonly mainIsRead?: boolean; readonly secondaryIsRead?: boolean; readonly secondaryArchived?: boolean; readonly secondaryCanArchive?: boolean; readonly terminalControls?: boolean; readonly sessionSupportsRename?: boolean; readonly secondaryHarness?: string; readonly knownHarnesses?: IObservable<readonly string[]>; readonly accessibilityService?: IAccessibilityService; readonly providerLookup?: (providerId: string, sessionId?: string) => ISessionsProvider | undefined }): IChatCompositeBarHarness {
 	const store = disposables.add(new DisposableStore());
 	const instantiationService = workbenchInstantiationService(undefined, store);
+	// The pane the bar is in, whose command context its menus pass.
+	instantiationService.stub(ISessionHost, upcastPartial<ISessionHost>({ commandContext: testPaneContext }));
 	const commandService = new TestCommandService();
 	const contextMenuService = new TestContextMenuService();
 	const sessionsService = new TestSessionsService();
@@ -201,7 +220,7 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, options?: { re
 	const mainChat = createChat('main', 'Main Chat', SessionStatus.Completed, { isRead: options?.mainIsRead });
 	const secondaryChat = createChat('secondary', 'Secondary Chat', SessionStatus.Completed, { isArchived: options?.secondaryArchived, isRead: options?.secondaryIsRead, canArchive: options?.secondaryCanArchive, harness: options?.secondaryHarness });
 	const baseSession = createSession([mainChat, secondaryChat], mainChat, options?.isQuickChat, options?.sessionSupportsRename);
-	const session = options?.standaloneChat ? { ...baseSession, scopedChatResource: secondaryChat.resource } : baseSession;
+	const session = baseSession;
 	const chats = observableValue<readonly IChat[]>('test.chats', [mainChat, secondaryChat]);
 	const activeChatResource = observableValue('test.activeChatResource', mainChat.resource.toString());
 	const mainChatResource = observableValue('test.mainChatResource', mainChat.resource.toString());
@@ -245,20 +264,26 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, options?: { re
 	});
 	instantiationService.stub(ISessionsService, sessionsService);
 	instantiationService.stub(IEditorGroupsService, editorGroupsService);
+	const renamedChats: string[] = [];
 	instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 		override readonly onDidChangeSessions = Event.None;
+		override async renameChat(_session: ISession, chatResource: URI, title: string): Promise<void> {
+			renamedChats.push(`${chatResource.toString()}: ${title}`);
+		}
 	}());
 	instantiationService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() { });
 	instantiationService.stub(ISessionsProvidersService, new class extends mock<ISessionsProvidersService>() {
 		override readonly onDidChangeProviders = Event.None;
-		override getProvider<T extends ISessionsProvider>(): T | undefined {
-			return provider as T | undefined;
+		override getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined {
+			return (options?.providerLookup ? options.providerLookup(providerId, sessionId) : provider) as T | undefined;
 		}
 	}());
 
 	const bar = store.add(instantiationService.createInstance(ChatCompositeBar, options?.resizeObserverCtor));
 	const delegate: IChatCompositeBarDelegate = {
 		session,
+		isDetached: !!options?.standaloneChat,
+		closePane: () => sessionsService.closeSession(session),
 		chats,
 		activeChatResource,
 		mainChatResource,
@@ -271,7 +296,7 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, options?: { re
 	container.appendChild(bar.element);
 	const tabs = Array.from(bar.element.querySelectorAll<HTMLElement>('.chat-composite-bar-tab'));
 
-	return { store, instantiationService, commandService, contextMenuService, sessionsService, editorGroupsService, bar, container, session, tabs, chats, activeChatResource, visible, showSessionActions };
+	return { store, instantiationService, commandService, contextMenuService, sessionsService, editorGroupsService, bar, container, session, tabs, chats, activeChatResource, visible, showSessionActions, renamedChats };
 }
 
 suite('Sessions - ChatCompositeBar', () => {
@@ -361,7 +386,7 @@ suite('Sessions - ChatCompositeBar', () => {
 						strokeWidth: '1px',
 						bottomBorder: 'rgba(0, 0, 0, 0)',
 						shoulder: ['5px', border],
-						actionBackground: 'rgb(18, 52, 86)',
+						actionBackground: 'rgba(0, 0, 0, 0)',
 						closeOpacity: '1',
 						selected: 'true',
 						tabIndex: 0,
@@ -408,13 +433,116 @@ suite('Sessions - ChatCompositeBar', () => {
 			root.classList.remove('session-comparison-grid-active');
 			group.classList.add('active-group');
 			assert.deepStrictEqual({ active, inactive, comparison, restored: readSurface() }, {
-				active: { group: 'rgb(18, 52, 86)', surface: 'rgb(18, 52, 86)', tab: 'rgb(18, 52, 86)', actions: 'rgb(18, 52, 86)' },
-				inactive: { group: 'rgb(16, 16, 16)', surface: 'rgb(16, 16, 16)', tab: 'rgb(16, 16, 16)', actions: 'rgb(16, 16, 16)' },
+				active: { group: 'rgb(18, 52, 86)', surface: 'rgb(18, 52, 86)', tab: 'rgb(18, 52, 86)', actions: 'rgba(0, 0, 0, 0)' },
+				inactive: { group: 'rgb(16, 16, 16)', surface: 'rgb(16, 16, 16)', tab: 'rgb(16, 16, 16)', actions: 'rgba(0, 0, 0, 0)' },
 				comparison: active,
 				restored: active,
 			}, theme);
 			root.classList.remove(theme);
 		}
+	});
+
+	test('connected chat tabs apply customized backgrounds to the cap and focused action', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const tab = harness.tabs[1];
+		const fill = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-fill')!;
+		const edge = tab.querySelector<HTMLElement>('.tab-connected-edge')!;
+		const actions = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		const action = actions.querySelector<HTMLElement>('.action-label')!;
+		root.style.setProperty('--modern-ui-editor-tab-custom-active-background', '#aabbcc');
+		root.style.setProperty('--modern-ui-editor-tab-custom-action-active-background', '#445566');
+		root.style.setProperty('--modern-ui-editor-tab-active-border', '#012345');
+		root.style.setProperty('--modern-ui-editor-tab-custom-active-border-top', '#6789ab');
+		const read = () => ({
+			fill: mainWindow.getComputedStyle(fill).backgroundColor,
+			shoulder: mainWindow.getComputedStyle(fill, '::after').boxShadow,
+			action: mainWindow.getComputedStyle(actions).backgroundColor,
+			topBorder: mainWindow.getComputedStyle(edge).borderTopColor,
+			bottomBorder: mainWindow.getComputedStyle(fill).boxShadow,
+		});
+		const unfocused = read();
+		action.focus();
+		const focused = read();
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-action-active-background');
+		root.style.removeProperty('--modern-ui-editor-tab-active-border');
+		root.style.removeProperty('--modern-ui-editor-tab-custom-active-border-top');
+		const restored = read();
+
+		assert.deepStrictEqual({ unfocused, focused, restored }, {
+			unfocused: { fill: 'rgb(170, 187, 204)', shoulder: 'rgb(170, 187, 204) -2.5px 2.5px 0px 2.5px', action: 'rgba(0, 0, 0, 0)', topBorder: 'rgb(103, 137, 171)', bottomBorder: 'rgb(1, 35, 69) 0px -1px 0px 0px inset' },
+			focused: { fill: 'rgb(170, 187, 204)', shoulder: 'rgb(170, 187, 204) -2.5px 2.5px 0px 2.5px', action: 'rgb(68, 85, 102)', topBorder: 'rgb(103, 137, 171)', bottomBorder: 'rgb(1, 35, 69) 0px -1px 0px 0px inset' },
+			restored: { fill: 'rgb(18, 52, 86)', shoulder: 'rgb(18, 52, 86) -2.5px 2.5px 0px 2.5px', action: 'rgba(0, 0, 0, 0)', topBorder: 'rgb(68, 85, 102)', bottomBorder: 'rgba(0, 0, 0, 0) 0px -1px 0px 0px inset' },
+		});
+	});
+
+	test('connected inactive chat actions retain the unfocused hover color', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.style.setProperty('--modern-ui-editor-tab-custom-hover-background', '#112233');
+		root.style.setProperty('--modern-ui-editor-tab-custom-unfocused-hover-background', '#445566');
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		const focusedGroup = mainWindow.getComputedStyle(actions).backgroundColor;
+		harness.container.classList.remove('modern-ui-editor-tab-group-active');
+		const unfocusedGroup = mainWindow.getComputedStyle(actions).backgroundColor;
+		harness.container.classList.add('modern-ui-editor-tab-group-active');
+		assert.deepStrictEqual({ focusedGroup, unfocusedGroup, restored: mainWindow.getComputedStyle(actions).backgroundColor }, {
+			focusedGroup: 'rgb(17, 34, 51)',
+			unfocusedGroup: 'rgb(68, 85, 102)',
+			restored: 'rgb(17, 34, 51)',
+		});
+	});
+
+	test('pill chat actions composite translucent tab and strip colors over the session surface', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		const theme = ColorThemeData.createLoadedEmptyTheme('test', 'test');
+		theme.setCustomColors({
+			[activeSessionViewBackground]: '#102030',
+			[inactiveSessionViewBackground]: '#405060',
+			[EDITOR_GROUP_HEADER_TABS_BACKGROUND]: '#20406080',
+			[TAB_ACTIVE_BACKGROUND]: '#a0b0c080',
+		});
+		const strip = theme.getColor(EDITOR_GROUP_HEADER_TABS_BACKGROUND)!;
+		const tabBackground = theme.getColor(TAB_ACTIVE_BACKGROUND)!;
+		root.style.setProperty('--vscode-editorGroupHeader-tabsBackground', strip.toString());
+		root.style.setProperty('--modern-ui-editor-tab-active-background', tabBackground.toString());
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const fill = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-fill')!;
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		const row = harness.bar.element.querySelector<HTMLElement>('.chat-composite-bar-tabs-row')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		for (const active of [true, false]) {
+			applySessionViewThemeColors(harness.container, theme, active);
+			assert.deepStrictEqual({
+				tab: mainWindow.getComputedStyle(fill).backgroundColor,
+				strip: mainWindow.getComputedStyle(row).backgroundImage,
+				action: mainWindow.getComputedStyle(actions).backgroundColor,
+			}, {
+				tab: Color.Format.CSS.formatRGBA(tabBackground),
+				strip: `linear-gradient(${Color.Format.CSS.formatRGBA(strip)}, ${Color.Format.CSS.formatRGBA(strip)})`,
+				action: active ? 'rgb(92, 112, 132)' : 'rgb(103, 123, 144)',
+			}, `active: ${active}`);
+		}
+	});
+
+	test('pill chat actions use modern colors without changing legacy action colors', () => {
+		const harness = createHarness(disposables);
+		const root = attachConnectedBar(harness);
+		root.classList.remove('modern-ui-connected-editor-tabs');
+		harness.container.style.setProperty('--modern-ui-editor-tab-action-active-background', '#112233');
+		harness.container.style.setProperty('--chat-modern-tab-action-active-background', '#445566');
+		harness.activeChatResource.set(harness.tabs[1].dataset.chatResource!, undefined);
+		const actions = harness.tabs[1].querySelector<HTMLElement>('.chat-composite-bar-tab-actions')!;
+		actions.querySelector<HTMLElement>('.action-label')!.focus();
+		const modern = mainWindow.getComputedStyle(actions).backgroundColor;
+		root.classList.remove('modern-ui-tabs');
+		const legacy = mainWindow.getComputedStyle(actions).backgroundColor;
+		assert.deepStrictEqual({ modern, legacy }, { modern: 'rgb(68, 85, 102)', legacy: 'rgb(17, 34, 51)' });
 	});
 
 	test('keeps connected chat tab actions at the trailing edge in LTR and RTL', () => {
@@ -934,7 +1062,7 @@ suite('Sessions - ChatCompositeBar', () => {
 				const removed = chats.at(-1)!;
 				const replacement = chats.at(-2)!;
 				harness.commandService.onExecute = (commandId, args) => {
-					assert.deepStrictEqual({ commandId, args }, { commandId: CLOSE_CHAT_COMMAND_ID, args: [harness.session, removed] });
+					assert.deepStrictEqual({ commandId, args }, { commandId: CLOSE_CHAT_COMMAND_ID, args: [harness.session, removed, testPaneContext] });
 					transaction(tx => {
 						harness.chats.set(chats.slice(0, -1), tx);
 						harness.activeChatResource.set(replacement.resource.toString(), tx);
@@ -1211,7 +1339,7 @@ suite('Sessions - ChatCompositeBar', () => {
 					session,
 					chat: session.visibleChatTabs.get()[1],
 					inline: true,
-				}],
+				}, undefined, testPaneContext],
 			}],
 		});
 	});
@@ -1229,12 +1357,12 @@ suite('Sessions - ChatCompositeBar', () => {
 			labels: actions.map(action => action instanceof Separator ? 'separator' : action.label),
 			commandCalls: commandService.calls,
 		}, {
-			labels: ['Mark as Unread', 'separator', 'Rename...'],
+			labels: ['Close Others', 'separator', 'Mark as Unread', 'separator', 'Rename...'],
 			commandCalls: [{ commandId: RENAME_SESSION_COMMAND_ID, args: [session] }],
 		});
 	});
 
-	test('runs the shared Close and read state commands from chat tab menus', async () => {
+	test('runs the shared Close and the sessions list\'s read state commands from chat tab menus, which every window with chat tabs registers, not the agent sessions\' Mark as Unread', async () => {
 		const { commandService, container, contextMenuService, session, tabs } = createHarness(disposables);
 		mainWindow.document.body.appendChild(container);
 
@@ -1243,12 +1371,12 @@ suite('Sessions - ChatCompositeBar', () => {
 			tab.dispatchEvent(new MouseEvent(EventType.CONTEXT_MENU, { bubbles: true, cancelable: true, button: 2 }));
 			await contextMenuService.delegate?.getActions().find(action => action.id === id)?.run();
 		};
-		await run(tabs[0], MARK_SESSION_UNREAD_COMMAND_ID);
+		await run(tabs[0], SESSIONS_LIST_MARK_UNREAD_COMMAND_ID);
 		await run(tabs[1], CLOSE_CHAT_COMMAND_ID);
 
 		assert.deepStrictEqual(commandService.calls, [
-			{ commandId: MARK_SESSION_UNREAD_COMMAND_ID, args: [{ session, chat: session.visibleChatTabs.get()[0] }] },
-			{ commandId: CLOSE_CHAT_COMMAND_ID, args: [session, session.visibleChatTabs.get()[1]] },
+			{ commandId: SESSIONS_LIST_MARK_UNREAD_COMMAND_ID, args: [{ session, chat: session.visibleChatTabs.get()[0] }] },
+			{ commandId: CLOSE_CHAT_COMMAND_ID, args: [session, session.visibleChatTabs.get()[1], testPaneContext] },
 		]);
 	});
 
@@ -1266,8 +1394,43 @@ suite('Sessions - ChatCompositeBar', () => {
 			main: menuLabels(tabs[0]),
 			secondary: menuLabels(tabs[1]),
 		}, {
-			main: ['Mark as Unread'],
-			secondary: ['Close', 'separator', 'Rename...', 'Delete...'],
+			main: ['Close Others', 'separator', 'Mark as Unread'],
+			secondary: ['Close', 'Close Others', 'separator', 'Rename...', 'Delete...'],
+		});
+	});
+
+	test('offers Close Others on a chat tab while another tab of the strip can be closed, the main chat included', async () => {
+		const { chats, commandService, container, contextMenuService, session } = createHarness(disposables);
+		mainWindow.document.body.appendChild(container);
+
+		disposables.add(toDisposable(() => container.remove()));
+		const [mainChat, secondaryChat] = chats.get();
+		const thirdChat = createChat('third', 'Third Chat');
+		const tabsOf = () => Array.from(container.querySelectorAll<HTMLElement>('.chat-composite-bar-tab'));
+		const closeOthersOf = (tab: HTMLElement) => {
+			tab.dispatchEvent(new MouseEvent(EventType.CONTEXT_MENU, { bubbles: true, cancelable: true, button: 2 }));
+			return contextMenuService.delegate?.getActions().find(action => action.id === CLOSE_OTHER_CHATS_COMMAND_ID);
+		};
+
+		const offeredWithTwoTabs = tabsOf().map(tab => closeOthersOf(tab)?.label);
+		chats.set([mainChat, secondaryChat, thirdChat], undefined);
+		const offeredWithThreeTabs = tabsOf().map(tab => closeOthersOf(tab)?.label);
+		for (const tab of tabsOf()) {
+			await closeOthersOf(tab)?.run();
+		}
+		// Nothing is left to close on a lone tab.
+		chats.set([secondaryChat], undefined);
+		const offeredOnLoneTab = tabsOf().map(tab => closeOthersOf(tab)?.label);
+
+		assert.deepStrictEqual({ offeredWithTwoTabs, offeredWithThreeTabs, offeredOnLoneTab, commandCalls: commandService.calls }, {
+			offeredWithTwoTabs: ['Close Others', 'Close Others'],
+			offeredWithThreeTabs: ['Close Others', 'Close Others', 'Close Others'],
+			offeredOnLoneTab: [undefined],
+			commandCalls: [
+				{ commandId: CLOSE_OTHER_CHATS_COMMAND_ID, args: [session, mainChat, testPaneContext, [secondaryChat, thirdChat]] },
+				{ commandId: CLOSE_OTHER_CHATS_COMMAND_ID, args: [session, secondaryChat, testPaneContext, [mainChat, thirdChat]] },
+				{ commandId: CLOSE_OTHER_CHATS_COMMAND_ID, args: [session, thirdChat, testPaneContext, [mainChat, secondaryChat]] },
+			],
 		});
 	});
 
@@ -1280,6 +1443,7 @@ suite('Sessions - ChatCompositeBar', () => {
 
 		assert.deepStrictEqual(contextMenuService.delegate?.getActions().map(action => action instanceof Separator ? 'separator' : action.label), [
 			'Close',
+			'Close Others',
 			'separator',
 			'Copy Link',
 			'separator',
@@ -1314,13 +1478,13 @@ suite('Sessions - ChatCompositeBar', () => {
 			{
 				archived: false,
 				actionId: ARCHIVE_CHAT_COMMAND_ID,
-				menuIds: [CLOSE_CHAT_COMMAND_ID, 'separator', ARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
+				menuIds: [CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, 'separator', ARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
 				commandIds: [ARCHIVE_CHAT_COMMAND_ID],
 			},
 			{
 				archived: true,
 				actionId: UNARCHIVE_CHAT_COMMAND_ID,
-				menuIds: [CLOSE_CHAT_COMMAND_ID, 'separator', UNARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
+				menuIds: [CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, 'separator', UNARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
 				commandIds: [UNARCHIVE_CHAT_COMMAND_ID],
 			},
 		]);
@@ -1484,7 +1648,7 @@ suite('Sessions - ChatCompositeBar', () => {
 		}, {
 			commandCalls: [{
 				commandId: CLOSE_CHAT_COMMAND_ID,
-				args: [session, session.visibleChatTabs.get()[1]],
+				args: [session, session.visibleChatTabs.get()[1], testPaneContext],
 			}],
 			openedChats: [],
 			defaultPrevented: true,
@@ -1503,7 +1667,7 @@ suite('Sessions - ChatCompositeBar', () => {
 
 		assert.deepStrictEqual(commandService.calls, [{
 			commandId: CLOSE_CHAT_COMMAND_ID,
-			args: [session, session.visibleChatTabs.get()[1]],
+			args: [session, session.visibleChatTabs.get()[1], testPaneContext],
 		}]);
 	});
 
@@ -1579,6 +1743,26 @@ suite('Sessions - ChatCompositeBar', () => {
 		});
 	});
 
+	test('rename input commits on Enter and on blur, and Escape cancels', () => {
+		const { renamedChats, tabs } = createHarness(disposables);
+		const rename = (title: string, end: (input: HTMLInputElement) => void) => {
+			tabs[1].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+			const input = tabs[1].querySelector<HTMLInputElement>('.chat-composite-bar-tab-input input')!;
+			input.value = title;
+			end(input);
+		};
+		const pressKey = (input: HTMLInputElement, key: string, keyCode: number) => input.dispatchEvent(new KeyboardEvent(EventType.KEY_DOWN, { key, code: key, keyCode, bubbles: true, cancelable: true }));
+
+		rename('Committed on Enter', input => pressKey(input, 'Enter', 13));
+		rename('Committed on blur', input => input.dispatchEvent(new FocusEvent(EventType.BLUR)));
+		rename('Cancelled with Escape', input => {
+			pressKey(input, 'Escape', 27);
+			input.dispatchEvent(new FocusEvent(EventType.BLUR));
+		});
+
+		assert.deepStrictEqual(renamedChats, ['test-chat://secondary: Committed on Enter', 'test-chat://secondary: Committed on blur']);
+	});
+
 	test('rename input lets clipboard and editing shortcuts reach the workbench keybinding dispatcher without driving the tab', () => {
 		const { container, sessionsService, tabs } = createHarness(disposables);
 		const bubbled: string[] = [];
@@ -1641,6 +1825,27 @@ suite('Sessions - ChatCompositeBar', () => {
 			isOtherSessionDrag: false,
 			payload: { sessionId: session.sessionId, resource: secondaryChat.resource.toString() },
 			externalTypes: [],
+		});
+	});
+
+	test('chat-reference drags resolve their backend through the session-scoped runtime', () => {
+		const backendChat = URI.parse('opaque-chat://host/default');
+		const runtime = upcastPartial<IAgentHostSessionsProvider>({
+			id: LOCAL_AGENT_HOST_PROVIDER_ID,
+			getHarnessPresentation: () => undefined,
+			getBackendChatResource: () => backendChat,
+		});
+		const { tabs, session } = createHarness(disposables, {
+			providerLookup: (_providerId, sessionId) => sessionId === 'session' ? runtime : undefined,
+		});
+		const event = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+		tabs[1].dispatchEvent(event);
+		const payload = extractChatReferenceDropData(event);
+		tabs[1].dispatchEvent(new DragEvent('dragend', { bubbles: true }));
+		assert.deepStrictEqual(payload, {
+			chatResource: backendChat.toString(),
+			clientResource: session.visibleChatTabs.get()[1].resource.toString(),
+			title: 'Secondary Chat',
 		});
 	});
 
@@ -1720,9 +1925,9 @@ suite('Sessions - ChatCompositeBar', () => {
 		const parent = { ...chats.get()[1], title: parentTitle };
 		const child = { ...parent, resource: URI.parse('test-chat://nested'), title: constObservable('Nested Chat'), origin: { kind: ChatOriginKind.SideChat, parentChat: parent.resource } };
 		const sessionTitle = observableValue('sessionTitle', 'Parent Session');
-		const session = { ...original, scopedChatResource: child.resource, title: sessionTitle, chats: constObservable([chats.get()[0], parent, child]) };
+		const session = { ...original, title: sessionTitle, chats: constObservable([chats.get()[0], parent, child]) };
 		bar.setGroup({
-			session, chats: session.chats, activeChatResource, mainChatResource: constObservable(chats.get()[0].resource.toString()),
+			session, isDetached: true, closePane: () => { }, chats: session.chats, activeChatResource, mainChatResource: constObservable(chats.get()[0].resource.toString()),
 			visible, showSessionActions, openChat: () => { },
 		});
 		const nestedTab = bar.element.querySelector<HTMLElement>('[data-chat-resource="test-chat://nested"]')!;
