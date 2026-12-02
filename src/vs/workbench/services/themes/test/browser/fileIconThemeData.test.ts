@@ -170,7 +170,7 @@ suite('FileIconThemeData', () => {
 					differentPixels++;
 				}
 			}
-			const logoWithCutouts = id === '_css' || id === '_javascript';
+			const logoWithCutouts = ['_css', '_javascript', '_reasonml', '_wasm'].includes(id);
 			const labelWithForegroundMask = id === '_csv' || id === '_svg';
 			const hasUnexpectedCoverage = logoWithCutouts ? differentPixels < 100 : !labelWithForegroundMask && differentPixels > 0;
 			if (glyphPixels === 0 || (definition.iconMaskPath !== undefined && maskPixels === 0) || hasUnexpectedCoverage) {
