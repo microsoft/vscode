@@ -62,11 +62,13 @@ async function openRemotesEditor(accessor: ServicesAccessor): Promise<void> {
 	await accessor.get(IEditorService).openEditor(RemotesEditorInput.getOrCreate(), { pinned: true });
 }
 
+const openRemotesEditorTitle = localize2('remotes.openEditor', "Manage Remote Environments");
+
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_REMOTES_EDITOR_COMMAND_ID,
-			title: localize2('remotes.openEditor', "Manage Remote Environments"),
+			title: openRemotesEditorTitle,
 			category: SessionsCategories.Sessions,
 			icon: Codicon.remote,
 			f1: true,
@@ -88,7 +90,7 @@ registerAction2(class extends Action2 {
 MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsMoreActions, {
 	command: {
 		id: OPEN_REMOTES_EDITOR_COMMAND_ID,
-		title: localize2('remotes.manageRemoteHosts', "Manage Remote Hosts"),
+		title: openRemotesEditorTitle,
 		precondition: remotesEnabled,
 	},
 	group: '4_manage',

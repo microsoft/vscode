@@ -240,7 +240,7 @@ suite('RemotesEditor', () => {
 			}))),
 		}, {
 			counts: [1, 1, 1],
-			titles: ['Manage Remote Environments', 'Manage Remote Environments', 'Manage Remote Hosts'],
+			titles: ['Manage Remote Environments', 'Manage Remote Environments', 'Manage Remote Environments'],
 			groups: ['2_manage', '4_manage'],
 			visibility: [[true, true, true], [false, false, false], [false, false, false], [false, false, false], [false, false, false], [true, false, true], [false, false, false]],
 		});
