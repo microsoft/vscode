@@ -35,14 +35,14 @@ import { IContextKey, IContextKeyService } from '../../../../../platform/context
 import { ContextMenuHandler } from '../../../../../platform/contextview/browser/contextMenuHandler.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IInputOptions, IQuickInputService, IQuickPickItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../workbench/common/contextkeys.js';
-import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
 import { ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -1885,9 +1885,12 @@ suite('Sessions - View Menu', () => {
 			getWorkbenchMode: () => mode,
 			onDidChangeWorkbenchScope: Event.None,
 			getWorkbenchScope: () => undefined,
+			onDidChangeWorkspaceFolders: Event.None,
+			getWorkspace: () => upcastPartial<IWorkspace>({ folders: [] }),
 		});
 		const setMode = (value: WorkbenchMode) => { mode = value; onDidChangeWorkbenchMode.fire(value); };
-		const groupings = new ChatViewSessionsListProvider(window).groupings;
+		// Without workspaces enabled, a window about all sessions groups as before
+		const groupings = new ChatViewSessionsListProvider(window, new MockContextKeyService()).groupings;
 		const createOffersWorktreeFilter = Reflect.get(SessionsView.prototype, 'createOffersWorktreeFilter') as (this: { readonly workspaceContextService: IWorkspaceContextService }) => IObservable<boolean>;
 		const menu = createMenu(sessions, [], undefined, undefined, { emptyWindow: true, offersWorktreeFilter: createOffersWorktreeFilter.call({ workspaceContextService: window }) });
 		const state = () => ({

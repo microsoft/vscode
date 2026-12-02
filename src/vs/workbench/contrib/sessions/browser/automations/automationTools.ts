@@ -3,45 +3,46 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { raceCancellation } from '../../../../base/common/async.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { Codicon } from '../../../../base/common/codicons.js';
-import { MarkdownString } from '../../../../base/common/htmlContent.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
-import { URI } from '../../../../base/common/uri.js';
-import { getComparisonKey, isEqual } from '../../../../base/common/resources.js';
-import { localize } from '../../../../nls.js';
-import { ConfirmationOptionKind } from '../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
-import { getAutomationDisableConditionsError, getAutomationAfterDate, isAutomationDisableConditions, isAutomationAfterDateExpired } from '../../../../platform/agentHost/common/automationDisableConditions.js';
-import { type AutomationAfterDateCondition } from '../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
-import { validateAutomationRunAt } from '../../../../platform/agentHost/common/automationRequest.js';
-import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
-import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
-import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { AutomationInterval, AutomationTarget, AutomationWorkspaceIsolation, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, isAutomationModelConfiguration } from '../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IAutomationRunDispatch, IAutomationRunner } from '../../../../workbench/contrib/chat/common/automations/automationRunner.js';
-import { type AutomationCatalogueState, type AutomationMutationGuard, AutomationMutationUncertainError, AutomationToolCatalog, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, assertAutomationTargetAuthority, ConfigureAutomationToolReferenceName, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
-import { ChatAutomationsEnabledContext, CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { getAutomationCronValidationError } from '../../../../workbench/contrib/chat/common/automations/schedule.js';
-import { IChatAutomationConfiguredData } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { ChatPermissionLevel } from '../../../../workbench/contrib/chat/common/constants.js';
-import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
-import { ISessionsProvidersService } from '../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { IPendingScheduledChatRequest, IScheduledChatsService } from '../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
-import { ISession } from '../../../../workbench/services/sessions/common/session.js';
-import { IProviderSessionType, ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { logAutomationConfigureOutcome } from './automationTelemetry.js';
+import { disposableTimeout, raceCancellation } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../../../base/common/map.js';
+import { derived, observableSignalFromEvent, waitForState } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
+import { localize } from '../../../../../nls.js';
+import { ConfirmationOptionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { getAutomationDisableConditionsError, getAutomationAfterDate, isAutomationDisableConditions, isAutomationAfterDateExpired } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
+import { type AutomationAfterDateCondition } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
+import { validateAutomationRunAt } from '../../../../../platform/agentHost/common/automationRequest.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { AutomationInterval, AutomationTarget, AutomationWorkspaceIsolation, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, isAutomationModelConfiguration } from '../../../chat/common/automations/automation.js';
+import { IAutomationRunDispatch, IAutomationRunner, IAutomationRunOperation } from '../../../chat/common/automations/automationRunner.js';
+import { type AutomationCatalogueState, type AutomationMutationGuard, AutomationMutationUncertainError, AutomationToolCatalog, AutomationSessionTemplateAuthorityError, AutomationUnavailableError, assertAutomationTargetAuthority, ConfigureAutomationToolReferenceName, IAutomationProviderConfiguration, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions, serializeAutomationEditableState } from '../../../chat/common/automations/automationService.js';
+import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
+import { getAutomationCronValidationError } from '../../../chat/common/automations/schedule.js';
+import { IChatAutomationConfiguredData } from '../../../chat/common/chatService/chatService.js';
+import { ChatPermissionLevel } from '../../../chat/common/constants.js';
+import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ISessionsProvidersService } from '../sessionsProvidersService.js';
+import { IPendingScheduledChatRequest, IScheduledChatsService } from '../scheduledChatsService.js';
+import { ISession } from '../../../../services/sessions/common/session.js';
+import { IProviderSessionType, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 export const ListAutomationsToolId = 'vscode_listAutomations';
 export const ConfigureAutomationToolId = 'vscode_configureAutomation';
 export const RunAutomationToolId = 'vscode_runAutomation';
 export const DeleteAutomationToolId = 'vscode_deleteAutomation';
 
-const automationToolWhen = ContextKeyExpr.and(ChatContextKeys.enabled, ChatAutomationsEnabledContext);
+const automationToolWhen = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.equals(`config.${CHAT_AUTOMATIONS_ENABLED_SETTING}`, true));
 const deleteAutomationConfirmationId = 'delete';
 const automationIntervals: readonly AutomationInterval[] = ['manual', 'once', 'hourly', 'daily', 'weekdays', 'weekly', 'cron'];
 const automationIsolationKinds: readonly AutomationWorkspaceIsolation['kind'][] = ['default', 'folder', 'worktree'];
@@ -130,6 +131,9 @@ type IAutomationProposal =
 	};
 
 class AutomationToolInputError extends Error { }
+
+/** The calling conversation or session is named but not (yet) known to any provider, as while providers still list their sessions. */
+class AutomationContextUnresolvedError extends AutomationToolInputError { }
 
 class AutomationToolMutationBlockedError extends Error {
 	constructor(readonly result: IToolResult) {
@@ -1028,20 +1032,9 @@ The change uses the current tool-approval policy. When approval is required, the
 		if (schedule && existing?.cloudTrigger && existing.schedule.interval === 'custom') {
 			throw new AutomationToolInputError('Edit event triggers in the automation dialog or on GitHub. Omit schedule when editing other fields.');
 		}
-		const currentChat = originatingChatResource ? this.sessionsManagementService.getSessionForChatResource(originatingChatResource) : undefined;
-		const currentTarget = this.getCurrentSessionTarget(schedule?.interval === 'once' ? originatingChatResource : sessionResource);
-		const useCurrentChat = !existing && schedule?.interval === 'once' && (input.target === undefined || isRecord(input.target) && input.target.kind === 'currentChat');
-		if (useCurrentChat && !currentChat) {
-			throw new AutomationToolInputError('The exact calling conversation could not be resolved. No new conversation will be created.');
-		}
-		const conversation = useCurrentChat && currentChat ? { sessionResource: currentChat.session.resource, chatResource: currentChat.chat.resource } : existing?.conversation;
-		let target = parseTarget(input, existing, currentTarget);
-		if (useCurrentChat && currentChat) {
-			target = automationTargetFromSession(currentChat.session);
-		}
-		if (isRecord(input.target) && input.target.kind === 'currentChat' && !useCurrentChat) {
-			throw new AutomationToolInputError('"currentChat" is only supported when creating a one-time request.');
-		}
+		const destination = this.resolveDestination(input, existing, schedule?.interval, sessionResource, originatingChatResource);
+		const { currentChat, conversation } = destination;
+		let target = destination.target;
 		if ((schedule?.interval === 'cron' || schedule?.interval === 'once') && target?.kind === 'workspace' && target.providerId === undefined) {
 			target = this.resolveAvailableTarget(target, existing);
 		}
@@ -1174,6 +1167,44 @@ The change uses the current tool-approval policy. When approval is required, the
 		return appendDisableConditionsConfirmation(message, patch.disableConditions ?? existing.disableConditions, patch.enabled ?? existing.enabled);
 	}
 
+	/**
+	 * Resolves the provider a create targets without validating the rest of the request.
+	 * Returns `undefined` when the input does not describe a resolvable create, and `'unresolvedContext'` when it targets
+	 * the calling conversation or session that no provider knows yet; the result's provider is `undefined` when a
+	 * provider is only chosen later from the available ones.
+	 */
+	resolveCreateDestination(parameters: unknown, sessionResource: URI | undefined, originatingChatResource: URI | undefined): { readonly providerId: string | undefined } | 'unresolvedContext' | undefined {
+		if (!isRecord(parameters) || parameters.automationId !== undefined) {
+			return undefined;
+		}
+		const interval = isRecord(parameters.schedule) && parameters.schedule.interval === 'once' ? 'once' : undefined;
+		try {
+			return { providerId: this.resolveDestination(parameters, undefined, interval, sessionResource, originatingChatResource).target?.providerId };
+		} catch (error) {
+			return error instanceof AutomationContextUnresolvedError ? 'unresolvedContext' : undefined;
+		}
+	}
+
+	private resolveDestination(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, interval: AutomationInterval | undefined, sessionResource: URI | undefined, originatingChatResource: URI | undefined) {
+		const currentChat = originatingChatResource ? this.sessionsManagementService.getSessionForChatResource(originatingChatResource) : undefined;
+		const contextResource = interval === 'once' ? originatingChatResource : sessionResource;
+		const currentTarget = this.getCurrentSessionTarget(contextResource);
+		const useCurrentChat = !existing && interval === 'once' && (input.target === undefined || isRecord(input.target) && input.target.kind === 'currentChat');
+		if (useCurrentChat && !currentChat) {
+			const message = 'The exact calling conversation could not be resolved. No new conversation will be created.';
+			throw originatingChatResource ? new AutomationContextUnresolvedError(message) : new AutomationToolInputError(message);
+		}
+		const parsedTarget = parseTarget(input, existing, currentTarget, !!contextResource);
+		if (isRecord(input.target) && input.target.kind === 'currentChat' && !useCurrentChat) {
+			throw new AutomationToolInputError('"currentChat" is only supported when creating a one-time request.');
+		}
+		return {
+			currentChat,
+			conversation: useCurrentChat && currentChat ? { sessionResource: currentChat.session.resource, chatResource: currentChat.chat.resource } : existing?.conversation,
+			target: useCurrentChat && currentChat ? automationTargetFromSession(currentChat.session) : parsedTarget,
+		};
+	}
+
 	private getCurrentSessionTarget(resource: URI | undefined): AutomationTarget | undefined {
 		if (!resource) {
 			return undefined;
@@ -1184,25 +1215,177 @@ The change uses the current tool-approval policy. When approval is required, the
 	}
 }
 
-export class AutomationToolsContribution extends Disposable implements IWorkbenchContribution {
+interface IAutomationMutationScope {
+	readonly phase: 'prepare' | 'invoke';
+	readonly callId: string;
+	readonly parameters: unknown;
+	readonly sessionResource: URI | undefined;
+	readonly originatingChatResource: URI | undefined;
+	readonly resolveCreateDestination: ((scope: IAutomationMutationScope) => { readonly providerId: string | undefined } | 'unresolvedContext' | undefined) | undefined;
+}
 
-	static readonly ID = 'sessions.contrib.automationTools';
+export class AutomationTools extends Disposable {
+
+	/** Provider that owned each confirmed automation, keyed by tool call, so invocation can tell a removed provider from a missing automation. */
+	private readonly confirmedOwners = new LRUCache<string, string>(100);
 
 	constructor(
+		private readonly acquireProviders: (() => IDisposable) | undefined,
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IInstantiationService instantiationService: IInstantiationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@ISessionsProvidersService private readonly providersService: ISessionsProvidersService,
+		@IAutomationService automationService: IAutomationService,
+		@IAutomationRunner private readonly automationRunner: IAutomationRunner,
+		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 	) {
 		super();
-
-		const listTool = instantiationService.createInstance(ListAutomationsTool);
+		const runner: IAutomationRunner = {
+			_serviceBrand: undefined,
+			runOnce: (automation, token) => this.runOnce(automation, token),
+		};
 		const configureTool = instantiationService.createInstance(ConfigureAutomationTool);
-		const runTool = instantiationService.createInstance(RunAutomationTool);
-		const deleteTool = instantiationService.createInstance(DeleteAutomationTool);
-		this._register(toolsService.registerTool(listTool.getToolData(), listTool));
-		this._register(toolsService.registerTool(configureTool.getToolData(), configureTool));
-		this._register(toolsService.registerTool(runTool.getToolData(), runTool));
-		this._register(toolsService.registerTool(deleteTool.getToolData(), deleteTool));
+		for (const tool of [
+			instantiationService.createInstance(ListAutomationsTool),
+			configureTool,
+			new RunAutomationTool(automationService, runner, configurationService),
+			instantiationService.createInstance(DeleteAutomationTool),
+		]) {
+			const mutation = tool.getToolData().id !== ListAutomationsToolId;
+			const resolveCreateDestination = tool === configureTool
+				? (scope: IAutomationMutationScope) => configureTool.resolveCreateDestination(scope.parameters, scope.sessionResource, scope.originatingChatResource)
+				: undefined;
+			this._register(toolsService.registerTool(tool.getToolData(), acquireProviders ? {
+				prepareToolInvocation: (context, token) => this.withProviders(token, mutation ? {
+					phase: 'prepare', callId: context.toolCallId, parameters: context.parameters, sessionResource: context.chatSessionResource, originatingChatResource: context.originatingChatResource, resolveCreateDestination,
+				} : undefined, () => tool.prepareToolInvocation(context, token)),
+				invoke: async (invocation, countTokens, progress, token) => {
+					try {
+						return await this.withProviders(token, mutation ? {
+							phase: 'invoke', callId: invocation.callId, parameters: invocation.parameters, sessionResource: invocation.context?.sessionResource, originatingChatResource: invocation.originatingChatResource, resolveCreateDestination,
+						} : undefined, () => tool.invoke(invocation, countTokens, progress, token));
+					} catch (error) {
+						if (error instanceof AutomationUnavailableError) {
+							return automationToolError(error.message);
+						}
+						throw error;
+					}
+				},
+			} : tool));
+		}
 	}
+
+	private async withProviders<T>(token: CancellationToken, scope: IAutomationMutationScope | undefined, run: () => Promise<T>): Promise<T> {
+		const hold = !token.isCancellationRequested && isAutomationsEnabled(this.configurationService) ? this.acquireProviders?.() : undefined;
+		try {
+			if (hold && scope) {
+				await this.waitForMutationProviders(scope, token);
+			}
+			return await run();
+		} finally {
+			hold?.dispose();
+		}
+	}
+
+	/**
+	 * Waits for the catalogue of the provider a mutation targets, or of every provider when the target is not yet known.
+	 * Creates targeting an unresolved calling conversation or session, explicitly or implicitly, first wait for it to be listed.
+	 */
+	private async waitForMutationProviders(scope: IAutomationMutationScope, token: CancellationToken): Promise<void> {
+		const rawAutomationId = isRecord(scope.parameters) ? scope.parameters.automationId : undefined;
+		const automationId = typeof rawAutomationId === 'string' && rawAutomationId.trim() ? rawAutomationId.trim() : undefined;
+		const resolveDestination = () => automationId === undefined ? scope.resolveCreateDestination?.(scope) : undefined;
+		const initialDestination = resolveDestination();
+		if (automationId === undefined && !initialDestination) {
+			return;
+		}
+		const confirmedOwner = automationId !== undefined && scope.phase === 'invoke' ? this.confirmedOwners.get(scope.callId) : undefined;
+		this.confirmedOwners.delete(scope.callId);
+		const providersChanged = observableSignalFromEvent(this, this.providersService.onDidChangeProviders);
+		// The calling session may be outside the window's listing scope, so observe every session rather than the listed ones.
+		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSession);
+		const readiness = derived(this, reader => {
+			providersChanged.read(reader);
+			let destination = initialDestination;
+			if (destination === 'unresolvedContext') {
+				sessionsChanged.read(reader);
+				destination = resolveDestination();
+				if (destination === 'unresolvedContext') {
+					return { contextPending: true, owner: undefined, states: [] };
+				}
+			}
+			const providers = this.providersService.getProviders().flatMap(provider =>
+				provider.automations && provider.automations.enabled?.read(reader) !== false ? [{ id: provider.id, store: provider.automations }] : []);
+			const owner = automationId !== undefined
+				? confirmedOwner ?? providers.find(provider => provider.store.automations.read(reader).some(automation => automation.id === automationId))?.id
+				: destination?.providerId;
+			if (automationId === undefined && !destination) {
+				return { contextPending: false, owner, states: [] };
+			}
+			const scoped = owner === undefined ? providers : providers.filter(provider => provider.id === owner);
+			return { contextPending: false, owner, states: scoped.map(provider => provider.store.catalogueState.read(reader)) };
+		});
+		const cancellation = new CancellationTokenSource(token);
+		const timeout = disposableTimeout(() => cancellation.cancel(), 30_000);
+		try {
+			const settled = await waitForState(readiness, state => !state.contextPending && !state.states.includes('loading'), undefined, cancellation.token);
+			if (automationId !== undefined && (settled.states.length === 0 || settled.states.some(state => state !== 'ready'))) {
+				throw new AutomationUnavailableError(localize('automation.tool.providerNotReady', "Automation definitions could not be loaded from the selected Agent Host. List automations to check provider availability before trying again."));
+			}
+			if (automationId !== undefined && scope.phase === 'prepare' && settled.owner !== undefined) {
+				this.confirmedOwners.set(scope.callId, settled.owner);
+			}
+		} catch (error) {
+			if (cancellation.token.isCancellationRequested && !token.isCancellationRequested) {
+				if (readiness.get().contextPending) {
+					// No provider listed the calling conversation in time: let the tool report it as unresolved.
+					return;
+				}
+				throw new AutomationUnavailableError(localize('automation.tool.providerLoadingTimeout', "Automation definitions are still loading. List automations to check provider readiness before trying again."));
+			}
+			throw error;
+		} finally {
+			timeout.dispose();
+			cancellation.dispose();
+		}
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
+	}
+
+	private runOnce(automation: IAutomationDescriptor, token?: CancellationToken): IAutomationRunOperation {
+		const hold = this.acquireProviders?.();
+		try {
+			const operation = this.automationRunner.runOnce(automation, token);
+			return {
+				whenDispatched: operation.whenDispatched,
+				whenCompleted: operation.whenCompleted.finally(() => hold?.dispose()),
+			};
+		} catch (error) {
+			hold?.dispose();
+			throw error;
+		}
+	}
+}
+
+type AutomationConfigureOutcomeEvent = {
+	operation: 'create' | 'update' | 'unknown';
+	outcome: 'created' | 'updated' | 'blocked' | 'failed';
+};
+
+type AutomationConfigureOutcomeClassification = {
+	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation attempted a create, update, or could not parse the operation.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether configureAutomation created, updated, was blocked before persistence, or failed unexpectedly.' };
+	owner: 'ulugbekna';
+	comment: 'Tracks configureAutomation outcomes without collecting arguments, definition content, model IDs, paths, or Automation identifiers.';
+};
+
+function logAutomationConfigureOutcome(
+	telemetryService: ITelemetryService,
+	operation: AutomationConfigureOutcomeEvent['operation'],
+	outcome: AutomationConfigureOutcomeEvent['outcome'],
+): void {
+	telemetryService.publicLog2<AutomationConfigureOutcomeEvent, AutomationConfigureOutcomeClassification>('automation.configureOutcome', { operation, outcome });
 }
 
 function isAutomationsEnabled(configurationService: IConfigurationService): boolean {
@@ -1282,9 +1465,12 @@ function parseSchedule(input: Record<string, unknown>, existing: IAutomationSche
 	return { interval, scheduleHour, scheduleMinute, scheduleDay, ...(timeZone ? { timeZone } : {}) };
 }
 
-function parseTarget(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, currentTarget: AutomationTarget | undefined): AutomationTarget | undefined {
+function parseTarget(input: Record<string, unknown>, existing: IAutomationDescriptor | undefined, currentTarget: AutomationTarget | undefined, hasContext: boolean): AutomationTarget | undefined {
 	const value = readOptionalObject(input, 'target');
 	if (!value) {
+		if (!existing && !currentTarget && hasContext) {
+			throw new AutomationContextUnresolvedError('The current session does not have a resolved automation target.');
+		}
 		return existing ? undefined : currentTarget;
 	}
 
@@ -1293,7 +1479,8 @@ function parseTarget(input: Record<string, unknown>, existing: IAutomationDescri
 	if (kind === 'currentSession' || kind === 'currentChat') {
 		assertPropertiesAbsent(value, ['folderUri', 'providerId', 'sessionTypeId', 'isolation', 'branch'], 'A currentSession target');
 		if (!currentTarget) {
-			throw new AutomationToolInputError('The current session does not have a resolved automation target.');
+			const message = 'The current session does not have a resolved automation target.';
+			throw hasContext ? new AutomationContextUnresolvedError(message) : new AutomationToolInputError(message);
 		}
 		return currentTarget;
 	}

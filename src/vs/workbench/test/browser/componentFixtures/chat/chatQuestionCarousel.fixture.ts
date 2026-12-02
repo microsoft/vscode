@@ -203,6 +203,32 @@ const markdownLinksQuestion: IChatQuestion = {
 	].join('\n')),
 };
 
+const planReviewQuestion: IChatQuestion = {
+	id: 'plan-review',
+	type: 'singleSelect',
+	title: 'Which approach should I take?',
+	detailedMessage: new MarkdownString([
+		'I found two ways to fix the flaky test. Both keep the public API unchanged.',
+		'',
+		'| Approach | Risk | Effort |',
+		'| --- | --- | --- |',
+		'| Retry the request in the helper | Low, hides real failures | Small |',
+		'| Wait for the server to report ready before starting | Medium, touches startup | Medium |',
+		'',
+		'The second option is what I would pick, **unless** you need the fix in this release:',
+		'',
+		'- It removes the race instead of masking it',
+		'- It adds one `ready` event to the server',
+		'',
+		'Let me know which one you prefer.',
+	].join('\n')),
+	options: [
+		{ id: 'retry', label: 'Retry in the helper', value: 'retry' },
+		{ id: 'ready', label: 'Wait for ready', value: 'ready' },
+	],
+	required: true,
+};
+
 // Boolean schema fields from MCP elicitation and the agent host are emitted as a required true/false single select.
 const booleanOptions: IChatQuestion['options'] = [
 	{ id: 'true', label: 'True', value: 'true' },
@@ -566,6 +592,11 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 			carousel.message = new MarkdownString('See **[question guidance](https://code.visualstudio.com/docs/copilot/chat/chat-agent-mode)**.');
 			renderCarousel(context, carousel);
 		},
+	}),
+
+	MarkdownTableAndParagraphs: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: (context) => renderCarousel(context, createCarousel([planReviewQuestion])),
 	}),
 
 	SubmittedSummary: defineComponentFixture({

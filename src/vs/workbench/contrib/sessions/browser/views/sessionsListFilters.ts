@@ -21,8 +21,9 @@ import { ISession, ISessionEnvironment } from '../../../../services/sessions/com
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionsTelemetryEnvironmentId } from '../../common/sessionsTelemetry.js';
+import { matchesWindowWorkspaceFile } from '../../../chat/common/sessionWorkspaceFile.js';
 
 export type SessionFilter =
 	| { readonly kind: 'harness' | 'environment' | 'worktree'; readonly id: string }
@@ -398,6 +399,11 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(folder), label: basename(folder), description: folder.path };
 	}
 
+	/** The {@link IInboxWorkspaceFilter.workspaceRow workspace row} of a local `.code-workspace` file, named `label`. */
+	static toLocalInboxWorkspaceFile(workspaceFile: URI, label: string): IInboxWorkspaceFilter {
+		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(workspaceFile), label, description: workspaceFile.path, workspaceRow: true };
+	}
+
 	private static isSameWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, extUri: IExtUri): boolean {
 		return a.environment === b.environment && !!a.workspaceRow === !!b.workspaceRow && extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
 	}
@@ -557,7 +563,9 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 
 	/**
 	 * Whether `session` is in the picked environment and workspace. A {@link IInboxWorkspaceFilter.workspaceRow workspace row}
-	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it.
+	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it. A
+	 * {@link setInboxScopeFixed fixed} pick, the window's own workspace, also matches the chats without a workspace, and as a
+	 * folder no session created in a workspace file.
 	 */
 	matchesInboxScope(session: ISession, reader?: IReader, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): boolean {
 		const { environment, workspace } = this._inboxScope;
@@ -567,6 +575,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		if (workspace === 'none') {
 			return session.isQuickChat?.read(reader) === true;
 		}
+		// A fixed pick is the window's own workspace, whose Chats section lists the chats without a workspace in its environment
+		if (workspace && this.inboxScopeFixed && session.isQuickChat?.read(reader) === true) {
+			return session.environment === workspace.environment;
+		}
 		if (workspace?.workspaceRow) {
 			const workspaceFile = session.workspace.read(reader)?.workspaceConfig?.uri;
 			const resolve = (uri: URI) => workspaces?.getWorkspace(uri)?.uri ?? uri;
@@ -574,6 +586,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 				&& this.uriIdentityService.extUri.isEqual(resolve(workspaceFile), resolve(URI.parse(workspace.resource)));
 		}
 		if (workspace) {
+			// A fixed pick is the window's own folder, which has no session of a workspace file, also one that includes the folder
+			if (this.inboxScopeFixed && matchesWindowWorkspaceFile(undefined, session.workspace.read(reader)?.workspaceConfig?.uri, this.uriIdentityService.extUri) === false) {
+				return false;
+			}
 			const candidate = getInboxWorkspaceFilter(session, reader);
 			return !!candidate && this.isSameInboxWorkspace(candidate, workspace);
 		}
