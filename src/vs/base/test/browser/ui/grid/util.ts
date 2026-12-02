@@ -51,6 +51,9 @@ export class TestView implements IView {
 	private readonly _onDidFocus = new Emitter<void>();
 	readonly onDidFocus: Event<void> = this._onDidFocus.event;
 
+	lockedWidth: number | undefined = undefined;
+	lockedHeight: number | undefined = undefined;
+
 	constructor(
 		private _minimumWidth: number,
 		private _maximumWidth: number,

@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ILocalizedString, localize, localize2 } from '../../../nls.js';
-import { MenuId, MenuRegistry, registerAction2, Action2 } from '../../../platform/actions/common/actions.js';
+import { MenuId, MenuRegistry, registerAction2, Action2, IAction2Options } from '../../../platform/actions/common/actions.js';
 import { Categories } from '../../../platform/action/common/actionCommonCategories.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { alert } from '../../../base/browser/ui/aria/aria.js';
-import { EditorActionsLocation, EditorTabsMode, IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, Parts, Position, ZenModeSettings, positionToString } from '../../services/layout/browser/layoutService.js';
+import { EditorActionsLocation, EditorTabsMode, IWorkbenchLayoutService, LayoutSettings, LockablePart, ModernUIDensity, Parts, Position, ZenModeSettings, positionToString } from '../../services/layout/browser/layoutService.js';
 import { ServicesAccessor, IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { KeyMod, KeyCode } from '../../../base/common/keyCodes.js';
 import { isWindows, isLinux, isWeb, isMacintosh, isNative } from '../../../base/common/platform.js';
@@ -22,7 +22,7 @@ import { IPaneCompositePartService } from '../../services/panecomposite/browser/
 import { ToggleAuxiliaryBarAction } from '../parts/auxiliarybar/auxiliaryBarActions.js';
 import { TogglePanelAction } from '../parts/panel/panelActions.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
-import { AuxiliaryBarVisibleContext, PanelAlignmentContext, PanelVisibleContext, SideBarVisibleContext, FocusedViewContext, InEditorZenModeContext, IsMainEditorCenteredLayoutContext, MainEditorAreaVisibleContext, ChatPartVisibleContext, EditorAreaHiddenByChatContext, IsMainWindowFullscreenContext, PanelPositionContext, IsAuxiliaryWindowFocusedContext, IsSessionsWindowContext, TitleBarStyleContext, IsAuxiliaryWindowContext, EditorPartMultipleEditorGroupsContext, AuxiliaryBarMaximizedContext, CustomMenuBarVisibleContext, LayoutModeContext } from '../../common/contextkeys.js';
+import { AuxiliaryBarVisibleContext, PanelAlignmentContext, PanelVisibleContext, SideBarVisibleContext, FocusedViewContext, InEditorZenModeContext, IsMainEditorCenteredLayoutContext, MainEditorAreaVisibleContext, ChatPartVisibleContext, EditorAreaHiddenByChatContext, IsMainWindowFullscreenContext, PanelPositionContext, IsAuxiliaryWindowFocusedContext, IsSessionsWindowContext, TitleBarStyleContext, IsAuxiliaryWindowContext, EditorPartMultipleEditorGroupsContext, AuxiliaryBarMaximizedContext, CustomMenuBarVisibleContext, LayoutModeContext, SideBarSizeLockedContext, PanelSizeLockedContext, AuxiliaryBarSizeLockedContext, EditorAreaSizeLockedContext } from '../../common/contextkeys.js';
 import { Codicon } from '../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
@@ -60,6 +60,8 @@ const layoutDensityCompactIcon = registerIcon('layout-density-compact-icon', Cod
 const fullscreenIcon = registerIcon('fullscreen', Codicon.screenFull, localize('fullScreenIcon', "Represents full screen"));
 const centerLayoutIcon = registerIcon('centerLayoutIcon', Codicon.layoutCentered, localize('centerLayoutIcon', "Represents centered layout mode"));
 const zenModeIcon = registerIcon('zenMode', Codicon.target, localize('zenModeIcon', "Represents zen mode"));
+const panelSizeLockIcon = registerIcon('panel-size-lock', Codicon.lock, localize('panelSizeLockIcon', "Icon representing a locked panel size"));
+const panelSizeUnlockIcon = registerIcon('panel-size-unlock', Codicon.unlock, localize('panelSizeUnlockIcon', "Icon representing an unlocked panel size"));
 
 export const ToggleActivityBarVisibilityActionId = 'workbench.action.toggleActivityBarVisibility';
 
@@ -1334,6 +1336,188 @@ registerAction2(DecreaseViewSizeAction);
 registerAction2(DecreaseViewWidthAction);
 registerAction2(DecreaseViewHeightAction);
 
+//#region Part Size Lock Actions
+
+const PartSizeLocksEnabled = ContextKeyExpr.and(
+	IsSessionsWindowContext.negate(),
+	ContextKeyExpr.has(`config.${LayoutSettings.PART_SIZE_LOCKS}`)
+)!;
+
+abstract class TogglePartSizeLockAction extends Action2 {
+
+	constructor(
+		private readonly part: LockablePart,
+		options: {
+			readonly id: string;
+			readonly title: ICommandActionTitle;
+			readonly lockTooltip: string;
+			readonly unlockTooltip: string;
+			readonly lockedContext: ContextKeyExpression;
+			readonly menu: Extract<IAction2Options['menu'], unknown[]>;
+		}
+	) {
+		super({
+			id: options.id,
+			title: options.title,
+			tooltip: options.lockTooltip,
+			category: Categories.View,
+			f1: true,
+			icon: panelSizeUnlockIcon,
+			precondition: ContextKeyExpr.and(PartSizeLocksEnabled, IsAuxiliaryWindowFocusedContext.toNegated()),
+			toggled: {
+				condition: options.lockedContext,
+				icon: panelSizeLockIcon,
+				tooltip: options.unlockTooltip,
+			},
+			menu: options.menu.map(item => ({ ...item, when: ContextKeyExpr.and(PartSizeLocksEnabled, item.when) })),
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		accessor.get(IWorkbenchLayoutService).togglePartSizeLocked(this.part);
+	}
+}
+
+export class ToggleSideBarSizeLockAction extends TogglePartSizeLockAction {
+
+	static readonly ID = 'workbench.action.toggleSideBarSizeLock';
+
+	constructor() {
+		super(Parts.SIDEBAR_PART, {
+			id: ToggleSideBarSizeLockAction.ID,
+			title: localize2('toggleSideBarSizeLock', "Toggle Lock Primary Side Bar Width"),
+			lockTooltip: localize('lockSideBarWidth', "Lock Primary Side Bar Width"),
+			unlockTooltip: localize('unlockSideBarWidth', "Unlock Primary Side Bar Width"),
+			lockedContext: SideBarSizeLockedContext,
+			menu: [
+				{
+					id: MenuId.SidebarTitle,
+					group: 'navigation',
+					order: 0,
+				},
+				{
+					id: MenuId.ViewContainerTitleContext,
+					group: '3_workbench_layout_move',
+					order: 10,
+					when: ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.Sidebar)),
+				},
+				{
+					id: MenuId.MenubarAppearanceMenu,
+					group: '4_workbench_layout_lock',
+					order: 1,
+				},
+			],
+		});
+	}
+}
+
+export class ToggleEditorAreaSizeLockAction extends TogglePartSizeLockAction {
+
+	static readonly ID = 'workbench.action.toggleEditorAreaSizeLock';
+
+	constructor() {
+		super(Parts.EDITOR_PART, {
+			id: ToggleEditorAreaSizeLockAction.ID,
+			title: localize2('toggleEditorAreaSizeLock', "Toggle Lock Editor Area Width"),
+			lockTooltip: localize('lockEditorAreaWidth', "Lock Editor Area Width"),
+			unlockTooltip: localize('unlockEditorAreaWidth', "Unlock Editor Area Width"),
+			lockedContext: EditorAreaSizeLockedContext,
+			menu: [
+				{
+					id: MenuId.EditorTitle,
+					group: '8_group_operations',
+					order: 15,
+					when: IsAuxiliaryWindowContext.toNegated(),
+				},
+				{
+					id: MenuId.EditorTitle,
+					group: 'navigation',
+					order: 100,
+					when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), EditorAreaSizeLockedContext),
+				},
+				{
+					id: MenuId.MenubarAppearanceMenu,
+					group: '4_workbench_layout_lock',
+					order: 2,
+				},
+			],
+		});
+	}
+}
+
+export class TogglePanelSizeLockAction extends TogglePartSizeLockAction {
+
+	static readonly ID = 'workbench.action.togglePanelSizeLock';
+
+	constructor() {
+		super(Parts.PANEL_PART, {
+			id: TogglePanelSizeLockAction.ID,
+			title: localize2('togglePanelSizeLock', "Toggle Lock Panel Size"),
+			lockTooltip: localize('lockPanelSize', "Lock Panel Size"),
+			unlockTooltip: localize('unlockPanelSize', "Unlock Panel Size"),
+			lockedContext: PanelSizeLockedContext,
+			menu: [
+				{
+					id: MenuId.PanelTitle,
+					group: 'navigation',
+					order: 0,
+				},
+				{
+					id: MenuId.ViewContainerTitleContext,
+					group: '3_workbench_layout_move',
+					order: 10,
+					when: ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.Panel)),
+				},
+				{
+					id: MenuId.MenubarAppearanceMenu,
+					group: '4_workbench_layout_lock',
+					order: 3,
+				},
+			],
+		});
+	}
+}
+
+export class ToggleAuxiliaryBarSizeLockAction extends TogglePartSizeLockAction {
+
+	static readonly ID = 'workbench.action.toggleAuxiliaryBarSizeLock';
+
+	constructor() {
+		super(Parts.AUXILIARYBAR_PART, {
+			id: ToggleAuxiliaryBarSizeLockAction.ID,
+			title: localize2('toggleAuxiliaryBarSizeLock', "Toggle Lock Secondary Side Bar Width"),
+			lockTooltip: localize('lockAuxiliaryBarWidth', "Lock Secondary Side Bar Width"),
+			unlockTooltip: localize('unlockAuxiliaryBarWidth', "Unlock Secondary Side Bar Width"),
+			lockedContext: AuxiliaryBarSizeLockedContext,
+			menu: [
+				{
+					id: MenuId.AuxiliaryBarTitle,
+					group: 'navigation',
+					order: 0,
+				},
+				{
+					id: MenuId.ViewContainerTitleContext,
+					group: '3_workbench_layout_move',
+					order: 10,
+					when: ContextKeyExpr.equals('viewContainerLocation', ViewContainerLocationToString(ViewContainerLocation.AuxiliaryBar)),
+				},
+				{
+					id: MenuId.MenubarAppearanceMenu,
+					group: '4_workbench_layout_lock',
+					order: 4,
+				},
+			],
+		});
+	}
+}
+
+registerAction2(ToggleSideBarSizeLockAction);
+registerAction2(ToggleEditorAreaSizeLockAction);
+registerAction2(TogglePanelSizeLockAction);
+registerAction2(ToggleAuxiliaryBarSizeLockAction);
+
+//#endregion
+
 //#region Quick Input Alignment Actions
 
 registerAction2(class AlignQuickInputTopAction extends Action2 {
@@ -1452,6 +1636,27 @@ const LayoutDensityActions: CustomizeLayoutItem[] = [
 	CreateOptionLayoutItem(`workbench.action.setLayoutDensity.${ModernUIDensity.Compact}`, ContextKeyExpr.equals(`config.${LayoutSettings.MODERN_UI_DENSITY}`, ModernUIDensity.Compact), localize('layoutDensityCompact', "Compact"), layoutDensityCompactIcon),
 ];
 
+const CreateLockLayoutItem = (id: string, active: ContextKeyExpression, label: string, visualIcon?: LayoutVisualIcon): CustomizeLayoutItem => {
+	return {
+		id,
+		active,
+		label,
+		visualIcon,
+		activeIcon: Codicon.lock,
+		inactiveIcon: Codicon.unlock,
+		activeAriaLabel: localize('selectToUnlock', "Select to Unlock"),
+		inactiveAriaLabel: localize('selectToLock', "Select to Lock"),
+		useButtons: true,
+	};
+};
+
+const LockPartSizeActions: CustomizeLayoutItem[] = [
+	CreateLockLayoutItem(ToggleSideBarSizeLockAction.ID, SideBarSizeLockedContext, localize('lockSideBar', "Primary Side Bar"), { whenA: ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'), iconA: panelLeftIcon, iconB: panelRightIcon }),
+	CreateLockLayoutItem(ToggleEditorAreaSizeLockAction.ID, EditorAreaSizeLockedContext, localize('lockEditorArea', "Editor Area"), centerLayoutIcon),
+	CreateLockLayoutItem(TogglePanelSizeLockAction.ID, PanelSizeLockedContext, localize('lockPanel', "Panel"), panelIcon),
+	CreateLockLayoutItem(ToggleAuxiliaryBarSizeLockAction.ID, AuxiliaryBarSizeLockedContext, localize('lockSecondarySideBar', "Secondary Side Bar"), { whenA: ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'), iconA: panelRightIcon, iconB: panelLeftIcon }),
+];
+
 const MiscLayoutOptions: CustomizeLayoutItem[] = [
 	CreateOptionLayoutItem('workbench.action.toggleFullScreen', IsMainWindowFullscreenContext, localize('fullscreen', "Full Screen"), fullscreenIcon),
 	CreateOptionLayoutItem('workbench.action.toggleZenMode', InEditorZenModeContext, localize('zenMode', "Zen Mode"), zenModeIcon),
@@ -1459,12 +1664,12 @@ const MiscLayoutOptions: CustomizeLayoutItem[] = [
 ];
 
 const LayoutContextKeySet = new Set<string>();
-for (const { active } of [...ToggleVisibilityActions, ...MoveSideBarActions, ...AlignPanelActions, ...QuickInputActions, ...LayoutDensityActions, ...MiscLayoutOptions]) {
+for (const { active } of [...ToggleVisibilityActions, ...LockPartSizeActions, ...MoveSideBarActions, ...AlignPanelActions, ...QuickInputActions, ...LayoutDensityActions, ...MiscLayoutOptions]) {
 	for (const key of active.keys()) {
 		LayoutContextKeySet.add(key);
 	}
 }
-for (const key of ModernUIEnabledContext.keys()) {
+for (const key of [...ModernUIEnabledContext.keys(), ...PartSizeLocksEnabled.keys()]) {
 	LayoutContextKeySet.add(key);
 }
 
@@ -1565,12 +1770,24 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 			);
 		}
 
+		const partSizeLockItems: QuickPickItem[] = [];
+		if (PartSizeLocksEnabled.evaluate(contextKeyService.getContext(null))) {
+			partSizeLockItems.push(
+				{
+					type: 'separator',
+					label: localize('lockPartSize', "Size Lock")
+				},
+				...LockPartSizeActions.map(toQuickPickItem)
+			);
+		}
+
 		return [
 			{
 				type: 'separator',
 				label: localize('toggleVisibility', "Visibility")
 			},
 			...ToggleVisibilityActions.map(toQuickPickItem),
+			...partSizeLockItems,
 			{
 				type: 'separator',
 				label: localize('sideBarPosition', "Primary Side Bar Position")

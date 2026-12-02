@@ -825,6 +825,12 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					localize({ key: 'navigationControlEnabled', comment: ['{0}, {1} is a placeholder for a setting identifier.'] }, "Controls whether the navigation control is shown in the custom title bar. This setting only has an effect when {0} is not set to {1}.", '`#window.customTitleBarVisibility#`', '`never`'),
 				agentsWindow: { default: false, readOnly: true },
 			},
+			[LayoutSettings.PART_SIZE_LOCKS]: {
+				type: 'boolean',
+				default: true,
+				description: localize('workbench.layout.sizeLocks.enabled', "Enable size locks for the Primary Side Bar, Editor Area, Panel, and Secondary Side Bar. Turning this off hides the lock controls and suspends saved locks until it is turned back on."),
+				agentsWindow: { default: false, readOnly: true },
+			},
 			[LayoutSettings.LAYOUT_ACTIONS]: {
 				'type': 'boolean',
 				'default': true,

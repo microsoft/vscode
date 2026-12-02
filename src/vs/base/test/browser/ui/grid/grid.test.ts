@@ -814,6 +814,130 @@ suite('Grid', function () {
 			view3: { width: 400, height: 150 },
 		});
 	});
+
+	test('lockedWidth preserves view width across grid shrink and restore', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+
+		const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(sideBar, 100, editor, Direction.Left);
+		assert.deepStrictEqual([sideBar.width, editor.width], [100, 300]);
+
+		sideBar.lockedWidth = 100;
+
+		grid.layout(100, 300);
+		assert.deepStrictEqual([sideBar.width, editor.width], [50, 50]);
+
+		grid.layout(400, 300);
+		assert.deepStrictEqual([sideBar.width, editor.width], [100, 300]);
+	});
+
+	test('lockedHeight in a nested branch and lockedWidth on its sibling propagate cleanly', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 50, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+
+		const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(sideBar, 100, editor, Direction.Left);
+
+		const panel = store.add(new TestView(0, Number.POSITIVE_INFINITY, 20, Number.POSITIVE_INFINITY));
+		grid.addView(panel, 100, editor, Direction.Down);
+		assert.deepStrictEqual([editor.height, panel.height], [200, 100]);
+
+		panel.lockedHeight = 100;
+		sideBar.lockedWidth = 100;
+
+		grid.layout(400, 100);
+		assert.deepStrictEqual([editor.height, panel.height], [50, 50]);
+
+		grid.layout(400, 300);
+		assert.deepStrictEqual([editor.height, panel.height], [200, 100]);
+		assert.deepStrictEqual([sideBar.width, editor.width], [100, 300]);
+	});
+
+	test('lockedWidth on a view inside a vertical branch locks the branch width', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 50, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+
+		const sideBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(sideBar, 100, editor, Direction.Left);
+
+		const auxiliaryBar = store.add(new TestView(20, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY));
+		grid.addView(auxiliaryBar, 100, editor, Direction.Right);
+
+		const panel = store.add(new TestView(0, Number.POSITIVE_INFINITY, 20, Number.POSITIVE_INFINITY));
+		grid.addView(panel, 100, editor, Direction.Down);
+		assert.deepStrictEqual([sideBar.width, editor.width, auxiliaryBar.width], [100, 200, 100]);
+
+		editor.lockedWidth = 200;
+
+		// Shrinking shrinks unlocked sideBar/auxiliaryBar before locked center branch (editor + panel)
+		grid.layout(300, 300);
+		assert.strictEqual(editor.width, 200);
+		assert.strictEqual(panel.width, 200);
+
+		// Shrinking past minimums squeezes center branch, restoring brings editor width back to 200
+		grid.layout(150, 300);
+		assert.strictEqual(editor.width, 110);
+
+		grid.layout(400, 300);
+		assert.strictEqual(editor.width, 200);
+		assert.strictEqual(panel.width, 200);
+	});
+	test('a mixed branch protects the locked editor and uses its unlocked sibling capacity', () => {
+		const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, 50, Number.POSITIVE_INFINITY));
+		const outer = store.add(new TestView(20, 120, 0, Number.POSITIVE_INFINITY));
+		const inner = store.add(new TestView(20, 100, 0, Number.POSITIVE_INFINITY));
+		const panel = store.add(new TestView(0, Number.POSITIVE_INFINITY, 20, Number.POSITIVE_INFINITY));
+		const grid = store.add(new Grid(editor, { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+		grid.addView(outer, 100, editor, Direction.Left);
+		grid.addView(panel, 100, editor, Direction.Down);
+		grid.addView(inner, 80, editor, Direction.Left);
+		editor.lockedWidth = 220;
+
+		const sizes = () => [outer.width, inner.width, editor.width];
+		grid.layout(275, 300);
+		const squeezed = sizes();
+		grid.layout(440, 300);
+		const restored = sizes();
+		grid.layout(460, 300);
+		assert.deepStrictEqual([squeezed, restored, sizes()], [[35, 20, 220], [120, 100, 220], [120, 100, 240]]);
+	});
+
+	test('sash drag and reset report nonadjacent resized views and omit unchanged views', () => {
+		const views = Array.from({ length: 4 }, () => store.add(new TestView(50, Number.POSITIVE_INFINITY, 0, Number.POSITIVE_INFINITY)));
+		const grid = store.add(new Grid(views[0], { proportionalLayout: false }));
+		container.appendChild(grid.element);
+		grid.layout(400, 300);
+		for (let i = 1; i < views.length; i++) {
+			grid.addView(views[i], 100, views[i - 1], Direction.Right);
+		}
+		grid.distributeViewSizes();
+
+		const changes: { orientation: Orientation; views: number[] }[] = [];
+		store.add(grid.onDidSashChange(e => changes.push({ orientation: e.orientation, views: e.views.map(view => views.indexOf(view)) })));
+		const sash = grid.element.querySelector('.monaco-sash')!;
+		const window = sash.ownerDocument.defaultView!;
+		sash.dispatchEvent(new MouseEvent('mousedown', { clientX: 100 }));
+		window.dispatchEvent(new MouseEvent('mouseup', { clientX: 100 }));
+		sash.dispatchEvent(new MouseEvent('mousedown', { clientX: 100 }));
+		window.dispatchEvent(new MouseEvent('mousemove', { clientX: 180 }));
+		window.dispatchEvent(new MouseEvent('mouseup', { clientX: 180 }));
+		sash.dispatchEvent(new MouseEvent('dblclick', { clientX: 180 }));
+
+		assert.deepStrictEqual(changes, [
+			{ orientation: Orientation.HORIZONTAL, views: [0, 1, 2] },
+			{ orientation: Orientation.HORIZONTAL, views: [0, 1, 2] },
+		]);
+	});
+
 });
 
 class TestSerializableView extends TestView implements ISerializableView {

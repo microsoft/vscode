@@ -42,6 +42,11 @@ class TestView implements IView<number> {
 	private readonly _onDidSetVisible = new Emitter<boolean>();
 	readonly onDidSetVisible = this._onDidSetVisible.event;
 
+	lockedSize: number | undefined = undefined;
+	get sizeLock() {
+		return this.lockedSize === undefined ? undefined : { min: this.lockedSize, max: this.lockedSize };
+	}
+
 	constructor(
 		private _minimumSize: number,
 		private _maximumSize: number,
@@ -666,5 +671,185 @@ suite('Splitview', () => {
 
 		splitview.layout(200, 100);
 		assert.deepStrictEqual([view1.orthogonalSize, view2.orthogonalSize, view3.orthogonalSize], [100, 100, 100]);
+	});
+
+	suite('locked size', () => {
+
+		/** Mirrors the middle row of the workbench: activity bar, primary side bar, editor area, secondary side bar. */
+		function createWorkbenchRow(
+			initialSizes = [10, 70, 80, 40],
+			locks?: { readonly sideBar?: number; readonly editor?: number },
+			sideBarMaximum = Number.POSITIVE_INFINITY,
+			auxiliaryBarMaximum = Number.POSITIVE_INFINITY
+		) {
+			const activityBar = store.add(new TestView(10, 10));
+			const sideBar = store.add(new TestView(20, sideBarMaximum, LayoutPriority.Low));
+			const editor = store.add(new TestView(50, Number.POSITIVE_INFINITY, LayoutPriority.High));
+			const auxiliaryBar = store.add(new TestView(20, auxiliaryBarMaximum, LayoutPriority.Low));
+			sideBar.lockedSize = locks?.sideBar;
+			editor.lockedSize = locks?.editor;
+			const width = initialSizes.reduce((sum, size) => sum + size, 0);
+			const splitview = store.add(new SplitView(container, {
+				proportionalLayout: false,
+				descriptor: {
+					size: width,
+					views: [activityBar, sideBar, editor, auxiliaryBar].map((view, i) => ({ view, size: initialSizes[i] }))
+				}
+			}));
+			splitview.layout(width);
+
+			const sizes = () => [activityBar.size, sideBar.size, editor.size, auxiliaryBar.size];
+
+			return { splitview, sideBar, editor, auxiliaryBar, sizes };
+		}
+
+		test('a locked descriptor respects minimum sizes on first layout at the saved width', () => {
+			const { sizes } = createWorkbenchRow([10, 70, 10, 40], { sideBar: 70 });
+			assert.deepStrictEqual(sizes(), [10, 50, 50, 20]);
+		});
+
+		test('a locked descriptor gives excess width to unlocked views up to their maximums', () => {
+			const { sizes } = createWorkbenchRow([10, 20, 150, 20], { editor: 80 }, 40, 60);
+			assert.deepStrictEqual(sizes(), [10, 40, 90, 60]);
+		});
+
+		test('a view with a low priority loses the size squeezed from it when there is no locked size', () => {
+			const { splitview, sizes } = createWorkbenchRow();
+
+			splitview.layout(120);
+			assert.deepStrictEqual(sizes(), [10, 20, 50, 40]);
+
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 20, 130, 40], 'growing only grows the view with a high priority');
+		});
+
+		test('a locked view shrinks only after unlocked views and reclaims its locked size on restore', () => {
+			const { splitview, sideBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+
+			// Unlocked editor (80 -> 50) and unlocked auxiliaryBar (40 -> 20) shrink before locked sideBar (70 -> 40)
+			splitview.layout(120);
+			assert.deepStrictEqual(sizes(), [10, 40, 50, 20]);
+
+			// Growing restores locked sideBar (40 -> 70) first, then gives remainder to unlocked high-priority editor
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 70, 100, 20]);
+		});
+
+		test('a locked view only takes back up to its locked size and does not grow beyond it', () => {
+			const { splitview, sideBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+
+			splitview.layout(120);
+			splitview.layout(140);
+			assert.deepStrictEqual(sizes(), [10, 60, 50, 20]);
+
+			splitview.layout(250);
+			assert.deepStrictEqual(sizes(), [10, 70, 150, 20], 'a locked view does not grow beyond its locked size');
+		});
+
+		test('locking a high-priority center view protects it on both shrink and grow', () => {
+			const { splitview, editor, sizes } = createWorkbenchRow();
+			editor.lockedSize = 80;
+
+			// Shrinking takes from unlocked sideBar and auxiliaryBar before touching locked editor
+			splitview.layout(150);
+			assert.deepStrictEqual(sizes(), [10, 20, 80, 40]);
+
+			// Further shrinking squeezes remaining unlocked auxiliaryBar (40 -> 20) then locked editor (80 -> 50)
+			splitview.layout(100);
+			assert.deepStrictEqual(sizes(), [10, 20, 50, 20]);
+
+			// Growing restores locked editor (50 -> 80) first, then gives remaining growth to unlocked views
+			splitview.layout(200);
+			assert.strictEqual(editor.size, 80);
+			assert.strictEqual(sizes().reduce((a, b) => a + b, 0), 200);
+		});
+
+		test('locking both side bars restores the exact original layout after shrink and restore', () => {
+			const { splitview, sideBar, auxiliaryBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+			auxiliaryBar.lockedSize = 40;
+
+			splitview.layout(100);
+			assert.deepStrictEqual(sizes(), [10, 20, 50, 20]);
+
+			splitview.layout(160);
+			assert.deepStrictEqual(sizes(), [10, 70, 50, 30], 'the views take back the space in their order');
+
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 70, 80, 40]);
+		});
+
+		test('locking all flexible views sheds excess when shrinking back from an oversized layout', () => {
+			const { splitview, sideBar, editor, auxiliaryBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+			editor.lockedSize = 80;
+			auxiliaryBar.lockedSize = 40;
+
+			// Growing past sum of locked sizes gives overflow to high-priority editor
+			splitview.layout(250);
+			assert.deepStrictEqual(sizes(), [10, 70, 130, 40]);
+
+			// Shrinking back sheds editor's excess above locked target before touching side bars
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 70, 80, 40]);
+
+			// Shrinking below sum of locked sizes squeezes and restoring brings back exact targets
+			splitview.layout(100);
+			assert.deepStrictEqual(sizes(), [10, 20, 50, 20]);
+
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 70, 80, 40]);
+		});
+
+		test('a locked size is kept within the size constraints of the view', () => {
+			const { splitview, sideBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+			sideBar.maximumSize = 60;
+
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 60, 90, 40]);
+		});
+
+		test('a hidden locked view stays hidden and re-opens at its locked size even if hidden while squeezed', () => {
+			const { splitview, sideBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+
+			// Squeeze, hide while squeezed, restore container, then show again
+			splitview.layout(100);
+			assert.strictEqual(sideBar.size, 20);
+
+			splitview.setViewVisible(1, false);
+			splitview.layout(200);
+			assert.strictEqual(splitview.isViewVisible(1), false);
+
+			splitview.setViewVisible(1, true);
+			assert.strictEqual(sideBar.size, 70);
+			assert.strictEqual(sizes().reduce((a, b) => a + b, 0), 200);
+		});
+
+		test('hiding a sibling while a locked view is squeezed immediately restores the locked view', () => {
+			const { splitview, sideBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+
+			splitview.layout(120);
+			assert.deepStrictEqual(sizes(), [10, 40, 50, 20]);
+
+			splitview.setViewVisible(3, false);
+			assert.deepStrictEqual(sizes(), [10, 60, 50, 0]);
+		});
+
+		test('unlocking a view stops it from taking its size back', () => {
+			const { splitview, sideBar, sizes } = createWorkbenchRow();
+			sideBar.lockedSize = 70;
+
+			splitview.layout(100);
+			assert.strictEqual(sideBar.size, 20);
+			sideBar.lockedSize = undefined;
+
+			splitview.layout(200);
+			assert.deepStrictEqual(sizes(), [10, 20, 150, 20]);
+		});
 	});
 });

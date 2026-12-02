@@ -341,6 +341,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 
 	private readonly _onDidChangePartVisibility = this._register(new Emitter<IPartVisibilityChangeEvent>());
 	readonly onDidChangePartVisibility = this._onDidChangePartVisibility.event;
+	readonly onDidChangePartSizeLock = Event.None;
 
 	private readonly _onWillToggleSidePane = this._register(new Emitter<void>());
 	readonly onWillToggleSidePane = this._onWillToggleSidePane.event;
@@ -3294,6 +3295,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			height: currentSize.height + sizeChangeHeight
 		});
 	}
+
+	isPartSizeLocked(): boolean { return false; }
+	setPartSizeLocked(): void { }
+	togglePartSizeLocked(): void { }
 
 	private getPartView(part: Parts): ISerializableView | undefined {
 		switch (part) {

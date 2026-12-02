@@ -135,6 +135,7 @@ export const InEditorZenModeContext = new RawContextKey<boolean>('inZenMode', fa
 export const IsMainEditorCenteredLayoutContext = new RawContextKey<boolean>('isCenteredLayout', false, localize('isMainEditorCenteredLayout', "Whether centered layout is enabled for the main editor"));
 export const SplitEditorsVertically = new RawContextKey<boolean>('splitEditorsVertically', false, localize('splitEditorsVertically', "Whether editors split vertically"));
 export const MainEditorAreaVisibleContext = new RawContextKey<boolean>('mainEditorAreaVisible', true, localize('mainEditorAreaVisible', "Whether the editor area in the main window is visible"));
+export const EditorAreaSizeLockedContext = new RawContextKey<boolean>('editorAreaSizeLocked', false, localize('editorAreaSizeLocked', "Whether the width of the editor area is locked"));
 export const ChatPartEnabledContext = new RawContextKey<boolean>('chatPartEnabled', false, localize('chatPartEnabled', "Whether a feature enables the chat area of the window, shown or not"));
 export const ChatPartVisibleContext = new RawContextKey<boolean>('chatPartVisible', false, localize('chatPartVisible', "Whether the chat area is visible"));
 export const EditorAreaHiddenByChatContext = new RawContextKey<boolean>('editorAreaHiddenByChat', false, localize('editorAreaHiddenByChat', "Whether the editor area is hidden so that the chat area takes its space"));
@@ -146,6 +147,7 @@ export const EditorTabsVisibleContext = new RawContextKey<boolean>('editorTabsVi
 //#region < --- Side Bar --- >
 
 export const SideBarVisibleContext = new RawContextKey<boolean>('sideBarVisible', false, localize('sideBarVisible', "Whether the sidebar is visible"));
+export const SideBarSizeLockedContext = new RawContextKey<boolean>('sideBarSizeLocked', false, localize('sideBarSizeLocked', "Whether the width of the primary side bar is locked"));
 export const SidebarFocusContext = new RawContextKey<boolean>('sideBarFocus', false, localize('sideBarFocus', "Whether the sidebar has keyboard focus"));
 export const ActiveViewletContext = new RawContextKey<string>('activeViewlet', '', localize('activeViewlet', "The identifier of the active viewlet"));
 
@@ -191,6 +193,7 @@ export const AuxiliaryBarFocusContext = new RawContextKey<boolean>('auxiliaryBar
 export const AuxiliaryBarVisibleContext = new RawContextKey<boolean>('auxiliaryBarVisible', false, localize('auxiliaryBarVisible', "Whether the auxiliary bar is visible"));
 export const SecondarySideBarVisibleContext = new RawContextKey<boolean>('secondarySideBarVisible', false, localize('secondarySideBarVisible', "Whether the layout surface representing the secondary side bar is visible"));
 export const AuxiliaryBarMaximizedContext = new RawContextKey<boolean>('auxiliaryBarMaximized', false, localize('auxiliaryBarMaximized', "Whether the auxiliary bar is maximized"));
+export const AuxiliaryBarSizeLockedContext = new RawContextKey<boolean>('auxiliaryBarSizeLocked', false, localize('auxiliaryBarSizeLocked', "Whether the width of the secondary side bar is locked"));
 
 //#endregion
 
@@ -203,6 +206,7 @@ export const PanelPositionContext = new RawContextKey<string>('panelPosition', '
 export const PanelAlignmentContext = new RawContextKey<string>('panelAlignment', 'center', localize('panelAlignment', "The alignment of the panel, either 'center', 'left', 'right' or 'justify'"));
 export const PanelVisibleContext = new RawContextKey<boolean>('panelVisible', false, localize('panelVisible', "Whether the panel is visible"));
 export const PanelMaximizedContext = new RawContextKey<boolean>('panelMaximized', false, localize('panelMaximized', "Whether the panel is maximized"));
+export const PanelSizeLockedContext = new RawContextKey<boolean>('panelSizeLocked', false, localize('panelSizeLocked', "Whether the size of the panel is locked"));
 
 //#endregion
 

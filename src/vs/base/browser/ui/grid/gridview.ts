@@ -5,12 +5,12 @@
 
 import { $ } from '../../dom.js';
 import { IBoundarySashes, Orientation, Sash } from '../sash/sash.js';
-import { DistributeSizing, ISplitViewStyles, IView as ISplitView, LayoutPriority, Sizing, AutoSizing, SplitView } from '../splitview/splitview.js';
+import { DistributeSizing, ISplitViewStyles, IView as ISplitView, IViewSizeLock, LayoutPriority, Sizing, AutoSizing, SplitView } from '../splitview/splitview.js';
 import { equals as arrayEquals, tail } from '../../../common/arrays.js';
 import { Color } from '../../../common/color.js';
 import { Emitter, Event, Relay } from '../../../common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../common/lifecycle.js';
-import { rot } from '../../../common/numbers.js';
+import { clamp, rot } from '../../../common/numbers.js';
 import { isUndefined } from '../../../common/types.js';
 import './gridview.css';
 
@@ -80,6 +80,20 @@ export interface IView {
 	 * @remarks Only used when `proportionalLayout` is false.
 	 */
 	readonly priority?: LayoutPriority;
+
+	/**
+	 * A width that the view keeps across layouts, see {@link ISplitView.sizeLock}.
+	 *
+	 * @remarks Only used when `proportionalLayout` is false.
+	 */
+	readonly lockedWidth?: number;
+
+	/**
+	 * A height that the view keeps across layouts, see {@link ISplitView.sizeLock}.
+	 *
+	 * @remarks Only used when `proportionalLayout` is false.
+	 */
+	readonly lockedHeight?: number;
 
 	/**
 	 * If the {@link GridView} supports proportional layout,
@@ -322,6 +336,46 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		return LayoutPriority.Normal;
 	}
 
+	get sizeLock(): IViewSizeLock | undefined {
+		let min = 0;
+		let max = Number.POSITIVE_INFINITY;
+		let hasLock = false;
+
+		// Children share this dimension, so the same size must fit their lock ranges.
+		for (let i = 0; i < this.children.length; i++) {
+			const lock = this.splitview.isViewVisible(i) ? this.children[i].orthogonalSizeLock : undefined;
+			if (lock) {
+				hasLock = true;
+				min = Math.max(min, lock.min);
+				max = Math.min(max, lock.max);
+			}
+		}
+
+		return hasLock ? { min, max: Math.max(min, max) } : undefined;
+	}
+
+	get orthogonalSizeLock(): IViewSizeLock | undefined {
+		let min = 0;
+		let max = 0;
+		let hasLock = false;
+
+		// This dimension is split between the children. Unlocked children still need
+		// their minimum size and can take extra space up to their maximum size.
+		for (let i = 0; i < this.children.length; i++) {
+			if (!this.splitview.isViewVisible(i)) {
+				continue;
+			}
+
+			const child = this.children[i];
+			const lock = child.sizeLock;
+			hasLock ||= lock !== undefined;
+			min += lock ? clamp(lock.min, child.minimumSize, child.maximumSize) : child.minimumSize;
+			max += lock ? clamp(lock.max, child.minimumSize, child.maximumSize) : child.maximumSize;
+		}
+
+		return hasLock ? { min, max } : undefined;
+	}
+
 	get proportionalLayout(): boolean {
 		if (this.children.length === 0) {
 			return true;
@@ -371,6 +425,11 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 	readonly onDidSashReset: Event<GridLocation> = this._onDidSashReset.event;
 	private splitviewSashResetDisposable: IDisposable = Disposable.None;
 	private childrenSashResetDisposable: IDisposable = Disposable.None;
+
+	private readonly _onDidSashDrag = new Emitter<IGridSashDragEvent>();
+	readonly onDidSashDrag: Event<IGridSashDragEvent> = this._onDidSashDrag.event;
+	private splitviewSashDragDisposable: IDisposable = Disposable.None;
+	private childrenSashDragDisposable: IDisposable = Disposable.None;
 
 	private _boundarySashes: IRelativeBoundarySashes = {};
 	get boundarySashes(): IRelativeBoundarySashes { return this._boundarySashes; }
@@ -472,6 +531,12 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 
 		const onDidSashReset = Event.map(this.splitview.onDidSashReset, i => [i]);
 		this.splitviewSashResetDisposable = onDidSashReset(this._onDidSashReset.fire, this._onDidSashReset);
+
+		const onDidSashDrag = Event.any<IGridSashDragEvent>(
+			Event.map(this.splitview.onDidSashStart, i => ({ location: [i], phase: 'start' })),
+			Event.map(this.splitview.onDidSashChange, i => ({ location: [i], phase: 'end' }))
+		);
+		this.splitviewSashDragDisposable = onDidSashDrag(this._onDidSashDrag.fire, this._onDidSashDrag);
 
 		this.updateChildrenEvents();
 	}
@@ -675,6 +740,10 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		this.childrenSashResetDisposable.dispose();
 		this.childrenSashResetDisposable = onDidChildrenSashReset(this._onDidSashReset.fire, this._onDidSashReset);
 
+		const onDidChildrenSashDrag = Event.any(...this.children.map((c, i) => Event.map(c.onDidSashDrag, e => ({ ...e, location: [i, ...e.location] }))));
+		this.childrenSashDragDisposable.dispose();
+		this.childrenSashDragDisposable = onDidChildrenSashDrag(this._onDidSashDrag.fire, this._onDidSashDrag);
+
 		const onDidScroll = Event.any(Event.signal(this.splitview.onDidScroll), ...this.children.map(c => c.onDidScroll));
 		this.onDidScrollDisposable.dispose();
 		this.onDidScrollDisposable = onDidScroll(this._onDidScroll.fire, this._onDidScroll);
@@ -751,11 +820,14 @@ class BranchNode implements ISplitView<ILayoutContext>, IDisposable {
 		this._onDidChange.dispose();
 		this._onDidScroll.dispose();
 		this._onDidSashReset.dispose();
+		this._onDidSashDrag.dispose();
 		this._onDidVisibilityChange.dispose();
 
 		this.childrenVisibilityChangeDisposable.dispose();
 		this.splitviewSashResetDisposable.dispose();
 		this.childrenSashResetDisposable.dispose();
+		this.splitviewSashDragDisposable.dispose();
+		this.childrenSashDragDisposable.dispose();
 		this.childrenChangeDisposable.dispose();
 		this.onDidScrollDisposable.dispose();
 		this.splitview.dispose();
@@ -794,6 +866,7 @@ class LeafNode implements ISplitView<ILayoutContext>, IDisposable {
 
 	readonly onDidScroll: Event<void> = Event.None;
 	readonly onDidSashReset: Event<GridLocation> = Event.None;
+	readonly onDidSashDrag: Event<IGridSashDragEvent> = Event.None;
 
 	private _onDidLinkedWidthNodeChange = new Relay<number | undefined>();
 	private _linkedWidthNode: LeafNode | undefined = undefined;
@@ -880,6 +953,16 @@ class LeafNode implements ISplitView<ILayoutContext>, IDisposable {
 
 	get priority(): LayoutPriority | undefined {
 		return this.view.priority;
+	}
+
+	get sizeLock(): IViewSizeLock | undefined {
+		const target = this.orientation === Orientation.HORIZONTAL ? this.view.lockedHeight : this.view.lockedWidth;
+		return target === undefined ? undefined : { min: target, max: target };
+	}
+
+	get orthogonalSizeLock(): IViewSizeLock | undefined {
+		const target = this.orientation === Orientation.HORIZONTAL ? this.view.lockedWidth : this.view.lockedHeight;
+		return target === undefined ? undefined : { min: target, max: target };
 	}
 
 	get proportionalLayout(): boolean {
@@ -1036,6 +1119,11 @@ function flipNode(node: Node, size: number, orthogonalSize: number): Node {
  */
 export type GridLocation = number[];
 
+export interface IGridSashDragEvent {
+	readonly location: GridLocation;
+	readonly phase: 'start' | 'end';
+}
+
 /**
  * The {@link GridView} is the UI component which implements a two dimensional
  * flex-like layout algorithm for a collection of {@link IView} instances, which
@@ -1064,6 +1152,7 @@ export class GridView implements IDisposable {
 	private proportionalLayout: boolean;
 	private _root!: BranchNode;
 	private onDidSashResetRelay = new Relay<GridLocation>();
+	private onDidSashDragRelay = new Relay<IGridSashDragEvent>();
 	private _onDidScroll = new Relay<void>();
 	private _onDidChange = new Relay<IViewSize | undefined>();
 	private _boundarySashes: IBoundarySashes = {};
@@ -1088,6 +1177,7 @@ export class GridView implements IDisposable {
 		this._root = root;
 		this.element.appendChild(root.element);
 		this.onDidSashResetRelay.input = root.onDidSashReset;
+		this.onDidSashDragRelay.input = root.onDidSashDrag;
 		this._onDidChange.input = Event.map(root.onDidChange, () => undefined); // TODO
 		this._onDidScroll.input = root.onDidScroll;
 	}
@@ -1096,6 +1186,12 @@ export class GridView implements IDisposable {
 	 * Fires whenever the user double clicks a {@link Sash sash}.
 	 */
 	readonly onDidSashReset = this.onDidSashResetRelay.event;
+
+	/**
+	 * Fires when the user starts or ends dragging a {@link Sash sash}, with the location
+	 * of the node before the sash.
+	 */
+	readonly onDidSashDrag = this.onDidSashDragRelay.event;
 
 	/**
 	 * Fires whenever the user scrolls a {@link SplitView} within
@@ -1868,6 +1964,7 @@ export class GridView implements IDisposable {
 	dispose(): void {
 		this._onDidChangeViewMaximized.dispose();
 		this.onDidSashResetRelay.dispose();
+		this.onDidSashDragRelay.dispose();
 		this.disposable2x2.dispose();
 		this.root.dispose();
 		this.element.remove();

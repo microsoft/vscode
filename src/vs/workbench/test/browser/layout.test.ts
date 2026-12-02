@@ -16,7 +16,7 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, isHorizontal, LayoutSettings, PanelAlignment, Parts, Position, positionToString } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
@@ -194,6 +194,7 @@ suite('Workbench layout chat part', () => {
 		readonly anchorRegistered?: boolean;
 		/** The width of the window and of its bars, 1600, 250 and 260 by default. */
 		readonly widths?: { readonly window?: number; readonly sideBar?: number; readonly auxiliaryBar?: number };
+		readonly sizeLocksEnabled?: boolean;
 	}
 
 	/** The state a window left, to start another window from, as after a reload. */
@@ -256,6 +257,7 @@ suite('Workbench layout chat part', () => {
 		const viewEvents = { location: store.add(new Emitter<void>()), container: store.add(new Emitter<void>()), containerLocation: store.add(new Emitter<void>()), containers: store.add(new Emitter<void>()) };
 		let stored = saved ? saved.stored : configuration.chat && configuration.chat !== 'noLayout' ? JSON.stringify({ version: 1, ...configuration.chat }) : undefined;
 		const focus = { chat: false, focused: [] as string[] };
+		let sizeLocksEnabled = configuration.sizeLocksEnabled;
 		const layout = store.add(new class extends Layout {
 			override isVisible(part: Parts, targetWindow?: Window): boolean {
 				return part === Parts.TITLEBAR_PART || super.isVisible(part, targetWindow);
@@ -263,7 +265,10 @@ suite('Workbench layout chat part', () => {
 			override hasFocus(part: Parts) { return part === Parts.CHAT_PART && focus.chat; }
 			override focusPart(part: Parts) { focus.focused.push(part.split('.').pop()!); }
 			override isFloatingPanelsEnabled() { return false; }
-			override layout() { (Reflect.get(this, 'workbenchGrid') as SerializableGrid<ISerializableView>).layout(configuration.widths?.window ?? 1600, 900); }
+			override layout() {
+				const { width, height } = this.mainContainerDimension;
+				(Reflect.get(this, 'workbenchGrid') as SerializableGrid<ISerializableView>).layout(width, height);
+			}
 			protected override getPart(id: Parts) { return views.get(id)!; }
 			listenToParts() { this.listenToGridPartVisibility(); }
 		}(mainWindow.document.body));
@@ -284,7 +289,7 @@ suite('Workbench layout chat part', () => {
 				onDidChangeContainerLocation: viewEvents.containerLocation.event,
 				onDidChangeViewContainers: viewEvents.containers.event,
 			},
-			configurationService: { getValue: () => undefined },
+			configurationService: { getValue: (key: string) => key === LayoutSettings.PART_SIZE_LOCKS ? sizeLocksEnabled : undefined },
 			storageService: { get: () => stored, store: (_key: string, value: string) => stored = value },
 			stateModel: {
 				getRuntimeValue: (key: { name: string; defaultValue: unknown }) => runtime.has(key.name) ? runtime.get(key.name) : key.defaultValue,
@@ -303,7 +308,11 @@ suite('Workbench layout chat part', () => {
 			(Reflect.get(layout, 'saveChatPartLayout') as () => void).call(layout);
 			return { runtime, stored, initialization };
 		};
-		return { layout, views, descriptor, save, anchor, focus, viewEvents, visibility };
+		const setSizeLocksEnabled = (enabled: boolean): void => {
+			sizeLocksEnabled = enabled;
+			(Reflect.get(layout, 'updatePartSizeLocks') as () => void).call(layout);
+		};
+		return { layout, views, descriptor, save, anchor, focus, viewEvents, visibility, setSizeLocksEnabled };
 	}
 
 	/** The parts of `node`, nested as the grid nests them, marking hidden parts. */
@@ -1917,6 +1926,388 @@ suite('Workbench layout chat part', () => {
 			};
 
 			assert.deepStrictEqual({ stateApplied: await restore(true), noState: await restore(false) }, { stateApplied: 'workbench.view.search', noState: 'extensionViewContainer' });
+		});
+	});
+
+	suite('part size locks', () => {
+
+		function createResizableLayout(options?: {
+			readonly panelPosition?: Position;
+			readonly editorGroupCount?: number;
+			readonly panelAlignment?: PanelAlignment;
+			readonly widths?: { readonly window?: number; readonly sideBar?: number; readonly auxiliaryBar?: number };
+			readonly saved?: ISavedLayout;
+			readonly sizeLocksEnabled?: boolean;
+		}) {
+			let currentWidth = options?.widths?.window ?? 1600;
+			let currentHeight = 900;
+			const result = createLayout({
+				sideBar: Position.LEFT,
+				panel: options?.panelPosition ?? Position.BOTTOM,
+				alignment: options?.panelAlignment ?? 'center',
+				widths: options?.widths,
+				sizeLocksEnabled: options?.sizeLocksEnabled,
+			}, options?.saved);
+
+			const grid = (Reflect.get(result.layout, 'createWorkbenchGrid') as () => SerializableGrid<ISerializableView>).call(result.layout);
+			Reflect.set(result.layout, 'workbenchGrid', grid);
+			store.add(grid);
+
+			let groupSize = { width: 100, height: 100 };
+			Reflect.set(result.layout, 'editorGroupService', {
+				mainPart: {
+					count: options?.editorGroupCount ?? 1,
+					activeGroup: {},
+					getSize: () => groupSize,
+					setSize: (_group: unknown, size: typeof groupSize) => { groupSize = size; }
+				}
+			});
+
+			const resizeWindow = (width: number, height = currentHeight) => {
+				currentWidth = width;
+				currentHeight = height;
+				Reflect.set(result.layout, '_mainContainerDimension', { width, height });
+				grid.layout(width, height);
+			};
+
+			resizeWindow(currentWidth, currentHeight);
+			return { ...result, grid, resizeWindow };
+		}
+
+		test('locking primary and secondary side bars restores their widths after window shrink and restore', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 300);
+			assert.strictEqual(layout.getSize(Parts.AUXILIARYBAR_PART).width, 350);
+
+			layout.setPartSizeLocked(Parts.SIDEBAR_PART, true);
+			layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+
+			// Simulate tiling WM squeezing the window down so both side bars hit minimum width
+			resizeWindow(650);
+			assert.ok(layout.getSize(Parts.SIDEBAR_PART).width < 300);
+			assert.ok(layout.getSize(Parts.AUXILIARYBAR_PART).width < 350);
+
+			// Restore window width: both locked side bars return to their exact locked widths
+			resizeWindow(1600);
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 300);
+			assert.strictEqual(layout.getSize(Parts.AUXILIARYBAR_PART).width, 350);
+		});
+
+		test('locking editor area (center) width preserves its width in default center-panel layout', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+
+			const initialEditorWidth = layout.getSize(Parts.EDITOR_PART).width;
+			layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+
+			// Moderate shrink: unlocked side bars absorb before locked center editor area
+			resizeWindow(1350);
+			assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, initialEditorWidth);
+
+			// Extreme shrink squeezes editor area, restoring window brings it right back to its locked width
+			resizeWindow(650);
+			assert.ok(layout.getSize(Parts.EDITOR_PART).width < initialEditorWidth);
+
+			resizeWindow(1600);
+			assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, initialEditorWidth);
+		});
+
+		for (const panelAlignment of ['left', 'right'] as const) {
+			test(`locking editor width with a ${panelAlignment}-aligned bottom panel`, () => {
+				const { layout, resizeWindow } = createResizableLayout({
+					panelAlignment,
+					widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 },
+				});
+				const editorWidth = () => layout.getSize(Parts.EDITOR_PART).width;
+				const target = editorWidth();
+				layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+
+				resizeWindow(1350);
+				const moderate = editorWidth();
+				resizeWindow(650);
+				const squeezed = editorWidth();
+				resizeWindow(1600);
+				assert.deepStrictEqual([moderate, squeezed < target, editorWidth()], [target, true, target]);
+			});
+		}
+
+		test('the master setting suspends saved part size locks and restores them when enabled again', () => {
+			const first = createResizableLayout({ widths: { sideBar: 300 } });
+			first.layout.setPartSizeLocked(Parts.SIDEBAR_PART, true);
+
+			const { layout, resizeWindow, setSizeLocksEnabled } = createResizableLayout({ saved: first.save(), sizeLocksEnabled: false });
+			const state = () => [layout.isPartSizeLocked(Parts.SIDEBAR_PART), layout.getSize(Parts.SIDEBAR_PART).width];
+			const events: boolean[] = [];
+			store.add(layout.onDidChangePartSizeLock(e => events.push(e.locked)));
+
+			resizeWindow(650);
+			layout.togglePartSizeLocked(Parts.SIDEBAR_PART);
+			resizeWindow(1600);
+			const disabled = state();
+			setSizeLocksEnabled(true);
+			const enabled = state();
+			setSizeLocksEnabled(false);
+
+			assert.deepStrictEqual({ disabled, enabled, disabledAgain: state(), events }, {
+				disabled: [false, 170],
+				enabled: [true, 300],
+				disabledAgain: [false, 300],
+				events: [true, false],
+			});
+		});
+
+		for (const panelPosition of [Position.BOTTOM, Position.TOP, Position.RIGHT]) {
+			test(`locking the hidden editor captures its width with a maximized ${positionToString(panelPosition)} panel`, () => {
+				const { layout, resizeWindow, views } = createResizableLayout({ panelPosition });
+				const width = layout.getSize(Parts.EDITOR_PART).width;
+
+				layout.toggleMaximizedPanel();
+				layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+				const lockedWidth = views.get(Parts.EDITOR_PART)!.lockedWidth;
+				layout.toggleMaximizedPanel();
+				resizeWindow(650);
+				resizeWindow(1600);
+
+				assert.deepStrictEqual([lockedWidth, layout.getSize(Parts.EDITOR_PART).width], [width, width]);
+			});
+		}
+
+		for (const panelPosition of [Position.LEFT, Position.RIGHT]) {
+			test(`maximizing a width-locked ${positionToString(panelPosition)} panel suspends its lock until restored`, () => {
+				const { layout, resizeWindow } = createResizableLayout({ panelPosition });
+				const widths = () => [layout.getSize(Parts.SIDEBAR_PART).width, layout.getSize(Parts.PANEL_PART).width];
+				const [sideBarWidth, panelWidth] = widths();
+
+				layout.setPartSizeLocked(Parts.PANEL_PART, true);
+				layout.toggleMaximizedPanel();
+				const maximized = widths();
+				resizeWindow(1300);
+				const narrower = widths();
+				resizeWindow(1600);
+				layout.toggleMaximizedPanel();
+				const restored = widths();
+				resizeWindow(650);
+				resizeWindow(1600);
+
+				assert.deepStrictEqual({ maximized, narrower, restored, relayout: widths(), locked: layout.isPartSizeLocked(Parts.PANEL_PART) }, {
+					maximized: [sideBarWidth, maximized[1]],
+					narrower: [sideBarWidth, maximized[1] - 300],
+					restored: [sideBarWidth, panelWidth],
+					relayout: [sideBarWidth, panelWidth],
+					locked: true,
+				});
+				assert.ok(maximized[1] > panelWidth);
+			});
+		}
+
+		test('maximizing a width-locked secondary side bar suspends its lock until restored', () => {
+			const { layout, resizeWindow, views } = createResizableLayout({ widths: { sideBar: 300, auxiliaryBar: 350 } });
+			const widths = () => [layout.getSize(Parts.SIDEBAR_PART).width, layout.getSize(Parts.AUXILIARYBAR_PART).width];
+			const before = widths();
+
+			layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+			layout.setAuxiliaryBarMaximized(true);
+			const maximizedLock = views.get(Parts.AUXILIARYBAR_PART)!.lockedWidth;
+			resizeWindow(1300);
+			resizeWindow(1600);
+			layout.setAuxiliaryBarMaximized(false);
+			const restored = widths();
+			resizeWindow(650);
+			resizeWindow(1600);
+
+			assert.deepStrictEqual({ maximizedLock, restored, relayout: layout.getSize(Parts.AUXILIARYBAR_PART).width, lockedWidth: views.get(Parts.AUXILIARYBAR_PART)!.lockedWidth }, {
+				maximizedLock: undefined,
+				restored: before,
+				relayout: 350,
+				lockedWidth: 350,
+			});
+		});
+
+		for (const panelPosition of [Position.BOTTOM, Position.TOP, Position.LEFT, Position.RIGHT]) {
+			test(`restoring a maximized locked ${positionToString(panelPosition)} panel after enlarging the window restores its locked size`, () => {
+				const { layout, resizeWindow } = createResizableLayout({
+					panelPosition,
+					widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+				});
+				const horizontal = isHorizontal(panelPosition);
+				if (!horizontal) {
+					layout.setSize(Parts.PANEL_PART, { width: 450, height: layout.getSize(Parts.PANEL_PART).height });
+				}
+				const panelSize = () => horizontal ? layout.getSize(Parts.PANEL_PART).height : layout.getSize(Parts.PANEL_PART).width;
+				const target = panelSize();
+
+				layout.setPartSizeLocked(Parts.PANEL_PART, true);
+				if (horizontal) {
+					resizeWindow(1600, 200);
+				} else {
+					resizeWindow(650);
+				}
+				const squeezed = panelSize();
+				assert.ok(squeezed < target);
+
+				layout.toggleMaximizedPanel();
+				resizeWindow(1600, 900);
+				layout.toggleMaximizedPanel();
+
+				assert.strictEqual(panelSize(), target);
+				assert.strictEqual(layout.isPartSizeLocked(Parts.PANEL_PART), true);
+			});
+		}
+
+		test('restoring a maximized locked secondary side bar after enlarging the window restores its locked width', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+
+			layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+			resizeWindow(650);
+			assert.ok(layout.getSize(Parts.AUXILIARYBAR_PART).width < 350);
+
+			layout.setAuxiliaryBarMaximized(true);
+			resizeWindow(1600);
+			layout.setAuxiliaryBarMaximized(false);
+
+			assert.strictEqual(layout.getSize(Parts.AUXILIARYBAR_PART).width, 350);
+			assert.strictEqual(layout.isPartSizeLocked(Parts.AUXILIARYBAR_PART), true);
+		});
+
+		test('restoring a maximized panel or secondary side bar that was unlocked while maximized uses its last non-maximized size', () => {
+			const panelCase = createResizableLayout({
+				panelPosition: Position.BOTTOM,
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+			const initialPanelHeight = panelCase.layout.getSize(Parts.PANEL_PART).height;
+			panelCase.layout.setPartSizeLocked(Parts.PANEL_PART, true);
+			panelCase.resizeWindow(1600, 200);
+			const squeezedPanelHeight = panelCase.layout.getSize(Parts.PANEL_PART).height;
+			assert.ok(squeezedPanelHeight < initialPanelHeight);
+			panelCase.layout.toggleMaximizedPanel();
+			panelCase.layout.setPartSizeLocked(Parts.PANEL_PART, false);
+			panelCase.resizeWindow(1600, 900);
+			panelCase.layout.toggleMaximizedPanel();
+			assert.strictEqual(panelCase.layout.getSize(Parts.PANEL_PART).height, squeezedPanelHeight);
+
+			const auxCase = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 350 }
+			});
+			auxCase.layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+			auxCase.resizeWindow(650);
+			const squeezedAuxWidth = auxCase.layout.getSize(Parts.AUXILIARYBAR_PART).width;
+			assert.ok(squeezedAuxWidth < 350);
+			auxCase.layout.setAuxiliaryBarMaximized(true);
+			auxCase.layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, false);
+			auxCase.resizeWindow(1600);
+			auxCase.layout.setAuxiliaryBarMaximized(false);
+			assert.strictEqual(auxCase.layout.getSize(Parts.AUXILIARYBAR_PART).width, squeezedAuxWidth);
+		});
+
+		for (const { name, groupCount, resize } of [
+			{ name: 'a height resize command', groupCount: 1, resize: (layout: Layout) => layout.resizePart(Parts.EDITOR_PART, 0, 40) },
+			{ name: 'an internal group resize', groupCount: 2, resize: (layout: Layout) => layout.resizePart(Parts.EDITOR_PART, 40, 0) },
+			{
+				name: 'a height-only setSize call', groupCount: 1, resize: (layout: Layout) => {
+					const { width, height } = layout.getSize(Parts.EDITOR_PART);
+					layout.setSize(Parts.EDITOR_PART, { width, height: height + 40 });
+				}
+			},
+		]) {
+			test(`a squeezed editor retains its locked width after ${name}`, () => {
+				const { layout, resizeWindow } = createResizableLayout({ editorGroupCount: groupCount });
+				const width = layout.getSize(Parts.EDITOR_PART).width;
+
+				layout.setPartSizeLocked(Parts.EDITOR_PART, true);
+				resizeWindow(650);
+				resize(layout);
+				resizeWindow(1600);
+
+				assert.strictEqual(layout.getSize(Parts.EDITOR_PART).width, width);
+			});
+		}
+
+		test('locking panel preserves height when bottom and width when right', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				panelPosition: Position.BOTTOM,
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+
+			const initialHeight = layout.getSize(Parts.PANEL_PART).height;
+			layout.setPartSizeLocked(Parts.PANEL_PART, true);
+
+			// Shrink window height so bottom panel gets squeezed, then restore
+			resizeWindow(1600, 200);
+			assert.ok(layout.getSize(Parts.PANEL_PART).height < initialHeight);
+
+			resizeWindow(1600, 900);
+			assert.strictEqual(layout.getSize(Parts.PANEL_PART).height, initialHeight);
+
+			// Now test vertical panel (right)
+			const vertical = createResizableLayout({
+				panelPosition: Position.RIGHT,
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+			const initialWidth = vertical.layout.getSize(Parts.PANEL_PART).width;
+			vertical.layout.setPartSizeLocked(Parts.PANEL_PART, true);
+
+			vertical.resizeWindow(900);
+			vertical.resizeWindow(1600);
+			assert.strictEqual(vertical.layout.getSize(Parts.PANEL_PART).width, initialWidth);
+		});
+
+		test('manual setSize updates the locked target size and onDidChangePartSizeLock fires on toggle', () => {
+			const { layout, resizeWindow } = createResizableLayout({
+				widths: { window: 1600, sideBar: 300, auxiliaryBar: 300 }
+			});
+
+			const events: { part: Parts; locked: boolean }[] = [];
+			store.add(layout.onDidChangePartSizeLock(e => events.push({ part: e.part, locked: e.locked })));
+
+			layout.togglePartSizeLocked(Parts.SIDEBAR_PART);
+			assert.strictEqual(layout.isPartSizeLocked(Parts.SIDEBAR_PART), true);
+
+			// User explicitly resizes the locked side bar to 400
+			layout.setSize(Parts.SIDEBAR_PART, { width: 400, height: layout.getSize(Parts.SIDEBAR_PART).height });
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 400);
+
+			// Shrink and restore should now restore to the updated 400px target
+			resizeWindow(650);
+			resizeWindow(1600);
+			assert.strictEqual(layout.getSize(Parts.SIDEBAR_PART).width, 400);
+
+			layout.togglePartSizeLocked(Parts.SIDEBAR_PART);
+			assert.strictEqual(layout.isPartSizeLocked(Parts.SIDEBAR_PART), false);
+			assert.deepStrictEqual(events, [
+				{ part: Parts.SIDEBAR_PART, locked: true },
+				{ part: Parts.SIDEBAR_PART, locked: false },
+			]);
+		});
+
+		test('lock state and locked size persist across reload even if saved while squeezed', () => {
+			const first = createResizableLayout({
+				widths: { window: 1600, sideBar: 320, auxiliaryBar: 340 }
+			});
+			first.layout.setPartSizeLocked(Parts.SIDEBAR_PART, true);
+			first.layout.setPartSizeLocked(Parts.AUXILIARYBAR_PART, true);
+
+			// Squeeze narrow before reload, and simulate squeezed persisted init sizes as well
+			first.resizeWindow(650);
+			const saved = first.save();
+			const squeezedInit = new Map(saved.initialization);
+			squeezedInit.set('sideBar.size', 170);
+			squeezedInit.set('auxiliaryBar.size', 170);
+
+			// Reload into full-width window: locked sizes are restored from saved runtime state
+			const reloaded = createResizableLayout({
+				widths: { window: 1600 },
+				saved: { ...saved, initialization: squeezedInit }
+			});
+			assert.strictEqual(reloaded.layout.isPartSizeLocked(Parts.SIDEBAR_PART), true);
+			assert.strictEqual(reloaded.layout.isPartSizeLocked(Parts.AUXILIARYBAR_PART), true);
+			assert.strictEqual(reloaded.layout.getSize(Parts.SIDEBAR_PART).width, 320);
+			assert.strictEqual(reloaded.layout.getSize(Parts.AUXILIARYBAR_PART).width, 340);
 		});
 	});
 });
