@@ -101,7 +101,7 @@ import { toRemoteSessionMessageMetadata } from '../../../../../../platform/agent
 import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type SessionAction, type ChatAction as AgentHostChatAction, type TerminalAction, type INotification, type IToolCallConfirmedAction, type ITurnStartedAction, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CompletionItemKind as AhpCompletionItemKind, type CompletionsParams, type CompletionsResult, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
@@ -26279,6 +26279,143 @@ suite('AgentHostChatContribution', () => {
 				lifecycle: SessionLifecycle.Ready,
 				activeTurn,
 			};
+		}
+
+		for (const { restored, approved } of [{ restored: false, approved: true }, { restored: true, approved: false }]) {
+			test(`observes metadata-free tool-owned read-only chats and routes ${approved ? 'approval' : 'denial'} (restored=${restored})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const backend = AgentSession.uri('copilot', `tool-owned-approval-${restored}`);
+				const sessionResource = URI.parse(`agent-host-copilot:/tool-owned-approval-${restored}`);
+				const parentChat = buildDefaultChatUri(backend.toString());
+				const childChat = `ahp-chat:/synthetic-tool-child-${restored}`;
+				const parentToolCallId = 'phase-call';
+				const childToolCallId = 'mcp-confirmation';
+				const modifiedAt = new Date().toISOString();
+				const pendingToolCall = {
+					status: ToolCallStatus.PendingConfirmation,
+					toolCallId: childToolCallId,
+					toolName: 'computer_use',
+					displayName: 'Computer use',
+					invocationMessage: 'Use computer',
+					confirmationTitle: 'Allow computer use?',
+					contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-server' },
+				} as ToolCallState;
+				const childTurn = createActiveTurn('child-turn', { text: 'Continue the task', origin: { kind: MessageKind.User } }, modifiedAt);
+				childTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
+				const childSummary = {
+					resource: childChat,
+					title: 'Tool-owned worker',
+					status: SessionStatus.InProgress,
+					modifiedAt,
+					origin: { kind: ChatOriginKind.Tool, chat: parentChat, toolCallId: parentToolCallId },
+					interactivity: ChatInteractivity.ReadOnly,
+				} as const;
+				agentHostService.chatStates.set(childChat, {
+					...createChatState(childSummary),
+					activeTurn: childTurn,
+				});
+				const confirmationRequest = {
+					id: 'mcp-confirmation-request',
+					kind: SessionInputRequestKind.ToolConfirmation,
+					chat: childChat,
+					turnId: childTurn.id,
+					toolCall: pendingToolCall,
+				};
+				const addConfirmationRequest = () => agentHostService.fireAction({
+					channel: backend.toString(),
+					action: { type: ActionType.SessionInputNeededSet, request: confirmationRequest },
+					serverSeq: 90,
+					origin: undefined,
+				});
+
+				let chatSession: IChatSession;
+				let liveTurn: Awaited<ReturnType<typeof startTurn>> | undefined;
+				if (restored) {
+					const summary: SessionSummary = {
+						resource: backend.toString(), provider: 'copilot', title: 'Parent', status: SessionStatus.InProgress,
+						createdAt: modifiedAt, modifiedAt,
+					};
+					const parentTurn = createActiveTurn('parent-turn', { text: 'Start a worker', origin: { kind: MessageKind.User } }, modifiedAt);
+					parentTurn.responseParts.push({
+						kind: ResponsePartKind.ToolCall,
+						toolCall: {
+							toolCallId: parentToolCallId,
+							toolName: 'workflow_phase',
+							displayName: 'Run phase',
+							invocationMessage: 'Running phase',
+							status: ToolCallStatus.Running,
+							confirmed: ToolCallConfirmationReason.NotNeeded,
+						},
+					});
+					agentHostService.sessionStates.set(backend.toString(), {
+						...createSessionState(summary),
+						lifecycle: SessionLifecycle.Ready,
+						defaultChat: parentChat,
+						chats: [childSummary],
+						activeTurn: parentTurn,
+					});
+					chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+					disposables.add(toDisposable(() => chatSession.dispose()));
+					addConfirmationRequest();
+				} else {
+					const sessionState = createSessionState({
+						resource: backend.toString(), provider: 'copilot', title: 'Parent', status: SessionStatus.InProgress,
+						createdAt: modifiedAt, modifiedAt,
+					});
+					sessionState.defaultChat = parentChat;
+					agentHostService.sessionStates.set(backend.toString(), sessionState);
+					liveTurn = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+					chatSession = liveTurn.chatSession;
+					agentHostService.fireAction({
+						channel: backend.toString(),
+						action: { type: ActionType.SessionChatAdded, summary: childSummary },
+						serverSeq: 89,
+						origin: undefined,
+					});
+					addConfirmationRequest();
+					liveTurn.fire(chatToolCallStart(liveTurn.turnId, parentToolCallId, 'workflow_phase', 'Run phase'));
+					liveTurn.fire(chatToolCallReady(liveTurn.turnId, parentToolCallId, 'Running phase', { confirmed: ToolCallConfirmationReason.NotNeeded }));
+				}
+
+				await timeout(0);
+				const progress = (chatSession as unknown as { progressObs: IObservable<IChatProgress[]> }).progressObs.get();
+				const renderedParts = [...progress, ...(liveTurn?.collected.flat() ?? [])];
+				const confirmationInvocations = renderedParts.filter((part): part is IChatToolInvocation =>
+					part.kind === 'toolInvocation' && part.toolCallId === childToolCallId);
+				const invocation = confirmationInvocations[0];
+				assert.ok(invocation);
+				IChatToolInvocation.confirmWith(invocation, approved
+					? { type: ToolConfirmKind.UserAction }
+					: { type: ToolConfirmKind.Denied, source: 'user' });
+				await timeout(0);
+
+				const sent = agentHostService.dispatchedActions.find(entry => entry.channel === childChat
+					&& entry.action.type === ActionType.ChatToolCallConfirmed
+					&& entry.action.toolCallId === childToolCallId);
+				const parentInvocation = renderedParts.find((part): part is IChatToolInvocation => part.kind === 'toolInvocation' && part.toolCallId === parentToolCallId);
+				const parentSubagentData = parentInvocation?.toolSpecificData?.kind === 'subagent' ? parentInvocation.toolSpecificData : undefined;
+				assert.deepStrictEqual({
+					parentPresentation: parentInvocation?.toolSpecificData?.kind,
+					parentDescription: parentSubagentData?.description,
+					confirmationCount: confirmationInvocations.length,
+					confirmationState: invocation.state.get().type,
+					channel: sent?.channel,
+					turnId: sent?.action.type === ActionType.ChatToolCallConfirmed ? sent.action.turnId : undefined,
+					approved: sent?.action.type === ActionType.ChatToolCallConfirmed ? sent.action.approved : undefined,
+				}, {
+					parentPresentation: 'subagent',
+					parentDescription: 'Tool-owned worker',
+					confirmationCount: 1,
+					confirmationState: approved ? IChatToolInvocation.StateKind.Executing : IChatToolInvocation.StateKind.Cancelled,
+					channel: childChat,
+					turnId: childTurn.id,
+					approved,
+				});
+				if (liveTurn) {
+					liveTurn.fire(chatTurnComplete(liveTurn.turnId, 100));
+					await liveTurn.turnPromise;
+				}
+			}));
 		}
 
 		for (const restored of [false, true]) {

@@ -1343,6 +1343,11 @@ export class ChatService extends Disposable implements IChatService {
 					ensureCancellationTracking();
 				}
 
+				// Session progress can remove temporary items while a streamed turn remains active.
+				if (progressArray.length < lastProgressLength) {
+					lastProgressLength = progressArray.length;
+				}
+
 				// Process only new progress items
 				if (streamingRequest && progressArray.length > lastProgressLength) {
 					const newProgress = progressArray.slice(lastProgressLength);

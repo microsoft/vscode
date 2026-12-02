@@ -358,7 +358,7 @@ interface ISubagentContext {
 	/** Active child-chat observers keyed by their spawning tool call. */
 	readonly observations: DisposableMap<string, SubagentChatObservation>;
 	readonly snapshots: Map<string, { readonly toolCalls: Map<string, ChatToolInvocation | IChatToolInvocationSerialized>; readonly completedTurnIds: Set<string> }>;
-	readonly chats: IObservable<readonly { readonly resource: string; readonly parentChat: string; readonly toolCallId: string; readonly status: SessionStatus; readonly modifiedAt: string }[]>;
+	readonly chats: IObservable<readonly { readonly resource: string; readonly parentChat: string; readonly toolCallId: string; readonly title: string; readonly status: SessionStatus; readonly modifiedAt: string }[]>;
 }
 
 class SubagentChatObservation extends DisposableStore {
@@ -1072,6 +1072,13 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 	appendProgress(items: IChatProgress[]): void {
 		const current = this.progressObs.get();
 		this.progressObs.set([...current, ...items], undefined);
+	}
+
+	removeProgress(item: IChatProgress): void {
+		const current = this.progressObs.get();
+		if (current.includes(item)) {
+			this.progressObs.set(current.filter(candidate => candidate !== item), undefined);
+		}
 	}
 
 	/**
@@ -3355,6 +3362,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const chatURI = initial.chat.toString();
 
 			if (!this._isOwnedClientToolRequest(initial)) {
+				if (initial.kind === SessionInputRequestKind.ToolConfirmation
+					&& initial.toolCall.contributor?.kind !== ToolCallContributorKind.Client) {
+					this._watchForUnobservedToolConfirmation(request$, backendSession, sessionResource, itemStore);
+				}
 				return;
 			}
 
@@ -3467,6 +3478,97 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 				}));
 			}
+		}));
+	}
+
+	private _watchForUnobservedToolConfirmation(
+		request$: IObservable<ObservedSessionInputRequest>,
+		backendSession: URI,
+		sessionResource: URI,
+		store: DisposableStore,
+	): void {
+		const fallback = store.add(new MutableDisposable<DisposableStore>());
+		let fallbackKey: string | undefined;
+		let fallbackInvocation: ChatToolInvocation | undefined;
+		store.add(autorun(reader => {
+			const request = request$.read(reader);
+			if (request.kind !== SessionInputRequestKind.ToolConfirmation
+				|| request.toolCall.status !== ToolCallStatus.PendingConfirmation
+				|| request.toolCall.contributor?.kind === ToolCallContributorKind.Client) {
+				fallback.clear();
+				return;
+			}
+
+			const toolCallKey = this._toolCallKey(request.chat, request.turnId, request.toolCall.toolCallId);
+			if (this._renderedRequests.read(reader).has(toolCallKey)) {
+				fallback.clear();
+				return;
+			}
+			const owner = this._getClientToolOwner(backendSession, sessionResource);
+			if (!this._activeClientEntries.has(owner.sessionResource)) {
+				fallback.clear();
+				return;
+			}
+			const chatSession = this._activeSessions.get(owner.sessionResource);
+			if (!chatSession) {
+				fallback.clear();
+				return;
+			}
+			if (fallback.value) {
+				if (fallbackKey === toolCallKey && fallbackInvocation) {
+					fallbackInvocation.updatePreparedInvocation(
+						toolCallStateToPreparedInvocation(request.toolCall, backendSession, this._config.connectionAuthority, owner.sessionResource.authority, undefined, this._config.connection.resourceUris),
+						fallbackInvocation.parameters,
+					);
+					return;
+				}
+				fallback.clear();
+			}
+
+			const confirmationStore = new DisposableStore();
+			const cancellation = confirmationStore.add(new CancellationTokenSource());
+			const invocation = toolCallStateToInvocation(
+				request.toolCall,
+				undefined,
+				backendSession,
+				this._config.connectionAuthority,
+				owner.sessionResource.authority,
+				undefined,
+				this._config.connection.resourceUris,
+			);
+			fallbackKey = toolCallKey;
+			fallbackInvocation = invocation;
+			confirmationStore.add(toDisposable(() => {
+				cancellation.cancel();
+				if (!IChatToolInvocation.isComplete(invocation)) {
+					invocation.didExecuteTool(undefined);
+				}
+				chatSession.removeProgress(invocation);
+				if (fallbackInvocation === invocation) {
+					fallbackKey = undefined;
+					fallbackInvocation = undefined;
+				}
+			}));
+			fallback.value = confirmationStore;
+			chatSession.appendProgress([invocation]);
+			const getPendingCall = () => {
+				const current = request$.read(undefined);
+				return current.kind === SessionInputRequestKind.ToolConfirmation
+					&& current.toolCall.status === ToolCallStatus.PendingConfirmation
+					&& this._toolCallKey(current.chat, current.turnId, current.toolCall.toolCallId) === toolCallKey
+					? current.toolCall
+					: undefined;
+			};
+			this._signalToolConfirmation();
+			this._awaitToolConfirmation(
+				invocation,
+				request.toolCall.toolCallId,
+				backendSession,
+				request.turnId,
+				cancellation.token,
+				getPendingCall,
+				request.chat,
+			);
 		}));
 	}
 
@@ -5406,7 +5508,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			observations: store.add(new DisposableMap()),
 			snapshots,
 			chats: derivedOpts({ equalsFn: equals }, reader => sessionState.read(reader)?.chats.flatMap(chat =>
-				chat.origin?.kind === ChatOriginKind.Tool ? [{ resource: chat.resource, parentChat: chat.origin.chat, toolCallId: chat.origin.toolCallId, status: chat.status, modifiedAt: chat.modifiedAt }] : []
+				chat.origin?.kind === ChatOriginKind.Tool ? [{ resource: chat.resource, parentChat: chat.origin.chat, toolCallId: chat.origin.toolCallId, title: chat.title, status: chat.status, modifiedAt: chat.modifiedAt }] : []
 			) ?? []),
 		};
 	}
@@ -5417,7 +5519,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (snapshotTools && !snapshotTools.has(toolCall.toolCallId)) {
 			snapshotTools.set(toolCall.toolCallId, invocation);
 		}
-		if (!canOwnSubagentChat(toolCall)) {
+		const hasCatalogChild = context.chats.get().some(chat => chat.parentChat === opts.chatURI && chat.toolCallId === toolCall.toolCallId);
+		if (!canOwnSubagentChat(toolCall) && !hasCatalogChild
+			&& toolCall.status !== ToolCallStatus.Streaming
+			&& toolCall.status !== ToolCallStatus.Running
+			&& toolCall.status !== ToolCallStatus.PendingConfirmation) {
 			return;
 		}
 		let tracked = context.toolCalls.get(toolCall.toolCallId);
@@ -5458,17 +5564,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		subagentContext: ISubagentContext,
 	): void {
 		const toolCallId = toolCall.toolCallId;
-		if (!canOwnSubagentChat(toolCall)) {
-			return;
-		}
 		const observation = subagentContext.observations.get(toolCallId);
 		const isObserved = !!observation;
 		const currentData = invocation.toolSpecificData?.kind === 'subagent' ? invocation.toolSpecificData : undefined;
 		const prepared = toolCallStateToPreparedInvocation(toolCall, opts.backendSession, this._config.connectionAuthority, opts.sessionResource.authority, undefined, this._config.connection.resourceUris);
-		const protocolData = prepared.toolSpecificData?.kind === 'subagent' ? prepared.toolSpecificData : undefined;
-		if (!protocolData) {
-			return;
-		}
 		// Host-advertised resources are authoritative when duplicate catalog edges exist.
 		const advertisedChatResource = readToolCallMeta(toolCall).subagentChatUri;
 		const chats = subagentContext.chats.read(reader);
@@ -5476,6 +5575,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const childChat = advertisedChatResource === undefined
 			? childChats[0]
 			: childChats.find(chat => chat.resource === advertisedChatResource);
+		if (!canOwnSubagentChat(toolCall) && !childChat) {
+			return;
+		}
+		const protocolData = prepared.toolSpecificData?.kind === 'subagent'
+			? prepared.toolSpecificData
+			: childChat ? {
+				kind: 'subagent' as const,
+				hasStarted: true,
+				description: childChat.title,
+				chatResource: childChat.resource,
+				isChatAvailable: false,
+			} : undefined;
+		if (!protocolData) {
+			return;
+		}
 		// Only positively identified older hosts get a derived URI; any other host stamps the resource or lists the chat in the catalog.
 		const chatResource = advertisedChatResource ?? childChat?.resource ?? protocolData.chatResource ?? currentData?.chatResource;
 		const childChatUri = chatResource ?? this._getOlderHostSubagentChatUri(opts.backendSession.toString(), toolCallId);
