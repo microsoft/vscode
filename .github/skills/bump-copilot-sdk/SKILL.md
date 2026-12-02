@@ -151,3 +151,12 @@ The PR is public: don't include internal links, such as Azure DevOps builds or p
 - Clearly flag anything that still needs a human decision under **Needs human review**. Explain the VS Code behavior or assumption at stake, what the investigation established, and the specific decision needed. Include enough background for a reviewer who doesn't know the feature; link public sources in the PR and keep private links and details out of it.
 
 The final response to the user gives the PR link and its draft state, the versions, the GitHub CI and pipeline 720 results (or that 720 was skipped at the user's request), each change and why it was needed, and any open risks. If something outside your control blocks completion, such as an unfinished upstream release, missing access, or an upstream regression, report the task as incomplete and name the blocker.
+
+## CI mode
+
+The `copilot-sdk-bump` workflow (`.github/workflows/copilot-sdk-bump.md`) runs this skill without a person, private access or credentials:
+
+- Steps 1 and 2 run before you start: a deterministic job resolves the version from public npm, checks its registry signatures, updates the pins and lockfiles, and opens the draft PR. You can't change manifests or lockfiles. A version missing from the VS Code feed fails pipeline 720, which the maintainer runs.
+- Step 3: without `github/copilot-agent-runtime`, use the package in `node_modules` and the public `microsoft/copilot-sdk` repository, and say what you couldn't check.
+- Step 4: re-recording model traffic needs credentials, so list the affected tests under **Needs human review**.
+- Step 5: don't queue 720 or wait for CI, which a PR from `GITHUB_TOKEN` doesn't start. The maintainer starts both before merging.

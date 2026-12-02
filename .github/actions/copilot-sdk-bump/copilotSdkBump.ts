@@ -1,0 +1,591 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+// Deterministic steps of the Copilot SDK bump agentic workflow (.github/workflows/copilot-sdk-bump.md).
+// They only read public npm and use the workflow's GITHUB_TOKEN. They are the only code that changes
+// the SDK pins and lockfiles: the agent that adapts the code can't change package manifests or lockfiles.
+
+import { execFileSync } from 'node:child_process';
+import { verify } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+
+export const SDK = '@microsoft/copilot-sdk';
+export const PLATFORMS = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'linuxmusl-arm64', 'linuxmusl-x64', 'win32-arm64', 'win32-x64'] as const;
+export const SDK_PACKAGES: readonly string[] = [SDK, ...PLATFORMS.map(platform => `${SDK}-${platform}`)];
+/** The only files that the bump changes (bump-copilot-sdk skill, step 2). */
+export const BUMP_FILES: readonly string[] = ['package.json', 'remote/package.json', 'pnpm-lock.yaml', 'remote/pnpm-lock.yaml'];
+export const LABEL = 'copilot-sdk-auto-upgrade';
+export const BRANCH_PREFIX = 'copilot-sdk-bump/';
+const BASE_BRANCH = 'main';
+const REGISTRY = 'https://registry.npmjs.org';
+
+// Exact releases only: no ranges, tags or build metadata. This also keeps versions safe to use in
+// branch names, commands and file contents.
+const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+type RequestParameters = Readonly<Record<string, unknown>>;
+
+interface IGitHub {
+	request<T>(route: string, parameters?: RequestParameters): Promise<{ readonly data: T }>;
+}
+
+interface IContext {
+	readonly ref?: string;
+	readonly repo: { readonly owner: string; readonly repo: string };
+}
+
+interface ICore {
+	info(message: string): void;
+	setOutput(name: string, value: string): void;
+	setFailed(message: string): void;
+}
+
+export interface IRegistrySignature {
+	readonly keyid: string;
+	readonly sig: string;
+}
+
+export interface IVersionManifest {
+	readonly name: string;
+	readonly version: string;
+	readonly copilotCliVersion?: unknown;
+	readonly optionalDependencies?: Readonly<Record<string, string>>;
+	readonly dist?: { readonly integrity?: string; readonly signatures?: readonly IRegistrySignature[] };
+}
+
+export interface IPackument {
+	readonly 'dist-tags'?: Readonly<Record<string, string>>;
+	readonly versions?: Readonly<Record<string, IVersionManifest>>;
+	readonly time?: Readonly<Record<string, string>>;
+}
+
+/** A key of https://registry.npmjs.org/-/npm/v1/keys. */
+export interface IRegistryKey {
+	readonly keyid: string;
+	readonly key: string;
+	readonly expires: string | null;
+}
+
+/** Fetches JSON from the registry, or returns undefined for a 404. */
+export type FetchJson = (url: string) => Promise<unknown>;
+
+export function isVersion(value: unknown): value is string {
+	return typeof value === 'string' && VERSION_PATTERN.test(value);
+}
+
+/** Compares two exact versions by semver precedence. */
+export function compareVersions(a: string, b: string): number {
+	const [, aMajor, aMinor, aPatch, aPre] = VERSION_PATTERN.exec(a) ?? [];
+	const [, bMajor, bMinor, bPatch, bPre] = VERSION_PATTERN.exec(b) ?? [];
+	if (aMajor === undefined || bMajor === undefined) {
+		throw new Error(`Not an exact version: ${aMajor === undefined ? a : b}`);
+	}
+	for (const [x, y] of [[aMajor, bMajor], [aMinor, bMinor], [aPatch, bPatch]]) {
+		if (Number(x) !== Number(y)) {
+			return Number(x) - Number(y);
+		}
+	}
+	if (aPre === undefined || bPre === undefined) {
+		return aPre === bPre ? 0 : aPre === undefined ? 1 : -1;
+	}
+	const aIds = aPre.split('.');
+	const bIds = bPre.split('.');
+	for (let i = 0; i < Math.min(aIds.length, bIds.length); i++) {
+		const x = aIds[i];
+		const y = bIds[i];
+		if (x === y) {
+			continue;
+		}
+		const xNumeric = /^\d+$/.test(x);
+		const yNumeric = /^\d+$/.test(y);
+		if (xNumeric && yNumeric) {
+			return Number(x) - Number(y);
+		}
+		return xNumeric ? -1 : yNumeric ? 1 : x < y ? -1 : 1;
+	}
+	return aIds.length - bIds.length;
+}
+
+/** The newer of the `latest` and `prerelease` tags, when it's newer than the pin (the skill's "latest"). */
+export function chooseVersion(current: string, distTags: Readonly<Record<string, string>>): string | undefined {
+	const newest = [distTags.latest, distTags.prerelease].filter(isVersion).sort(compareVersions).at(-1);
+	return newest !== undefined && compareVersions(newest, current) > 0 ? newest : undefined;
+}
+
+/**
+ * Verifies the npm registry's ECDSA signature over `<name>@<version>:<integrity>` with a key that was
+ * valid when the version was published, as `npm audit signatures` does. Returns the problem, if any.
+ */
+export function checkRegistrySignature(manifest: IVersionManifest, publishedAt: string | undefined, keys: readonly IRegistryKey[]): string | undefined {
+	const id = `${manifest.name}@${manifest.version}`;
+	const integrity = manifest.dist?.integrity;
+	if (typeof integrity !== 'string' || !integrity.startsWith('sha512-')) {
+		return `${id} has no sha512 integrity`;
+	}
+	const published = publishedAt ? Date.parse(publishedAt) : NaN;
+	if (Number.isNaN(published)) {
+		return `${id} has no publish time`;
+	}
+	for (const signature of manifest.dist?.signatures ?? []) {
+		const key = keys.find(candidate => candidate.keyid === signature.keyid);
+		if (!key || (key.expires && Date.parse(key.expires) < published)) {
+			continue;
+		}
+		try {
+			const publicKey = { key: Buffer.from(key.key, 'base64'), format: 'der' as const, type: 'spki' as const };
+			if (verify('sha256', Buffer.from(`${id}:${integrity}`), publicKey, Buffer.from(signature.sig, 'base64'))) {
+				return undefined;
+			}
+		} catch {
+			// An unusable key or signature counts as unverified.
+		}
+	}
+	return `${id} has no valid npm registry signature`;
+}
+
+export interface IReleaseCheck {
+	/** The SDK's Copilot runtime version, for `copilotRuntimeVersion`. */
+	readonly runtimeVersion?: string;
+	/** The integrity of each package whose registry signature verified. The lockfiles must record exactly these. */
+	readonly integrities: Readonly<Record<string, string>>;
+	/** Packages that npm doesn't have yet. A later run tries again. */
+	readonly pending: readonly string[];
+	/** Anything else that's wrong. A person has to look. */
+	readonly problems: readonly string[];
+}
+
+/** Checks that the SDK and all of its platform packages are published at `version` and signed by npm. */
+export function checkRelease(version: string, packuments: ReadonlyMap<string, IPackument | undefined>, keys: readonly IRegistryKey[]): IReleaseCheck {
+	const sdk = packuments.get(SDK)?.versions?.[version];
+	if (!sdk) {
+		return { integrities: {}, pending: [], problems: [`${SDK}@${version} isn't on npm`] };
+	}
+	const integrities: Record<string, string> = {};
+	const pending: string[] = [];
+	const problems: string[] = [];
+	const runtimeVersion = isVersion(sdk.copilotCliVersion) ? sdk.copilotCliVersion : undefined;
+	if (!runtimeVersion) {
+		problems.push(`${SDK}@${version} has no valid copilotCliVersion`);
+	}
+	const expected = Object.fromEntries(SDK_PACKAGES.slice(1).map(name => [name, version]));
+	if (!isDeepStrictEqual({ ...sdk.optionalDependencies }, expected)) {
+		problems.push(`${SDK}@${version} doesn't depend on exactly its ${PLATFORMS.length} platform packages at ${version}`);
+	}
+	for (const name of SDK_PACKAGES) {
+		const packument = packuments.get(name);
+		const manifest = packument?.versions?.[version];
+		if (!manifest) {
+			pending.push(`${name}@${version}`);
+			continue;
+		}
+		const problem = checkRegistrySignature(manifest, packument?.time?.[version], keys);
+		if (problem) {
+			problems.push(problem);
+		} else {
+			integrities[name] = manifest.dist!.integrity!;
+		}
+	}
+	return { runtimeVersion, integrities, pending, problems };
+}
+
+const INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
+
+/** Parses the `integrities` output of `detect`: an integrity for each of the SDK packages. */
+export function parseIntegrities(value: string | undefined): Readonly<Record<string, string>> {
+	const integrities: unknown = JSON.parse(value || 'null');
+	if (!integrities || typeof integrities !== 'object' || !isDeepStrictEqual(Object.keys(integrities).sort(), [...SDK_PACKAGES].sort())
+		|| !Object.values(integrities).every(integrity => typeof integrity === 'string' && INTEGRITY_PATTERN.test(integrity))) {
+		throw new Error(`Expected a sha512 integrity for each of ${SDK_PACKAGES.join(', ')}`);
+	}
+	return integrities as Readonly<Record<string, string>>;
+}
+
+/** Checks a `package.json`: only the SDK pin and `copilotRuntimeVersion` may change, to these exact values. */
+export function checkManifestChange(file: string, before: string, after: string, version: string, runtimeVersion: string): string[] {
+	const original = JSON.parse(before);
+	const updated = JSON.parse(after);
+	const problems: string[] = [];
+	if (updated.dependencies?.[SDK] !== version) {
+		problems.push(`${file}: ${SDK} is ${JSON.stringify(updated.dependencies?.[SDK])}, not ${version}`);
+	}
+	if (updated.copilotRuntimeVersion !== runtimeVersion) {
+		problems.push(`${file}: copilotRuntimeVersion is ${JSON.stringify(updated.copilotRuntimeVersion)}, not ${runtimeVersion}`);
+	}
+	const restored = { ...updated, dependencies: { ...updated.dependencies, [SDK]: original.dependencies?.[SDK] }, copilotRuntimeVersion: original.copilotRuntimeVersion };
+	if (!isDeepStrictEqual(restored, original)) {
+		problems.push(`${file}: changed more than the ${SDK} pin and copilotRuntimeVersion`);
+	}
+	return problems;
+}
+
+// The level at which each top-level section of a pnpm lockfile is split into blocks: one block per
+// package or snapshot, and one per direct dependency of each importer. Other sections are one block.
+const BLOCK_LEVELS: Readonly<Record<string, number>> = { importers: 3, packages: 1, snapshots: 1 };
+
+function keyOf(line: string): string {
+	const text = line.trim();
+	const quoted = /^'((?:[^']|'')*)':/.exec(text);
+	if (quoted) {
+		return quoted[1].replace(/''/g, `'`);
+	}
+	const colon = text.indexOf(':');
+	return colon < 0 ? text : text.slice(0, colon);
+}
+
+/**
+ * Splits a pnpm lockfile (version 9, as pnpm writes it) into blocks keyed by their path, for example
+ * `1 > packages > zod@4.6.7` or `1 > importers > . > dependencies > @microsoft/copilot-sdk`, where the
+ * first number is the YAML document. Each block is the exact text of its lines, so any change shows.
+ */
+export function lockfileBlocks(content: string): Map<string, string> {
+	const blocks = new Map<string, string>();
+	let document = 0;
+	let keys: string[] = [];
+	let current: string | undefined;
+	const lines = content.split(/\r?\n/);
+	for (const [index, line] of lines.entries()) {
+		if (line.trim() === '') {
+			continue;
+		}
+		if (line === '---') {
+			document += index === 0 ? 0 : 1;
+			keys = [];
+			current = undefined;
+			continue;
+		}
+		const indent = line.length - line.trimStart().length;
+		if (indent % 2 !== 0) {
+			throw new Error(`Unexpected indentation in the lockfile: ${line}`);
+		}
+		const level = indent / 2;
+		const blockLevel = level === 0 ? 0 : BLOCK_LEVELS[keys[0]] ?? 0;
+		if (level <= blockLevel) {
+			if (level > keys.length) {
+				throw new Error(`Unexpected nesting in the lockfile: ${line}`);
+			}
+			keys = [...keys.slice(0, level), keyOf(line)];
+			current = [document, ...keys].join(' > ');
+			if (blocks.has(current)) {
+				throw new Error(`Duplicate key in the lockfile: ${current}`);
+			}
+			blocks.set(current, `${line}\n`);
+		} else if (current === undefined) {
+			throw new Error(`Unexpected line in the lockfile: ${line}`);
+		} else {
+			blocks.set(current, `${blocks.get(current)}${line}\n`);
+		}
+	}
+	return blocks;
+}
+
+/** The package name of a `packages` or `snapshots` key such as `@scope/name@1.0.0(peer@2.0.0)`. */
+function packageName(key: string): string {
+	const at = key.indexOf('@', 1);
+	return at < 0 ? key : key.slice(0, at);
+}
+
+/** The SDK package and version of a block of the lockfile that the bump may change, if it is one. */
+function sdkBlock(blockPath: string): { readonly name: string; readonly version?: string } | undefined {
+	const [document, section, entry, kind, dependency] = blockPath.split(' > ');
+	if (document === '1' && (section === 'packages' || section === 'snapshots') && entry !== undefined && SDK_PACKAGES.includes(packageName(entry))) {
+		const name = packageName(entry);
+		return { name, version: entry.slice(name.length + 1).replace(/\(.*$/, '') };
+	}
+	if (document === '1' && section === 'importers' && entry === '.' && kind === 'dependencies' && dependency === SDK) {
+		return { name: SDK };
+	}
+	return undefined;
+}
+
+/**
+ * Checks a lockfile: only the root importer's SDK dependency and the records of the SDK and its
+ * platform packages may change. They must all be at `version`, with exactly the integrities whose npm
+ * signatures `detect` verified, and the SDK's snapshot must reference its platform packages at
+ * `version`. Every other record stays byte for byte, including its integrity hash.
+ */
+export function checkLockfileChange(file: string, before: string, after: string, version: string, integrities: Readonly<Record<string, string>>): string[] {
+	const original = lockfileBlocks(before);
+	const updated = lockfileBlocks(after);
+	const problems: string[] = [];
+	for (const blockPath of new Set([...original.keys(), ...updated.keys()])) {
+		if (!sdkBlock(blockPath) && original.get(blockPath) !== updated.get(blockPath)) {
+			problems.push(`${file}: ${!original.has(blockPath) ? 'added' : !updated.has(blockPath) ? 'removed' : 'changed'} ${blockPath}`);
+		}
+	}
+	const importer = updated.get(`1 > importers > . > dependencies > ${SDK}`) ?? '';
+	if (!importer.includes(` specifier: ${version}\n`) || !importer.includes(` version: ${version}\n`)) {
+		problems.push(`${file}: the root importer doesn't pin ${SDK} to ${version}`);
+	}
+	for (const name of SDK_PACKAGES) {
+		const record = updated.get(`1 > packages > ${name}@${version}`);
+		if (!record) {
+			problems.push(`${file}: no record of ${name}@${version}`);
+		} else if (!record.includes(`\n    resolution: {integrity: ${integrities[name]}}\n`)) {
+			problems.push(`${file}: ${name}@${version} isn't resolved by the integrity that npm signed`);
+		}
+		const snapshot = updated.get(`1 > snapshots > ${name}@${version}`);
+		if (!snapshot) {
+			problems.push(`${file}: no snapshot of ${name}@${version}`);
+		} else if (name === SDK && !PLATFORMS.every(platform => snapshot.includes(`\n      '${SDK}-${platform}': ${version}\n`))) {
+			problems.push(`${file}: the snapshot of ${SDK}@${version} doesn't reference its platform packages at ${version}`);
+		}
+	}
+	for (const blockPath of updated.keys()) {
+		const block = sdkBlock(blockPath);
+		if (block?.version !== undefined && block.version !== version) {
+			problems.push(`${file}: still has ${block.name}@${block.version}`);
+		}
+	}
+	return problems.length > 20 ? [...problems.slice(0, 20), `${file}: and ${problems.length - 20} more`] : problems;
+}
+
+export interface IBumpFiles {
+	/** The file at the base commit. */
+	readBase(file: string): string;
+	/** The file in the working tree. */
+	readCurrent(file: string): string;
+	/** The changed and untracked paths of the working tree, to report unexpected changes. */
+	readonly changedFiles: readonly string[];
+}
+
+/** Checks that the working tree holds exactly the bump. Returns the problems, or none. */
+export function checkBump(files: IBumpFiles, version: string, runtimeVersion: string, integrities: Readonly<Record<string, string>>): string[] {
+	const problems: string[] = [];
+	const unexpected = files.changedFiles.filter(file => !BUMP_FILES.includes(file));
+	if (unexpected.length > 0) {
+		problems.push(`Changed files other than the pins and lockfiles: ${unexpected.join(', ')}`);
+	}
+	for (const file of BUMP_FILES) {
+		const before = files.readBase(file);
+		const after = files.readCurrent(file);
+		if (before === after) {
+			problems.push(`${file} didn't change`);
+			continue;
+		}
+		problems.push(...(file.endsWith('package.json') ? checkManifestChange(file, before, after, version, runtimeVersion) : checkLockfileChange(file, before, after, version, integrities)));
+	}
+	return problems;
+}
+
+/** Sets `copilotRuntimeVersion` in a `package.json`, keeping its formatting. */
+export function setRuntimeVersion(content: string, runtimeVersion: string): string {
+	const pattern = /("copilotRuntimeVersion"\s*:\s*")[^"]*(")/g;
+	if ((content.match(pattern) ?? []).length !== 1) {
+		throw new Error('Expected exactly one copilotRuntimeVersion field');
+	}
+	return content.replace(pattern, `$1${runtimeVersion}$2`);
+}
+
+/** The open pull request, if any, that already bumps the SDK to `version`, whether a person or this workflow opened it. */
+export async function findBumpPullRequest(github: IGitHub, owner: string, repo: string, version: string): Promise<number | undefined> {
+	const { data } = await github.request<{ readonly items: readonly { readonly number: number; readonly title: string }[] }>('GET /search/issues', {
+		q: `repo:${owner}/${repo} is:pr is:open in:title "${version}"`,
+		per_page: 100,
+	});
+	const mentionsVersion = new RegExp(`(^|[^\\w.-])${version.replace(/\./g, '\\.')}($|[^\\w.-])`);
+	return data.items.find(item => /copilot[ -]?sdk/i.test(item.title) && mentionsVersion.test(item.title))?.number;
+}
+
+async function branchExists(github: IGitHub, owner: string, repo: string, branch: string): Promise<boolean> {
+	try {
+		await github.request('GET /repos/{owner}/{repo}/git/ref/{ref}', { owner, repo, ref: `heads/${branch}` });
+		return true;
+	} catch (error) {
+		if ((error as { status?: number }).status === 404) {
+			return false;
+		}
+		throw error;
+	}
+}
+
+async function fetchRegistryJson(url: string): Promise<unknown> {
+	for (let attempt = 1; ; attempt++) {
+		const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(60_000) });
+		if (response.status === 404) {
+			return undefined;
+		}
+		if (response.ok) {
+			return response.json();
+		}
+		if (attempt === 3 || response.status < 500) {
+			throw new Error(`GET ${url} returned HTTP ${response.status}`);
+		}
+	}
+}
+
+function workspaceOf(env: NodeJS.ProcessEnv): string {
+	return env.GITHUB_WORKSPACE || process.cwd();
+}
+
+function readPin(workspace: string, file: string): unknown {
+	return JSON.parse(readFileSync(path.join(workspace, file), 'utf8')).dependencies?.[SDK];
+}
+
+/**
+ * `detect`: decides whether to bump, and to which version. Skips when the pin is current, a platform
+ * package isn't published yet, or a pull request or branch for the version already exists.
+ */
+export async function detect(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv, fetchJson: FetchJson = fetchRegistryJson): Promise<void> {
+	core.setOutput('proceed', 'false');
+	const { owner, repo } = context.repo;
+	const workspace = workspaceOf(env);
+	const current = readPin(workspace, 'package.json');
+	const remote = readPin(workspace, 'remote/package.json');
+	if (!isVersion(current) || current !== remote) {
+		core.setFailed(`Expected the same exact ${SDK} pin in package.json and remote/package.json, found ${JSON.stringify(current)} and ${JSON.stringify(remote)}`);
+		return;
+	}
+	const requested = env.REQUESTED_VERSION?.trim();
+	if (requested && !isVersion(requested)) {
+		core.setFailed(`${JSON.stringify(requested)} isn't an exact version`);
+		return;
+	}
+	const sdk = await fetchJson(`${REGISTRY}/${SDK}`) as IPackument | undefined;
+	const version = requested || chooseVersion(current, sdk?.['dist-tags'] ?? {});
+	if (!version || version === current) {
+		core.info(`${SDK} is already pinned to ${current}. Nothing to do.`);
+		return;
+	}
+	const packuments = new Map<string, IPackument | undefined>([[SDK, sdk]]);
+	for (const name of SDK_PACKAGES.slice(1)) {
+		packuments.set(name, await fetchJson(`${REGISTRY}/${name}`) as IPackument | undefined);
+	}
+	const keys = (await fetchJson(`${REGISTRY}/-/npm/v1/keys`) as { readonly keys?: readonly IRegistryKey[] } | undefined)?.keys ?? [];
+	const release = checkRelease(version, packuments, keys);
+	if (release.problems.length > 0) {
+		core.setFailed(`Not bumping ${SDK} to ${version}:\n${release.problems.join('\n')}`);
+		return;
+	}
+	if (release.pending.length > 0 || !release.runtimeVersion) {
+		core.info(`Waiting for npm to publish ${release.pending.join(', ')}. A later run tries again.`);
+		return;
+	}
+	const existing = await findBumpPullRequest(github, owner, repo, version);
+	if (existing !== undefined) {
+		core.info(`Pull request #${existing} already bumps ${SDK} to ${version}.`);
+		return;
+	}
+	const branch = `${BRANCH_PREFIX}${version}`;
+	if (await branchExists(github, owner, repo, branch)) {
+		core.info(`Branch ${branch} already exists.`);
+		return;
+	}
+	core.info(`Bumping ${SDK} from ${current} to ${version} (Copilot runtime ${release.runtimeVersion}).`);
+	core.setOutput('version', version);
+	core.setOutput('runtime_version', release.runtimeVersion);
+	core.setOutput('previous_version', current);
+	core.setOutput('integrities', JSON.stringify(release.integrities));
+	core.setOutput('proceed', 'true');
+}
+
+function git(workspace: string, ...args: string[]): string {
+	return execFileSync('git', args, { cwd: workspace, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+}
+
+function requireVersions(env: NodeJS.ProcessEnv): { readonly version: string; readonly runtimeVersion: string; readonly previousVersion: string } {
+	const version = env.VERSION?.trim();
+	const runtimeVersion = env.RUNTIME_VERSION?.trim();
+	const previousVersion = env.PREVIOUS_VERSION?.trim();
+	if (!isVersion(version) || !isVersion(runtimeVersion) || !isVersion(previousVersion)) {
+		throw new Error('VERSION, RUNTIME_VERSION and PREVIOUS_VERSION must be exact versions');
+	}
+	return { version, runtimeVersion, previousVersion };
+}
+
+/**
+ * `verify`: after `pnpm update` changed the SDK pins and the lockfiles, sets `copilotRuntimeVersion`
+ * and checks that the working tree holds exactly the bump, with the integrities that `detect` verified.
+ */
+export function verifyBump(core: ICore, env: NodeJS.ProcessEnv): void {
+	const { version, runtimeVersion } = requireVersions(env);
+	const integrities = parseIntegrities(env.INTEGRITIES);
+	const workspace = workspaceOf(env);
+	for (const file of ['package.json', 'remote/package.json']) {
+		const filePath = path.join(workspace, file);
+		writeFileSync(filePath, setRuntimeVersion(readFileSync(filePath, 'utf8'), runtimeVersion));
+	}
+	const changedFiles = git(workspace, 'status', '--porcelain', '--untracked-files=all').split('\n').filter(Boolean).map(line => line.slice(3));
+	const problems = checkBump({
+		readBase: file => git(workspace, 'show', `HEAD:${file}`),
+		readCurrent: file => readFileSync(path.join(workspace, file), 'utf8'),
+		changedFiles,
+	}, version, runtimeVersion, integrities);
+	if (problems.length > 0) {
+		core.setFailed(`The bump changed more than the SDK pins and lockfiles:\n${problems.join('\n')}`);
+		return;
+	}
+	core.info(`Verified the bump to ${SDK}@${version} in ${BUMP_FILES.join(', ')}.`);
+}
+
+export function pullRequestBody(previousVersion: string, version: string, runtimeVersion: string, runUrl: string): string {
+	return [
+		`Bumps \`${SDK}\` from \`${previousVersion}\` to \`${version}\`, with Copilot runtime \`${runtimeVersion}\`, in \`package.json\`, \`remote/package.json\` and both pnpm lockfiles.`,
+		'',
+		`The [Copilot SDK bump workflow](${runUrl}) opened this draft. It took the version from public npm after checking the registry signatures of the SDK and its platform packages, and checked that the lockfiles changed only those packages. An agent following the \`bump-copilot-sdk\` skill now adapts the code and the Agent Host tests on this branch, and adds its findings below.`,
+		'',
+		'**Before merging, a maintainer:**',
+		'- reviews the agent\'s commits and anything it lists under **Needs human review**;',
+		'- starts CI, which doesn\'t start on its own for this pull request: close and reopen it, or push a commit;',
+		'- queues an SDK Validation build (pipeline 720) on this branch, as the `bump-copilot-sdk` skill describes.',
+	].join('\n');
+}
+
+/**
+ * `publish`: commits the verified bump on a new `copilot-sdk-bump/<version>` branch through the Git
+ * data API, so the token never reaches git, and opens it as a labeled draft pull request.
+ */
+export async function publish(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
+	const { version, runtimeVersion, previousVersion } = requireVersions(env);
+	if (context.ref !== `refs/heads/${BASE_BRANCH}`) {
+		core.setFailed(`Run this workflow from ${BASE_BRANCH}, not ${context.ref}: the bump is based on the checked-out commit.`);
+		return;
+	}
+	const { owner, repo } = context.repo;
+	const workspace = workspaceOf(env);
+	const baseSha = git(workspace, 'rev-parse', 'HEAD').trim();
+	const { data: baseCommit } = await github.request<{ readonly tree: { readonly sha: string } }>('GET /repos/{owner}/{repo}/git/commits/{commit_sha}', { owner, repo, commit_sha: baseSha });
+	const tree = [];
+	for (const file of BUMP_FILES) {
+		const content = readFileSync(path.join(workspace, file)).toString('base64');
+		const { data: blob } = await github.request<{ readonly sha: string }>('POST /repos/{owner}/{repo}/git/blobs', { owner, repo, content, encoding: 'base64' });
+		tree.push({ path: file, mode: '100644', type: 'blob', sha: blob.sha });
+	}
+	const { data: newTree } = await github.request<{ readonly sha: string }>('POST /repos/{owner}/{repo}/git/trees', { owner, repo, base_tree: baseCommit.tree.sha, tree });
+	const title = `agentHost: bump Copilot SDK to ${version}`;
+	const message = `${title}\n\nUpdates ${SDK} from ${previousVersion} to ${version} and copilotRuntimeVersion to ${runtimeVersion}, resolved from registry.npmjs.org.`;
+	const { data: commit } = await github.request<{ readonly sha: string }>('POST /repos/{owner}/{repo}/git/commits', { owner, repo, message, tree: newTree.sha, parents: [baseSha] });
+	const branch = `${BRANCH_PREFIX}${version}`;
+	await github.request('POST /repos/{owner}/{repo}/git/refs', { owner, repo, ref: `refs/heads/${branch}`, sha: commit.sha });
+	let pull: { readonly number: number; readonly html_url: string };
+	try {
+		const runUrl = `${env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+		({ data: pull } = await github.request<{ readonly number: number; readonly html_url: string }>('POST /repos/{owner}/{repo}/pulls', {
+			owner, repo, title, head: branch, base: BASE_BRANCH, draft: true, body: pullRequestBody(previousVersion, version, runtimeVersion, runUrl),
+		}));
+	} catch (error) {
+		// Without a pull request, the branch would make every later run skip this version.
+		await github.request('DELETE /repos/{owner}/{repo}/git/refs/{ref}', { owner, repo, ref: `heads/${branch}` });
+		throw error;
+	}
+	await github.request('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', { owner, repo, issue_number: pull.number, labels: [LABEL] });
+	core.info(`Opened ${pull.html_url}`);
+	core.setOutput('pr_number', String(pull.number));
+	core.setOutput('branch', branch);
+}
+
+export async function run(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
+	switch (env.OPERATION) {
+		case 'detect':
+			return detect(github, context, core, env);
+		case 'verify':
+			return verifyBump(core, env);
+		case 'publish':
+			return publish(github, context, core, env);
+		default:
+			core.setFailed(`Unknown operation: ${env.OPERATION}`);
+	}
+}
