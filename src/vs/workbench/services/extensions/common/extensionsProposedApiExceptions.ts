@@ -12,4 +12,5 @@
  */
 export const extensionsAllowedAnyApiProposal: ReadonlySet<string> = new Set([
 	'ms-vscode.vscode-team-tools',
+	'typescriptteam.jsts-chat-features',
 ]);
