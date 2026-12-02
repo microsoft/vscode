@@ -56,7 +56,7 @@ suite('Open on', () => {
 		const item = upcastPartial<IAgentSession>({ resource: taskResource, label: 'Fix it' });
 		const agentSessionsItem: IMarshalledAgentSessionContext = { $mid: MarshalledId.AgentSessionContext, session: item, sessions: [item] };
 		const describe = (arg: unknown) => {
-			const target = resolveOpenOnTarget(arg);
+			const target = resolveOpenOnTarget(arg, resource => resource.toString() === taskResource.toString() ? 'Fix it' : undefined);
 			return target && `${target.sessionResource} ${target.webUrl} ${target.title}`;
 		};
 
@@ -74,8 +74,8 @@ suite('Open on', () => {
 			sessionsListRow: expected,
 			sessionHeader: expected,
 			agentSessionsItem: expected,
-			chatEditor: 'cloud-sandbox-task:/task-1 https://github.com/copilot/tasks/task-1 undefined',
-			chatLink: 'cloud-sandbox-task:/task-1 https://github.com/copilot/tasks/task-1 undefined',
+			chatEditor: expected,
+			chatLink: expected,
 			multiSelection: undefined,
 			localSession: undefined,
 			otherResource: undefined,

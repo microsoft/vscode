@@ -946,7 +946,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		}, { read: [[false, false], [true, true]], subscriptions: [] });
 	});
 
-	test('rebinds a host-discovered session after its task binding is learned, preserving state and model targets', async () => {
+	test('rebinds a host-discovered session after its task binding is learned, preserving state and model targets, and links it to the task page', async () => {
 		const tasks = new Map<string, URI>();
 		const first = cloudSandboxTaskResource('first-task');
 		const second = cloudSandboxTaskResource('second-task');
@@ -971,6 +971,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resources: runtime.getSessions().map(session => session.resource.toString()),
 			replacements,
 			state: [rebound.title.get(), rebound.status.get(), rebound.isRead.get()],
+			webUrls: [previous.webUrl?.get()?.toString(), rebound.webUrl?.get()?.toString()],
 			backend: runtime.getBackendSessionResource(rebound.sessionId)?.toString(),
 			modelTarget: runtime.getModelsSnapshot(rebound.sessionId).modelTarget,
 			subscribed: [...connection.sessionSubscribeCounts],
@@ -978,6 +979,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			resources: [first.toString(), second.toString()],
 			replacements: [[previous.resource.toString(), second.toString()]],
 			state: ['Host title', SessionStatus.NeedsInput, true],
+			webUrls: [undefined, 'https://github.com/copilot/tasks/second-task'],
 			backend: 'ahp-session:/second-session',
 			modelTarget: scheme,
 			subscribed: [],

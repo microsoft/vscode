@@ -26,8 +26,10 @@ import { ContinueOnPhoneDialog } from '../../../chat/browser/continueOnPhone/con
 import { ChatInputNotificationSeverity, IChatInputNotification, IChatInputNotificationService } from '../../../chat/browser/widget/input/chatInputNotificationService.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { getAgentsWebSessionLink } from '../../common/agentsWebLink.js';
 import { SessionHasWebUrlContext, SessionIsCreatedContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { Menus, SessionHeaderMenus } from '../menus.js';
 import { ISessionsService } from '../sessionsService.js';
 
@@ -58,10 +60,11 @@ function isSession(thing: unknown): thing is ISession {
 /**
  * The session an Open on action targets, from what its menu passes: the sessions of a sessions list row or a session
  * header, the item of the Agent Sessions list, the resource of a chat editor, or the resource a chat link names.
+ * A bare resource carries no title, so `getTitle` looks it up.
  */
-export function resolveOpenOnTarget(arg: unknown): IOpenOnTarget | undefined {
+export function resolveOpenOnTarget(arg: unknown, getTitle?: (sessionResource: URI) => string | undefined): IOpenOnTarget | undefined {
 	if (Array.isArray(arg)) {
-		return arg.length === 1 ? resolveOpenOnTarget(arg[0]) : undefined;
+		return arg.length === 1 ? resolveOpenOnTarget(arg[0], getTitle) : undefined;
 	}
 	if (isMarshalledAgentSessionContext(arg)) {
 		return arg.sessions.length <= 1 ? fromCloudTask(arg.session.resource, arg.session.label) : undefined;
@@ -70,22 +73,26 @@ export function resolveOpenOnTarget(arg: unknown): IOpenOnTarget | undefined {
 		const webUrl = arg.webUrl?.get();
 		return webUrl ? { sessionResource: arg.resource, webUrl, title: arg.title.get() } : undefined;
 	}
+	let resource: URI | undefined;
 	if (URI.isUri(arg)) {
-		return fromCloudTask(arg);
-	}
-	if (typeof arg === 'string') {
+		resource = arg;
+	} else if (typeof arg === 'string') {
 		try {
-			return fromCloudTask(URI.parse(arg, true));
+			resource = URI.parse(arg, true);
 		} catch {
 			return undefined;
 		}
 	}
-	return undefined;
+	const target = resource && fromCloudTask(resource);
+	return target && { ...target, title: getTitle?.(target.sessionResource) };
 }
 
 function resolveTarget(accessor: ServicesAccessor, arg: unknown): IOpenOnTarget | undefined {
+	const sessionsManagementService = accessor.get(ISessionsManagementService);
+	const chatService = accessor.get(IChatService);
 	// A session header's toolbar passes its session; without one, the active pane's session is the target.
-	return resolveOpenOnTarget(arg ?? accessor.get(ISessionsService).activePane.get()?.session.get());
+	return resolveOpenOnTarget(arg ?? accessor.get(ISessionsService).activePane.get()?.session.get(),
+		resource => sessionsManagementService.getSession(resource)?.title.get() ?? chatService.getSessionTitle(resource));
 }
 
 const singleTargetPrecondition = ContextKeyExpr.and(SessionItemIsMultiSelectionContext.negate(), ChatContextKeys.hasMultipleAgentSessionsSelected.negate());
