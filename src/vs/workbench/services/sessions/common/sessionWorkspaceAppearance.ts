@@ -111,7 +111,9 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 			const layer = paintOf(layers[i]);
 			if (layer) {
 				background = background ? combine(layer, layer.a, background, background.a * (1 - layer.a)) : layer;
-				painted++;
+				if (layer.a > 0) {
+					painted++;
+				}
 			}
 		}
 		if (!background) {
@@ -120,11 +122,15 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 		if (background.a < 0.9999) {
 			return false;
 		}
-		// Browsers round each painted layer to whole channel values, so the color must also read a step lighter and darker per layer
-		return [-painted, painted].every(step => {
-			const shifted = luminance({ r: background.r + step, g: background.g + step, b: background.b + step, a: 1 });
-			return (Math.max(icon, shifted) + 0.05) / (Math.min(icon, shifted) + 0.05) >= MIN_ICON_CONTRAST;
-		});
+		// Browsers round each painted layer to whole channel values, so the background can be up to a step lighter or darker per layer.
+		// The color must read on every luminance in that range: none if the range holds the color's own, otherwise on the nearest end.
+		const darkest = luminance({ r: background.r - painted, g: background.g - painted, b: background.b - painted, a: 1 });
+		const lightest = luminance({ r: background.r + painted, g: background.g + painted, b: background.b + painted, a: 1 });
+		if (icon >= darkest && icon <= lightest) {
+			return false;
+		}
+		const nearest = icon < darkest ? darkest : lightest;
+		return (Math.max(icon, nearest) + 0.05) / (Math.min(icon, nearest) + 0.05) >= MIN_ICON_CONTRAST;
 	});
 	return readable ? color : fallback;
 }
