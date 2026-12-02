@@ -49,6 +49,7 @@ import { IChatModel, IChatResponseModel } from '../../../../../workbench/contrib
 import { IChatEditorOptions } from '../../../../../workbench/contrib/chat/browser/widgetHosts/editor/chatEditor.js';
 import { ChatAgentLocation } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { ChatWidgetHistoryService, IChatWidgetHistoryService } from '../../../../../workbench/contrib/chat/common/widget/chatWidgetHistoryService.js';
+import { Memento } from '../../../../../workbench/common/memento.js';
 import { PreferredGroup } from '../../../../../workbench/services/editor/common/editorService.js';
 import { nullExtensionDescription } from '../../../../../workbench/services/extensions/common/extensions.js';
 import { IPathService } from '../../../../../workbench/services/path/common/pathService.js';
@@ -9816,9 +9817,10 @@ suite('SessionsManagementService', () => {
 	});
 
 	function createInputHistory(recording: TestChatWidgetHistoryService, sessionIds: readonly string[]): ChatWidgetHistoryService {
+		Memento.clear(StorageScope.WORKSPACE);
+		disposables.add(toDisposable(() => Memento.clear(StorageScope.WORKSPACE)));
 		const history = disposables.add(new ChatWidgetHistoryService(disposables.add(new InMemoryStorageService())));
 		for (const sessionId of sessionIds) {
-			history.clearHistory(ChatAgentLocation.Chat, sessionId);
 			history.append(ChatAgentLocation.Chat, {
 				inputText: 'draft', attachments: [], mode: { id: 'agent', kind: undefined },
 				selectedModel: undefined, selections: [], contrib: {},
@@ -9829,11 +9831,11 @@ suite('SessionsManagementService', () => {
 	}
 
 	function confirmedDeletion(session: ISession) {
-		return { sessionId: session.sessionId, chatResources: session.chats.get().map(chat => chat.resource) };
+		return { sessionId: session.sessionId };
 	}
 
-	test('preserves input history when a catalog hides and restores a live session', () => {
-		const session = stubSession({ sessionId: 'cloud-live', providerId: 'test' });
+	test('preserves input history when a provider hides and restores a live session', () => {
+		const session = stubSession({ sessionId: 'hidden-live', providerId: 'test' });
 		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
 		const provider = new class extends TestSessionsProvider {
 			override readonly onDidChangeSessions = changes.event;
@@ -9856,8 +9858,8 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
-	test('preserves input history for a catalog-only removal during a delete call', async () => {
-		const session = stubSession({ sessionId: 'cloud-local-clear', providerId: 'test' });
+	test('preserves input history for an unconfirmed removal during a delete call', async () => {
+		const session = stubSession({ sessionId: 'unconfirmed-removal', providerId: 'test' });
 		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
 		const provider = new class extends TestSessionsProvider {
 			override readonly onDidChangeSessions = changes.event;
@@ -9873,7 +9875,7 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual(history.getHistory(ChatAgentLocation.Chat, session.sessionId).map(entry => entry.inputText), ['draft']);
 	});
 
-	test('clears only confirmed deleted history in a mixed catalog removal', () => {
+	test('clears only confirmed deleted history in a mixed removal', () => {
 		const hidden = stubSession({ sessionId: 'hidden', providerId: 'test' });
 		const deleted = stubSession({ sessionId: 'deleted', providerId: 'test' });
 		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
@@ -9892,7 +9894,7 @@ suite('SessionsManagementService', () => {
 		}, { hidden: ['draft'], deleted: [] });
 	});
 
-	test('clears confirmed deleted history after its catalog facade was already removed', () => {
+	test('clears confirmed deleted history after its session was already removed', () => {
 		const session = stubSession({ sessionId: 'removed-before-confirmation', providerId: 'test' });
 		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
 		const provider = new class extends TestSessionsProvider {
@@ -10155,7 +10157,6 @@ suite('SessionsManagementService', () => {
 
 			assert.deepStrictEqual(chatWidgetHistoryService.clearedHistory, []);
 		});
-
 
 		test('captures the requested owner before delayed confirmation and does not emit on provider failure', async () => {
 			const main = { ...stubChat, resource: URI.parse('test:///main') };

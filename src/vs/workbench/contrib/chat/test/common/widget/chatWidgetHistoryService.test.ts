@@ -89,6 +89,17 @@ suite('ChatWidgetHistoryService', () => {
 		}, { global: ['global'], deleted: [], other: ['other'], terminal: ['terminal'] });
 	});
 
+	test('scoped clear of a history key without history fires no change', () => {
+		const service = createHistoryService();
+		service.append(ChatAgentLocation.Chat, createInputState('other'), 'other');
+		const changes: string[] = [];
+		testDisposables.add(service.onDidChangeHistory(e => changes.push(e.kind)));
+
+		service.clearHistory(ChatAgentLocation.Chat, 'missing');
+
+		assert.deepStrictEqual({ changes, other: service.getHistory(ChatAgentLocation.Chat, 'other').map(entry => entry.inputText) }, { changes: [], other: ['other'] });
+	});
+
 	test('should maintain separate history per history key', () => {
 		const historyService = createHistoryService();
 		historyService.append(ChatAgentLocation.Chat, createInputState('global query'));

@@ -63,7 +63,7 @@ import { DevContainerAgentHostSessionsProvider } from '../../agentHost/browser/d
 import type { AgentHostSessionAdapter } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { mapProtocolStatus } from '../../agentHost/browser/agentHostDiffs.js';
 import { ReconnectableAgentHostAutomationStore } from '../../agentHost/browser/reconnectableAgentHostAutomationStore.js';
-import type { INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionDeletion, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
+import type { INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
 import { remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { readAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { INewSessionComposerService } from '../../../browser/newSessionComposerService.js';
@@ -112,7 +112,7 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	/** Optional owner-managed deletion for exact backend resources, working without a host connection. */
 	readonly deleteSessionsOnDemand?: {
 		ownsSession(session: URI): boolean;
-		deleteSessions(sessions: readonly URI[], confirmDeletion?: (session: URI) => ISessionDeletion | undefined): Promise<void>;
+		deleteSessions(sessions: readonly URI[]): Promise<void>;
 	};
 	/** Optional progress messages during on-demand connect. */
 	readonly onDidReportConnectProgress?: Event<IAgentHostConnectProgress>;
@@ -754,17 +754,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	}
 
 	override async deleteSessions(sessionIds: readonly string[]): Promise<void> {
-		const deletionStore = new DisposableStore();
-		try {
-			await this._deleteSessionsWithTracking(sessionIds, deletionStore);
-		} finally {
-			deletionStore.dispose();
-		}
-	}
-
-	private async _deleteSessionsWithTracking(sessionIds: readonly string[], deletionStore: DisposableStore): Promise<void> {
 		const ownerSessions: URI[] = [];
-		const ownerDeletions = new Map<string, { key: string; cached: AgentHostSessionAdapter }>();
 		const hostSessionIds: string[] = [];
 		for (const sessionId of sessionIds) {
 			const key = this._sessionKeyFromChatId(sessionId);
@@ -773,14 +763,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				if (!key || !this._sessionCache.has(key)) {
 					throw new Error(localize('remoteAgentHost.deleteSessionNotFound', "Session not found."));
 				}
-				const cached = this._sessionCache.get(key)!;
 				ownerSessions.push(backendSession);
-				ownerDeletions.set(backendSession.toString(), { key, cached });
 			} else {
 				hostSessionIds.push(sessionId);
 			}
 		}
-		const trackedOwnerDeletions = this.trackSessionDeletions([...ownerDeletions.values()].map(target => target.cached), deletionStore);
 		const hadSessions = hostSessionIds.some(sessionId => this._hasSession(sessionId));
 		const detachedWorktrees = hostSessionIds.filter(sessionId => this._hasSession(sessionId)).map(sessionId => ({
 			sessionId,
@@ -834,14 +821,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		}
 		if (ownerSessions.length > 0) {
 			// Owner deletion can disconnect the host, so finish its AHP deletions first.
-			await this._deleteSessionsOnDemand?.deleteSessions(ownerSessions, resource => {
-				const target = ownerDeletions.get(resource.toString());
-				if (!target) {
-					return undefined;
-				}
-				const current = this._sessionCache.get(target.key);
-				return current && current !== target.cached ? undefined : trackedOwnerDeletions.get(target.cached)?.();
-			});
+			await this._deleteSessionsOnDemand?.deleteSessions(ownerSessions);
 		}
 	}
 

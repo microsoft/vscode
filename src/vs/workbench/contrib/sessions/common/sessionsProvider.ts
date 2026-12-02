@@ -29,7 +29,6 @@ import type { ICanvasOpenOptions } from '../../../common/canvasReference.js';
 /** Identity captured before a confirmed permanent deletion. */
 export interface ISessionDeletion {
 	readonly sessionId: string;
-	readonly chatResources: readonly URI[];
 }
 
 /**
@@ -54,6 +53,7 @@ export interface ISessionChangeEvent {
 	readonly added: readonly ISession[];
 	readonly removed: readonly ISession[];
 	readonly changed: readonly ISession[];
+	/** Sessions whose permanent deletion was confirmed, whereas `removed` may only mean hidden. Wrappers that re-project events must forward it. */
 	readonly deleted?: readonly ISessionDeletion[];
 }
 

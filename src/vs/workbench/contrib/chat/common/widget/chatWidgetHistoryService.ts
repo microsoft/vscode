@@ -38,7 +38,7 @@ export interface IChatWidgetHistoryService {
 
 	readonly onDidChangeHistory: Event<ChatHistoryChange>;
 
-	/** Clears all history, or only the given location and history key when a location is provided. */
+	/** Clears all history, or only the given location and history key when a location is provided (a no-op if that key has no history). */
 	clearHistory(location?: ChatAgentLocation, historyKey?: string): void;
 	getHistory(location: ChatAgentLocation, historyKey?: string): readonly IChatModelInputState[];
 	append(location: ChatAgentLocation, history: IChatModelInputState, historyKey?: string): void;
@@ -173,8 +173,12 @@ export class ChatWidgetHistoryService extends Disposable implements IChatWidgetH
 	clearHistory(location?: ChatAgentLocation, historyKey?: string): void {
 		if (location === undefined) {
 			this.viewState.history = {};
-		} else if (this.viewState.history) {
-			delete this.viewState.history[this.getKey(location, historyKey)];
+		} else {
+			const key = this.getKey(location, historyKey);
+			if (!this.viewState.history || !Object.hasOwn(this.viewState.history, key)) {
+				return;
+			}
+			delete this.viewState.history[key];
 		}
 		this.changed = true;
 		this._onDidChangeHistory.fire(location === undefined ? { kind: 'clear' } : { kind: 'clear', location, historyKey });
