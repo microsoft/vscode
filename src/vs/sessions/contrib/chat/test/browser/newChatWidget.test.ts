@@ -47,8 +47,14 @@ import { NullTelemetryService } from '../../../../../platform/telemetry/common/t
 import { NullWorkbenchAssignmentService } from '../../../../../workbench/services/assignment/test/common/nullAssignmentService.js';
 import { DialogService } from '../../../../../workbench/services/dialogs/common/dialogService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
-import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { TestLifecycleService } from '../../../../../workbench/test/common/workbenchTestServices.js';
+import { TestHostService, TestLayoutService, TestQuickInputService, workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { createFileStat, TestLifecycleService } from '../../../../../workbench/test/common/workbenchTestServices.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../../workbench/browser/labels.js';
+import { IBrowserViewWorkbenchService } from '../../../../../workbench/contrib/browserView/common/browserView.js';
+import { ChatAttachmentModel } from '../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentModel.js';
+import { ChatAttachmentResolveService, IChatAttachmentResolveService } from '../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentResolveService.js';
+import { FileAttachmentWidget } from '../../../../../workbench/contrib/chat/browser/attachments/chatAttachmentWidgets.js';
 import { NewWorktreeChoice } from '../../../../../workbench/contrib/sessions/browser/chat/newWorktreeChoice.js';
 import { IChatSubmitRequest } from '../../../../../workbench/contrib/chat/browser/chatSubmitRequestHandlerService.js';
 import { WelcomeName } from '../../../../../workbench/contrib/sessions/browser/chat/welcomeName.js';
@@ -81,7 +87,7 @@ import { IWorkspaceSelectionSnapshot, WorkspaceSelectionOrigin, ISelectNoWorkspa
 import { TOTAL_SESSIONS_KEY } from '../../../sessions/browser/sessionsLifecycleTracker.js';
 import { SharedChatInputComposer } from '../../../../../workbench/contrib/sessions/browser/chat/sharedChatInputComposer.js';
 import { ISessionComparisonAttemptConfiguration, IStartSessionComparisonOptions, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { IChatDraft, serializeChatDraft } from '../../../../../workbench/contrib/chat/common/attachments/chatDraft.js';
+import { IChatDraft, reviveChatDraft, serializeChatDraft } from '../../../../../workbench/contrib/chat/common/attachments/chatDraft.js';
 import { AccessibilityVerbositySettingId } from '../../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { AgentsWindowUsage } from '../../../../../workbench/contrib/chat/common/agentsWindowUsage.js';
 import { SessionComparisonModelSelection } from '../../../../../workbench/contrib/sessions/browser/chat/sessionComparisonModelSelection.js';
@@ -4406,6 +4412,51 @@ suite('NewChatWidget', () => {
 		attachmentsRemoved.fire([pill]);
 		await timeout(0);
 		assert.deepStrictEqual({ rightAfterRemoval, adds, pills: attachments.length, added }, { rightAfterRemoval: 0, adds: [], pills: 0, added: [] });
+	});
+
+	test('a folder pill neither lists its folder for images, as it is added or a saved draft restores it, nor reads as an attached file', async () => {
+		const syncSessionFolderPills = Reflect.get(NewChatWidget.prototype, '_syncSessionFolderPills') as (this: object) => void;
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(IBrowserViewWorkbenchService, {});
+		const listed = new Set<string>();
+		sinon.stub(instantiationService.get(IFileService), 'resolve').callsFake(async (resource: URI) => {
+			listed.add(resource.path);
+			return createFileStat(resource, false, false, true, false, []);
+		});
+		instantiationService.stub(IChatAttachmentResolveService, instantiationService.createInstance(ChatAttachmentResolveService));
+		const photos = URI.file('/work/photos');
+		const input = disposables.add(instantiationService.createInstance(ChatAttachmentModel));
+		input.addFolder(URI.file('/work/assets'));
+		syncSessionFolderPills.call({
+			_syncingSessionFolderPills: false,
+			_sendingSessionFolders: false,
+			uriIdentityService: { extUri },
+			_workspacePicker: { addedSessionFolderUris: [photos] },
+			_newChatInput: {
+				get attachments() { return input.attachments; },
+				removeAttachment: (id: string) => input.delete(id),
+				addAttachments: (...entries: IChatRequestVariableEntry[]) => input.addContext(...entries),
+			},
+		});
+		// Saved before any count ended, as when counting crashed the window
+		const saved = serializeChatDraft({ inputText: '', attachments: [...input.attachments] });
+		await timeout(0);
+		const listedWhileComposing = [...listed];
+		listed.clear();
+		// A restart restores the draft: its composer adds the attachments, then its input sets them again
+		const { attachments } = reviveChatDraft(saved);
+		const restored = disposables.add(instantiationService.createInstance(ChatAttachmentModel));
+		restored.addContext(...attachments);
+		restored.clearAndSetContext(...attachments);
+		await timeout(0);
+		const pill = restored.attachments.find(attachment => attachment.name === 'photos')!;
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const pillWidget = disposables.add(instantiationService.createInstance(FileAttachmentWidget, photos, undefined, pill, undefined, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, $('div'), labels));
+		assert.deepStrictEqual({ listedWhileComposing, listedOnRestore: [...listed], ariaLabel: pillWidget.element.ariaLabel }, {
+			listedWhileComposing: ['/work/assets'],
+			listedOnRestore: ['/work/assets'],
+			ariaLabel: 'Folder of this session, photos in /work (Delete)',
+		});
 	});
 
 	test('records the workspace configuration requested for a draft only for a draft created for it, so a failed creation is retried', async () => {

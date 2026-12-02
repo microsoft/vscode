@@ -2947,8 +2947,23 @@ suite('ChatWidget - acceptInput submission', () => {
 			_maybeStartGoalSummary: { value: () => { } },
 		});
 		const options: IChatAcceptInputOptions = { preserveInput: true };
-		return { widget, widgetStore, viewOptions, options, original, input, inputPartDisposable, configurationService, editorService, chatService, chatWidgetService, chatSessionsService, chatSubmitRequestHandlerService, customizationHarnessService, parser, parts, parsedInput, pasteController, policyRequiresAgentHost, contextKeyService, attachments, contribs, response, sent, acceptedRequests };
+		return { widget, widgetStore, viewOptions, options, original, input, inputPartDisposable, configurationService, editorService, chatService, chatWidgetService, chatSessionsService, chatSubmitRequestHandlerService, customizationHarnessService, chatAttachmentResolveService, parser, parts, parsedInput, pasteController, policyRequiresAgentHost, contextKeyService, attachments, contribs, response, sent, acceptedRequests };
 	}
+
+	test('a send expands the images of a folder attached as context, not of a folder its session works in', async () => {
+		const fixture = createSubmissionWidget();
+		fixture.chatAttachmentResolveService.resolveDirectoryImages.callsFake(async folder => [{ kind: 'image', id: `${folder.path}/image.png`, name: 'image.png', value: new Uint8Array() }]);
+		const assets = URI.file('/assets');
+		const photos = URI.file('/photos');
+		fixture.attachments.add(
+			{ kind: 'directory', id: assets.toString(), name: 'assets', value: assets },
+			// As a sent request of a new session keeps the folder pill, which an edit of the request sends again
+			{ kind: 'directory', id: `session-folder:${photos.toString()}`, name: 'photos', value: photos },
+		);
+		await fixture.widget.acceptInput();
+		const options: IChatSendRequestOptions = fixture.chatService.sendRequest.firstCall.args[2];
+		assert.deepStrictEqual(options.resolvedVariables?.map(entry => entry.id), ['/assets/image.png']);
+	});
 
 	for (const customHandler of [false, true]) {
 		test(`waits for pasted text and attachments before ${customHandler ? 'calling a custom submit handler' : 'sending the draft'}`, async () => {
