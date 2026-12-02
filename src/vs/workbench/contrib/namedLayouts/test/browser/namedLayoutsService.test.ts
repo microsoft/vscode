@@ -438,10 +438,10 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
-	test('pinning, unpinning or moving a view container saves it into the active layout right away, so that it stays when the view container goes away before the layout is saved, and a bar adding a view container as it is registered does not change the layout', async () => {
-		const { service, window, storedLayouts, setPinned, removeViewContainer, addViewContainer } = createWindow();
+	test('pinning, unpinning or moving a view container saves it into the active layout right away, so that it stays when the view container goes away before the layout is saved, and a bar adding a view container as it is registered does not change the layout, nor does a bar that dropped one overwrite what another window saves', async () => {
+		const { service, window, storageService, storedLayouts, setPinned, removeViewContainer, addViewContainer, storeFromOtherWindow } = createWindow();
 		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
-		await service.createLayout('Review');
+		const review = (await service.createLayout('Review'))!;
 		const movedUnpinned = [{ ...gitlens, pinned: false }, explorer, search];
 		setPinned(ViewContainerLocation.Sidebar, movedUnpinned);
 		const rightAway = storedLayouts()[0].sideBarPinnedViewContainers;
@@ -449,12 +449,17 @@ suite('NamedLayoutsService', () => {
 		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.explorer');
 		addViewContainer('extension.panel', ViewContainerLocation.Panel);
 		await service.saveLayout();
-
 		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
-		assert.deepStrictEqual({ rightAway, sideBarPinnedViewContainers, panelPinnedViewContainers }, {
+
+		const otherWindow = [{ ...gitlens, pinned: false }, explorer, { ...search, pinned: false }];
+		storeFromOtherWindow(review.id, 'sideBarPinnedViewContainers', otherWindow);
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+
+		assert.deepStrictEqual({ rightAway, sideBarPinnedViewContainers, panelPinnedViewContainers, afterClose: storedLayouts()[0].sideBarPinnedViewContainers }, {
 			rightAway: movedUnpinned,
 			sideBarPinnedViewContainers: movedUnpinned,
 			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
+			afterClose: otherWindow,
 		});
 	});
 

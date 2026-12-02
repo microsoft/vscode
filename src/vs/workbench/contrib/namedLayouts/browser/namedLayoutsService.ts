@@ -433,7 +433,15 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 		const changes = getChanges(current, baseline);
 		this.storeLayoutState(this.activeLayoutId, withChanges(this.readLayoutState(this.activeLayoutId), changes, current));
-		this.baseline = { ...baseline, ...withChanges(baseline, changes, current) };
+		this.baseline = {
+			...baseline,
+			...withChanges(baseline, changes, current),
+			// The pinned view containers as the bars have them, without those that only the stored layout keeps, so that a bar that
+			// does not change does not differ from the baseline, and saving does not overwrite what another window saved into the layout
+			...(changes.sideBarPinnedViewContainers ? { sideBarPinnedViewContainers: changes.sideBarPinnedViewContainers } : {}),
+			...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: changes.panelPinnedViewContainers } : {}),
+			...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: changes.auxiliaryBarPinnedViewContainers } : {}),
+		};
 	}
 
 	/**
