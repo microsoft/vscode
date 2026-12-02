@@ -423,7 +423,7 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			throw new Error('No valid auth token');
 		}
 
-		const resolvedRepository = scope.kind === 'repo' ? this._repositoryIdentities.get(this.repositoryIdentityKey(scope.githubRepoId)) : undefined;
+		const resolvedRepository = scope.kind === 'repo' ? scope.resolvedRepository : undefined;
 		const scopeQualifier = scope.kind === 'org' ? `org:${scope.org}` : `repo:${resolvedRepository?.nwo ?? toGithubNwo(scope.githubRepoId)}`;
 		const searchQuery = `${query} ${scopeQualifier}`;
 		const routeSlug = `search/code?q=${encodeURIComponent(searchQuery)}&per_page=${maxResults}`;
@@ -463,8 +463,7 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			throw new Error(`Code search lexical search unexpected response json shape`);
 		}
 
-		const resolvedScope = scope.kind === 'repo' ? { ...scope, resolvedRepository } : scope;
-		const result = await raceCancellationError(parseLexicalSearchResponse(body, resolvedScope, options, this._ignoreService), token);
+		const result = await raceCancellationError(parseLexicalSearchResponse(body, scope, options, this._ignoreService), token);
 
 		/* __GDPR__
 			"githubCodeSearch.lexicalSearch.success" : {

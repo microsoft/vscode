@@ -167,6 +167,44 @@ describe('GitHub remote indexing', () => {
 		]);
 	});
 
+	test('lexical search respects the requested repo even when a status identity is cached', async () => {
+		const queries: string[] = [];
+		const fetcher = new class extends mock<IFetcherService>() {
+			override async fetch(url: string, _options: FetchOptions) {
+				if (url.endsWith('/copilot_internal/embeddings_index')) {
+					return Response.fromText(200, '', new HeadersImpl({}), JSON.stringify({
+						repository_id: 123,
+						repository_nwo: 'new-owner/new-name',
+						semantic_code_search_ok: true,
+						semantic_commit_sha: 'indexed-commit',
+					}), 'test-stub');
+				}
+				const request = new URL(url);
+				if (request.pathname === '/search/code') {
+					queries.push(request.searchParams.get('q')!);
+					return Response.fromText(200, '', new HeadersImpl({}), JSON.stringify({
+						total_count: 2,
+						incomplete_results: false,
+						items: [
+							{ path: 'file.ts', repository: { id: 456, full_name: 'old-owner/old-name' }, score: 1 },
+							{ path: 'file.ts', repository: { id: 123, full_name: 'new-owner/new-name' }, score: 1 },
+						],
+					}), 'test-stub');
+				}
+				throw new Error(`Unexpected request: ${url}`);
+			}
+		}();
+		const { service } = createService(fetcher);
+		const telemetry = new TelemetryCorrelationId('test');
+		await service.getRemoteIndexState({ silent: true }, repo.githubRepoId, telemetry, CancellationToken.None);
+		const requested = await service.lexicalSearch({ silent: true }, { ...repo, localRepoRoot: undefined, resolvedRepository: undefined }, 'find', 10, {}, telemetry, CancellationToken.None);
+		const resolved = await service.lexicalSearch({ silent: true }, { ...repo, localRepoRoot: undefined }, 'find', 10, {}, telemetry, CancellationToken.None);
+		expect({ queries, paths: [requested, resolved].map(result => result.chunks.map(chunk => chunk.file.path)) }).toEqual({
+			queries: ['find repo:old-owner/old-name', 'find repo:new-owner/new-name'],
+			paths: [['/old-owner/old-name/file.ts'], ['/new-owner/new-name/file.ts']],
+		});
+	});
+
 	test.each([
 		{ status: 401, body: JSON.stringify({ message: 'Requires authentication' }), reason: 'Requires authentication' },
 		{ status: 403, body: JSON.stringify({ message: 'Copilot access is required to index this repository' }), reason: 'Copilot access is required to index this repository' },
