@@ -12,6 +12,7 @@ export interface ISandboxProfile {
 	id: string;
 	name: string;
 	settings: Record<string, boolean | string | string[] | IAgentSandboxUserConfiguredPaths>;
+	updatedAt?: number;
 }
 
 // Shared by every VS Code profile and the Agents window on this machine, and not synced:

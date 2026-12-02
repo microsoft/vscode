@@ -24,7 +24,9 @@ import type { ActionEnvelope, IRootConfigChangedAction, INotification, SessionAc
 import type { RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
 import { IPathService } from '../../../../../../platform/path/common/pathService.js';
+import { writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { TestPathService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AgentHostSandboxForwarder } from '../../browser/agentHostSandboxForwarder.js';
 
@@ -141,7 +143,7 @@ class MockRemoteAgentHostService extends mock<IRemoteAgentHostService>() {
 
 // ---- Helpers ----------------------------------------------------------------
 
-function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}): RootState {
+function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}, sandboxProfile?: Record<string, unknown>): RootState {
 	return {
 		agents: [],
 		config: {
@@ -149,9 +151,13 @@ function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}): Root
 				type: 'object',
 				properties: {
 					[AgentHostSandboxConfigKey.Sandbox]: { type: 'object', title: 'Agent Sandbox' },
+					...(sandboxProfile !== undefined ? { [AgentHostSandboxConfigKey.SandboxProfile]: { type: 'object', title: 'Sandbox Profile' } } : undefined),
 				},
 			},
-			values: { [AgentHostSandboxConfigKey.Sandbox]: sandbox },
+			values: {
+				[AgentHostSandboxConfigKey.Sandbox]: sandbox,
+				...(sandboxProfile !== undefined ? { [AgentHostSandboxConfigKey.SandboxProfile]: sandboxProfile } : undefined),
+			},
 		},
 	};
 }
@@ -175,6 +181,7 @@ interface ITestSetup {
 	local: MockAgentHostService;
 	remote: MockRemoteAgentHostService;
 	configurationService: TestConfigurationService;
+	storageService: InMemoryStorageService;
 }
 
 function setup(disposables: DisposableStore, configValues: Record<string, unknown> = {}, configurationService = new TestConfigurationService({
@@ -186,16 +193,18 @@ function setup(disposables: DisposableStore, configValues: Record<string, unknow
 	disposables.add({ dispose: () => local.dispose() });
 	const remote = new MockRemoteAgentHostService();
 	disposables.add({ dispose: () => remote.dispose() });
+	const storageService = disposables.add(new InMemoryStorageService());
 	instantiationService.stub(IAgentHostService, local);
 	instantiationService.stub(IRemoteAgentHostService, remote);
 	instantiationService.stub(IConfigurationService, configurationService);
 	instantiationService.stub(ILogService, new NullLogService());
 	instantiationService.stub(IPathService, new TestPathService());
+	instantiationService.stub(IStorageService, storageService);
 	const connectionsService = disposables.add(instantiationService.createInstance(AgentHostConnectionsService));
 	instantiationService.stub(IAgentHostConnectionsService, connectionsService);
 
 	const forwarder = disposables.add(instantiationService.createInstance(AgentHostSandboxForwarder));
-	return { forwarder, local, remote, configurationService };
+	return { forwarder, local, remote, configurationService, storageService };
 }
 
 // =============================================================================
@@ -747,6 +756,78 @@ suite('AgentHostSandboxForwarder', () => {
 			});
 
 			assert.deepStrictEqual(local.dispatched, []);
+		});
+	});
+
+	suite('sandbox profile sync on reconnect', () => {
+		test('pushes a newer local sandbox profile when a host reconnects', () => {
+			const { remote, storageService } = setup(disposables, {});
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: {
+					[AgentNetworkDomainSettingId.AllowedNetworkDomains]: ['google.com'],
+					[AgentNetworkDomainSettingId.DeniedNetworkDomains]: ['foo.com'],
+				},
+				updatedAt: 200,
+			}]);
+
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowedNetworkDomains]: [] },
+				updatedAt: 100,
+			}));
+
+			assert.deepStrictEqual(conn.dispatched, [{
+				type: ActionType.RootConfigChanged,
+				config: {
+					[AgentHostSandboxConfigKey.SandboxProfile]: {
+						id: 'strict',
+						name: 'Strict',
+						sandbox: {
+							[AgentHostSandboxKey.AllowedNetworkDomains]: ['google.com'],
+							[AgentHostSandboxKey.DeniedNetworkDomains]: ['foo.com'],
+						},
+						updatedAt: 200,
+					},
+				},
+			}]);
+		});
+
+		test('does not overwrite a host whose profile is newer or when local profile has no timestamp', () => {
+			const { remote, storageService } = setup(disposables, {});
+			writeSandboxProfiles(storageService, [
+				{
+					id: 'strict',
+					name: 'Strict',
+					settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+					updatedAt: 100,
+				},
+				{
+					id: 'legacy',
+					name: 'Legacy',
+					settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				},
+			]);
+
+			const newerHost = remote.addConnection('ssh:newer');
+			newerHost.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+				updatedAt: 300,
+			}));
+
+			const legacyHost = remote.addConnection('ssh:legacy');
+			legacyHost.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'legacy',
+				name: 'Legacy',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+			}));
+
+			assert.deepStrictEqual([newerHost.dispatched, legacyHost.dispatched], [[], []]);
 		});
 	});
 });

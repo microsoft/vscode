@@ -100,7 +100,12 @@ export function toHostSandboxProfile(profile: ISandboxProfile): ISandboxProfileA
 			sandbox[key] = value;
 		}
 	}
-	return { id: profile.id, name: profile.name, sandbox: sandbox as ISandboxConfigValue };
+	return {
+		id: profile.id,
+		name: profile.name,
+		sandbox: sandbox as ISandboxConfigValue,
+		...(typeof profile.updatedAt === 'number' ? { updatedAt: profile.updatedAt } : undefined),
+	};
 }
 
 /** Converts a host's assigned profile back to VS Code setting IDs, for saving it to the library. */
@@ -113,5 +118,26 @@ export function fromHostSandboxProfile(assignment: ISandboxProfileAssignment): I
 			settings[setting] = value;
 		}
 	}
-	return { id: assignment.id, name: assignment.name, settings };
+	return {
+		id: assignment.id,
+		name: assignment.name,
+		settings,
+		...(typeof assignment.updatedAt === 'number' ? { updatedAt: assignment.updatedAt } : undefined),
+	};
+}
+
+/** Returns whether a host's copy of a profile differs in name or settings from this machine's copy. */
+export function isSandboxProfileOutOfSync(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
+	const converted = toHostSandboxProfile(local);
+	return host.name !== converted.name || !equals(host.sandbox, converted.sandbox);
+}
+
+/**
+ * Returns whether this machine's local profile should be pushed to a reconnecting host:
+ * only when the local copy has a strictly newer `updatedAt` timestamp and its content differs.
+ */
+export function shouldPushSandboxProfileToHost(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
+	return typeof local.updatedAt === 'number'
+		&& local.updatedAt > (host.updatedAt ?? 0)
+		&& isSandboxProfileOutOfSync(host, local);
 }

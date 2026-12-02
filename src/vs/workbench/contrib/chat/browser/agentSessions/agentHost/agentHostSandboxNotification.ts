@@ -598,11 +598,12 @@ export class AgentHostSandboxNotification extends Disposable {
 			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
 			return;
 		}
+		const updatedAt = Date.now();
 		const library = readSandboxProfiles(this._storageService);
 		const saved = library.find(p => p.id === profileId);
 		const connections = new Set([connection]);
 		if (saved) {
-			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true } } : p));
+			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true }, updatedAt } : p));
 			for (const info of this._connectionsService.connections) {
 				if (info.connection) {
 					connections.add(info.connection);
@@ -612,7 +613,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		for (const host of connections) {
 			const assigned = readHostSandboxProfile(host);
 			if (assigned && assigned.id === profileId) {
-				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true } });
+				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt });
 			}
 		}
 	}

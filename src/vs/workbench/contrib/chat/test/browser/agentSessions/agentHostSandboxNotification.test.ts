@@ -1928,9 +1928,11 @@ suite('AgentHostSandboxNotification', () => {
 		assert.strictEqual(readHostSandboxProfile(host)?.sandbox.allowLocalNetwork, undefined);
 		confirmation = Promise.resolve({ confirmed: true });
 		await run();
-		assert.deepStrictEqual({ host: readHostSandboxProfile(host)?.sandbox, library: readSandboxProfiles(storage), writes: write.args }, {
+		const hostProfile = readHostSandboxProfile(host);
+		assert.deepStrictEqual({ host: hostProfile?.sandbox, hasUpdatedAt: typeof hostProfile?.updatedAt === 'number', library: readSandboxProfiles(storage), writes: write.args }, {
 			host: { allowNetwork: false, allowLocalNetwork: true },
-			library: saved ? [{ ...profile, settings: { ...profile.settings, [key]: true } }] : [],
+			hasUpdatedAt: true,
+			library: saved ? [{ ...profile, settings: { ...profile.settings, [key]: true }, updatedAt: hostProfile?.updatedAt }] : [],
 			writes: [],
 		});
 		const pending = new DeferredPromise<{ confirmed: boolean }>();

@@ -8,10 +8,13 @@ import { equals } from '../../../../../base/common/objects.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostSandboxConfigKey } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, shouldPushSandboxProfileToHost } from '../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ROOT_STATE_URI } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { readSandboxProfiles } from '../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { readAgentHostSandboxValues, SANDBOX_SETTING_KEYS } from '../common/sandboxSettingsReader.js';
 
@@ -47,6 +50,7 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 		@IAgentHostConnectionsService private readonly _connectionsService: IAgentHostConnectionsService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService private readonly _logService: ILogService,
+		@IStorageService private readonly _storageService: IStorageService,
 	) {
 		super();
 
@@ -132,7 +136,20 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 				config: { [AgentHostSandboxConfigKey.Sandbox]: desired },
 			});
 		}
+		this._trySyncAssignedProfile(connection);
 		return true;
+	}
+
+	private _trySyncAssignedProfile(connection: IAgentConnection): void {
+		const hostProfile = readHostSandboxProfile(connection);
+		if (!hostProfile) {
+			return;
+		}
+		const localProfile = readSandboxProfiles(this._storageService).find(profile => profile.id === hostProfile.id);
+		if (localProfile && shouldPushSandboxProfileToHost(hostProfile, localProfile)) {
+			this._logService.info(`[AgentHostSandboxForwarder] Syncing updated sandbox profile '${localProfile.name}' (${localProfile.id}) to host`);
+			assignHostSandboxProfile(connection, localProfile);
+		}
 	}
 
 	private _getDesired(): Record<string, unknown> {

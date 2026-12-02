@@ -2192,6 +2192,41 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('shows out-of-sync recovery details when host and local sandbox profile differ, and preserves updatedAt on save', () => {
+		const host = store.add(new TestSandboxProfilesHost());
+		const { parent, storageService, addHost } = createWidget();
+		const strict: ISandboxProfile = { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false }, updatedAt: 200 };
+		writeSandboxProfiles(storageService, [strict]);
+		addHost('tunnel:laptop', host);
+		const label = () => parent.querySelector<HTMLSelectElement>('[data-remote-id="tunnel:laptop"] select')!.getAttribute('aria-label');
+
+		// Host has older copy than local -> local-newer out-of-sync guidance.
+		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 100 });
+		const localNewer = label();
+
+		// Host has newer copy than local -> host-newer out-of-sync guidance.
+		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 300 });
+		const hostNewer = label();
+
+		// Back in sync -> standard label.
+		assignHostSandboxProfile(host, strict);
+		const inSync = label();
+
+		// Save to My Profiles preserves host updatedAt.
+		assignHostSandboxProfile(host, { id: 'remote-only', name: 'Remote', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true }, updatedAt: 450 });
+		const select = parent.querySelector<HTMLSelectElement>('[data-remote-id="tunnel:laptop"] select')!;
+		select.selectedIndex = Array.from(select.options, option => option.text).indexOf('Save "Remote" to My Profiles');
+		select.dispatchEvent(new Event('change'));
+		const savedTimestamp = readSandboxProfiles(storageService).find(p => p.id === 'remote-only')?.updatedAt;
+
+		assert.deepStrictEqual({ localNewer, hostNewer, inSync, savedTimestamp }, {
+			localNewer: 'Sandbox profile for Laptop: Strict, out of sync because this host does not have your latest local changes. Reconnect to Laptop, or choose Default and then re-select Strict to apply them.',
+			hostNewer: 'Sandbox profile for Laptop: Strict, out of sync because this host has a newer version. Choose Default and then re-select Strict to apply this machine\'s version.',
+			inSync: 'Sandbox profile for Laptop',
+			savedTimestamp: 450,
+		});
+	});
+
 	test('sandbox profile picker keeps navigation keys from moving table focus and is hidden on non-remote rows', () => {
 		const { parent } = createWidget();
 		parent.querySelector('[data-remote-id="tunnel:laptop"] .remotes-name')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));

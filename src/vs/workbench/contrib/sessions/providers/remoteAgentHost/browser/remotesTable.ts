@@ -29,7 +29,7 @@ import { Link } from '../../../../../../platform/opener/browser/link.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { assignHostSandboxProfile, fromHostSandboxProfile, readHostSandboxProfile, readKnownHostSandboxProfile, rememberSandboxProfileAssignment, watchHostSandboxProfile, watchSandboxProfileAssignments } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, fromHostSandboxProfile, isSandboxProfileOutOfSync, readHostSandboxProfile, readKnownHostSandboxProfile, rememberSandboxProfileAssignment, watchHostSandboxProfile, watchSandboxProfileAssignments } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import type { ISandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { ISandboxProfile, readSandboxProfiles, watchSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
@@ -648,15 +648,27 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 						template.select.setOptions(items, selected);
 						template.select.setEnabled(supported);
 						template.picker.classList.toggle('disabled', !supported);
+						const selectedOption = selected >= 0 ? options[selected] : undefined;
+						const localProfile = selectedOption?.kind === 'assign' ? selectedOption.profile : undefined;
+						const outOfSync = supported && !!assigned && !!localProfile && isSandboxProfileOutOfSync(assigned, localProfile);
+						const hostNewer = outOfSync && (assigned.updatedAt ?? 0) > (localProfile.updatedAt ?? 0);
 						tooltip = supported
-							? localize('remotes.sandboxProfileTooltip', "Sandbox profile for new sessions on {0}: {1}", name, items[selected]?.text ?? '')
+							? outOfSync
+								? hostNewer
+									? localize('remotes.sandboxProfileOutOfSyncHostNewerTooltip', "Sandbox profile for new sessions on {0}: {1} (out of sync — this host has a newer version from another device). To apply this machine's version instead, choose Default and then re-select \"{1}\".", name, localProfile.name)
+									: localize('remotes.sandboxProfileOutOfSyncLocalNewerTooltip', "Sandbox profile for new sessions on {0}: {1} (out of sync — this host does not have your latest local changes). Reconnect to {0}, or choose Default and then re-select \"{1}\" to apply them.", name, localProfile.name)
+								: localize('remotes.sandboxProfileTooltip', "Sandbox profile for new sessions on {0}: {1}", name, items[selected]?.text ?? '')
 							: connection
 								? localize('remotes.sandboxProfileUnsupportedTooltip', "The server on {0} doesn't support sandbox profiles yet. It needs a newer server version.", name)
 								: assigned
 									? localize('remotes.sandboxProfileLastKnownTooltip', "Last known sandbox profile on {0}: {1}. Connect to {0} to refresh or change it.", name, assigned.name)
 									: localize('remotes.sandboxProfileUnavailableTooltip', "Connect to {0} to see or choose its sandbox profile.", name);
 						template.select.setAriaLabel(supported
-							? localize('remotes.selectSandboxProfile', "Sandbox profile for {0}", name)
+							? outOfSync
+								? hostNewer
+									? localize('remotes.selectSandboxProfileOutOfSyncHostNewer', "Sandbox profile for {0}: {1}, out of sync because this host has a newer version. Choose Default and then re-select {1} to apply this machine's version.", name, localProfile.name)
+									: localize('remotes.selectSandboxProfileOutOfSyncLocalNewer', "Sandbox profile for {0}: {1}, out of sync because this host does not have your latest local changes. Reconnect to {0}, or choose Default and then re-select {1} to apply them.", name, localProfile.name)
+								: localize('remotes.selectSandboxProfile', "Sandbox profile for {0}", name)
 							: connection
 								? localize('remotes.sandboxProfileUnsupported', "Sandbox profile for {0}. This host doesn't support sandbox profiles.", name)
 								: assigned
