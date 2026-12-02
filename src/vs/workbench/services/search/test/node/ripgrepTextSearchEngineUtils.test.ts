@@ -7,7 +7,7 @@ import assert from 'assert';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { fixRegexNewline, IRgMatch, IRgMessage, RipgrepParser, unicodeEscapesToPCRE2, fixNewline, getRgArgs, performBraceExpansionForRipgrep, getExcludeExceptionGlobs } from '../../node/ripgrepTextSearchEngine.js';
-import { Range, TextSearchMatch2, TextSearchQuery2, TextSearchResult2 } from '../../common/searchExtTypes.js';
+import { Range, TextSearchContext2, TextSearchMatch2, TextSearchQuery2, TextSearchResult2 } from '../../common/searchExtTypes.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { RipgrepTextSearchOptions } from '../../common/searchExtTypesInternal.js';
 import { DEFAULT_TEXT_SEARCH_PREVIEW_OPTIONS } from '../../common/search.js';
@@ -313,6 +313,99 @@ suite('RipgrepTextSearchEngine', () => {
 						],
 						'foo\nbar\nbaz\nquux'
 					)
+				]);
+		});
+
+		test('lone \\r line breaks (#48063)', () => {
+			testParser(
+				[
+					makeRgMatch('file1.js', 'foo\rbar baz\rquux\r', 1, [{ start: 8, end: 11 }]),
+				],
+				[
+					new TextSearchMatch2(
+						joinPath(TEST_FOLDER, 'file1.js'),
+						[{
+							previewRange: new Range(0, 4, 0, 7),
+							sourceRange: new Range(1, 4, 1, 7),
+						}],
+						'bar baz'
+					)
+				]);
+		});
+
+		test('submatches on different lines separated by lone \\r (#48063)', () => {
+			testParser(
+				[
+					makeRgMatch('file1.js', 'foo\rbar\rbaz\rfoo bar\r', 3, [{ start: 0, end: 3 }, { start: 4, end: 11 }, { start: 12, end: 15 }, { start: 16, end: 19 }]),
+				],
+				[
+					new TextSearchMatch2(
+						joinPath(TEST_FOLDER, 'file1.js'),
+						[{
+							previewRange: new Range(0, 0, 0, 3),
+							sourceRange: new Range(2, 0, 2, 3),
+						}],
+						'foo'
+					),
+					new TextSearchMatch2(
+						joinPath(TEST_FOLDER, 'file1.js'),
+						[{
+							previewRange: new Range(0, 0, 1, 3),
+							sourceRange: new Range(3, 0, 4, 3),
+						}],
+						'bar\nbaz'
+					),
+					new TextSearchMatch2(
+						joinPath(TEST_FOLDER, 'file1.js'),
+						[
+							{
+								previewRange: new Range(0, 0, 0, 3),
+								sourceRange: new Range(5, 0, 5, 3),
+							},
+							{
+								previewRange: new Range(0, 4, 0, 7),
+								sourceRange: new Range(5, 4, 5, 7),
+							}
+						],
+						'foo bar'
+					)
+				]);
+		});
+
+		test('\\r of a \\r\\n line break is not a line break', () => {
+			testParser(
+				[
+					makeRgMatch('file1.js', 'foo\r\n', 4, [{ start: 0, end: 4 }]),
+				],
+				[
+					new TextSearchMatch2(
+						joinPath(TEST_FOLDER, 'file1.js'),
+						[{
+							previewRange: new Range(0, 0, 0, 4),
+							sourceRange: new Range(3, 0, 3, 4),
+						}],
+						'foo\r\n'
+					)
+				]);
+		});
+
+		test('context lines separated by lone \\r (#48063)', () => {
+			testParser(
+				[
+					JSON.stringify(<IRgMessage>{
+						type: 'context',
+						data: <IRgMatch>{
+							path: { text: 'file1.js' },
+							lines: { text: 'foo\rbar\r' },
+							line_number: 3,
+							absolute_offset: 0,
+							submatches: []
+						}
+					}) + '\n'
+				],
+				[
+					new TextSearchContext2(joinPath(TEST_FOLDER, 'file1.js'), 'foo', 3),
+					new TextSearchContext2(joinPath(TEST_FOLDER, 'file1.js'), 'bar', 4),
 				]);
 		});
 	});
