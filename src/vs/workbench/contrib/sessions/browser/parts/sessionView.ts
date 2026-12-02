@@ -26,7 +26,7 @@ import { createSessionHostServices, ISessionHost, ISessionHostService, SessionHo
 import { autorun, derived, disposableObservableValue, IObservable, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
 import { ISessionGridPane, paneShownOfSession } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionsService } from '../sessionsService.js';
-import { SessionIsMaximizedContext } from '../../common/contextkeys.js';
+import { SessionHasSplitChatsContext, SessionIsMaximizedContext } from '../../common/contextkeys.js';
 import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../common/layoutConstants.js';
 import { setHostSessionContextKeys } from '../../common/sessionContextKeys.js';
 import { ISessionChangesStatsCache } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
@@ -220,8 +220,10 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 
 		// When the session shows a grid of chats (more than one group), let the
 		// header span the full width too; with a lone group it stays centered.
+		const hasSplitChatsKey = SessionHasSplitChatsContext.bindTo(this._scopedContextKeyService);
 		this._register(autorun(reader => {
 			const isGridLayout = this._groupsView.groupCount.read(reader) > 1;
+			hasSplitChatsKey.set(isGridLayout);
 			if (this._isGridLayout === isGridLayout) {
 				return;
 			}
@@ -259,6 +261,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 	}
 
 	private _bind(pane: ISessionGridPane | undefined, session: ISession | undefined, chat: IObservable<IChat | undefined> | undefined, state: IPaneViewState | undefined, options: ISessionViewOptions): void {
+		const previous = this._bound?.session;
 		const bound = this._bound = { pane, session };
 		options = { ...options, hostVisible: this._isVisibleObs, session: this._sessionObs, chat: this._paneChat };
 		// Closing closes this view's pane of the grid, while the view still shows this content: a content kept past a rebind,
@@ -285,10 +288,13 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		this._openSessionDisposables.add(this._handleContextKeys(content));
 
 		this._header.setSession(content);
+		// The composer that sends the previous draft's first request stays with that request, which goes on when its pane
+		// shows another draft, or none, and gives the prompt back if it fails: the pane gets a composer of its own.
+		const previousSending = !!previous && previous !== session && !isSessionCreated(previous) && !!previous.isNewSessionRequestInProgress?.get();
 		if (session && content && !isSessionCreated(session)) {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view || view.kind !== 'newSession') {
+			if (!view || view.kind !== 'newSession' || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}
@@ -346,7 +352,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		} else {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view?.preserveOnSessionClear) {
+			if (!view?.preserveOnSessionClear || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}
@@ -522,8 +528,20 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 	}
 
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult {
+		// A selection for the new chat the user saw is not made once it is hidden, such as behind a custom view
+		if (options?.expectedSelectionId !== undefined && !this._isVisible) {
+			return 'notReady';
+		}
 		const standaloneView = this._visibleStandaloneView;
 		return standaloneView ? standaloneView.selectWorkspace(folderUri, options) : this._groupsView.selectWorkspace(folderUri, options);
+	}
+
+	getWorkspaceSelectionId(): number | undefined {
+		if (!this._isVisible) {
+			return undefined;
+		}
+		const standaloneView = this._visibleStandaloneView;
+		return standaloneView ? standaloneView.getWorkspaceSelectionId() : this._groupsView.getWorkspaceSelectionId();
 	}
 
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult> {
@@ -561,6 +579,11 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 	/** Saves the layout of the chats of the session shown, which another view restores when it shows the session. */
 	saveLayout(): void {
 		this._groupsView.saveLayout();
+	}
+
+	/** Gives the chat groups of the session shown equal sizes, keeping their arrangement. */
+	evenChatGroupSizes(): void {
+		this._groupsView.evenSizes();
 	}
 
 	moveActiveChatToAdjacentGroup(direction: 'previous' | 'next'): void {

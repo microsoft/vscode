@@ -14,14 +14,15 @@ import { IViewsService } from '../../../../../services/views/common/viewsService
 import { IAgentsViewProvidersReleaseParticipant, IAgentsViewProvidersService } from '../../../browser/agentsView/agentsViewProviders.js';
 import { EditorWindowSessionsRuntime } from '../../../browser/editorWindow/editorWindowSessionsRuntime.js';
 import { EditorWindowSessionsPresenterService, IEditorWindowSessionsPresenter, IEditorWindowSessionsPresenterService } from '../../../browser/editorWindow/editorWindowSessionsPresenter.js';
-import { IChatViewHostService } from '../../../../chat/browser/chatViewHost.js';
+import { IChatViewHostService, IChatViewHostShownSession } from '../../../../chat/browser/chatViewHost.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { ISessionHost } from '../../../../../services/sessions/browser/sessionHost.js';
 import { EditorWindowSessionsService } from '../../../browser/agentsView/editorWindowSessionsService.js';
-import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
+import { ISessionsService } from '../../../browser/sessionsService.js';
+import { INewSessionDraftSlot, ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { ISessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
@@ -32,7 +33,7 @@ import { ISessionsProvidersService } from '../../../browser/sessionsProvidersSer
 import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { EditorWindowSessionsNavigationHost } from '../../../browser/agentsView/editorWindowSessionsNavigationHost.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { IChat, ISession, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
 
 suite('EditorWindowSessionsRuntime', () => {
@@ -371,17 +372,57 @@ suite('EditorWindowSessionsService', () => {
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
 		const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
 		const registration = presenterService.registerPresenter(upcastPartial<IEditorWindowSessionsPresenter>({
-			openComposer: async target => { calls.push(target ? `folder=${target.folderUri?.path ?? 'none'} provider=${target.providerId} model=${target.modelId} devContainer=${target.requireDevContainer}` : 'no target'); },
+			openComposer: async target => { calls.push(target ? `folder=${target.folderUri?.path ?? 'none'} provider=${target.providerId} model=${target.modelId} devContainer=${target.requireDevContainer}${target.workspaceConfig ? ` workspace=${target.workspaceConfig.uri.path}` : ''}` : 'no target'); },
 		}));
 
 		await service.openNewSession({ modelId: 'model', requireDevContainer: true, providerId: 'provider' });
+		await service.openNewSession({ folderUri: URI.file('/app'), workspaceConfig: { uri: URI.file('/agents.code-workspace'), name: 'Agents', folders: [URI.file('/app')] } });
 		service.openQuickChat({ providerId: 'provider', modelId: 'model' });
 		await timeout(0);
 		registration.dispose();
 
 		assert.deepStrictEqual(calls, [
 			'folder=/window provider=provider model=model devContainer=true',
+			// The workspace file of the new session reaches the composer with its folder
+			'folder=/app provider=undefined model=undefined devContainer=undefined workspace=/agents.code-workspace',
 			'folder=none provider=provider model=model devContainer=undefined',
+		]);
+	});
+
+	test('a new composer is aimed at exactly what is asked for, also without a folder, keeping the model, mode and Dev Container requirement; a draft slot of its own takes the draft of a request that is not for a new composer', async () => {
+		const calls: string[] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({}));
+		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => toDisposable(() => { }) }));
+		const presenterService = disposables.add(instantiationService.createInstance(EditorWindowSessionsPresenterService));
+		instantiationService.stub(IEditorWindowSessionsPresenterService, presenterService);
+		instantiationService.stub(ISessionHost, upcastPartial<ISessionHost>({}));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ resolveWorkspace: () => undefined }));
+		const windowFolder = upcastPartial<IWorkspaceFolder>({ uri: URI.file('/window') });
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({ getWorkspace: () => upcastPartial<ReturnType<IWorkspaceContextService['getWorkspace']>>({ folders: [windowFolder] }), getWorkspaceFolder: () => null }));
+		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
+		const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
+		const registration = presenterService.registerPresenter(upcastPartial<IEditorWindowSessionsPresenter>({
+			openComposer: async (target, options) => { calls.push(target ? `composer folder=${target.folderUri?.path ?? 'none'} provider=${target.providerId} agent=${target.sessionTypeId} model=${target.modelId} mode=${target.modeId} devContainer=${target.requireDevContainer} new=${options?.newComposer} implicit=${options?.implicitFolder}` : `composer no target new=${options?.newComposer}`); },
+		}));
+		const draftSlot = upcastPartial<INewSessionDraftSlot>({
+			createNewSession: folderUri => { calls.push(`slot ${folderUri.path}`); return upcastPartial<ISession>({ sessionId: 'draft', providerId: 'provider' }); },
+		});
+
+		await service.openNewSession({ newComposer: true, folderUri: URI.file('/repo'), providerId: 'provider', sessionTypeId: 'agent', modelId: 'model', modeId: 'mode', requireDevContainer: true });
+		await service.openNewSession({ newComposer: true, providerId: 'provider', sessionTypeId: 'agent', modelId: 'model', modeId: 'mode' });
+		await service.openNewSession({ newComposer: true });
+		await service.openNewSession({ folderUri: URI.file('/repo'), modelId: 'model', draftSlot });
+		// @ts-expect-error A new composer creates no draft, so a draft slot of its own cannot go with it
+		await service.openNewSession({ newComposer: true, folderUri: URI.file('/repo'), draftSlot });
+		registration.dispose();
+
+		assert.deepStrictEqual(calls, [
+			'composer folder=/repo provider=provider agent=agent model=model mode=mode devContainer=true new=true implicit=undefined',
+			'composer folder=none provider=provider agent=agent model=model mode=mode devContainer=undefined new=true implicit=undefined',
+			'composer no target new=true',
+			'slot /repo',
+			'composer folder=/repo provider=undefined agent=undefined model=undefined mode=undefined devContainer=undefined new=true implicit=undefined',
 		]);
 	});
 
@@ -405,6 +446,7 @@ suite('EditorWindowSessionsService', () => {
 		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ acquire: () => toDisposable(() => { }) }));
 		instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 		const host = disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
 
 		const openingA = host.openSession(a.resource);
@@ -414,6 +456,36 @@ suite('EditorWindowSessionsService', () => {
 		registration.dispose();
 
 		assert.deepStrictEqual(opened, ['b']);
+	});
+
+	test('while the Chat view presents the sessions, closing a deleted session puts a new chat in place of its chat that the Chat view shows, and leaves the chat of another session', async () => {
+		const calls: string[] = [];
+		const a = buildTestSession({ id: 'a', title: 'A', chats: [{ id: 'second', title: 'Second' }] });
+		const b = buildTestSession({ id: 'b', title: 'B' });
+		const shownSession = observableValue<IChatViewHostShownSession | undefined>('shownSession', { resource: a.chats.get('second')!.chat.resource, reason: 'open' });
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({
+			shownSession,
+			newChat: async (target, options) => {
+				calls.push(`newChat target=${target} ownChat=${options?.ownChat} preserveFocus=${options?.preserveFocus}`);
+				shownSession.set(undefined, undefined);
+				return true;
+			},
+		}));
+		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => toDisposable(() => { }), acquire: () => toDisposable(() => { }) }));
+		instantiationService.stub(IEditorWindowSessionsPresenterService, disposables.add(instantiationService.createInstance(EditorWindowSessionsPresenterService)));
+		instantiationService.stub(ISessionHost, upcastPartial<ISessionHost>({}));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({}));
+		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({}));
+		instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
+		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+		instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
+		const host = disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
+
+		await host.closeSession(b.session);
+		await host.closeSession(a.session);
+
+		assert.deepStrictEqual(calls, ['newChat target=undefined ownChat=true preserveFocus=true']);
 	});
 
 	test('an open waiting for a session its providers do not know yet stops as a later open supersedes it, and releases the providers then, by the sessions service and the navigation host alike', () => runWithFakedTimers({}, async () => {
@@ -449,6 +521,7 @@ suite('EditorWindowSessionsService', () => {
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({}));
 			instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 			instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 			const target = opener === 'service'
 				? disposables.add(instantiationService.createInstance(EditorWindowSessionsService))
 				: disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
@@ -505,6 +578,7 @@ suite('EditorWindowSessionsService', () => {
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({}));
 			instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 			instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
+			instantiationService.stub(ISessionsService, upcastPartial<ISessionsService>({}));
 			const target = opener === 'service'
 				? disposables.add(instantiationService.createInstance(EditorWindowSessionsService))
 				: disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
@@ -567,7 +641,10 @@ suite('EditorWindowSessionsService', () => {
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ activeEditor: undefined }));
 			instantiationService.stub(IWorkspaceTrustManagementService, upcastPartial<IWorkspaceTrustManagementService>({}));
 			instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({}));
-			const host = kind === 'service' ? disposables.add(instantiationService.createInstance(EditorWindowSessionsService)) : disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
+			const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
+			instantiationService.stub(ISessionsService, service);
+			const navigationHost = disposables.add(instantiationService.createInstance(EditorWindowSessionsNavigationHost));
+			const host = kind === 'service' ? service : navigationHost;
 			const supersededBy = async (later: () => Promise<void>) => {
 				preparingA = new DeferredPromise<void>();
 				const openingA = host.openChat(a, a.mainChat.get().resource);
@@ -592,11 +669,15 @@ suite('EditorWindowSessionsService', () => {
 			};
 			const overSessionOpen = await sessionOpenSupersededBy(() => host.openChat(b, b.mainChat.get().resource));
 			const quickChatOverSessionOpen = host instanceof EditorWindowSessionsService ? await sessionOpenSupersededBy(async () => { host.openQuickChat(); }) : ['composer'];
+			// The New Session of a section of the sessions list, which the navigation host runs, over a session or a chat that
+			// the sessions list, or the host, still opens
+			const newSessionOverSessionOpen = await sessionOpenSupersededBy(() => navigationHost.openNewSessionLike(undefined, false));
+			const newSessionOverChatOpen = await supersededBy(() => navigationHost.openNewSessionLike(undefined, false));
 			registration.dispose();
-			return { bySession, byChat, byQuickChat, overSessionOpen, quickChatOverSessionOpen };
+			return { bySession, byChat, byQuickChat, overSessionOpen, quickChatOverSessionOpen, newSessionOverSessionOpen, newSessionOverChatOpen };
 		};
 
-		const expected = { bySession: ['b'], byChat: ['b chat'], byQuickChat: ['composer'], overSessionOpen: ['b chat'], quickChatOverSessionOpen: ['composer'] };
+		const expected = { bySession: ['b'], byChat: ['b chat'], byQuickChat: ['composer'], overSessionOpen: ['b chat'], quickChatOverSessionOpen: ['composer'], newSessionOverSessionOpen: ['composer'], newSessionOverChatOpen: ['composer'] };
 		assert.deepStrictEqual({ service: await run('service'), navigationHost: await run('navigation host') }, { service: expected, navigationHost: expected });
 	});
 

@@ -596,7 +596,7 @@ suite('AgentHostAuthenticationScope', () => {
 
 	test('targeted MCP tokens stay out of agent credentials and retain independent concurrent replay slots', async () => {
 		const service = store.add(new AgentHostAuthenticationService(new NullLogService(), async () => { assert.fail('Targeted MCP tokens must not validate an agent identity'); }));
-		const target = (customizationId: string) => ({ kind: AuthenticateTargetKind.McpServer, session: 'ahp-session:/target', customizationId });
+		const target = (customizationId: string) => ({ kind: AuthenticateTargetKind.McpServer as const, session: 'ahp-session:/target', customizationId });
 		const first: AuthenticateParams = { resource, scopes: ['read', 'write'], token: 'first-token', target: target('first') };
 		const second: AuthenticateParams = { ...first, token: 'second-token', target: target('second') };
 		const started = new DeferredPromise<void>();
@@ -659,6 +659,48 @@ suite('AgentHostAuthenticationScope', () => {
 		const result = await service.authenticate(params, [provider], scope);
 		assert.deepStrictEqual({ result, completions, providerTokens, scoped: service.getAuthToken({ resource }, scope), legacy: service.getAuthToken({ resource }) }, {
 			result: { authenticated: true }, completions: [params], providerTokens: [], scoped: undefined, legacy: undefined,
+		});
+	});
+
+	test('whenAuthenticationSettled waits for an untargeted request for the resource and the request that replaces it', async () => {
+		const service = store.add(new AgentHostAuthenticationService(new NullLogService()));
+		const gates = new Map(['first', 'second', 'targeted', 'other'].map(token => [token, new DeferredPromise<void>()]));
+		const provider = new class extends mock<IAgent>() {
+			override getProtectedResources() { return [{ resource }]; }
+			override async authenticate() { return true; }
+			override async handleAuthenticationToken(params: AuthenticateParams) {
+				await gates.get(params.token)?.p;
+				return true;
+			}
+		}();
+		let idleSettled = false;
+		void service.whenAuthenticationSettled(resource).then(() => idleSettled = true);
+		await timeout(0);
+		const idleSettledAtOnce = idleSettled;
+		const targeted = service.authenticate({ resource, token: 'targeted', target: { kind: AuthenticateTargetKind.McpServer, session: 'ahp-session:/target', customizationId: 'mcp' } }, [provider]);
+		const other = service.authenticate({ resource: 'https://other.test', token: 'other' }, [provider]);
+		let ignoredSettled = false;
+		void service.whenAuthenticationSettled(resource).then(() => ignoredSettled = true);
+		await timeout(0);
+		const ignoredSettledWhileOthersPending = ignoredSettled;
+		const first = service.authenticate({ resource, token: 'first' }, [provider]);
+		const waiting = service.whenAuthenticationSettled(resource);
+		let settled = false;
+		void waiting.then(() => settled = true);
+		const second = service.authenticate({ resource, token: 'second' }, [provider]);
+		gates.get('first')!.complete();
+		await first;
+		await timeout(0);
+		const settledAfterReplacedRequest = settled;
+		gates.get('second')!.complete();
+		await second;
+		await waiting;
+		const settledWithOthersInFlight = settled;
+		gates.get('targeted')!.complete();
+		gates.get('other')!.complete();
+		await Promise.all([targeted, other]);
+		assert.deepStrictEqual({ idleSettledAtOnce, ignoredSettledWhileOthersPending, settledAfterReplacedRequest, settledWithOthersInFlight }, {
+			idleSettledAtOnce: true, ignoredSettledWhileOthersPending: true, settledAfterReplacedRequest: false, settledWithOthersInFlight: true,
 		});
 	});
 

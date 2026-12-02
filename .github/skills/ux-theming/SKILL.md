@@ -5,6 +5,8 @@ description: VS Code theming, color tokens, composited surfaces, interaction-sta
 
 This skill covers color registration, CSS variable usage, widget style patterns, focus indicators, and high-contrast theme requirements.
 
+For choosing an overlay, shadow ownership, popup nesting, and modal/stacking behavior, use the [elevation guide](../design-system/foundations/elevation.design.md). A theme token alone does not establish those interaction contracts.
+
 ---
 
 ## 1. Registering Colors
@@ -61,6 +63,8 @@ Trace the rendered control before choosing a token or selector; custom editor ov
 
 ### Contrast and Interaction States
 
+For UI or color changes, use the [four-theme validation baseline](../design-system/foundations/theming.design.md#theme-comparisons). Other built-in themes remain best-effort coverage.
+
 - Treat foreground and background as a semantic pair. A background change requires checking text, placeholders, links, operable inactive icons, hover, selection, and focus against the final composited surface.
 - Resolve defaults, opacity, and user overrides before measuring contrast. For example, an opaque icon color may meet contrast requirements while its translucent inactive variant does not.
 - Normal-size text and placeholders need at least 4.5:1 contrast; visual information needed to identify controls and focus needs at least 3:1 against adjacent colors. Apply the relevant accessibility criteria rather than extending these thresholds to decorative or disabled content. Unselected but operable controls are not disabled.
@@ -96,6 +100,18 @@ Available defaults: `defaultButtonStyles`, `defaultInputBoxStyles`, `defaultChec
 Use the owning theme service for temporary palettes so CSS variables and programmatic color consumers remain consistent. Keep overrides scoped to the intended window and preserve the base theme and user customizations.
 
 Verify enabling, disabling, replacement, disposal, and theme changes, including stale asynchronous results. Clearing an override must restore the original colors without persisting generated values or changing another window's theme or startup colors.
+
+### Color provenance and consumer coverage
+
+Before changing a color fallback, distinguish the registered default, an explicit theme value, a user customization, and a temporary overlay. They are not interchangeable:
+
+- Preserve the owning component's precedence contract. Adding a theme default can bypass an existing fallback to a user-customizable legacy token; test no customization, legacy-only customization, and both legacy and new tokens using the loaded theme.
+- Do not infer explicit theme intent from a resolved color alone: resolution may include registry defaults or transient overlays. A fix for an active-tab theme color must not automatically change inactive, hover, or transparent-action compositing.
+- Keep independent semantic roles independently customizable. For example, hiding editor diagnostic squiggles with transparent user colors must not hide Debug Console messages; preserve explicit console overrides and theme-defined diagnostic defaults.
+- Trace every paint path. A scoped CSS variable does not update a theme-service lookup, an inline concrete color, a terminal canvas, or a detached Test Results terminal. Use the owning shared resolver where appropriate and subscribe affected consumers to the real runtime invalidation.
+- For a new border color, check border presence, style, width, and layout reservation as well as color. A correctly resolved color cannot paint a border whose owner sets `none` or zero width. Include themes where the old border token is absent.
+- Validate moved views in both sidebars and the panel, preserving their location-specific and peek palettes. Use strongly contrasting test colors so an old-colored embedded surface cannot pass unnoticed.
+- Measure the actual painted state and token: a horizontal Activity Bar uses different foreground tokens from the vertical bar; opacity and underlying surfaces affect the result. A faint selection fill does not prove that its boundary remains distinguishable.
 
 ## 5. Focus Indicators
 
@@ -197,26 +213,11 @@ Test runtime theme changes and custom color overrides, including transitions whe
 - Hit-test the intended action region, allowing the hit element to be the control or one of its descendants, then activate it and assert the behavior or ARIA change. Exact root equality is brittle; CSS styling alone does not prove that labels, chevrons, or edge padding remain clickable.
 - Follow the [fixture contract checks](../component-fixtures/SKILL.md#validating-fixtures) for readiness, idle, and remount. Keep production behavior tests at the owning production API.
 
-## 7. No Hardcoded Visual Values
+## 7. Use semantic theme values
 
-Reviewers will always flag hardcoded colors, shadows, sizes that should use theme tokens or CSS variables.
+Use registered theme colors or their CSS variables instead of hardcoded color, shadow, or border literals; reviewers flag them. Only `0` and purely structural measurements such as `100%` are exempt. Choose by purpose and foreground/background pairing; a matching current hex value does not establish a shared role.
 
-| Hardcoded (flagged) | Correct |
-|---------------------|---------|
-| `rgba(0, 0, 0, 0.12)` | `var(--vscode-widget-shadow)` or theme-aware variable |
-| `#252526` | `var(--vscode-editor-background)` |
-| `color: white` | `var(--vscode-button-foreground)` |
-| `border: 1px solid #ccc` | `var(--vscode-editorWidget-border)` |
-| `border: 1px solid …` (width) | `var(--vscode-strokeThickness)` for the 1px width |
-| `border-radius: 6px` | `var(--vscode-cornerRadius-medium)` (radius ramp) |
-| `padding: 8px 12px` (off-scale) | spacing ramp (`--vscode-spacing-size*`) |
-| `font-size: 14px` (arbitrary) | size ramp (`--vscode-fontSize-*`) |
-| `font-weight: 500` | `--vscode-fontWeight-semiBold` (no 500) |
-| codicon `font-size: 14px` | `--vscode-codiconFontSize` (16) / `-compact` (12) |
-
-**Rule:** If a value relates to color, shadow, or border — it must come from a CSS variable or registered color token. The only exception is `0` (zero) values and purely structural measurements like `100%`.
-
-**Size, spacing, radius, font and stroke** values have their own design-system **size** tokens (and decision logic — snap maps, the pill→`circle` rule, and the compact-glyph convention). Those live in the **ux-css-layout** skill (§10 Design-System Size Tokens) and the auto-injected `.github/instructions/design-tokens.instructions.md`. Reach for those when a flag is about *how big / how round / how bold* something is rather than *what color*.
+Use the owning guidance for adjacent decisions: [Colors](../design-system/foundations/colors.design.md) for color purpose and component color contracts, [Elevation](../design-system/foundations/elevation.design.md) for surface and shadow ownership, and [Stroke](../design-system/foundations/stroke.design.md) for boundaries. Follow [design-token CSS guidance](../../instructions/design-tokens.instructions.md) for variables, sizing tokens, and validation.
 
 ---
 
