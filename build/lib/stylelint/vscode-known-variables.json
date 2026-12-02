@@ -1016,6 +1016,8 @@
 		"--vscode-modernSideBar-foreground"
 	],
 	"others": [
+		"--file-icon-display",
+		"--file-icon-mask",
 		"--action-widget-close-start-opacity",
 		"--action-widget-close-start-transform",
 		"--activity-bar-action-gap",

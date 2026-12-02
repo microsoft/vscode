@@ -50,6 +50,14 @@ export interface ISelectNoWorkspaceOptions {
 	readonly preserveNavigation?: boolean;
 	/** Only replace an automatic default in a fresh, empty composer. */
 	readonly isDefault?: boolean;
+	/** Whether to persist the no-workspace choice in recent workspaces. */
+	readonly persist?: boolean;
+	/**
+	 * Whether this no-workspace selection is an automatic fallback (such as
+	 * skipping an untrusted pre-selected workspace) that an incoming trusted
+	 * default handoff may still replace.
+	 */
+	readonly automaticFallback?: boolean;
 }
 
 export type WorkspaceSelectionResult = 'applied' | 'notReady' | 'preserved';

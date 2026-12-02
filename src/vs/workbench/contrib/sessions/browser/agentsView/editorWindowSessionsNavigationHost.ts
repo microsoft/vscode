@@ -8,7 +8,7 @@ import { constObservable, IObservable } from '../../../../../base/common/observa
 import { URI } from '../../../../../base/common/uri.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig } from '../../../../services/sessions/common/session.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { IOpenChatOptions, IOpenSessionOptions, ISessionsService } from '../sessionsService.js';
@@ -114,6 +114,15 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 		this._open.start();
 		const target = like && this._getNewSessionTarget(like, environmentOnly);
 		await this._sessionsService.openNewSession({ folderUri: target?.folderUri, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, newComposer: true });
+	}
+
+	/** In a new composer, which starts sessions in one folder: like `like`, else in the workspace's default folder. */
+	async openNewSessionInWorkspace(workspace: ISessionWorkspaceConfig, like: ISession | undefined): Promise<void> {
+		if (like) {
+			return this.openNewSessionLike(like, false);
+		}
+		this._open.start();
+		await this._sessionsService.openNewSession({ folderUri: workspace.folders[0], newComposer: true });
 	}
 
 	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {

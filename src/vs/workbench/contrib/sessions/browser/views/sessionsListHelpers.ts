@@ -471,7 +471,7 @@ export function groupSessionsForList(
 	quickChatsSection = true,
 	workspaces?: ISessionListWorkspaces,
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
-	listedWorkspaceLabels: readonly string[] = [],
+	listedWorkspaces: readonly IListedSessionWorkspace[] = [],
 	nowMs?: number,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
@@ -514,7 +514,7 @@ export function groupSessionsForList(
 		} else if (grouping === SessionsGrouping.Inbox) {
 			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
 		} else if (grouping === SessionsGrouping.Workspace) {
-			return groupByWorkspace(regular, listedWorkspaceLabels);
+			return groupByWorkspace(regular, listedWorkspaces);
 		} else if (grouping === SessionsGrouping.Repository) {
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
@@ -626,11 +626,18 @@ export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefi
 	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
 }
 
+/** A workspace that lists under its label even without sessions, as the user's own workspaces do. */
+export interface IListedSessionWorkspace {
+	readonly label: string;
+	/** The workspace's `.code-workspace` file, or the folder a standalone workspace is. */
+	readonly uri: URI;
+}
+
 /**
- * @param listedLabels The labels of workspaces that list even without sessions, as the user's own workspaces do.
+ * @param listed The workspaces that list even without sessions, as the user's own workspaces do.
  */
-export function groupByWorkspace(sessions: ISession[], listedLabels: readonly string[] = []): ISessionSection[] {
-	const groups = new Map<string, ISession[]>(listedLabels.map(label => [label, []]));
+export function groupByWorkspace(sessions: ISession[], listed: readonly IListedSessionWorkspace[] = []): ISessionSection[] {
+	const groups = new Map<string, ISession[]>(listed.map(workspace => [workspace.label, []]));
 	for (const session of sessions) {
 		const label = sessionWorkspaceLabel(session);
 		let group = groups.get(label);
@@ -646,6 +653,14 @@ export function groupByWorkspace(sessions: ISession[], listedLabels: readonly st
 		.filter(k => k !== unknownWorkspaceLabel)
 		.sort((a, b) => a.localeCompare(b));
 
+	const listedUris = new Map<string, URI[]>();
+	for (const workspace of listed) {
+		listedUris.set(workspace.label, [...listedUris.get(workspace.label) ?? [], workspace.uri]);
+	}
+	const listedWorkspacesOf = (label: string, sessions: readonly ISession[]) => {
+		const listedWorkspaces = sessions.length === 0 ? listedUris.get(label) : undefined;
+		return listedWorkspaces ? { listedWorkspaces } : {};
+	};
 	const result: ISessionSection[] = order.map(label => {
 		const sessions = groups.get(label)!;
 		return {
@@ -654,13 +669,14 @@ export function groupByWorkspace(sessions: ISession[], listedLabels: readonly st
 			label,
 			sessions,
 			...getSessionsWorkspaceRoot(sessions),
+			...listedWorkspacesOf(label, sessions),
 		};
 	});
 
 	// "Unknown Workspace" always at the bottom
 	const unknownWorkspace = groups.get(unknownWorkspaceLabel);
 	if (unknownWorkspace) {
-		result.push({ id: `workspace:${unknownWorkspaceLabel}`, label: unknownWorkspaceLabel, sessions: unknownWorkspace });
+		result.push({ id: `workspace:${unknownWorkspaceLabel}`, label: unknownWorkspaceLabel, sessions: unknownWorkspace, ...listedWorkspacesOf(unknownWorkspaceLabel, unknownWorkspace) });
 	}
 
 	return result;

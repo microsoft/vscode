@@ -119,6 +119,13 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	/** Require the created draft to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
 	/**
+	 * Whether to prompt the user when the workspace requires trust that has not
+	 * yet been granted. Defaults to `true`. When `false`, an untrusted workspace
+	 * returns `{ session: undefined, trustDeclined: false, trustRequired: true }`
+	 * without showing a trust dialog.
+	 */
+	readonly promptForTrust?: boolean;
+	/**
 	 * Create the draft in this slot instead of the main composer's. Like {@link preserveCustomView}, the Sessions grid,
 	 * navigation and custom view are left alone; the result is the slot's draft.
 	 */
@@ -156,6 +163,11 @@ export interface IOpenNewComposerOptions {
 export interface IOpenNewSessionResult {
 	readonly session: ISession | undefined;
 	readonly trustDeclined: boolean;
+	/**
+	 * `true` when `promptForTrust: false` was passed and the folder or workspace
+	 * required trust that has not yet been granted (so no dialog was shown).
+	 */
+	readonly trustRequired?: boolean;
 	/**
 	 * Whether {@link session} is a draft created for this request. Otherwise it is a draft shown before, such as when
 	 * creating one fails.
@@ -2268,20 +2280,32 @@ export class SessionsService extends Disposable implements ISessionsService {
 				const folders = options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri];
 				// As an editor window trusts a workspace: its folders and its saved workspace file, together
 				const workspaceFile = options?.workspaceConfig?.uri;
-				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-					uri: folderUri,
-					uris: folders,
-					workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined,
-					// The dialog says the one it shows: those of the folders not yet trusted as it is shown
-					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-					pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
-					remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
-				});
-				if (token.isCancellationRequested) {
-					return { session: undefined, trustDeclined: false };
-				}
-				if (!trusted) {
-					return { session: undefined, trustDeclined: true };
+				const savedWorkspaceFile = workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined;
+				if (options?.promptForTrust === false) {
+					const urisToCheck = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
+					const trustInfos = await Promise.all(urisToCheck.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trustInfos.every(info => info.trusted)) {
+						return { session: undefined, trustDeclined: false, trustRequired: true };
+					}
+				} else {
+					const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+						uri: folderUri,
+						uris: folders,
+						workspaceFile: savedWorkspaceFile,
+						// The dialog says the one it shows: those of the folders not yet trusted as it is shown
+						message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
+						pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+						remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
+					});
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trusted) {
+						return { session: undefined, trustDeclined: true };
+					}
 				}
 			}
 
