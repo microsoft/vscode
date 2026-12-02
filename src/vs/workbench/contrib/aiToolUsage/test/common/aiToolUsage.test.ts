@@ -147,7 +147,7 @@ suite('AI Tool Usage', () => {
 		window1.addAuthoredCharacters({ user: 10, ai: 0, external: 90 });
 		window2.addEvidence([{ tool: AiTool.ClaudeCode, signal: AiToolSignal.Terminal, strength: 1 }, { tool: AiTool.ClaudeCode, signal: AiToolSignal.CommitAttribution, strength: 2 }]);
 		window2.addExternalChangeBurst([AiTool.ClaudeCode], [URI.file('/work/search.ts')], now);
-		window2.addDiffView();
+		window2.addDiffView([URI.file('/work/search.ts')]);
 		// Both windows read the same stored value before either writes.
 		await Promise.all([window1.flush(), window2.flush()]);
 
@@ -192,7 +192,7 @@ suite('AI Tool Usage', () => {
 		const period = store.add(new AiToolUsagePeriod(() => 1000, storage));
 		await period.setRecording(true);
 		storage.failNextRead = true;
-		period.addDiffView();
+		period.addDiffView([URI.file('/work/search.ts')]);
 
 		const failed = await period.flush().then(() => false, () => true);
 		const { diffViews } = await period.read();
@@ -223,17 +223,45 @@ suite('AI Tool Usage', () => {
 		});
 	});
 
+	test('counts viewing the same diff once a day, across windows and daily reports', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		let now = 1000;
+		const window1 = store.add(new AiToolUsagePeriod(() => now, storage));
+		const window2 = store.add(new AiToolUsagePeriod(() => now, storage));
+		await Promise.all([window1.setRecording(true), window2.setRecording(true)]);
+		const diff = (name: string) => [URI.from({ scheme: 'git', path: `/work/${name}`, query: 'HEAD' }), URI.file(`/work/${name}`)];
+
+		// Switching back to a diff tab, or viewing it in another window, does not count it again.
+		window1.addDiffView(diff('search.ts'));
+		window1.addDiffView(diff('README.md'));
+		window1.addDiffView(diff('search.ts'));
+		await window1.flush();
+		window2.addDiffView(diff('search.ts'));
+		now += 23 * HOUR;
+		window2.addDiffView(diff('search.test.ts'));
+		await window2.flush();
+		now += HOUR;
+		const report = await window1.takeDueReport();
+		// A day after a diff was counted, viewing it counts again, even right after a report.
+		now += HOUR;
+		window2.addDiffView(diff('search.test.ts'));
+		window2.addDiffView(diff('search.ts'));
+		const { diffViews } = await window2.read();
+
+		assert.deepStrictEqual({ reported: report?.diffViews, afterReport: diffViews }, { reported: 3, afterReport: 1 });
+	});
+
 	test('reports nothing observed before or while usage telemetry was off', async () => {
 		const storage = store.add(new InMemoryStorageService());
 		let now = 1000;
 		const period = store.add(new AiToolUsagePeriod(() => now, storage));
 		await period.setRecording(true);
-		period.addDiffView();
+		period.addDiffView([URI.file('/work/search.ts')]);
 		await period.flush();
 
 		// The user turns usage telemetry off, keeps working for two days and turns it on again.
 		await period.setRecording(false);
-		period.addDiffView();
+		period.addDiffView([URI.file('/work/README.md')]);
 		now += 48 * HOUR;
 		const dueWhileOff = await period.isReportDue();
 		await period.setRecording(true);

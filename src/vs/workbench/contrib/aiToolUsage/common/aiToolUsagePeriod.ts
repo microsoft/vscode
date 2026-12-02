@@ -21,6 +21,9 @@ const SAME_BURST_MAX_TIME_DIFFERENCE = 10 * 1000;
 /** Counted bursts are remembered this long, for windows that decide the same burst later. */
 const COUNTED_BURST_RETENTION = 2 * DAY;
 const MAX_COUNTED_BURSTS = 200;
+/** Viewing the same diff again counts once this long has passed since it was counted. */
+const COUNTED_DIFF_RETENTION = DAY;
+const MAX_COUNTED_DIFFS = 500;
 const MAX_BURST_FILE_KEYS = 20;
 
 /**
@@ -47,6 +50,12 @@ interface ICountedExternalChangeBurst {
 	readonly time: number;
 }
 
+/** A diff, identified by a hash of the resources it compares, and when it was viewed or counted. */
+interface IDiffView {
+	readonly key: number;
+	readonly time: number;
+}
+
 interface IStoredAiToolUsagePeriod extends Omit<IAiToolUsageObservations, 'end'> {
 	readonly version: typeof PERIOD_VERSION;
 	/** Set while usage telemetry is off. A paused period stays empty and is never reported. */
@@ -54,6 +63,7 @@ interface IStoredAiToolUsagePeriod extends Omit<IAiToolUsageObservations, 'end'>
 	/** When usage telemetry was last turned on, if it was seen off before. */
 	readonly reportableSince?: number;
 	readonly countedBursts: readonly ICountedExternalChangeBurst[];
+	readonly countedDiffs: readonly IDiffView[];
 }
 
 /**
@@ -64,14 +74,14 @@ interface IAiToolUsageDelta {
 	readonly sessions: AiToolSessionTable | undefined;
 	readonly authoredCharacters: IAuthoredCharacters;
 	readonly bursts: readonly IExternalChangeBurst[];
-	readonly diffViews: number;
+	readonly diffs: readonly IDiffView[];
 }
 
 const emptyCharacters: IAuthoredCharacters = { user: 0, ai: 0, external: 0 };
 
 /**
  * A period without observations. It keeps what later periods still need from
- * `previous`: when usage telemetry was turned on, and the recently counted bursts.
+ * `previous`: when usage telemetry was turned on, and the recently counted bursts and diffs.
  */
 function emptyPeriod(start: number, previous?: IStoredAiToolUsagePeriod): IStoredAiToolUsagePeriod {
 	return {
@@ -79,6 +89,7 @@ function emptyPeriod(start: number, previous?: IStoredAiToolUsagePeriod): IStore
 		start,
 		reportableSince: previous?.reportableSince,
 		countedBursts: previous?.countedBursts ?? [],
+		countedDiffs: previous?.countedDiffs ?? [],
 		evidence: {},
 		sessions: {},
 		authoredCharacters: emptyCharacters,
@@ -96,6 +107,11 @@ function isCountedBurst(value: unknown): value is ICountedExternalChangeBurst {
 	return !!burst && typeof burst.window === 'string' && isCount(burst.time) && Array.isArray(burst.fileKeys) && burst.fileKeys.every(key => typeof key === 'number');
 }
 
+function isDiffView(value: unknown): value is IDiffView {
+	const diff = value as Partial<IDiffView> | null;
+	return !!diff && typeof diff.key === 'number' && isCount(diff.time);
+}
+
 function isSameBurst(counted: ICountedExternalChangeBurst, burst: IExternalChangeBurst): boolean {
 	return Math.abs(counted.time - burst.time) <= SAME_BURST_MAX_TIME_DIFFERENCE && counted.fileKeys.some(key => burst.fileKeys.includes(key));
 }
@@ -103,7 +119,8 @@ function isSameBurst(counted: ICountedExternalChangeBurst, burst: IExternalChang
 /**
  * Adds a window's observations to the period. Occurrence counts add up; for
  * states such as "this config file exists", the strongest observation wins. A
- * burst that another window already counted is not counted again.
+ * burst that another window already counted is not counted again, and neither
+ * is a diff that any window counted in the last day.
  */
 function mergeAiToolUsageDelta(period: IStoredAiToolUsagePeriod, delta: IAiToolUsageDelta, window: string, now: number): IStoredAiToolUsagePeriod {
 	const evidence: { [T in AiTool]?: { [S in AiToolSignal]?: number } } = {};
@@ -136,11 +153,20 @@ function mergeAiToolUsageDelta(period: IStoredAiToolUsagePeriod, delta: IAiToolU
 		}
 		countedBursts.push({ window, fileKeys: burst.fileKeys, time: burst.time });
 	}
+	const countedDiffs = period.countedDiffs.filter(counted => now - counted.time < COUNTED_DIFF_RETENTION);
+	let diffViews = period.diffViews;
+	for (const diff of delta.diffs) {
+		if (!countedDiffs.some(counted => counted.key === diff.key)) {
+			diffViews++;
+			countedDiffs.push(diff);
+		}
+	}
 	return {
 		version: PERIOD_VERSION,
 		start: period.start,
 		reportableSince: period.reportableSince,
 		countedBursts: countedBursts.slice(-MAX_COUNTED_BURSTS),
+		countedDiffs: countedDiffs.slice(-MAX_COUNTED_DIFFS),
 		evidence,
 		sessions: delta.sessions ?? period.sessions,
 		authoredCharacters: {
@@ -149,7 +175,7 @@ function mergeAiToolUsageDelta(period: IStoredAiToolUsagePeriod, delta: IAiToolU
 			external: period.authoredCharacters.external + delta.authoredCharacters.external,
 		},
 		externalChangeBursts,
-		diffViews: period.diffViews + delta.diffViews,
+		diffViews,
 	};
 }
 
@@ -176,6 +202,7 @@ function parsePeriod(raw: string | undefined): IStoredAiToolUsagePeriod | undefi
 			paused: value.paused === true || undefined,
 			reportableSince: isCount(value.reportableSince) ? value.reportableSince : undefined,
 			countedBursts: Array.isArray(value.countedBursts) ? value.countedBursts.filter(isCountedBurst) : [],
+			countedDiffs: Array.isArray(value.countedDiffs) ? value.countedDiffs.filter(isDiffView) : [],
 			evidence: evidence as AiToolEvidenceTable,
 			sessions: value.sessions && typeof value.sessions === 'object' ? value.sessions : {},
 			authoredCharacters: {
@@ -207,7 +234,9 @@ export class AiToolUsagePeriod extends Disposable {
 	private _sessions: AiToolSessionTable | undefined;
 	private _characters: IAuthoredCharacters = emptyCharacters;
 	private _bursts: IExternalChangeBurst[] = [];
-	private _diffViews = 0;
+	private _diffs: IDiffView[] = [];
+	/** Diffs this window recorded in the last day, to skip viewing them again without writing to storage. */
+	private readonly _recentDiffs = new Map<number, number>();
 
 	private readonly _flushScheduler = this._register(new RunOnceScheduler(() => void this.flush(), FLUSH_DELAY));
 	private readonly _sequencer = new Sequencer();
@@ -231,6 +260,7 @@ export class AiToolUsagePeriod extends Disposable {
 		if (!recording) {
 			this._flushScheduler.cancel();
 			this._takeDelta();
+			this._recentDiffs.clear();
 		}
 		return this._sequencer.queue(async () => {
 			await this._replaceShared((period, now) => {
@@ -285,11 +315,30 @@ export class AiToolUsagePeriod extends Disposable {
 		this._scheduleFlush();
 	}
 
-	addDiffView(): void {
+	/**
+	 * Records viewing the diff of `resources`. A diff counts once a day: viewing
+	 * it again, in any window, counts only a day after it was counted.
+	 */
+	addDiffView(resources: readonly URI[]): void {
 		if (!this._recording) {
 			return;
 		}
-		this._diffViews++;
+		const now = this._now();
+		for (const [key, time] of this._recentDiffs) {
+			if (now - time >= COUNTED_DIFF_RETENTION) {
+				this._recentDiffs.delete(key);
+			}
+		}
+		const key = hash(resources.map(resource => resource.toString()).join('\n'));
+		if (this._recentDiffs.has(key)) {
+			return;
+		}
+		if (this._recentDiffs.size >= MAX_COUNTED_DIFFS) {
+			// Maps iterate in insertion order, so this forgets the oldest diff.
+			this._recentDiffs.delete(this._recentDiffs.keys().next().value!);
+		}
+		this._recentDiffs.set(key, now);
+		this._diffs.push({ key, time: now });
 		this._scheduleFlush();
 	}
 
@@ -393,14 +442,14 @@ export class AiToolUsagePeriod extends Disposable {
 			sessions: this._sessions,
 			authoredCharacters: this._characters,
 			bursts: this._bursts,
-			diffViews: this._diffViews,
+			diffs: this._diffs,
 		};
 		this._evidence = [];
 		this._sessions = undefined;
 		this._characters = emptyCharacters;
 		this._bursts = [];
-		this._diffViews = 0;
-		const isEmpty = !delta.evidence.length && !delta.sessions && !delta.bursts.length && !delta.diffViews
+		this._diffs = [];
+		const isEmpty = !delta.evidence.length && !delta.sessions && !delta.bursts.length && !delta.diffs.length
 			&& !delta.authoredCharacters.user && !delta.authoredCharacters.ai && !delta.authoredCharacters.external;
 		return isEmpty ? undefined : delta;
 	}
@@ -414,7 +463,7 @@ export class AiToolUsagePeriod extends Disposable {
 		this._sessions ??= delta.sessions;
 		this.addAuthoredCharacters(delta.authoredCharacters);
 		this._bursts.unshift(...delta.bursts);
-		this._diffViews += delta.diffViews;
+		this._diffs.unshift(...delta.diffs);
 		this._scheduleFlush();
 	}
 }

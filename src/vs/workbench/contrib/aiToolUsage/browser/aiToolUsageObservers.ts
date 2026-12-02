@@ -7,6 +7,7 @@ import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { isEqualOrParent } from '../../../../base/common/resources.js';
+import { isDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
@@ -264,7 +265,8 @@ export class ExternalChangeObserver extends Disposable {
 }
 
 /**
- * Counts how often a diff or multi-file diff editor becomes the active editor, a sign of reviewing changes.
+ * Counts the diffs and multi-file diffs the user views, a sign of reviewing
+ * changes. Switching back to a diff that was already viewed does not count.
  */
 export class DiffViewObserver extends Disposable {
 
@@ -273,15 +275,14 @@ export class DiffViewObserver extends Disposable {
 		@IEditorService editorService: IEditorService,
 	) {
 		super();
-		let last = editorService.activeEditor;
 		this._register(editorService.onDidActiveEditorChange(() => {
 			const editor = editorService.activeEditor;
-			if (editor === last) {
-				return;
-			}
-			last = editor;
-			if (editor instanceof DiffEditorInput || editor?.typeId === MultiDiffEditorInput.ID) {
-				period.addDiffView();
+			const resources = editor instanceof DiffEditorInput ? [editor.original.resource, editor.modified.resource]
+				: editor?.typeId === MultiDiffEditorInput.ID ? [editor.resource]
+					: [];
+			const diff = resources.filter(isDefined);
+			if (diff.length) {
+				period.addDiffView(diff);
 			}
 		}));
 	}

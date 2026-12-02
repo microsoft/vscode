@@ -220,7 +220,7 @@ export type AiToolUsageTelemetryClassification = {
 	externalSharePercent: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Percentage of retained edited characters that changed outside VS Code, or -1 without enough edits.' };
 	inEditorAiSharePercent: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Percentage of retained edited characters that AI wrote inside VS Code, or -1 without enough edits.' };
 	externalChangeBursts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of bursts of tracked workspace files changing outside VS Code, excluding branch switches and VS Code chat requests.' };
-	diffViews: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of times a diff or multi-file diff editor became the active editor.' };
+	diffViews: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of different diffs and multi-file diffs the user viewed. Viewing the same diff again counts only a day after it was counted.' };
 	copilotPlan: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The GitHub Copilot plan of the signed-in user, or their sign-in state.' };
 
 	claudeCodeScore: ToolScoreClassification;
