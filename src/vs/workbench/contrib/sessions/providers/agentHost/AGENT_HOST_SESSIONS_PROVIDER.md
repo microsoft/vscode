@@ -119,6 +119,8 @@ Local and per-address remote frontend summary caches use a separate generation f
 
 Sandboxed Copilot Agent Host sessions with Canvas enabled request read/write access to the shared `<COPILOT_HOME>/extension-data/` directory, subject to sandbox policy. When the launch configuration grants that path, the host creates it before SDK create or resume so the first canvas save works on a fresh Copilot home. This default does not grant the parent Copilot home or the extension source directories.
 
+An independent Copilot chat takes its creating VS Code profile's explicit personal sandbox settings, not the settings of the last window to connect. Omitted preferences follow the host's assigned sandbox profile and baseline; runtime-managed restrictions still apply. Opening history or changing the window's settings does not edit an existing chat. Forks, side chats and tool-spawned children retain their source or parent semantics. Remote session creation can carry these preferences; where the peer-chat transport cannot carry them before startup, the client refuses the additional chat and offers starting a new session instead.
+
 `AgentHostSessionAdapter` is the stable `ISession` facade for a committed Agent Host session. It:
 
 - preserves provider resource identity;

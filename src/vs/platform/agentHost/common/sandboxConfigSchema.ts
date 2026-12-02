@@ -7,25 +7,20 @@ import { localize } from '../../../nls.js';
 import { AgentNetworkDomainSettingId } from '../../networkFilter/common/settings.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId, type IAgentSandboxMaskedCredentials, type IAgentSandboxFileSystemSetting, type IAgentSandboxUserConfiguredPaths } from '../../sandbox/common/settings.js';
 import { createSchema, schemaProperty } from './agentHostSchema.js';
+import { SessionConfigKey } from './sessionConfigKeys.js';
 import type { SessionConfigPropertySchema } from './state/protocol/commands.js';
 
-/**
- * Top-level keys the agent host's root config bag exposes for sandboxing.
- * All sandbox-related values live nested under {@link AgentHostSandboxConfigKey.Sandbox}
- * — the persisted JSON has a single `"sandbox": { ... }` object rather than a
- * dozen flat keys. The profile assigned to the host is a separate key.
- */
+/** The host baseline and assigned profile. `sandbox` is read only for migration from the old window mirror. */
 export const enum AgentHostSandboxConfigKey {
 	Sandbox = 'sandbox',
+	SandboxDefaults = 'sandboxDefaults',
 	SandboxProfile = 'sandboxProfile',
 }
 
 /**
  * Well-known sub-keys inside the agent host's `sandbox` object. These are
  * intentionally a flat, prefix-free namespace owned by the agent host —
- * distinct from the workbench's `chat.agent.sandbox.*` setting IDs. Hosts
- * (today: the workbench client) translate from their setting IDs to these
- * keys when forwarding values via a `RootConfigChanged` action.
+ * distinct from the workbench's `chat.agent.sandbox.*` setting IDs.
  */
 export const enum AgentHostSandboxKey {
 	Enabled = 'enabled',
@@ -197,10 +192,9 @@ const sandboxValueSchema: SessionConfigPropertySchema = {
 };
 
 /**
- * Schema for the sandbox values hosts (today: the workbench client) may store
- * in the agent host's root config bag, plus the sandbox profile assigned to the host.
+ * Schema for the host's sandbox baseline and its optional assigned profile.
  *
- * The workbench normalizes boolean enablement before forwarding. Legacy per-OS
+ * The workbench normalizes boolean enablement at creation. Legacy per-OS
  * filesystem keys serve the terminal engine; Copilot uses only UserConfiguredPaths.
  *
  * The assigned profile is a copy of a client's profile, so every client
@@ -209,6 +203,7 @@ const sandboxValueSchema: SessionConfigPropertySchema = {
  */
 export const sandboxConfigSchema = createSchema({
 	[AgentHostSandboxConfigKey.Sandbox]: schemaProperty<ISandboxConfigValue>(sandboxValueSchema),
+	[AgentHostSandboxConfigKey.SandboxDefaults]: schemaProperty<ISandboxConfigValue>(sandboxValueSchema),
 	// No property is required: `{}` is how a client clears the assignment, because root config changes cannot remove keys.
 	[AgentHostSandboxConfigKey.SandboxProfile]: schemaProperty<Partial<ISandboxProfileAssignment>>({
 		type: 'object',
@@ -221,21 +216,86 @@ export const sandboxConfigSchema = createSchema({
 	}),
 });
 
+const preferenceProperties = { ...sandboxValueSchema.properties };
+delete preferenceProperties[AgentHostSandboxKey.Enabled];
+const pathLists = Object.fromEntries(['allowRead', 'allowWrite', 'denyRead', 'denyWrite'].map(key => [key, { type: 'array' as const, title: key, items: { type: 'string' as const, title: key } }]));
+for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacFileSystem, AgentHostSandboxKey.WindowsFileSystem]) {
+	preferenceProperties[key] = { ...preferenceProperties[key], properties: pathLists };
+}
+
+export const sandboxPreferencesProperty = schemaProperty<Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled>>({
+	type: 'object',
+	title: localize('agentHost.config.sandboxPreferences', "Chat Sandbox Preferences"),
+	properties: preferenceProperties,
+	chatMutable: true,
+	sessionMutable: true,
+});
+
+/** Unrecognized fields must not become SDK inputs, particularly inside credential injection rules. */
+export function readSandboxPreferences(values: Readonly<Record<string, unknown>> | undefined): Omit<ISandboxConfigValue, AgentHostSandboxKey.Enabled> | undefined {
+	const value = values?.[SessionConfigKey.SandboxPreferences];
+	if (value === undefined) {
+		return undefined;
+	}
+	if (!sandboxPreferencesProperty.validate(value) || Object.keys(value).some(key => !Object.hasOwn(preferenceProperties, key))
+		|| (value.credentials && (Object.keys(value.credentials).some(key => key !== 'envVars')
+			|| Object.values(value.credentials.envVars ?? {}).some(entry => Object.keys(entry).some(key => key !== 'injectHosts'))))) {
+		throw new Error(localize('agentHost.config.invalidSandboxPreferences', "Invalid chat sandbox preferences."));
+	}
+	return value;
+}
+
+/** Matches the product defaults on a host that has never been configured by a client. */
+export const defaultAgentHostSandbox: ISandboxConfigValue = {
+	enabled: AgentSandboxEnabledValue.Off,
+	allowNetwork: true,
+	allowLocalNetwork: false,
+	allowUnsandboxedCommands: true,
+	sandboxMcpServers: true,
+	sandboxLspServers: true,
+	authenticateGit: true,
+	authenticateGh: true,
+	allowDevToolAccess: true,
+};
+
 /** Returns the assignment when it is complete; `{}` and partial values mean no profile. */
 export function getSandboxProfileAssignment(value: Partial<ISandboxProfileAssignment> | undefined): ISandboxProfileAssignment | undefined {
 	return value?.id && typeof value.name === 'string' && value.sandbox ? { id: value.id, name: value.name, sandbox: value.sandbox } : undefined;
 }
 
-/**
- * Returns the host's default sandbox values for new sessions: the
- * {@link AgentHostSandboxConfigKey.Sandbox} values with the assigned profile's
- * values on top. Keys the profile omits keep the sandbox values. Session
- * overrides and managed policy apply later.
- */
+/** Overlay only the rules supplied; an explicit empty list clears that list, not its siblings. */
+export function mergeSandboxConfig(base: ISandboxConfigValue | undefined, overlay: ISandboxConfigValue): ISandboxConfigValue {
+	const result = { ...base, ...overlay };
+	for (const key of [AgentHostSandboxKey.LinuxFileSystem, AgentHostSandboxKey.MacFileSystem, AgentHostSandboxKey.WindowsFileSystem] as const) {
+		if (base?.[key] && overlay[key]) {
+			result[key] = { ...base[key], ...overlay[key] };
+		}
+	}
+	if (base?.[AgentHostSandboxKey.UserConfiguredPaths] && overlay[AgentHostSandboxKey.UserConfiguredPaths]) {
+		result[AgentHostSandboxKey.UserConfiguredPaths] = { ...base[AgentHostSandboxKey.UserConfiguredPaths], ...overlay[AgentHostSandboxKey.UserConfiguredPaths] };
+	}
+	if (base?.credentials && overlay.credentials) {
+		result.credentials = { ...base.credentials, ...overlay.credentials };
+	}
+	return result;
+}
+
+/** Apply the assigned host profile before any personal or managed rules. */
 export function resolveRootSandboxConfig(sandbox: ISandboxConfigValue | undefined, assignment: Partial<ISandboxProfileAssignment> | undefined): ISandboxConfigValue | undefined {
 	const profile = getSandboxProfileAssignment(assignment);
-	return profile ? { ...sandbox, ...profile.sandbox } : sandbox;
+	return profile ? mergeSandboxConfig(sandbox, profile.sandbox) : sandbox;
 }
+
+/** The connected host's advertised baseline, including legacy hosts, for a chat following the default. */
+export function isHostSandboxEnabled(values: Readonly<Record<string, unknown>> | undefined): boolean {
+	const defaults = values?.[AgentHostSandboxConfigKey.SandboxDefaults] ?? values?.[AgentHostSandboxConfigKey.Sandbox];
+	const assignment = values?.[AgentHostSandboxConfigKey.SandboxProfile];
+	return resolveRootSandboxConfig(
+		sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxDefaults, defaults) ? defaults : undefined,
+		sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxProfile, assignment) ? assignment : undefined,
+	)?.enabled === AgentSandboxEnabledValue.On;
+}
+
 /**
  * Maps modern workbench sandbox setting IDs (the ones the engine asks about)
  * to the sub-keys inside the agent host's `sandbox` config object.

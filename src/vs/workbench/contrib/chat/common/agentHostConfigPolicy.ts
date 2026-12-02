@@ -14,6 +14,7 @@ import { ResolveSessionConfigResult, SessionConfigSchema } from '../../../../pla
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY, COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY, IManagedSettingsService } from '../../../../platform/policy/common/copilotManagedSettings.js';
 import { ChatConfiguration, ChatDefaultPermissionLevel, ChatPermissionLevel, getChatPermissionLevelFromDefaultConfiguration, IChatDefaultConfiguration } from './constants.js';
+import { assertSandboxConfigSupported } from './agentHostSandboxPreferences.js';
 
 export function usesHostApprovalPolicy(schema: SessionConfigSchema | undefined): boolean {
 	return !!getSessionApprovalProperty(schema)
@@ -160,9 +161,10 @@ export async function resolveInitialAgentHostApprovalConfig(
 	workingDirectory: URI | undefined,
 	config: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-	if (!isAutoApprovePolicyRestricted(configurationService)) {
+	if (!isAutoApprovePolicyRestricted(configurationService) && config[SessionConfigKey.SandboxEnabled] === undefined && config[SessionConfigKey.SandboxPreferences] === undefined) {
 		return config;
 	}
 	const resolved = await connection.resolveSessionConfig({ provider, workingDirectory });
+	assertSandboxConfigSupported(resolved.schema, config);
 	return normalizeAgentHostApprovalConfig(configurationService, resolved, config);
 }

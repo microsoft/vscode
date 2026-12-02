@@ -17,7 +17,7 @@ import { AGENT_CUSTOMIZATION_SETTINGS_META_KEY, getAgentCustomizationSettingsEnt
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, buildChatUri, buildSubagentSessionUri, ChatOriginKind, SessionStatus, type SessionSummary } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, buildChatUri, buildSubagentSessionUri, ChatOriginKind, ROOT_STATE_URI, SessionStatus, type SessionSummary } from '../../common/state/sessionState.js';
 import { AgentConfigurationService, seedMultipleChatProvidersFromEnvironment, getEffectiveWorkingDirectories, getSessionSummaryWorkingDirectories } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../../common/agentHostChatProviders.js';
@@ -547,6 +547,31 @@ suite('AgentConfigurationService', () => {
 			noProxy: ['localhost'],
 		});
 		fs.rmSync(directory, { recursive: true, force: true });
+	});
+
+	test('migrates the legacy sandbox baseline and rejects further window mirrors across a restart', async () => {
+		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
+		const resource = URI.file(join(directory, 'agent-host-config.json'));
+		const baseline = { enabled: 'on', allowLocalNetwork: false };
+		try {
+			fs.writeFileSync(resource.fsPath, JSON.stringify({ sandbox: baseline }));
+			const start = () => {
+				const state = disposables.add(new AgentHostStateManager(new NullLogService()));
+				return { state, config: disposables.add(new AgentConfigurationService(state, new NullLogService(), resource)) };
+			};
+			const { state, config } = start();
+			const rejected: string[] = [];
+			disposables.add(state.onDidRejectClientAction(event => rejected.push(event.origin!.clientId)));
+			state.dispatchClientAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { sandbox: { enabled: 'off' } } }, { clientId: 'old-window', clientSeq: 1 });
+			config.updateRootConfig({ sandboxProfile: { id: 'named', name: 'Named', sandbox: { allowNetwork: false } } });
+			await config.whenIdle();
+			const restarted = start().config.getRootConfigValues();
+			assert.deepStrictEqual({ advertisedMirror: state.rootState.config?.schema.properties.sandbox, rejected, mirror: restarted.sandbox, baseline: restarted.sandboxDefaults, profile: restarted.sandboxProfile }, {
+				advertisedMirror: undefined, rejected: ['old-window'], mirror: undefined, baseline, profile: { id: 'named', name: 'Named', sandbox: { allowNetwork: false } },
+			});
+		} finally {
+			fs.rmSync(directory, { recursive: true, force: true });
+		}
 	});
 
 	test('restores persisted platform root settings when the host restarts', async () => {

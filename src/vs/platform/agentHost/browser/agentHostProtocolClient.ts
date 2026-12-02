@@ -3132,6 +3132,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	async createChat(session: URI, chat: URI, options?: IAgentCreateChatRequestOptions): Promise<void> {
+		if (options?.config && Object.keys(options.config).length > 0) {
+			throw new Error(localize('agentHost.createChatConfigUnsupported', "This connection can't apply your settings before starting an additional chat. Start a new session instead."));
+		}
 		const workspace = options?.workspace;
 		// A host that does not advertise the extension would ignore the request and create a chat in the session's workspace.
 		if (workspace && !supportsAgentHostCreateChatWorkspace(this._initializeResult.get())) {

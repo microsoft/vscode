@@ -131,6 +131,20 @@ suite('Session sandbox configuration', () => {
 		});
 	});
 
+	test('personal filesystem lists replace only the specified lists of the host profile and baseline', () => {
+		const { configuration, create } = setupSession();
+		configuration.updateRootConfig({
+			sandboxDefaults: { 'fileSystem.userConfiguredPaths': { deniedPaths: ['/baseline'] }, 'fileSystem.linux': { denyRead: ['/host'] } },
+			sandboxProfile: { id: 'named', name: 'Named', sandbox: { 'fileSystem.userConfiguredPaths': { readonlyPaths: ['/profile'] }, 'fileSystem.linux': { allowRead: ['/profile'] } } },
+		});
+		const session = create('personal-paths', { sandboxPreferences: { 'fileSystem.userConfiguredPaths': { readonlyPaths: [], readwritePaths: ['/chat'] }, 'fileSystem.linux': { allowRead: [] } } });
+		const result = getSessionSandboxConfig(configuration, { session, chat: buildDefaultChatUri(session) }, 'linux');
+		assert.deepStrictEqual([result['fileSystem.userConfiguredPaths'], result['fileSystem.linux']], [
+			{ deniedPaths: ['/baseline'], readonlyPaths: [], readwritePaths: ['/chat'] },
+			{ denyRead: ['/host'], allowRead: [] },
+		]);
+	});
+
 	test('session path upgrades reach every peer but not other sessions, and managed lists remain authoritative', () => {
 		const { configuration, create, registerChat } = setupSession();
 		const owner = create('path-owner');

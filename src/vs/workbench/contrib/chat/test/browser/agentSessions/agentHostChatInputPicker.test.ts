@@ -27,8 +27,8 @@ import { IAgentConnection, IAgentHostNetworkDiagnosticsInfo, IAgentHostService }
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
-import { SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { ChatOriginKind, SessionStatus, type ChatState, type ChatSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { RootState, SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ChatOriginKind, SessionStatus, createRootState, type ChatState, type ChatSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { getLocalAgentHostSessionProvider, toAgentHostBackendSessionUri } from '../../../browser/agentSessions/agentHost/agentHostSessionUri.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
@@ -85,6 +85,11 @@ import { IOpenSettingsOptions, IPreferencesService } from '../../../../../servic
 import '../../../browser/agentSessions/agentHost/media/agentHostChatInputPicker.css';
 import '../../../browser/widget/media/chat.css';
 import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
+
+class TestSandboxRoot extends mock<IAgentSubscription<RootState>>() {
+	override readonly value = { ...createRootState(), config: { schema: { type: 'object' as const, properties: {} }, values: { sandboxDefaults: { enabled: AgentSandboxEnabledValue.Off } } } };
+	override readonly onDidChange = Event.None;
+}
 
 suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -237,7 +242,9 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		instantiationService.set(ILogService, store.add(new class extends NullLogService {
 			override error(message: string | Error): void { logErrors.push(message); }
 		}()));
+		const rootState = new TestSandboxRoot();
 		const connection = instantiationService.stub(IAgentHostService, {
+			rootState,
 			initializeResult: constObservable(undefined),
 			onAgentHostStart: onAgentHostStart.event,
 			onAgentHostExit: Event.None,
@@ -359,7 +366,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			}
 			return state;
 		};
-		return { modePicker, permissionPicker, createPicker, submissions, model, hasActiveRequest, isInputBlocked, sessionOptions, chatSessionsService, modeContainer, permissionContainer, configuration, config, actionWidget, menu, widget, instantiationService, branchCompletionQueries, branchCompletionProperties, branchCompletionItems, dispatches, configChannels, resolvedRefreshes, connection, settingsRequests, hoverTargets, hoverOptions, onDidShow: onDidShow.event, sandboxReady, setSession, managedSandboxEnforced, managedSandboxAllowsBypass, logErrors, diagnosticsRequests: () => diagnosticsRequests, fireHostStart: () => onAgentHostStart.fire() };
+		return { modePicker, permissionPicker, createPicker, submissions, model, hasActiveRequest, isInputBlocked, sessionOptions, chatSessionsService, modeContainer, permissionContainer, configuration, config, actionWidget, menu, widget, instantiationService, branchCompletionQueries, branchCompletionProperties, branchCompletionItems, dispatches, configChannels, resolvedRefreshes, connection, rootState, settingsRequests, hoverTargets, hoverOptions, onDidShow: onDidShow.event, sandboxReady, setSession, managedSandboxEnforced, managedSandboxAllowsBypass, logErrors, diagnosticsRequests: () => diagnosticsRequests, fireHostStart: () => onAgentHostStart.fire() };
 	}
 
 	function setupCloudDraft(combined = true) {
@@ -948,6 +955,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 
 	function createRemoteConnection(getHostInfo: () => Promise<IAgentHostNetworkDiagnosticsInfo>) {
 		return new class extends mock<IAgentConnection>() {
+			override readonly rootState = new TestSandboxRoot();
 			override readonly initializeResult = constObservable(undefined);
 			diagnosticsRequests = 0;
 			readonly writes: { channel: string; action: Parameters<IAgentConnection['dispatch']>[1] }[] = [];
@@ -1001,12 +1009,13 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		});
 	}
 
-	test('keeps the unified sandbox setting when switching between remote Copilot hosts', async () => {
+	test('switching remote Copilot hosts shows each host\'s sandbox default, not the viewing profile', async () => {
 		const { permissionPicker, sandboxReady, setSession, configuration, fireHostStart } = setup(false);
 		await sandboxReady();
 		const pending = new DeferredPromise<IAgentHostNetworkDiagnosticsInfo>();
 		const first = createRemoteConnection(() => pending.p);
 		const second = createRemoteConnection(async () => ({ version: '1', os: 'linux', arch: 'x64', proxySettings: {}, proxyEnv: {}, endpoints: [] }));
+		first.rootState.value.config.values.sandboxDefaults.enabled = AgentSandboxEnabledValue.On;
 		await configuration.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, 'off');
 		const backend = URI.parse('copilotcli:/session');
 		const firstResource = URI.from({ scheme: remoteAgentHostSessionTypeId('first', 'copilotcli'), path: '/session' });
@@ -1028,7 +1037,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			requests: [first.diagnosticsRequests, second.diagnosticsRequests],
 		}, {
 			secondState: { setting: AgentSandboxSettingId.AgentSandboxEnabled, checked: false },
-			firstState: { setting: AgentSandboxSettingId.AgentSandboxEnabled, checked: false },
+			firstState: { setting: AgentSandboxSettingId.AgentSandboxEnabled, checked: true },
 			requests: [0, 0],
 		});
 	});
@@ -1280,13 +1289,13 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 	}
 
 	test('supports sandboxing when host diagnostics are unavailable', async () => {
-		const { modePicker, permissionPicker, configuration, actionWidget, sandboxReady, diagnosticsRequests, logErrors } = setup(true, async () => {
+		const { modePicker, permissionPicker, rootState, actionWidget, sandboxReady, diagnosticsRequests, logErrors } = setup(true, async () => {
 			throw new Error('Host diagnostics unavailable');
 		});
 		permissionPicker['_getSandboxSettingId']();
 		await sandboxReady();
 		const fallbackSettingId = getAgentHostSandboxSettingId(SessionType.AgentHostCopilot)!;
-		await configuration.setUserConfiguration(fallbackSettingId, 'on');
+		rootState.value.config.values.sandboxDefaults.enabled = AgentSandboxEnabledValue.On;
 		await modePicker['_showPicker'](document.createElement('div'));
 		assert.deepStrictEqual({
 			settings: [modePicker['_getSandboxSettingId'](), permissionPicker['_getSandboxSettingId']()],
@@ -1844,12 +1853,11 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 	});
 
 	test('always shows the shield on the sandbox toggle row', async () => {
-		const { modePicker, modeContainer, configuration, actionWidget, sandboxReady } = setup();
+		const { modePicker, modeContainer, rootState, actionWidget, sandboxReady } = setup();
 		await sandboxReady();
 		const states = [];
-		const settingId = getAgentHostSandboxSettingId(SessionType.AgentHostCopilot)!;
 		for (const enabled of [false, true]) {
-			await configuration.setUserConfiguration(settingId, enabled ? AgentSandboxEnabledValue.On : AgentSandboxEnabledValue.Off);
+			rootState.value.config.values.sandboxDefaults.enabled = enabled ? AgentSandboxEnabledValue.On : AgentSandboxEnabledValue.Off;
 			await modePicker['_showPicker'](modeContainer.querySelector<HTMLElement>('.action-label')!);
 			const sandboxRow = actionWidget.items.find(item => item.standaloneToggle);
 			states.push({ checked: sandboxRow?.standaloneToggle?.checked, icon: sandboxRow?.group?.icon?.id });
@@ -2059,6 +2067,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 			override viewModel: IChatViewModel | undefined;
 		}();
 		const connection = new class extends mock<IAgentHostService>() {
+			override readonly rootState = new TestSandboxRoot();
 			override readonly initializeResult = constObservable(undefined);
 			override readonly onAgentHostStart = Event.None;
 			override readonly onAgentHostExit = Event.None;
@@ -2158,7 +2167,8 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 				allowBypass = bypass;
 				managedSettingsChanged.fire();
 				for (const configured of [AgentSandboxEnabledValue.Off, AgentSandboxEnabledValue.On]) {
-					await configurationService.setUserConfiguration(sandboxSettingId, configured);
+					connection.rootState.value.config.values.sandboxDefaults.enabled = configured;
+					await configurationService.setUserConfiguration(sandboxSettingId, configured === AgentSandboxEnabledValue.On ? AgentSandboxEnabledValue.Off : AgentSandboxEnabledValue.On);
 					const toggle = picker['_getSandboxStandaloneToggle']()!;
 					writes.length = 0;
 					toggle.onChange(false);
@@ -2169,7 +2179,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 						disabled,
 						title: managed
 							? disabled ? 'Sandboxing is required by your organization' : 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.'
-							: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+							: 'Sandboxing restricts file and network access for terminal commands. This chat uses the agent host\'s default unless you choose On or Off.',
 						writes: disabled ? [] : (managed || configured === AgentSandboxEnabledValue.On ? ['off', 'on'] : ['on']).map(value => ({
 							channel: 'copilotcli:/test-session', action: { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.SandboxEnabled]: value } },
 						})),
@@ -2216,7 +2226,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 		assert.deepStrictEqual(visibleStates, [
 			{ disabled: true, title: 'Sandboxing is required by your organization' },
 			{ disabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.' },
-			{ disabled: false, title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.' },
+			{ disabled: false, title: 'Sandboxing restricts file and network access for terminal commands. This chat uses the agent host\'s default unless you choose On or Off.' },
 			{ disabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.' },
 			{ disabled: true, title: 'Sandboxing is required by your organization' },
 		]);

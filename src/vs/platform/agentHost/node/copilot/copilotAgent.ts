@@ -94,6 +94,7 @@ import { AUTO_MODEL_ID, isAutoModel, isGpt56Model } from './modelIdentifiers.js'
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
+import { readSandboxPreferences, sandboxPreferencesProperty } from '../../common/sandboxConfigSchema.js';
 import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, isMcpServerAuthenticateTarget, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ICopilotConfigSlashCommandState } from '../../common/copilotConfigSlashCommands.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
@@ -9139,6 +9140,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._managedSettingsService.permissions);
 		const result = getCopilotApprovalConfig(values, policy,
 			this._configurationService.getRootValue(platformRootSchema, AgentHostGlobalAutoApproveEnabledConfigKey) === true);
+		result.schema.properties[SessionConfigKey.SandboxPreferences] = sandboxPreferencesProperty.protocol;
+		const preferences = readSandboxPreferences(params.config);
+		if (preferences !== undefined) {
+			result.values[SessionConfigKey.SandboxPreferences] = preferences;
+		}
 		result.schema.properties[agentModelConfigurationReportKey] = {
 			type: 'object', title: localize('copilot.runtimeModelConfiguration', "Runtime Model Configuration"), readOnly: true,
 		};

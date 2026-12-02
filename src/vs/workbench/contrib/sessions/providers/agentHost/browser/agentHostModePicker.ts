@@ -424,6 +424,7 @@ export class AgentHostModePicker extends AgentHostSessionEnumPicker {
 		}));
 		this._register(autorun(reader => {
 			this._permissionDelegate.sandboxEnabled.read(reader);
+			this._permissionDelegate.sandboxHostDefaultEnabled.read(reader);
 			this._permissionDelegate.sandboxDevContainer.read(reader);
 			this._permissionDelegate.sandboxDevContainerSupported.read(reader);
 			this._updateTrigger();

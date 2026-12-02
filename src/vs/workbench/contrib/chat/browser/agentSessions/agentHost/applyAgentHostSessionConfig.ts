@@ -14,6 +14,7 @@ import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost
 import { readChatSandboxState, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, splitChatConfigPatch } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatProvidersConfigKey } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
+import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isAutoApprovePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { getLocalAgentHostSessionProvider, resolveAgentHostChatSession, toAgentHostBackendSessionUri } from './agentHostSessionUri.js';
@@ -103,11 +104,12 @@ export function getAgentHostChatConfig(state: SessionState, backendChat: string 
 
 /**
  * The sandbox state the host applied for a chat (a subagent runs in the
- * runtime of the chat that spawned it), or for its session when it reports
- * none for the chat.
+ * runtime of the chat that spawned it). Only the default chat or a legacy
+ * host can use the session's confirmation as its own.
  */
 export function readAgentHostChatSandboxState(state: SessionState, backendChat: string | undefined): ISessionSandboxState | undefined {
-	return getAgentHostChatConfigChain(state, backendChat).map(chat => readChatSandboxState(state, chat)).find(chatState => chatState !== undefined) ?? readSessionSandboxState(state);
+	return getAgentHostChatConfigChain(state, backendChat).map(chat => readChatSandboxState(state, chat)).find(chatState => chatState !== undefined)
+		?? (!backendChat || backendChat === state.defaultChat || !state.config?.schema.properties[SessionConfigKey.SandboxPreferences] ? readSessionSandboxState(state) : undefined);
 }
 
 /**

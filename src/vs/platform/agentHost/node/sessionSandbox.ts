@@ -7,7 +7,7 @@ import { OperatingSystem } from '../../../base/common/platform.js';
 import { AgentSandboxEnabledValue, normalizeSandboxFileSystemPath } from '../../sandbox/common/settings.js';
 import { SandboxSettingsResolutionHelper } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
 import { platformSessionSchema } from '../common/agentHostSchema.js';
-import { AgentHostSandboxConfigKey, AgentHostSandboxKey, resolveRootSandboxConfig, sandboxConfigSchema, type ISandboxConfigValue } from '../common/sandboxConfigSchema.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey, defaultAgentHostSandbox, mergeSandboxConfig, readSandboxPreferences, resolveRootSandboxConfig, sandboxConfigSchema, type ISandboxConfigValue } from '../common/sandboxConfigSchema.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { resolveSessionSandboxPaths, type ISessionSandboxPaths } from '../common/sandboxPathGrant.js';
 import type { IAgentChatConfigurationTarget, IAgentConfigurationService } from './agentConfigurationService.js';
@@ -18,9 +18,16 @@ export type { ISessionSandboxPolicy } from '../common/meta/agentSandboxPolicyMet
 /** The host's default sandbox values for new sessions, including the assigned sandbox profile. */
 export function getRootSandboxConfig(configuration: IAgentConfigurationService): ISandboxConfigValue | undefined {
 	return resolveRootSandboxConfig(
-		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox),
+		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxDefaults)
+			?? configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.Sandbox) ?? defaultAgentHostSandbox,
 		configuration.getRootValue(sandboxConfigSchema, AgentHostSandboxConfigKey.SandboxProfile),
 	);
+}
+
+export function getChatSandboxPreferences(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget): ISandboxConfigValue {
+	const baseline = getRootSandboxConfig(configuration);
+	const personal = readSandboxPreferences(configuration.getChatConfigValues(target));
+	return personal ? mergeSandboxConfig(baseline, personal) : baseline ?? {};
 }
 
 /**
@@ -30,7 +37,7 @@ export function getRootSandboxConfig(configuration: IAgentConfigurationService):
  */
 export function getSessionSandboxConfig(configuration: IAgentConfigurationService, target: IAgentChatConfigurationTarget, platform: NodeJS.Platform = process.platform, workspacePaths?: ISessionSandboxPaths): ISandboxConfigValue {
 	const sandbox = {
-		...getRootSandboxConfig(configuration),
+		...getChatSandboxPreferences(configuration, target),
 		...getSessionSandboxOverrides(configuration, target),
 	};
 	const policy = configuration.getSessionSandboxPolicy(target.session);

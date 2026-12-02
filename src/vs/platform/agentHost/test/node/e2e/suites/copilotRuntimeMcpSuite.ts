@@ -93,7 +93,7 @@ export function defineCopilotRuntimeMcpTests(context: IAgentHostE2ETestContext):
 		let previousSandbox: ISandboxConfigValue | undefined;
 		const sessionUri = await createRealSession(context.client, config, clientId, context.createdSessions, URI.file(workspace), sandboxEnabled ? async () => {
 			const result = await context.client.call<SubscribeResult>('subscribe', { channel: ROOT_STATE_URI });
-			previousSandbox = (result.snapshot!.state as RootState).config?.values[AgentHostSandboxConfigKey.Sandbox] as ISandboxConfigValue | undefined;
+			previousSandbox = (result.snapshot!.state as RootState).config?.values[AgentHostSandboxConfigKey.SandboxDefaults] as ISandboxConfigValue | undefined;
 			await setSandbox({
 				[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
 				[AgentHostSandboxKey.UserConfiguredPaths]: {
@@ -131,7 +131,7 @@ export function defineCopilotRuntimeMcpTests(context: IAgentHostE2ETestContext):
 	async function setSandbox(sandbox: ISandboxConfigValue): Promise<void> {
 		context.client.dispatch({
 			channel: ROOT_STATE_URI, clientSeq: 50_000,
-			action: { type: ActionType.RootConfigChanged, config: { [AgentHostSandboxConfigKey.Sandbox]: sandbox } },
+			action: { type: ActionType.RootConfigChanged, config: { [AgentHostSandboxConfigKey.SandboxDefaults]: sandbox } },
 		});
 		await context.client.waitForNotification(notification =>
 			isActionNotification(notification, ActionType.RootConfigChanged)

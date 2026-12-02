@@ -74,6 +74,7 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { readSessionSandboxPolicy } from '../../common/meta/agentSandboxPolicyMeta.js';
 import { readChatUsage } from '../../common/meta/agentUsageMeta.js';
 import { getSessionSandboxConfig } from '../../node/sessionSandbox.js';
+import { sandboxPreferencesProperty } from '../../common/sandboxConfigSchema.js';
 import { injectSideChatContext, readSideChatSourceContext } from '../../node/chatContributions/sideChat/sideChatContext.js';
 import { buildSandboxConfigForSdk } from '../../node/copilot/sandboxConfigForSdk.js';
 import { AgentMergeConfigKey, readAgentMergeSessionState } from '../../common/agentMerge.js';
@@ -8417,6 +8418,47 @@ suite('AgentService (node dispatcher)', () => {
 			});
 		});
 
+		test('independent chats on one host enforce the creating profile before provider startup', async () => {
+			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, createNoopGitService()));
+			const configuration = getConfigurationService(svc);
+			configuration.updateRootConfig({ sandboxDefaults: { enabled: 'on', allowLocalNetwork: false }, sandboxProfile: { id: 'host', name: 'Host', sandbox: { allowNetwork: false } } });
+			const read = (session: URI, chat: URI) => {
+				const sdk = buildSandboxConfigForSdk('linux', getSessionSandboxConfig(configuration, { session: session.toString(), chat: chat.toString() }, 'linux'));
+				return sdk && { outbound: sdk.userPolicy?.network?.allowOutbound, local: sdk.userPolicy?.network?.allowLocalNetwork, denied: sdk.userPolicy?.filesystem?.deniedPaths?.filter(path => path.startsWith('/personal-')) ?? [] };
+			};
+			const launched: ReturnType<typeof read>[] = [];
+			const schema = platformSessionSchema.toProtocol();
+			schema.properties.sandboxPreferences = sandboxPreferencesProperty.protocol;
+			registerTestAgentProvider(svc, disposables.add(new class extends MockAgent {
+				override async resolveChatConfig(params: IAgentResolveChatConfigParams) {
+					return { schema, values: params.config ?? {} };
+				}
+				override async createChat(): Promise<void> { }
+				override readonly chats = withChatOverrides(getChatSurface(this), base => ({
+					createChat: (chat, context, options) => {
+						launched.push(read(resolveAgentChatContext(context, chat).owner.get(), chat));
+						return base.createChat(chat, context, options);
+					},
+				}));
+			}('copilotcli')));
+			const rules = (local: boolean, denied: string) => ({ allowLocalNetwork: local, 'fileSystem.userConfiguredPaths': { deniedPaths: [denied] } });
+			const session = await svc.createSession({ legacyChatUris: true, provider: 'copilotcli', config: { sandboxEnabled: 'off', sandboxPreferences: rules(false, '/personal-a') } });
+			const main = URI.parse(buildDefaultChatUri(session));
+			const peer = URI.parse(buildChatUri(session, 'b'));
+			await svc.createChat(session, peer, { config: { sandboxEnabled: 'on', sandboxPreferences: rules(true, '/personal-b') } });
+			await svc.createChat(session, URI.parse(buildChatUri(session, 'inherit')));
+			const disabledMain = read(session, main);
+			configuration.updateSessionConfig(session.toString(), { sandboxEnabled: 'on' });
+			const bothEnabled = [read(session, main), read(session, peer)];
+			configuration.setSessionSandboxPolicy(session.toString(), { enabled: true, allowLocalNetwork: false });
+			assert.deepStrictEqual({ launched, disabledMain, bothEnabled, managedPeer: read(session, peer) }, {
+				launched: [undefined, { outbound: false, local: true, denied: ['/personal-b'] }, { outbound: false, local: false, denied: [] }],
+				disabledMain: undefined,
+				bothEnabled: [{ outbound: false, local: false, denied: ['/personal-a'] }, { outbound: false, local: true, denied: ['/personal-b'] }],
+				managedPeer: { outbound: false, local: false, denied: ['/personal-b'] },
+			});
+		});
+
 		test('with the real schema, a chat\'s own approvals and mode are validated, persisted and read through its chain, and an older client\'s session edit stays under them', async () => {
 			const svc = disposables.add(createTestAgentService(new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, createNoopGitService()));
 			const agent = disposables.add(new class extends MockAgent {
@@ -10534,6 +10576,41 @@ suite('AgentService (node dispatcher)', () => {
 				complete: { [SessionConfigKey.AutoApprove]: 'assisted', [SessionConfigKey.Mode]: 'plan' },
 				subscriber: { [SessionConfigKey.AutoApprove]: 'assisted', [SessionConfigKey.Mode]: 'plan' },
 			});
+		});
+
+		test('a fresh host restores personal sandbox rules without pinning a peer that followed the host', async () => {
+			const perSession = createPerSessionDataService();
+			const catalog = new TestAgentHostOrchestratorDatabase();
+			const metadata = new Map<string, IAgentChatMetadata>();
+			const schema = platformSessionSchema.toProtocol();
+			schema.properties.sandboxPreferences = sandboxPreferencesProperty.protocol;
+			const start = () => {
+				const service = disposables.add(createTestAgentService(new NullLogService(), fileService, perSession.service, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+					undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, catalog));
+				registerTestAgentProvider(service, disposables.add(new class extends PersistedMockAgent {
+					override async resolveChatConfig(params: IAgentResolveChatConfigParams) { return { schema, values: params.config ?? {} }; }
+					override async createChat(): Promise<IAgentCreateChatResult> { return { providerData: 'sandbox-peer' }; }
+				}('copilotcli', metadata)));
+				return service;
+			};
+			const first = start();
+			getConfigurationService(first).updateRootConfig({ sandboxDefaults: { enabled: 'on', allowLocalNetwork: false } });
+			const session = await first.createSession({ legacyChatUris: true, provider: 'copilotcli', config: { sandboxEnabled: 'off', sandboxPreferences: { allowLocalNetwork: true } } });
+			const peer = URI.parse(buildChatUri(session, 'inherited'));
+			await first.createChat(session, peer);
+			getConfigurationService(first).setChatSandboxEnabled({ session: session.toString(), chat: peer.toString() }, true);
+			await getTestSessionStateStore(first).whenIdle(undefined);
+			first.dispose();
+			const second = start();
+			const config = getConfigurationService(second);
+			config.updateRootConfig({ sandboxDefaults: { enabled: 'off', allowLocalNetwork: false } });
+			await second.restoreSession(session);
+			const read = (chat: string) => {
+				const target = { session: session.toString(), chat };
+				const effective = getSessionSandboxConfig(config, target);
+				return [config.getChatConfigValues(target)?.sandboxEnabled, effective.enabled, effective.allowLocalNetwork];
+			};
+			assert.deepStrictEqual([read(buildDefaultChatUri(session)), read(peer.toString())], [['off', 'off', true], ['default', 'off', false]]);
 		});
 
 		test('a new chat starts from the default chat\'s current values, a fork from its source\'s own, also after a restart', async () => {

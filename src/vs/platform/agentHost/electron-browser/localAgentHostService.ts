@@ -936,7 +936,7 @@ function hasSessionExtensions(config: IAgentCreateSessionConfig): boolean {
 function hasChatExtensions(options: IAgentCreateChatRequestOptions): boolean {
 	// AHP carries the first message's model/agent selection and client identity.
 	// The management channel cannot preserve that admission path.
-	return options.model !== undefined && options.initialMessage === undefined;
+	return (options.model !== undefined || options.config !== undefined) && options.initialMessage === undefined;
 }
 
 /**

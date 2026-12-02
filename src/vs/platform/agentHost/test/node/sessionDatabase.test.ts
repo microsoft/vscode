@@ -2225,7 +2225,7 @@ suite('SessionDatabase', () => {
 				assert.deepStrictEqual({
 					afterFailure,
 					afterConfirmation: JSON.parse((await db.getMetadata('configValues'))!),
-				}, { afterFailure: previous, afterConfirmation: { mode: 'plan', sandboxEnabled: 'on' } });
+				}, { afterFailure: previous, afterConfirmation: { mode: 'plan' } });
 			});
 		}
 

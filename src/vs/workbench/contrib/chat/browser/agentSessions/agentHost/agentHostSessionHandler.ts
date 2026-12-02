@@ -134,6 +134,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { assertSandboxConfigSupported, getInitialSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
@@ -7418,6 +7419,12 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
 		}
+		if (!this._environmentService.isSessionsWindow) {
+			const sandboxConfig = getInitialSandboxConfig(this._configurationService, this._config.provider, this._config.connection.clientConnectionKind);
+			if (Object.keys(sandboxConfig).length > 0) {
+				config = { ...sandboxConfig, ...config };
+			}
+		}
 		if (config && Object.keys(config).length > 0) {
 			const resolved = await raceCancellationError(this._config.connection.resolveSessionConfig({
 				provider: this._config.provider,
@@ -7425,6 +7432,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				config,
 			}), cancellationToken);
 			const requestedKeys = Object.keys(config);
+			assertSandboxConfigSupported(resolved.schema, config);
 			config = filterSessionConfigValues(resolved.schema, {
 				...resolved.values,
 				...normalizeAgentHostApprovalConfig(this._configurationService, resolved, config),

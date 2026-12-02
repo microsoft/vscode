@@ -8108,7 +8108,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 	});
 
 	for (const scenario of [
-		{ global: 'on', choice: 'default', expected: true },
+		{ global: 'on', choice: 'default', expected: false },
 		{ global: 'off', choice: 'default', expected: false },
 		{ global: 'on', choice: 'off', expected: false },
 		{ global: 'off', choice: 'on', expected: true },
@@ -16370,6 +16370,40 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const session = setupMultiChatSession(provider, 'multi-side-chat-unsupported');
 
 			await assert.rejects(() => provider.createSideChat(session.sessionId, session.resource, 'turn-1'), /does not support side chats/);
+		});
+
+		test('viewing a chat keeps its sandbox state; only a new peer takes the viewing profile', async () => {
+			const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxEnabled]: 'on', [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService: settings });
+			const id = 'view-other-profile';
+			const session = setupMultiChatSession(provider, id);
+			const main = buildDefaultChatUri(AgentSession.uri('copilotcli', id));
+			const mainState = makeState([makeChatSummary(main, '')], { defaultChat: main, meta: withSessionSandboxState(undefined, { enabled: false }) });
+			agentHost.setSessionState(id, 'copilotcli', {
+				...mainState,
+				config: { schema: { type: 'object', properties: { sandboxPreferences: { type: 'object', title: 'Preferences', chatMutable: true } } }, values: { sandboxEnabled: 'off' } },
+			});
+			const mainResource = session.mainChat.get().resource;
+			const onOpen = provider.getSessionSandboxEnabled(session.sessionId, mainResource);
+			const peer = await provider.createNewChat(session.sessionId);
+			await settings.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, 'off');
+			assert.deepStrictEqual({
+				onOpen,
+				afterCreate: provider.getSessionSandboxEnabled(session.sessionId, mainResource),
+				unconfirmedPeer: provider.getSessionSandboxEnabled(session.sessionId, peer.resource),
+				requests: agentHost.createdChats.map(call => call.options?.config),
+				rootWrites: agentHost.dispatchedActions.filter(({ action }) => action.type === ActionType.RootConfigChanged),
+			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: false } }], rootWrites: [] });
+		});
+
+		test('does not silently copy another chat on a legacy sandbox host even without personal preferences', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'legacy-sandbox-peer');
+			const root = agentHost.rootState.value;
+			assert.ok(root && !(root instanceof Error));
+			agentHost.setRootState({ ...root, config: { schema: { type: 'object', properties: { sandbox: { type: 'object', title: 'Sandbox' } } }, values: {} } });
+			await assert.rejects(provider.createNewChat(session.sessionId), /Update the host or start a new session/);
+			assert.deepStrictEqual(agentHost.createdChats, []);
 		});
 
 		test('createNewChat forwards the selected model to the host and seeds the chat input state', async () => {

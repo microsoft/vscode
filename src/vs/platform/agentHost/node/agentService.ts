@@ -41,6 +41,7 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
+import { readSandboxPreferences } from '../common/sandboxConfigSchema.js';
 import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
@@ -6886,12 +6887,18 @@ export class AgentService extends Disposable implements IAgentService {
 		if (provider && config?.session && this._providerService.getProviderForSession(config.session) === provider) {
 			this._cancelPendingSessionGc(config.session);
 		}
-		return config?.session
-			? this._sessionCreationSequencer.queue(AgentSession.id(config.session), () => this._createSession(config, origin))
-			: this._createSession(config, origin);
+		const create = async () => {
+			const seed = new MutableDisposable<IDisposable>();
+			try {
+				return await this._createSession(config, origin, seed);
+			} finally {
+				seed.dispose();
+			}
+		};
+		return config?.session ? this._sessionCreationSequencer.queue(AgentSession.id(config.session), create) : create();
 	}
 
-	private async _createSession(config: IAgentServiceCreateSessionConfig | undefined, origin?: SessionOrigin): Promise<URI> {
+	private async _createSession(config: IAgentServiceCreateSessionConfig | undefined, origin: SessionOrigin | undefined, seed: MutableDisposable<IDisposable>): Promise<URI> {
 		// A model router is chosen per turn when it is sent; a session starts on the provider's default.
 		if (config && isModelRouterModelId(config.model?.id)) {
 			config = { ...config, model: undefined };
@@ -6975,7 +6982,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._logService.trace(`[AgentService] createSession: initializing auto-approver and creating session...`);
 		const [, created] = await Promise.all([
 			initializeSideEffects,
-			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled),
+			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled, sessionConfig, seed),
 		]);
 		const session = created.session;
 		const isIdleProvisional = created.provisional === true && !config?.importConversation;
@@ -7176,6 +7183,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		this._publishWorkingDirectoryIdentities(session.toString());
 		// The default chat registered before its session had config: its values are its complete config from here on.
+		seed.clear();
 		this._configurationService.completeChatConfigs(session.toString());
 		// Seeded config bypasses `onDidChangeSessionConfig`, so index a session
 		// created with Agent Merge already enabled.
@@ -7184,7 +7192,7 @@ export class AgentService extends Disposable implements IAgentService {
 		// Persist resolved config values for restore. Mid-session updates are
 		// persisted by `AgentSideEffects` on `SessionConfigChanged`.
 		if (sessionConfig?.values && Object.keys(sessionConfig.values).length > 0 && !created.provisional) {
-			this._persistConfigValues(session, sessionConfig.values);
+			this._persistConfigValues(session, sessionConfig.values, true);
 		}
 
 		this._changesetCoordinator.onSessionCreated(session.toString());
@@ -8242,12 +8250,36 @@ export class AgentService extends Disposable implements IAgentService {
 			}
 			// The seed makes a new chat's own config values visible to the provider while it creates the chat.
 			const ownConfigSchema = provider === sessionProvider ? undefined : sourceOwnSchema ?? ownAgentConfig?.schema;
+			const schema = ownConfigSchema ?? this._stateManager.getSessionState(sessionKey)?.config?.schema;
+			const initial = this._initialChatConfig(sessionKey, chat.toString(), peerChatOrigin);
+			const independent = !peerChatOrigin && chat.toString() !== defaultChat;
+			const requested = options?.config;
+			if (requested) {
+				if (!independent || !schema) {
+					throw new Error('Initial chat configuration requires an independent chat with a configuration schema.');
+				}
+				readSandboxPreferences(requested);
+				for (const [key, value] of Object.entries(requested)) {
+					if (key !== SessionConfigKey.SandboxEnabled && key !== SessionConfigKey.SandboxPreferences) {
+						throw new Error('Only initial sandbox preferences can be supplied for an independent chat.');
+					}
+					validateChatConfigWrite(schema, ownAgentConfig?.values ?? initial, key, value);
+				}
+			}
+			const initialValues = {
+				...initial,
+				...(independent && schema?.properties[SessionConfigKey.SandboxPreferences]?.chatMutable ? {
+					[SessionConfigKey.SandboxEnabled]: 'default',
+					[SessionConfigKey.SandboxPreferences]: {},
+				} : {}),
+				...requested,
+			};
 			const configSeed = ownConfigSchema === undefined
-				? this._configurationService.seedChatConfig(chat.toString(), this._configurationService.getCompleteChatConfigValues(sessionKey, this._initialChatConfig(sessionKey, chat.toString(), peerChatOrigin)))
+				? this._configurationService.seedChatConfig(chat.toString(), this._configurationService.getCompleteChatConfigValues(sessionKey, initialValues))
 				: copiesSource
 					// The source's own values, restricted to what the new chat's schema has.
-					? this._configurationService.seedChatConfig(chat.toString(), toOwnChatConfig({ schema: ownConfigSchema, values: {} }, this._initialChatConfig(sessionKey, chat.toString(), peerChatOrigin)).values, ownConfigSchema)
-					: this._configurationService.seedChatConfig(chat.toString(), ownAgentConfig!.values, ownConfigSchema);
+					? this._configurationService.seedChatConfig(chat.toString(), toOwnChatConfig({ schema: ownConfigSchema, values: {} }, initial).values, ownConfigSchema)
+					: this._configurationService.seedChatConfig(chat.toString(), { ...ownAgentConfig!.values, ...requested }, ownConfigSchema);
 			// Routed to its own agent already while the agent creates it, before the chat is registered.
 			const routedBeforeRegistration = provider !== sessionProvider && this._stateManager.getChatOwner(chat.toString()) === undefined;
 			if (routedBeforeRegistration) {
@@ -10881,7 +10913,7 @@ export class AgentService extends Disposable implements IAgentService {
 		return session;
 	}
 
-	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
+	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean, resolved: SessionConfigState | undefined, seed: MutableDisposable<IDisposable>): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
 		const requestedSessionId = deferWorktreeCreation && config?.session ? AgentSession.id(config.session) : undefined;
 		if (requestedSessionId) {
 			this._worktree.notePending(requestedSessionId);
@@ -10908,6 +10940,11 @@ export class AgentService extends Disposable implements IAgentService {
 			this._sessionStateStore.noteCreatedSession(session, defaultChatUri);
 			const boundConfig: IAgentCreateSessionConfig = { ...(providerConfig ?? {}), session };
 			const context = this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri));
+			if (resolved && (resolved.values[SessionConfigKey.SandboxPreferences] !== undefined || resolved.values[SessionConfigKey.SandboxEnabled] !== undefined)) {
+				// An eager provider (including a conversation import) may ask for the
+				// chat's runtime rules before its session has been published.
+				seed.value = this._configurationService.seedChatConfig(defaultChatUri.toString(), resolved.values, resolved.schema);
+			}
 			const result = await provider.chats.createChat(defaultChatUri, config?.credentials ? { ...context, credentials: config.credentials } : context, this._toCreateChatOptions(boundConfig));
 			created = {
 				session,
@@ -11330,11 +11367,27 @@ export class AgentService extends Disposable implements IAgentService {
 	 * the session), so no default-chat resolution is needed.
 	 */
 	private async _createChat(provider: IAgent, chat: URI, session: URI, options: IAgentCreateChatOptions | undefined, credentials?: IAgentHostCredentialSource, ownConfig?: Readonly<Record<string, unknown>>): Promise<IAgentCreateChatResult | void> {
-		const sessionPlacement = this._buildChatPlacement(session);
-		// A chat with its own agent is created with its own config, never the session's.
-		const placement = sessionPlacement && ownConfig !== undefined ? { ...sessionPlacement, config: Object.keys(ownConfig).length > 0 ? { ...ownConfig } : undefined } : sessionPlacement;
+		const placement = this._buildChatPlacement(session);
+		let config = ownConfig ?? placement?.config;
+		if (!ownConfig) {
+			// Other placement settings belong to the session. Only take the sandbox rules from the chat being backed.
+			const effective = this._configurationService.getChatConfigValues({ session: session.toString(), chat: chat.toString() });
+			if (effective) {
+				for (const key of [SessionConfigKey.SandboxEnabled, SessionConfigKey.SandboxPreferences]) {
+					if (effective[key] !== config?.[key]) {
+						const next = { ...config };
+						if (effective[key] === undefined) {
+							delete next[key];
+						} else {
+							next[key] = effective[key];
+						}
+						config = next;
+					}
+				}
+			}
+		}
 		const isEphemeral = this._stateManager.isEphemeralSession(session.toString());
-		const convOptions: IAgentCreateChatOptions | undefined = (options?.title !== undefined || options?.model !== undefined || options?.workingDirectories !== undefined || placement || isEphemeral)
+		const convOptions: IAgentCreateChatOptions | undefined = (options?.title !== undefined || options?.model !== undefined || options?.workingDirectories !== undefined || placement || config && Object.keys(config).length > 0 || isEphemeral)
 			? {
 				...(isEphemeral ? { isEphemeral: true } : {}),
 				...(options?.title !== undefined ? { title: options.title } : {}),
@@ -11343,7 +11396,7 @@ export class AgentService extends Disposable implements IAgentService {
 					? { workingDirectories: options.workingDirectories }
 					: placement?.workingDirectories ? { workingDirectories: placement.workingDirectories } : {}),
 				...(placement?.project ? { project: placement.project } : {}),
-				...(placement?.config ? { config: placement.config } : {}),
+				...(config && Object.keys(config).length > 0 ? { config } : {}),
 			}
 			: undefined;
 		// The folders the chat is created in decide its context: nothing is recorded for a new chat yet, and a re-created backing replaces its folders.
@@ -11556,7 +11609,7 @@ export class AgentService extends Disposable implements IAgentService {
 		const { summary, workingDirectoryReplacement } = this._withResolvedWorkingDirectories(sessionKey, currentSummary, e.workingDirectories, e.project);
 		const configValues = state.config?.values;
 		if (configValues && Object.keys(configValues).length > 0) {
-			this._persistConfigValues(session, configValues);
+			this._persistConfigValues(session, configValues, true);
 		}
 		// With complete chat values, its default chat's values were not persisted while the session was provisional.
 		const defaultChatConfig = state.defaultChat === undefined || !this.multipleChatProvidersEnabled ? undefined : this._configurationService.getChatPersistedConfigValues(state.defaultChat);
@@ -11715,9 +11768,11 @@ export class AgentService extends Disposable implements IAgentService {
 		return overrides;
 	}
 
-	private _persistConfigValues(session: URI, values: Record<string, unknown>): void {
+	private _persistConfigValues(session: URI, values: Record<string, unknown>, initial = false): void {
 		const appliedSandboxEnabled = this._configurationService.getSessionSandboxEnabled(session.toString());
-		this._sessionStateStore.update(session, 'configValues', previous => JSON.stringify(getPersistedSessionConfigValues(values, appliedSandboxEnabled, previous)), SessionStateMirrorFlush.Immediate).catch(err => {
+		// A new (or just-materialized) chat can have an explicit request before the runtime reports its first state.
+		this._sessionStateStore.update(session, 'configValues', previous => JSON.stringify(initial && previous === undefined && appliedSandboxEnabled === undefined
+			? omitTransientSessionConfigValues(values) : getPersistedSessionConfigValues(values, appliedSandboxEnabled, previous)), SessionStateMirrorFlush.Immediate).catch(err => {
 			this._logService.warn(`[AgentService] Failed to persist configValues for ${session.toString()}: ${toErrorMessage(err)}`);
 		});
 	}

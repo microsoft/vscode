@@ -72,6 +72,12 @@ suite('AgentHostModePicker', () => {
 			values: { mode: 'interactive', autoApprove: 'default' },
 		};
 		const configChanged = store.add(new Emitter<string>());
+		const rootChanged = store.add(new Emitter<void>());
+		const sandboxDefaults = { enabled: 'off' };
+		const setHostSandbox = (enabled: boolean) => {
+			sandboxDefaults.enabled = enabled ? 'on' : 'off';
+			rootChanged.fire();
+		};
 		const resolving = observableValue('resolving', false);
 		const writes: { session: string; property: string; value: unknown }[] = [];
 		// A chat's own values apply over the session's for that chat.
@@ -87,6 +93,8 @@ suite('AgentHostModePicker', () => {
 			override readonly id = cloudDraft ? 'cloud-sandbox-creation' : 'local-agent-host';
 			override readonly sessionConfig: ISessionConfigProvider | undefined = cloudDraft ? this : undefined;
 			override readonly onDidChangeSessionConfig = configChanged.event;
+			override readonly onDidChangeRootConfig = rootChanged.event;
+			override getRootConfig() { return { schema: { type: 'object' as const, properties: {} }, values: { sandboxDefaults } }; }
 			override getSessionConfig(_session: string, chat: URI) {
 				const own = chatValues.get(chat.toString());
 				return own ? { ...config, values: { ...config.values, ...own } } : config;
@@ -210,7 +218,7 @@ suite('AgentHostModePicker', () => {
 		const container = dom.append(document.body, dom.$('div'));
 		store.add({ dispose: () => container.remove() });
 		const trigger = picker.render(container);
-		return { picker, trigger, config, configChanged, configuration, actionWidget, writes, session, phone, resolving, permissionDelegate, managedSandboxEnforced, settingsRequests, hoverTargets, devContainer, chatValues, chatWrites, activeChat };
+		return { picker, trigger, config, configChanged, configuration, setHostSandbox, actionWidget, writes, session, phone, resolving, permissionDelegate, managedSandboxEnforced, settingsRequests, hoverTargets, devContainer, chatValues, chatWrites, activeChat };
 	}
 
 	test('reuses mode and permission controls for a cloud draft without an agent host connection', async () => {
@@ -231,14 +239,8 @@ suite('AgentHostModePicker', () => {
 	});
 
 	test('updates the sandbox toggle, icon, and accessible label while Dev Container availability is pending', async () => {
-		const { trigger, configuration, actionWidget, devContainer, config, writes } = setup(true, true, false, true, 'win32');
-		await configuration.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, 'on');
-		configuration.onDidChangeConfigurationEmitter.fire({
-			affectsConfiguration: key => key === AgentSandboxSettingId.AgentSandboxEnabled,
-			affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxEnabled]),
-			source: ConfigurationTarget.USER,
-			change: { keys: [AgentSandboxSettingId.AgentSandboxEnabled], overrides: [] },
-		});
+		const { trigger, setHostSandbox, actionWidget, devContainer, config, writes } = setup(true, true, false, true, 'win32');
+		setHostSandbox(true);
 		await timeout(0);
 		const read = () => {
 			trigger.click();
@@ -256,7 +258,7 @@ suite('AgentHostModePicker', () => {
 		devContainer.set(false, undefined);
 		assert.deepStrictEqual({ source, container, restored: read(), selection: config.values[SessionConfigKey.SandboxEnabled], writes }, {
 			source: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, terminal sandboxed' },
-			container: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, terminal sandboxed' },
+			container: { checked: false, icon: false, ariaLabel: 'Pick Permissions, Manual permissions' },
 			restored: { checked: true, icon: true, ariaLabel: 'Pick Permissions, Manual permissions, terminal sandboxed' },
 			selection: undefined,
 			writes: [],
@@ -706,11 +708,11 @@ suite('AgentHostModePicker', () => {
 	}
 
 	test('always shows the shield on the sandbox toggle row', async () => {
-		const { trigger, actionWidget, configuration } = setup();
+		const { trigger, actionWidget, setHostSandbox } = setup();
 		await timeout(0);
 		const states = [];
 		for (const enabled of [false, true]) {
-			await configuration.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, enabled ? 'on' : 'off');
+			setHostSandbox(enabled);
 			trigger.click();
 			const sandboxRow = actionWidget.items.find(item => item.standaloneToggle);
 			states.push({ checked: sandboxRow?.standaloneToggle?.checked, icon: sandboxRow?.group?.icon?.id });
@@ -720,14 +722,12 @@ suite('AgentHostModePicker', () => {
 	});
 
 	test('refreshes inherited sandbox defaults without overriding an explicit session choice', async () => {
-		const { trigger, actionWidget, configuration, config, configChanged, writes } = setup();
+		const { trigger, actionWidget, setHostSandbox, config, configChanged, writes } = setup();
 		await timeout(0);
-		const settingId = AgentSandboxSettingId.AgentSandboxEnabled;
 		const states = [];
 		trigger.click();
 		for (const enabled of [true, false, true]) {
-			await configuration.setUserConfiguration(settingId, enabled ? 'on' : 'off');
-			configuration.onDidChangeConfigurationEmitter.fire({ affectsConfiguration: key => key === settingId, affectedKeys: new Set([settingId]), source: ConfigurationTarget.USER, change: { keys: [settingId], overrides: [] } });
+			setHostSandbox(enabled);
 			states.push({ checked: actionWidget.items.find(item => item.standaloneToggle)?.standaloneToggle?.checked, updates: actionWidget.updateCount });
 			config.values[SessionConfigKey.SandboxEnabled] = 'on';
 			configChanged.fire('test-session');

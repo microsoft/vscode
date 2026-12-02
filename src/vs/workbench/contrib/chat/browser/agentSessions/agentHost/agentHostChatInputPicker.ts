@@ -48,7 +48,8 @@ import { IOpenerService } from '../../../../../../platform/opener/common/opener.
 import { IManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
-import { AgentSandboxEnabledSettingValue, AgentSandboxEnabledValue, AgentSandboxSettingId, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
+import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { isHostSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
@@ -378,6 +379,7 @@ export const WELL_KNOWN_PICKER_PROPERTIES: ReadonlySet<string> = new Set<string>
 	SessionConfigKey.ShellInitScripts,
 	SessionConfigKey.SensitiveEditLocations,
 	SessionConfigKey.SandboxEnabled,
+	SessionConfigKey.SandboxPreferences,
 	ClaudeSessionConfigKey.PermissionMode,
 	CodexSessionConfigKey.PermissionsPreset,
 	// TODO: Consolidate timeout configuration UI with other clients.
@@ -558,9 +560,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			if (e.affectsConfiguration(ChatConfiguration.GlobalAutoApprove)) {
 				this._hidePicker();
 			}
-			const sandboxSettingId = this._getSandboxSettingId();
-			if (e.affectsConfiguration(AgentHostCustomTerminalToolEnabledSettingId)
-				|| (sandboxSettingId && e.affectsConfiguration(sandboxSettingId))) {
+			if (e.affectsConfiguration(AgentHostCustomTerminalToolEnabledSettingId)) {
 				this._refreshTrigger();
 				this._sandboxConfigChanged.trigger(undefined);
 			}
@@ -701,6 +701,10 @@ export class AgentHostChatInputPicker extends Disposable {
 		}
 
 		const localBackend = toAgentHostBackendSessionUri(sessionResource, this._connectionsService);
+		this._draftListeners.add(resolution.connection.rootState.onDidChange(() => {
+			this._refreshTrigger();
+			this._sandboxConfigChanged.trigger(undefined);
+		}));
 		if (localBackend && localProvider && isUntitledChatSession(sessionResource) && !provisionalBackend) {
 			this._subRef.clear();
 			this._draftListeners.add(this._newSessionFolderService.onDidChangeFolder(resource => {
@@ -1314,7 +1318,7 @@ export class AgentHostChatInputPicker extends Disposable {
 	private _readSandboxToggleState() {
 		const context = this._readContext(SessionConfigKey.SandboxEnabled);
 		const value = context?.value;
-		const settingId = this._getSandboxSettingId();
+		const root = context?.connection?.rootState.value;
 		const state = this._subRef.value?.sub.value;
 		const policy = readSessionSandboxPolicy(state instanceof Error ? undefined : state);
 		const chatSandbox = state && !(state instanceof Error) ? readAgentHostChatSandboxState(state, this._subRef.value?.getChat()?.resource) : undefined;
@@ -1327,7 +1331,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			confirmedEnabled,
 			applyFailed: chatSandbox?.error !== undefined,
 			rejectedSelection: chatSandbox?.rejectedSelection === true,
-			globalEnabled: settingId !== undefined && isAgentSandboxEnabledValue(this._configurationService.getValue<AgentSandboxEnabledSettingValue>(settingId)),
+			globalEnabled: isHostSandboxEnabled(root instanceof Error ? undefined : root?.config?.values),
 			managedEnabled: policy ? policy.enabled && !policy.failClosed : useLocalPolicy && this._agentHostEnablementService.managedSandboxEnforced.get(),
 			allowsBypass: policy ? policy.allowBypass === true : useLocalPolicy && this._agentHostEnablementService.managedSandboxAllowsBypass.get(),
 		};

@@ -23,8 +23,10 @@ export const enum SessionConfigKey {
 	AutoApprove = 'autoApprove',
 	/** `'permissions'` — per-tool session allow/deny lists. */
 	Permissions = 'permissions',
-	/** Session sandbox selection; persistence records the successfully applied value. */
+	/** Requested sandbox enablement; `default` follows the host. */
 	SandboxEnabled = 'sandboxEnabled',
+	/** Sparse personal sandbox rules captured when the chat is created. */
+	SandboxPreferences = 'sandboxPreferences',
 	/** `'isolation'` — host-owned `'folder'` or `'worktree'` selection. */
 	Isolation = 'isolation',
 	/** `'branch'` — host-owned base branch to work from. */
@@ -118,7 +120,12 @@ export function getPersistedSessionConfigValues(values: Record<string, unknown>,
 			throw new Error('Invalid persisted sandbox selection');
 		}
 	}
-	if (appliedSandboxEnabled === undefined) {
+	// Confirmation of an inherited value is not a request to pin it. Keep an
+	// explicit reset as such; peers may need it to override a session selection.
+	if (values[SessionConfigKey.SandboxEnabled] === 'default') {
+		return result;
+	}
+	if (appliedSandboxEnabled === undefined || values[SessionConfigKey.SandboxEnabled] === undefined) {
 		delete result[SessionConfigKey.SandboxEnabled];
 	} else {
 		result[SessionConfigKey.SandboxEnabled] = appliedSandboxEnabled ? 'on' : 'off';
@@ -127,6 +134,7 @@ export function getPersistedSessionConfigValues(values: Record<string, unknown>,
 }
 
 const automationDefinitionOwnedConfigKeys = [
+	SessionConfigKey.SandboxPreferences,
 	SessionConfigKey.Permissions,
 	SessionConfigKey.Isolation,
 	SessionConfigKey.Branch,

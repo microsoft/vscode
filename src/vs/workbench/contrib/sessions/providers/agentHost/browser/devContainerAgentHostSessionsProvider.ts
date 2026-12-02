@@ -18,7 +18,6 @@ import { SessionConfigKey } from '../../../../../../platform/agentHost/common/se
 import { findDevContainerSample, getDevContainerSampleUrl } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { AgentCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
-import { AgentSandboxEnabledSettingValue, AgentSandboxSettingId, isAgentSandboxEnabledValue } from '../../../../../../platform/sandbox/common/settings.js';
 import { ILanguageModelChatMetadata } from '../../../../chat/common/languageModels.js';
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../common/devContainerAgentHostService.js';
@@ -327,8 +326,7 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 		await raceCancellationError(draft.waitForConfigurationReady(), token);
 		const sourceConfig = await this.whenSessionConfigResolved(sessionId, token);
 		const sandboxValue = sourceConfig.values[SessionConfigKey.SandboxEnabled];
-		const sandboxEnabled = draft.agentProvider === CopilotCLISessionType.id
-			&& (sandboxValue === 'on' || (sandboxValue !== 'off' && isAgentSandboxEnabledValue(this._baseConfigurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled))));
+		const sandboxEnabled = draft.agentProvider === CopilotCLISessionType.id && sandboxValue === 'on';
 		let devContainerWorkspace = sourceWorkspace;
 		let detachedWorktree: { readonly handle: string; readonly worktree: URI; readonly connection: IAgentConnection } | undefined;
 		if (!sample && sourceConfig.values[SessionConfigKey.Isolation] === 'worktree') {
@@ -411,6 +409,10 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 				targetConfig = await targetProvider.whenSessionConfigResolved(replacement.sessionId, token);
 			}
 			for (const [property, value] of Object.entries(sourceConfig.values)) {
+				// The target draft captured its own preferences. Source-host paths do not identify container paths.
+				if (property === SessionConfigKey.SandboxPreferences) {
+					continue;
+				}
 				if ((detachedWorktree || sample) && property === SessionConfigKey.Isolation) {
 					continue;
 				}
