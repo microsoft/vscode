@@ -105,8 +105,8 @@ const WORKSPACE_PICKER_WORKTREE_ICON = Codicon.worktree;
 /** What paints behind a workspace row's icon, top layer first: the picker, and its focused row. */
 const WORKSPACE_PICKER_ROW_SURFACES = [[menuBackground], [listHoverBackground, menuBackground]];
 
-/** The composer's options tray, as its CSS mixes the chat input background into the session view's. */
-const WORKSPACE_PILL_TRAYS: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [activeSessionViewBackground, inactiveSessionViewBackground].map(view => [{ color: agentsChatInputBackground, percent: 75 }, view]);
+/** The composer's options tray: its CSS mixes the chat input background into the session view's, and paints that over the session view. */
+const WORKSPACE_PILL_TRAYS: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [activeSessionViewBackground, inactiveSessionViewBackground].map(view => [{ color: agentsChatInputBackground, percent: 75, with: view }, view]);
 
 /** What paints behind the composer's workspace pill, top layer first: the session view, over a chat background, or the chat view; its options tray; and the pill's hovered, open or pressed state on that tray. */
 const WORKSPACE_PILL_SURFACES: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [

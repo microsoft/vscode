@@ -713,6 +713,42 @@ suite('WorkspacePicker - Workspaces group', () => {
 		}, { row: '#e91e63', pill: 'var(--vscode-foreground)' });
 	});
 
+	test('draws the composer pill icon in the foreground on a translucent session view, even where its color reads on that view over the editor', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		// Pink reads on this view over the black editor, but what shows through the view is not known, and its tray paints more white over it
+		const black = Object.fromEntries(['editor.background', 'sideBar.background', 'button.secondaryBackground', 'menu.background', 'list.hoverBackground'].map(id => [id, '#000000']));
+		const themeService = new TestThemeService(new TestColorTheme({ ...black, 'activeSessionView.background': '#ffffff30', 'inactiveSessionView.background': '#ffffff30', 'agentsChatInput.background': '#ffffff00', 'toolbar.hoverBackground': '#00000000', 'toolbar.activeBackground': '#00000000' }, ColorScheme.LIGHT));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		assert.deepStrictEqual({
+			row: workspaceRows()[0].iconColor,
+			pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color,
+		}, { row: '#e91e63', pill: 'var(--vscode-foreground)' });
+	});
+
+	test('draws a workspace icon in the foreground where every background is translucent, since what shows through is not known', async () => {
+		const pink: IRecentSessionWorkspace = { uri: URI.file('/ws/pink.code-workspace'), name: 'Pink', folders: [URI.file('/agent-host/app'), URI.file('/agent-host/lib')], owned: true, icon: 'rocket', color: '#e91e63' };
+		const ids = ['editor.background', 'sideBar.background', 'button.secondaryBackground', 'menu.background', 'list.hoverBackground', 'activeSessionView.background', 'inactiveSessionView.background', 'agentsChatInput.background', 'toolbar.hoverBackground', 'toolbar.activeBackground'];
+		const themeService = new TestThemeService(new TestColorTheme(Object.fromEntries(ids.map(id => [id, '#ffffff10'])), ColorScheme.DARK));
+		const { picker, workspaceRows } = setupPicker(true, undefined, undefined, [pink], undefined, undefined, themeService);
+		const container = document.createElement('div');
+		picker.renderCategoryTriggers(container, [{ label: 'Workspace', ariaLabel: 'Choose a workspace', reflectsWorkspace: true, icon: Codicon.folder }]);
+		await picker.dispatchItem(workspaceRows()[0].item!);
+		assert.deepStrictEqual({
+			row: workspaceRows()[0].iconColor,
+			pill: container.querySelector<HTMLElement>('.codicon:not(.sessions-chat-dropdown-chevron)')?.style.color,
+		}, { row: 'var(--vscode-foreground)', pill: 'var(--vscode-foreground)' });
+	});
+
+	test('draws a workspace row icon in the foreground where its color only reads on the focused row once rounded', () => {
+		// Lilac reads on the menu, but on the translucent focus over it the paint is 2.95:1, which rounding the blend would make 3:1
+		const themeService = new TestThemeService(new TestColorTheme({ 'menu.background': '#41637a', 'list.hoverBackground': '#b248c657' }, ColorScheme.DARK));
+		const { workspaceRows } = setupPicker(true, undefined, undefined, [{ ...product, color: '#cfa8db' }], undefined, undefined, themeService);
+		assert.strictEqual(workspaceRows()[0].iconColor, 'var(--vscode-foreground)');
+	});
+
 	test('draws no color on the icon of a workspace whose provider is unavailable, so that it looks disabled', () => {
 		const { providersService, workspaceRows } = setupPicker(true, undefined, undefined, [{ ...product, color: '#e91e63' }]);
 		const rows = () => workspaceRows().map(row => ({ disabled: !!row.disabled, color: row.iconColor }));

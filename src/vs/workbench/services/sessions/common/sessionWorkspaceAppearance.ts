@@ -40,13 +40,15 @@ export function isCustomSessionWorkspaceColor(color: string): boolean {
 }
 
 /**
- * A background layer that CSS paints as `color-mix(in srgb, <color> <percent>%, <the layers below>)`. Over the opaque
- * layers below it, that paints the same as the color at `percent` opacity.
+ * A background layer that CSS paints as `color-mix(in srgb, <color> <percent>%, <with>)`: mixed with premultiplied
+ * alpha, as CSS mixes, and then painted over the layers below it like any other layer.
  */
 export interface ISessionWorkspaceMixedLayer {
-	/** The theme color ID that is mixed in. */
+	/** The theme color ID that is mixed in at `percent`. */
 	readonly color: string;
 	readonly percent: number;
+	/** The theme color ID that it is mixed with, at the rest. */
+	readonly with: string;
 }
 
 /** The least contrast that an icon needs against its background (WCAG 1.4.11). */
@@ -57,7 +59,8 @@ const MIN_ICON_CONTRAST = 3;
  * that workspace icons show on. Otherwise, and always in high contrast themes, `whenUnreadable` decides: `'foreground'`
  * draws the icon in the foreground color, `'none'` returns no color so the icon keeps the color of where it shows.
  * Each surface lists the background colors painted there, from top to bottom; translucent and mixed layers are
- * composited onto the layers below them and finally onto the editor background.
+ * composited onto the layers below them. What shows through a translucent bottom layer is not known, so a surface
+ * that is not opaque once composited counts as unreadable; one with no colors at all has nothing to check.
  */
 export function getSessionWorkspaceCssColor(color: string | undefined, theme: IColorTheme, surfaces: readonly (readonly (string | ISessionWorkspaceMixedLayer)[])[] = [[SIDE_BAR_BACKGROUND], [quickInputBackground], [inputBackground], [editorBackground]], whenUnreadable: 'foreground' | 'none' = 'foreground'): string | undefined {
 	if (!color) {
@@ -70,19 +73,58 @@ export function getSessionWorkspaceCssColor(color: string | undefined, theme: IC
 	if (isHighContrast(theme.type)) {
 		return fallback;
 	}
-	const value = Color.fromHex(color);
-	const editor = theme.getColor(editorBackground);
+	// Composited and measured without rounding, unlike Color, so that a color just short of readable never passes
+	type Paint = { readonly r: number; readonly g: number; readonly b: number; readonly a: number };
+	const transparent: Paint = { r: 0, g: 0, b: 0, a: 0 };
+	const combine = (first: Paint, firstWeight: number, second: Paint, secondWeight: number): Paint => {
+		const a = Math.min(1, firstWeight + secondWeight);
+		if (a === 0) {
+			return transparent;
+		}
+		const channel = (x: number, y: number) => (x * firstWeight + y * secondWeight) / a;
+		return { r: channel(first.r, second.r), g: channel(first.g, second.g), b: channel(first.b, second.b), a };
+	};
+	const paintOf = (spec: string | ISessionWorkspaceMixedLayer): Paint | undefined => {
+		if (typeof spec === 'string') {
+			return theme.getColor(spec)?.rgba;
+		}
+		const [first, second] = [theme.getColor(spec.color)?.rgba, theme.getColor(spec.with)?.rgba];
+		if (!first || !second) {
+			// CSS cannot mix a missing color, so it paints no background there
+			return first || second ? transparent : undefined;
+		}
+		const weight = spec.percent / 100;
+		return combine(first, first.a * weight, second, second.a * (1 - weight));
+	};
+	const luminance = ({ r, g, b }: Paint) => {
+		const linear = (channel: number) => {
+			const value = Math.min(255, Math.max(0, channel)) / 255;
+			return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+		};
+		return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+	};
+	const icon = luminance(Color.fromHex(color).rgba);
 	const readable = surfaces.every(layers => {
-		let background: Color | undefined;
+		let background: Paint | undefined;
+		let painted = 0;
 		for (let i = layers.length - 1; i >= 0; i--) {
-			const spec = layers[i];
-			const layer = typeof spec === 'string' ? theme.getColor(spec) : theme.getColor(spec.color)?.transparent(spec.percent / 100);
+			const layer = paintOf(layers[i]);
 			if (layer) {
-				const below = background ?? editor;
-				background = below && !layer.isOpaque() ? layer.makeOpaque(below) : layer;
+				background = background ? combine(layer, layer.a, background, background.a * (1 - layer.a)) : layer;
+				painted++;
 			}
 		}
-		return !background || value.getContrastRatio(background) >= MIN_ICON_CONTRAST;
+		if (!background) {
+			return true;
+		}
+		if (background.a < 0.9999) {
+			return false;
+		}
+		// Browsers round each painted layer to whole channel values, so the color must also read a step lighter and darker per layer
+		return [-painted, painted].every(step => {
+			const shifted = luminance({ r: background.r + step, g: background.g + step, b: background.b + step, a: 1 });
+			return (Math.max(icon, shifted) + 0.05) / (Math.min(icon, shifted) + 0.05) >= MIN_ICON_CONTRAST;
+		});
 	});
 	return readable ? color : fallback;
 }
