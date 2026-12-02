@@ -20,7 +20,7 @@ import { IMarkdownRendererService, MarkdownRendererService } from '../../../../.
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../contrib/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';

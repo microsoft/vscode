@@ -37,7 +37,7 @@ import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories, WorkspaceFol
 import { ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
 import { SessionWorkspacesContextKeys } from '../sessionWorkspacesContextKeys.js';
 import { SessionWorkspacesService } from '../sessionWorkspacesService.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';

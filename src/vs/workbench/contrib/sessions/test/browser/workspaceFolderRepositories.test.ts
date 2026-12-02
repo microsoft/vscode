@@ -20,7 +20,7 @@ import { constObservable } from '../../../../../base/common/observable.js';
 import { ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { SessionsListingScopeFilter } from '../../browser/sessionScope.js';
 import { buildTestSession, buildTestWorkspace } from '../common/testSessionBuilder.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from './testSessionWorkspacesService.js';
 
 suite('WorkspaceFolderRepositories', () => {

@@ -21,7 +21,7 @@ import { ISession, ISessionEnvironment } from '../../../../services/sessions/com
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionsTelemetryEnvironmentId } from '../../common/sessionsTelemetry.js';
 import { matchesWindowWorkspaceFile } from '../../../chat/common/sessionWorkspaceFile.js';
 

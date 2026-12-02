@@ -20,7 +20,7 @@ import { IChatEntitlementService } from '../../../../services/chat/common/chatEn
 import { IWorkbenchWorkspaceContextService } from '../../../../services/workspaces/common/workbenchWorkspaceContextService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsService } from '../sessionsService.js';
 import { IInboxWorkspaceFilter, SessionsListFilters } from './sessionsListFilters.js';
@@ -154,9 +154,10 @@ export class SessionsWindowScopeController extends Disposable {
 			// Each mode has its own scope, so the pick applies again to the mode the window switched to
 			windowChanged.read(reader);
 			const workspace = filters.inboxScope.workspace;
-			// A workspace file scopes the window to its default folder: the window's scope is a folder
+			// The window's own workspace file scopes the window to that file, as the scope of a workspace window is; another
+			// workspace file, to its default folder
 			lastScope = workspace && workspace !== 'none'
-				? workspace.workspaceRow ? this.getWorkspaceDefaultFolder(URI.parse(workspace.resource), reader) : URI.parse(workspace.resource)
+				? workspace.workspaceRow ? this.getWorkspaceScope(URI.parse(workspace.resource), reader) : URI.parse(workspace.resource)
 				: undefined;
 			const mode = workspaceContextService.getWorkbenchMode();
 			// Skips only a write this controller already made in this mode: a pick equal to the mode's default scope is still set explicitly
@@ -186,10 +187,11 @@ export class SessionsWindowScopeController extends Disposable {
 		return folder && SessionsListFilters.toLocalInboxWorkspace(folder);
 	}
 
-	/** The default folder of a `.code-workspace` file, which scopes the window: as the workspaces service knows it, else the window's own first folder for its own file. */
-	private getWorkspaceDefaultFolder(workspaceFile: URI, reader: IReader): URI | undefined {
-		return this.readWorkspace(workspaceFile, reader)?.folders.at(0)
-			?? (this.uriIdentityService.extUri.isEqual(workspaceFile, getAgentsModeWindowWorkspaceFile(this.agentsModeService)) ? this.agentsModeService.windowFolders.at(0) : undefined);
+	/** The scope of a picked `.code-workspace` file: the window's own file, else its default folder as the workspaces service knows it. */
+	private getWorkspaceScope(workspaceFile: URI, reader: IReader): URI | undefined {
+		return this.uriIdentityService.extUri.isEqual(workspaceFile, getAgentsModeWindowWorkspaceFile(this.agentsModeService))
+			? workspaceFile
+			: this.readWorkspace(workspaceFile, reader)?.folders.at(0);
 	}
 
 	/** The workspace of a `.code-workspace` file as the workspaces service knows it. */
