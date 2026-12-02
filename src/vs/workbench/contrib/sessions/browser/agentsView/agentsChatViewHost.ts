@@ -50,6 +50,7 @@ function toComposerTarget(target: IChatViewNewChatTarget): INewSessionTarget | f
 		modeId: target.modeId,
 		requireDevContainer: target.requireDevContainer,
 		...(target.placement === 'worktree' ? { placement: 'worktree' } : {}),
+		...(target.noWorkspace ? { noWorkspace: true } : {}),
 	};
 }
 

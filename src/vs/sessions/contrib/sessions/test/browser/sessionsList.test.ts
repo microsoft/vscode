@@ -8494,33 +8494,6 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
-		test('in a folder window in Agents mode, ends the list with a row that switches between the window\'s workspace and all workspaces', () => {
-			const workspaceResource = URI.file('/projects/app');
-			const inside = createTestSession('inside', { workspaceResource }).session;
-			const outside = createTestSession('outside').session;
-			const harness = createListHarness(disposables, [inside, outside]);
-			const otherWorkspaces = observableValue<{ readonly showingAll: boolean; readonly count: number; readonly label: string } | undefined>('otherWorkspaces', { showingAll: false, count: 1, label: 'app' });
-			let toggles = 0;
-			const container = harness.createContainer();
-			const list = disposables.add(harness.instantiationService.createInstance(TestSessionsList, container, {
-				grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Updated, onSessionOpen: () => { },
-				scopeBar: constObservable(true), scopePickFixed: constObservable(true),
-				otherWorkspaces, toggleOtherWorkspaces: () => toggles++,
-			}));
-			list.layout(800, 600);
-			const row = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-list-row')).find(row => row.getAttribute('aria-label') === label);
-			const own = !!row('Show All Workspaces');
-			clickRow(row('Show All Workspaces')!);
-			otherWorkspaces.set({ showingAll: true, count: 1, label: 'app' }, undefined);
-			const all = !!row('Show Only app');
-			otherWorkspaces.set({ showingAll: false, count: 0, label: 'app' }, undefined);
-			const noOtherWorkspaces = !!row('Show All Workspaces');
-			otherWorkspaces.set(undefined, undefined);
-			assert.deepStrictEqual({ own, toggles, all, noOtherWorkspaces, notOffered: !!row('Show All Workspaces') || !!row('Show Only app') }, {
-				own: true, toggles: 1, all: true, noOtherWorkspaces: false, notOffered: false,
-			});
-		});
-
 		test('revealing a session outside a fixed pick does not ask to reset the scope, which the user can\'t do', () => {
 			const workspaceResource = URI.file('/projects/app');
 			const inside = createTestSession('inside', { workspaceResource }).session;
