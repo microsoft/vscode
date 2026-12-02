@@ -234,14 +234,14 @@ suite('RemotesEditor', () => {
 				const title = entries[0]?.command.title;
 				return typeof title === 'string' ? title : title?.value;
 			}),
-			overflowGroup: items[1][0]?.group,
+			groups: items.slice(1).map(entries => entries[0]?.group),
 			visibility: scenarios.map(values => items.map(entries => entries[0]?.when?.evaluate({
 				getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined,
 			}))),
 		}, {
 			counts: [1, 1, 1],
 			titles: ['Manage Remote Environments', 'Manage Remote Environments', 'Manage Remote Hosts'],
-			overflowGroup: '2_manage',
+			groups: ['2_manage', '4_manage'],
 			visibility: [[true, true, true], [false, false, false], [false, false, false], [false, false, false], [false, false, false], [true, false, true], [false, false, false]],
 		});
 	});
