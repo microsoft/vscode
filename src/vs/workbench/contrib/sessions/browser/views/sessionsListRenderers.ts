@@ -340,6 +340,8 @@ export interface ISessionRowConfig {
 	readonly showMetadataWhileActive?: (session: ISession) => boolean;
 	readonly getCompletedStatusMessage?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** Why Inbox Mode lists the session earlier than its notifications would, read in its hover and accessible label only. */
+	readonly getInboxReason?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -1613,6 +1615,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const triage = this.rowConfig.getTriageDescription?.(element, undefined);
 				if (triage && DOM.isHTMLElement(hover.content)) {
 					DOM.append(hover.content, $('div', undefined, triage));
+				}
+				const inboxReason = this.rowConfig.getInboxReason?.(element, undefined);
+				if (inboxReason && DOM.isHTMLElement(hover.content)) {
+					DOM.append(hover.content, $('div', undefined, inboxReason));
 				}
 				const presentedHover = withSessionsListHoverPresentation(hover);
 				return {
@@ -3434,6 +3440,10 @@ export class SessionsAccessibilityProvider {
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
 			if (triage) {
 				label = localize('sessionItemTriageAria', "{0}, {1}", label, triage);
+			}
+			const inboxReason = this.rowConfig.getInboxReason?.(element, reader);
+			if (inboxReason) {
+				label = localize('sessionItemInboxReasonAria', "{0}, {1}", label, inboxReason);
 			}
 			const eligible = isExternalApplicationBadgeEligible(element, reader);
 			if (eligible) {

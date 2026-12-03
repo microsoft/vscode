@@ -114,6 +114,7 @@ import { IInboxSessionAttention, ISessionAttentionService, InboxTab } from '../.
 import { getPinnedCanvasListingSession, IPinnedCanvas, IPinnedCanvasService, isPinnedCanvasOwnedBy, PINNED_CANVAS_PAGE_ID, PinnedCanvasConnectedContext, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext } from '../pinnedCanvases.js';
 import { getSessionsTelemetryEnvironmentId, logSessionsInteraction } from '../../common/sessionsTelemetry.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxDescription, getSessionInboxSection, SessionInboxSection } from '../../common/sessionInbox.js';
+import { getInboxDecisionReason, ISessionInboxDecisionsService, isRaisingInboxDecision } from '../../common/sessionInboxDecisions.js';
 import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 
@@ -755,6 +756,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@IOpenerService private readonly openerService: IOpenerService,
 		@ILabelService private readonly labelService: ILabelService,
 		@ISessionAttentionService private readonly sessionAttentionService: ISessionAttentionService,
+		@ISessionInboxDecisionsService private readonly sessionInboxDecisionsService: ISessionInboxDecisionsService,
 		@IEditorService editorService: IEditorService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
@@ -884,6 +886,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeModeExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING),
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
+			getInboxReason: (session, reader) => this.getInboxDecisionReason(session, reader),
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
@@ -1941,6 +1944,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				: [],
 			getProviderEnvironmentId: providerId => this._sessionsProvidersService.getProvider(providerId)?.environment.id,
 			inboxAttention: this.sessionAttentionService.sessionAttention.get(),
+			inboxDecisions: this.sessionInboxDecisionsService.decisions.get(),
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
 			highPrioritySessionIds: this._inboxHighPriorityIds.get(),
@@ -1967,6 +1971,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 					this.sessionAttentionService.sessionAttention.read(reader),
 					(session, r) => this._sessionsListModelService.getInboxState(session, r),
 					reader,
+					this.sessionInboxDecisionsService.decisions.read(reader),
 				);
 				// Attention is one map that changes whenever any session's notifications do;
 				// rebuild the tree only when a rendered placement or order actually moved.
@@ -5284,6 +5289,15 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this.isInboxLayout() && !session.isArchived.read(reader)
 			? getSessionInboxDescription(this._sessionsListModelService.getInboxState(session, reader))
 			: undefined;
+	}
+
+	/** Why a decision model raised the session, only while that is what orders it in Inbox Mode. */
+	private getInboxDecisionReason(session: ISession, reader?: IReader): string | undefined {
+		if (!this.isInboxLayout()) {
+			return undefined;
+		}
+		const decision = this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId);
+		return isRaisingInboxDecision(decision) ? getInboxDecisionReason(decision) : undefined;
 	}
 
 	isRenderedInCustomGroup(session: ISession): boolean {

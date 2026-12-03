@@ -22,6 +22,7 @@ import { getSessionComparisonHarnessLabel, ISessionComparison, SessionComparison
 import { IInboxSessionAttention, InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, SessionInboxState, sessionInboxSections } from '../../common/sessionInbox.js';
+import type { ISessionInboxDecision } from '../../common/sessionInboxDecisions.js';
 
 export const SHOW_MORE_FOLDERS_LABEL = '__more_folders__';
 /** The section id of the placeholder a scoped list shows while none of its folders' sessions are listed. */
@@ -86,13 +87,14 @@ export function computeInboxPlacements(
 	attention: ReadonlyMap<string, IInboxSessionAttention>,
 	getInboxState: (session: ISession, reader?: IReader) => SessionInboxState | undefined,
 	reader?: IReader,
+	decisions?: ReadonlyMap<string, ISessionInboxDecision>,
 ): ReadonlyMap<string, IInboxPlacement> {
 	const placements = new Map<string, IInboxPlacement>();
 	for (const session of sessions) {
 		const sessionAttention = attention.get(session.sessionId);
 		placements.set(session.sessionId, {
 			section: getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention),
-			priority: getSessionInboxPriority(session, sessionAttention, reader),
+			priority: getSessionInboxPriority(session, sessionAttention, reader, decisions?.get(session.sessionId)),
 			updatedAt: session.updatedAt.read(reader).getTime(),
 		});
 	}
@@ -289,6 +291,8 @@ export interface ISessionsListModelInput {
 	readonly environments: readonly ISessionEnvironment[];
 	readonly getProviderEnvironmentId: (providerId: string) => string | undefined;
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
+	/** Decision model answers that can raise finished sessions; see `ISessionInboxDecisionsService`. */
+	readonly inboxDecisions?: ReadonlyMap<string, ISessionInboxDecision>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
 	readonly highPrioritySessionIds?: ReadonlySet<string>;
@@ -475,6 +479,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		environments,
 		getProviderEnvironmentId,
 		inboxAttention,
+		inboxDecisions,
 		getInboxState,
 		inboxPriorityOrder,
 		collapsedSessionResources,
@@ -513,14 +518,14 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const inboxPlacements = precomputedInbox
 		? precomputedInbox.inboxPlacements
 		: inbox
-			? computeInboxPlacements(filtered, inboxAttention, getInboxState)
+			? computeInboxPlacements(filtered, inboxAttention, getInboxState, undefined, inboxDecisions)
 			: undefined;
 	const getInboxSection = (session: ISession): SessionInboxSection =>
 		inboxPlacements?.get(session.sessionId)?.section
 		?? getSessionInboxSection(session, getInboxState(session), undefined, inboxAttention.get(session.sessionId));
 	const getInboxPriority = (session: ISession): InboxNotificationPriority =>
 		inboxPlacements?.get(session.sessionId)?.priority
-		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId));
+		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId), undefined, inboxDecisions?.get(session.sessionId));
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {

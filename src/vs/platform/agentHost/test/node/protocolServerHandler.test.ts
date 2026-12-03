@@ -58,7 +58,7 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -73,6 +73,7 @@ import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted
 import { rootReducer } from '../../common/state/sessionReducers.js';
 import { AgentHostMultipleChatProvidersMetaKey } from '../../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { getAgentHostClientProtocolVersions } from '../../common/agentHostProtocolCompatibility.js';
+import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
@@ -290,6 +291,8 @@ class MockAgentService extends Disposable implements IAgentService {
 	readonly stopBackgroundWorkCalls: { chat: string; id: string }[] = [];
 	readonly detachSessionsFromWorkspaceCalls: string[][] = [];
 	readonly answerShellAuthenticationCalls: { chat: string; requestId: string; answer: string | undefined }[] = [];
+	readonly askDecisionsCalls: IAgentDecisionsRequest[] = [];
+	askDecisionsError: unknown;
 	installSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
 	rotateSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
 	removeSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
@@ -485,6 +488,13 @@ class MockAgentService extends Disposable implements IAgentService {
 	async answerShellAuthentication(chat: URI, requestId: string, answer: string | undefined): Promise<boolean> {
 		this.answerShellAuthenticationCalls.push({ chat: chat.toString(), requestId, answer });
 		return true;
+	}
+	async askDecisions(request: IAgentDecisionsRequest): Promise<IAgentDecisionsResult> {
+		this.askDecisionsCalls.push(request);
+		if (this.askDecisionsError) {
+			throw this.askDecisionsError;
+		}
+		return { model: 'decisions-model', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] };
 	}
 	async importSession(session: URI): Promise<URI> {
 		this.importedSessions.push(session.toString());
@@ -845,6 +855,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.agentHost': true,
 				'vscode.ahpSessionUris': true,
 				'vscode.ahpChatUris': true,
+				'vscode.askDecisions': true,
 				'vscode.detachedWorktrees': true,
 				'vscode.createChatWorkspace': true,
 				'vscode.sideChatWithoutContext': true,
@@ -3534,6 +3545,42 @@ suite('ProtocolServerHandler', () => {
 			assert.ok(isJsonRpcResponse(response) && hasKey(response, { error: true }) && response.error?.code === JsonRpcErrorCodes.InvalidParams, JSON.stringify(params));
 		}
 		assert.deepStrictEqual(agentService.answerShellAuthenticationCalls, []);
+	});
+
+	test('answers decisions for direct clients only, without extra request properties, and keeps the failure kind', async () => {
+		const advertised = (relay: boolean) => {
+			const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.Unknown, relay ? 'relay-decisions' : undefined));
+			server.simulateConnection(transport);
+			transport.simulateMessage(request(1, 'initialize', { protocolVersions: getAgentHostClientProtocolVersions(true), clientId: relay ? 'relay-decisions' : 'direct-decisions-init' }));
+			const resp = findResponse(transport.sent, 1);
+			return supportsAgentHostDecisions(resp && hasKey(resp, { result: true }) ? resp.result as IAgentHostExtensionInitializeResult : undefined);
+		};
+		const transport = connectClient('client-decisions');
+		const send = async (id: number, params: unknown) => {
+			const response = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, AskDecisionsExtensionMethod, params));
+			const result = await response;
+			return hasKey(result as JsonRpcResponse, { error: true })
+				? { code: (result as { error: { code: number } }).error.code, data: (result as { error: { data?: unknown } }).error.data }
+				: (result as { result: unknown }).result;
+		};
+		const question = { kind: 'boolean', name: 'needsYou', instructions: 'Needs the user?' };
+		const answered = await send(20, { context: { kind: 'text', text: 'Done.' }, questions: [question], purpose: 'test', gitHubToken: 'smuggled' });
+		const invalid = await send(21, { context: { kind: 'text', text: 'Done.' }, questions: [{ kind: 'boolean', name: 'needsYou' }] });
+		agentService.askDecisionsError = new AgentDecisionsUnavailableError({ kind: 'rateLimited', retryAfterMs: 1000 });
+		const failed = await send(22, { context: { kind: 'text', text: 'Done.' }, questions: [question] });
+
+		assert.deepStrictEqual({ direct: advertised(false), relayed: advertised(true), answered, invalid, failed, calls: agentService.askDecisionsCalls }, {
+			direct: true,
+			relayed: false,
+			answered: { model: 'decisions-model', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] },
+			invalid: { code: JsonRpcErrorCodes.InvalidParams, data: undefined },
+			failed: { code: JSON_RPC_INTERNAL_ERROR, data: { kind: 'rateLimited', retryAfterMs: 1000 } },
+			calls: [
+				{ context: { kind: 'text', text: 'Done.' }, questions: [question], purpose: 'test' },
+				{ context: { kind: 'text', text: 'Done.' }, questions: [question] },
+			],
+		});
 	});
 
 	test('creates a detached worktree through the extension request', async () => {

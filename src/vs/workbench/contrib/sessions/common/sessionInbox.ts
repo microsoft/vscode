@@ -9,6 +9,7 @@ import { AgentHostPullRequestOperationId } from '../../../../platform/agentHost/
 import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from './sessionAttentionService.js';
 import { ChatInteractivity, ChatOriginKind, getGitHubPullRequestRefs, ISession, ISessionChangeset, ISessionChangesetOperation, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionStatus } from '../../../services/sessions/common/session.js';
 import { getSessionGitHubReferences } from './github/sessionGitHubReferences.js';
+import { ISessionInboxDecision, isRaisingInboxDecision } from './sessionInboxDecisions.js';
 
 export type SessionInboxState =
 	| { readonly kind: 'done' | 'untilActivity'; readonly activity: string; readonly notificationIds?: readonly string[]; readonly isHistoricalCompletion?: true }
@@ -77,8 +78,13 @@ function isNotificationAcknowledged(id: string, acknowledged: readonly string[],
 		|| id === pendingInput.notificationId && acknowledged.includes(pendingInput.provisionalId);
 }
 
-export function getSessionInboxPriority(session: ISession, attention?: IInboxSessionAttention, reader?: IReader): InboxNotificationPriority {
-	return attention?.priority ?? (session.status.read(reader) === SessionStatus.NeedsInput ? InboxNotificationPriority.Now : InboxNotificationPriority.Later);
+/**
+ * The session's Inbox priority. A decision model's answer only raises a finished session that would otherwise wait
+ * for later, so it never outranks a notification or a session waiting for input.
+ */
+export function getSessionInboxPriority(session: ISession, attention?: IInboxSessionAttention, reader?: IReader, decision?: ISessionInboxDecision): InboxNotificationPriority {
+	const priority = attention?.priority ?? (session.status.read(reader) === SessionStatus.NeedsInput ? InboxNotificationPriority.Now : InboxNotificationPriority.Later);
+	return priority === InboxNotificationPriority.Later && isRaisingInboxDecision(decision) ? InboxNotificationPriority.Next : priority;
 }
 
 export function getSessionInboxSection(session: ISession, state?: SessionInboxState, reader?: IReader, attention?: IInboxSessionAttention): SessionInboxSection {
