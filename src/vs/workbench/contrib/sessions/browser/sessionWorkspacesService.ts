@@ -9,7 +9,7 @@ import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableValue } from '../../../../base/common/observable.js';
-import { dirname, joinPath } from '../../../../base/common/resources.js';
+import { basename, dirname, joinPath } from '../../../../base/common/resources.js';
 import { isObject } from '../../../../base/common/types.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -324,7 +324,8 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		let newUri = fileUri;
 		if (existing?.owned && this._isOwnedWorkspaceFile(fileUri) && update.name !== undefined && !remoteFromRecents) {
 			const renamed = joinPath(dirname(fileUri), this._workspaceFile.toFileName(parsed.name));
-			if (!extUri.isEqual(renamed, fileUri)) {
+			// Also a name that differs only in case, which the file system can ignore when it compares paths
+			if (basename(renamed) !== basename(fileUri)) {
 				await this.fileService.move(fileUri, renamed);
 				newUri = renamed;
 			}
