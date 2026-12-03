@@ -94,7 +94,7 @@ export class SessionWorkspaceDraftModel {
 	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
 		const draft = this.draft;
 		const nameChanged = draft.name !== applied.name;
-		const foldersChanged = draft.folders.length !== applied.folders.length || draft.folders.some((folder, index) => !this.isEqual(folder, applied.folders[index]));
+		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
 		const iconChanged = draft.icon !== applied.icon;
 		const colorChanged = draft.color !== applied.color;
 		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
@@ -106,5 +106,36 @@ export class SessionWorkspaceDraftModel {
 			icon: iconChanged ? draft.icon ?? null : undefined,
 			color: colorChanged ? draft.color ?? null : undefined,
 		};
+	}
+
+	/**
+	 * Takes a change made to the workspace elsewhere, from `applied` to `current`: each field that the user did not change
+	 * since `applied` becomes `current`'s, and each one they did change stays theirs. Returns whether the draft changed.
+	 */
+	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft): boolean {
+		const draft = this.draft;
+		let changed = false;
+		if (draft.name === applied.name && draft.name !== current.name) {
+			this._name = current.name;
+			this._nameEdited = true;
+			changed = true;
+		}
+		if (this.isSameFolders(draft.folders, applied.folders) && !this.isSameFolders(draft.folders, current.folders)) {
+			this._folders = [...current.folders];
+			changed = true;
+		}
+		if (draft.icon === applied.icon && draft.icon !== current.icon) {
+			this._icon = current.icon;
+			changed = true;
+		}
+		if (draft.color === applied.color && draft.color !== current.color) {
+			this._color = current.color;
+			changed = true;
+		}
+		return changed;
+	}
+
+	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
+		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
 	}
 }

@@ -14,6 +14,7 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { constObservable } from '../../../../../base/common/observable.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { Event } from '../../../../../base/common/event.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -220,6 +221,8 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 			registration.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
 				declare readonly _serviceBrand: undefined;
+				override readonly workspaces = constObservable(target.kind === 'edit' ? [target.workspace] : []);
+				override getWorkspace(): IRecentSessionWorkspace | undefined { return target.kind === 'edit' ? target.workspace : undefined; }
 				override async updateWorkspace(): Promise<IRecentSessionWorkspace> { return target.kind === 'edit' ? target.workspace : AGENTS; }
 				override async createWorkspace(): Promise<IRecentSessionWorkspace> { return AGENTS; }
 			}());

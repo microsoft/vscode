@@ -22,6 +22,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
@@ -292,6 +293,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly createReason: HTMLElement | undefined;
 	private readonly nameApply = this._register(new RunOnceScheduler(() => this.apply(), NAME_APPLY_DELAY));
 	private readonly iconPicker: IconPicker;
+	/** Shows the color the workspace has, which a change made elsewhere can set. */
+	private updateColors: () => void = () => { };
 
 	private readonly scrollable: DomScrollableElement;
 	private readonly body: HTMLElement;
@@ -492,6 +495,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.fireName();
 		this.renderIconButton();
 		this.renderFolders();
+
+		// The workspace's file can change elsewhere, such as in another window or editor: the editor shows that change and keeps
+		// it, so that saving what the user changes does not undo it
+		this._register(autorun(reader => {
+			this.workspacesService.workspaces.read(reader);
+			const workspace = this.workspace && this.workspacesService.getWorkspace(this.workspace.uri);
+			if (workspace) {
+				this.follow(workspace);
+			}
+		}));
 	}
 
 	focus(): void {
@@ -608,6 +621,25 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 	}
 
+	/** Shows the workspace as the workspaces service has it now, with what the user changed since the editor last saved it. */
+	private follow(workspace: IRecentSessionWorkspace): void {
+		this.workspace = workspace;
+		if (!this.applied) {
+			return;
+		}
+		const current: ISessionWorkspaceDraft = { name: workspace.name, folders: workspace.folders, icon: workspace.icon, color: workspace.color };
+		const changed = this.model.rebase(this.applied, current);
+		this.applied = current;
+		if (!changed) {
+			return;
+		}
+		this.nameInput.value = this.model.name;
+		this.fireName();
+		this.renderIconButton();
+		this.updateColors();
+		this.renderFolders();
+	}
+
 	/** The modal's title shows the name. */
 	private fireName(): void {
 		this._onDidChangeName.fire(this.model.name.trim());
@@ -694,6 +726,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			}
 			this.renderIconButton();
 		};
+		this.updateColors = update;
 		const pickCustomColor = (color: string) => {
 			customColor = color;
 			this.storageService.store(LAST_CUSTOM_COLOR_STORAGE_KEY, color, StorageScope.PROFILE, StorageTarget.USER);
