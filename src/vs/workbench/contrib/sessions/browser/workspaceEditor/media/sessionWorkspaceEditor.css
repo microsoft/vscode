@@ -35,12 +35,17 @@
 	color: var(--vscode-descriptionForeground);
 }
 
-.session-workspace-editor-message {
+.session-workspace-editor-message,
+.session-workspace-editor-name-message {
 	color: var(--vscode-errorForeground);
 
 	&:empty {
 		display: none;
 	}
+}
+
+.session-workspace-editor-name-message {
+	margin-top: var(--vscode-spacing-size40);
 }
 
 /* Icon: the workspace's icon, which opens the icon picker, and what it is for */

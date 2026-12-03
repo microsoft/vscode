@@ -32,7 +32,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -300,6 +299,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly scrollable: DomScrollableElement;
 	private readonly body: HTMLElement;
 	private readonly nameInput: InputBox;
+	/** What the name still needs, under the Name field. */
+	private readonly nameMessage: HTMLElement;
 	private readonly iconButton: HTMLElement;
 	private readonly foldersTable: WorkbenchTable<IFolderRow>;
 	private readonly addFolderButton: Button;
@@ -321,7 +322,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@IThemeService private readonly themeService: IThemeService,
-		@IContextViewService contextViewService: IContextViewService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IStorageService private readonly storageService: IStorageService,
@@ -353,21 +353,27 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.scrollable = this._register(new DomScrollableElement(body, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto }));
 		DOM.append(container, DOM.append(DOM.$('.session-workspace-editor'), this.scrollable.getDomNode()));
 
-		// Name
+		// Name: its error shows under it, as the Folders' does, rather than in a popup shown only while it has focus
 		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"), undefined, this.isNew);
-		this.nameInput = this._register(new InputBox(nameRow, contextViewService, {
+		this.nameInput = this._register(new InputBox(nameRow, undefined, {
 			inputBoxStyles: defaultInputBoxStyles,
 			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
 			ariaLabel: this.withHelpHint(this.isGroup ? (this.isNew ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.groupNameAria', "Group Name")) : this.isNew ? localize('workspaceEditor.nameRequiredAria', "Workspace Name, required") : localize('workspaceEditor.nameAria', "Workspace Name")),
 			validationOptions: {
-				validation: value => value.trim() || !this.validationShown ? null : { content: this.isGroup ? localize('workspaceEditor.groupNameRequired', "A group needs a name.") : localize('workspaceEditor.nameRequired', "A workspace needs a name."), type: MessageType.ERROR },
+				validation: () => {
+					const error = this.nameError;
+					return error ? { content: error, type: MessageType.ERROR } : null;
+				},
 			},
 		}));
+		this.nameMessage = DOM.append(nameRow, DOM.$('.session-workspace-editor-name-message', { id: 'session-workspace-editor-name-message', role: 'status' }));
+		this.nameInput.inputElement.setAttribute('aria-describedby', this.nameMessage.id);
 		this.nameInput.value = this.model.name;
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
 				this.model.setName(value);
 				this.fireName();
+				this.validateName();
 				this.updateCreateButton();
 				this.nameApply.schedule();
 			}
@@ -532,6 +538,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		await this.applies.queue(async () => undefined);
 	}
 
+	/** Applies what the user changed as the editor closes, and says when the workspace or group kept its saved name. */
+	async close(): Promise<void> {
+		await this.flush();
+		if (this.applied && !this.model.name.trim()) {
+			this.notificationService.info(this.isGroup
+				? localize('workspaceEditor.groupNameKept', "The name of the group '{0}' was not changed, as a group needs a name.", this.applied.name)
+				: localize('workspaceEditor.nameKept', "The name of the workspace '{0}' was not changed, as a workspace needs a name.", this.applied.name));
+		}
+	}
+
 	/** The Name field, which has focus when the editor opens, says how to open accessibility help, unless turned off. */
 	private withHelpHint(label: string): string {
 		if (!this.configurationService.getValue(AccessibilityVerbositySettingId.SessionWorkspaceEditor)) {
@@ -585,8 +601,32 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private showValidation(): void {
 		if (!this.validationShown) {
 			this.validationShown = true;
-			this.nameInput.validate();
+			this.validateName();
 			this.renderFolders();
+		}
+	}
+
+	/** What the name needs, once shown: an existing workspace or group keeps its saved name until it has one. */
+	private get nameError(): string | undefined {
+		if (this.model.name.trim() || !this.validationShown) {
+			return undefined;
+		}
+		if (this.applied) {
+			return this.isGroup
+				? localize('workspaceEditor.groupNameRequiredKept', "A group needs a name. It keeps the name '{0}' until you give it one.", this.applied.name)
+				: localize('workspaceEditor.nameRequiredKept', "A workspace needs a name. It keeps the name '{0}' until you give it one.", this.applied.name);
+		}
+		return this.isGroup ? localize('workspaceEditor.groupNameRequired', "A group needs a name.") : localize('workspaceEditor.nameRequired', "A workspace needs a name.");
+	}
+
+	/** Shows the name's error under the Name field, which marks it invalid to screen readers. */
+	private validateName(): void {
+		this.nameInput.validate();
+		const message = this.nameError ?? '';
+		if (this.nameMessage.textContent !== message) {
+			this.nameMessage.textContent = message;
+			this.scrollable.scanDomNode();
+			this._onDidChangeContentHeight.fire();
 		}
 	}
 
@@ -631,6 +671,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const current: ISessionWorkspaceDraft = { name: workspace.name, folders: workspace.folders, icon: workspace.icon, color: workspace.color };
 		const changed = this.model.rebase(this.applied, current);
 		this.applied = current;
+		// An empty name says which name the workspace keeps
+		this.validateName();
 		if (!changed) {
 			return;
 		}
@@ -928,6 +970,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (!this.model.nameEdited && this.nameInput.value !== this.model.name) {
 			this.nameInput.value = this.model.name;
 			this.fireName();
+			this.validateName();
 		}
 	}
 
@@ -949,26 +992,31 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				this.applyGroup();
 				return;
 			}
-			if (!this.model.isValid || this._store.isDisposed) {
+			if (this._store.isDisposed) {
 				return;
 			}
 			if (this.isNew && !this.workspace && !this.createRequested) {
 				return;
 			}
 			const draft = this.model.draft;
+			const applied = this.workspace ? this.applied : undefined;
+			// A workspace needs a folder, and a name to be created; an existing one keeps its saved name until it has one
+			if (!draft.folders.length || (!applied && !draft.name)) {
+				return;
+			}
 			try {
 				let workspace: IRecentSessionWorkspace;
-				if (!this.workspace || !this.applied) {
+				if (!this.workspace || !applied) {
 					workspace = await this.workspacesService.createWorkspace(draft.name, draft.folders, { icon: draft.icon, color: draft.color });
 				} else {
-					const update = this.model.getUpdate(this.applied);
+					const update = this.model.getUpdate(applied);
 					if (!update) {
 						return;
 					}
 					workspace = await this.workspacesService.updateWorkspace(this.workspace.uri, update);
 				}
 				this.workspace = workspace;
-				this.applied = draft;
+				this.applied = draft.name || !applied ? draft : { ...draft, name: applied.name };
 				this._onDidApply.fire(workspace);
 			} catch (error) {
 				// The workspace was removed while this change waited its turn: there is nothing left to save
@@ -1011,8 +1059,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this._onDidCreateGroup.fire(group);
 			return;
 		}
-		const update = draft.name && this.applied ? this.model.getUpdate(this.applied) : undefined;
-		if (!update) {
+		const applied = this.applied;
+		const update = applied ? this.model.getUpdate(applied) : undefined;
+		if (!applied || !update) {
 			return;
 		}
 		if (update.name !== undefined) {
@@ -1024,7 +1073,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (update.color !== undefined) {
 			this.groupsService.setGroupColor(groupId, update.color ?? undefined);
 		}
-		this.applied = draft;
+		// A group keeps its saved name until it has one
+		this.applied = draft.name ? draft : { ...draft, name: applied.name };
 	}
 }
 
@@ -1116,7 +1166,7 @@ export class SessionWorkspaceEditor extends EditorPane {
 		const current = this.current;
 		this.current = undefined;
 		if (current) {
-			current.input.trackApply(current.widget.flush().finally(() => {
+			current.input.trackApply(current.widget.close().finally(() => {
 				current.bindings.dispose();
 				current.widget.dispose();
 			}));

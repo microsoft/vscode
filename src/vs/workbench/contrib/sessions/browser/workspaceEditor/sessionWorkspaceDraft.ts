@@ -90,10 +90,10 @@ export class SessionWorkspaceDraftModel {
 		}
 	}
 
-	/** The update that turns `applied` into this draft, or `undefined` when they are the same. */
+	/** The update that turns `applied` into this draft, or `undefined` when they are the same. An empty name keeps the applied name. */
 	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
 		const draft = this.draft;
-		const nameChanged = draft.name !== applied.name;
+		const nameChanged = !!draft.name && draft.name !== applied.name;
 		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
 		const iconChanged = draft.icon !== applied.icon;
 		const colorChanged = draft.color !== applied.color;
