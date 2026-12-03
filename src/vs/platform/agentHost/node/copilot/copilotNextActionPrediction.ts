@@ -262,8 +262,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return asksForNextActionPrediction(this._options);
 	}
 
-	/** Publishes the chat once, so the windows learn the host serves it while nothing is on offer (CLIENTS.md 6.10). */
-	start(): void {
+	/**
+	 * Publishes the chat once, so the windows learn the host serves it while nothing is on offer (CLIENTS.md 6.10), with
+	 * what the runtime published before the bridge listened, while its session launched (a resume's restored offers).
+	 */
+	start(launched?: NextActionPredictionChangedData): void {
+		if (launched && this._snapshot.accept(launched)) {
+			this._lastSuggestionId = launched.suggestionId;
+		}
 		this._publish(undefined);
 	}
 

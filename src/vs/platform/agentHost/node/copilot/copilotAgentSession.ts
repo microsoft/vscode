@@ -2213,6 +2213,8 @@ export class CopilotAgentSession extends Disposable {
 	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
 	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
+	/** What the runtime published while the SDK session launched, before its bridge listened: a resume's restored offers. */
+	private _launchedNextActionPredictionChange: SessionEventPayload<'next_action_prediction.changed'>['data'] | undefined;
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -6679,6 +6681,7 @@ export class CopilotAgentSession extends Disposable {
 		}, { kind: 'cancelled' } satisfies McpAuthResult, 'mcp-auth');
 		const launch = {};
 		this._launchMcpRestartObserver = launch;
+		this._launchedNextActionPredictionChange = undefined;
 		this._launchPermissionMode = undefined;
 		return {
 			cancellationToken,
@@ -6709,6 +6712,9 @@ export class CopilotAgentSession extends Disposable {
 					}
 					if (this._launchMcpRestartObserver === launch && event.type === 'session.mcp_server_status_changed') {
 						this._observeMcpRestart(event.data.serverName, event.data.status);
+					}
+					if (this._launchMcpRestartObserver === launch && event.type === 'next_action_prediction.changed') {
+						this._launchedNextActionPredictionChange = event.data;
 					}
 					this._recordSdkTiming(event);
 					this._onSessionEvent?.(event);
@@ -8536,6 +8542,8 @@ export class CopilotAgentSession extends Disposable {
 
 	/** Starts the launched SDK session's bridge, with what its launch asked of Next Action Prediction (CLIENTS.md 6.3). */
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
+		const launched = this._launchedNextActionPredictionChange;
+		this._launchedNextActionPredictionChange = undefined;
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
 		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched is applied below.
@@ -8555,7 +8563,7 @@ export class CopilotAgentSession extends Disposable {
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._nextActionPrediction = bridge;
-		bridge.start();
+		bridge.start(launched);
 		void this._syncNextActionPredictionOptions();
 	}
 
