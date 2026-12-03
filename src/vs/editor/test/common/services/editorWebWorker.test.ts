@@ -103,7 +103,7 @@ suite('EditorWebWorker', () => {
 			try {
 				const result = await run('advanced-wasm', fakeComputer(() => { throw new Error('wasm failed'); }), false);
 				assert.deepStrictEqual({ result, errors: errors.map(e => (e as Error).message) }, {
-					result: { usesBuiltin: true, validity: undefined, fallback: 'error' },
+					result: { usesBuiltin: true, validity: undefined, fallback: 'compute' },
 					errors: ['wasm failed'],
 				});
 			} finally {
@@ -128,7 +128,7 @@ suite('EditorWebWorker', () => {
 			try {
 				const computeDiff = await resolveLinesDiffComputerWithFallback('advanced-wasm', () => Promise.reject(new Error('wasm load failed')));
 				const { result, fallback } = computeDiff(original, modified, options, false);
-				assert.deepStrictEqual({ usesBuiltin: JSON.stringify(result) === JSON.stringify(builtinDiff), fallback }, { usesBuiltin: true, fallback: 'error' });
+				assert.deepStrictEqual({ usesBuiltin: JSON.stringify(result) === JSON.stringify(builtinDiff), fallback }, { usesBuiltin: true, fallback: 'load' });
 			} finally {
 				setUnexpectedErrorHandler(previousHandler);
 			}

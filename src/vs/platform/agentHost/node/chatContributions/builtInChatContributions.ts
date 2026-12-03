@@ -30,6 +30,7 @@ import { PullRequestChatContribution } from './pullRequest/pullRequestChatContri
 import { SessionWorkspaceConversionContribution } from './sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { QueueDrainContribution } from './queueDrain/queueDrainContribution.js';
 import { RemoteSessionOriginContribution } from './remoteSessionOrigin/remoteSessionOriginContribution.js';
+import { ResumeAfterRestartContribution } from './resumeAfterRestart/resumeAfterRestartContribution.js';
 import { ScheduledChatMovesContribution } from './scheduledChatMoves/scheduledChatMovesContribution.js';
 import { SessionFlagsContribution } from './sessionFlags/sessionFlagsContribution.js';
 import { SessionInputNeededContribution } from './sessionInputNeeded/sessionInputNeededContribution.js';
@@ -87,5 +88,6 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(ChatArchiveContribution));
 	registrations.add(contributions.registerContribution(ChatReadContribution));
 	registrations.add(contributions.registerContribution(SessionSummaryTelemetryContribution));
+	registrations.add(contributions.registerContribution(ResumeAfterRestartContribution));
 	return registrations;
 }

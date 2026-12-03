@@ -14,8 +14,8 @@ import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -29,21 +29,6 @@ import { createAgentsBanner, isAgentsWindowAvailable } from '../../../browser/ag
 import { AGENTS_WINDOW_BANNER_DESCRIPTION_TREATMENT, AGENTS_WINDOW_BANNER_TITLE_TREATMENT, AgentsWindowGraphic } from '../../../browser/agentSessions/agentsWindowGraphic.js';
 import { resetWelcomeSignInCardHidden, WelcomeSignInCard } from '../../../browser/agentSessions/welcomeSignInCard.js';
 import { AgentsWindowGraphicVariant, ChatConfiguration, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, WelcomeSignInStyle } from '../../../common/constants.js';
-
-/**
- * Reports the `assigned` settings as the defaults that experiments assign, unlike `TestConfigurationService`, which reports every
- * setting as the user's, and the `userSettings` as values that the user set themselves.
- */
-class ExperimentConfigurationService extends TestConfigurationService {
-	constructor(assigned: Record<string, unknown>, private readonly userSettings: Record<string, unknown> = {}) {
-		super({ ...assigned, ...userSettings });
-	}
-
-	override inspect<T>(key: string, overrides?: IConfigurationOverrides): IConfigurationValue<T> {
-		const inspected = super.inspect<T>(key, overrides);
-		return Object.hasOwn(this.userSettings, key) ? inspected : { ...inspected, defaultValue: inspected.value, userValue: undefined, userLocalValue: undefined };
-	}
-}
 
 suite('AgentsBanner', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -421,7 +406,7 @@ suite('AgentsBanner graphic', () => {
 
 	/** Creates the banner with the graphic, like the Welcome page does. The user is signed in unless `signedIn` is false. */
 	function createBannerWithGraphic(variant: string, telemetryService: TestExperimentTriggerTelemetryService, options: { agentEnabled?: boolean; exposed?: boolean; signedIn?: boolean; getTreatment?: (name: string) => Promise<string | undefined>; userSettings?: Record<string, unknown> } = {}) {
-		const configurationService = new ExperimentConfigurationService({
+		const configurationService = new TestExperimentConfigurationService({
 			[ChatConfiguration.WelcomePageAgentsWindowGraphic]: variant,
 			[ChatConfiguration.AgentEnabled]: options.agentEnabled ?? true,
 		}, options.userSettings);
@@ -742,7 +727,7 @@ suite('AgentsBanner sign-in card', () => {
 
 	/** Creates the banner with the sign-in card, like the Welcome page does. The user is signed out unless `signedIn` is true. */
 	function createBannerWithSignInCard(style: string, options: { signedIn?: boolean; signInEnabled?: boolean; exposed?: boolean; storageService?: InMemoryStorageService; userSettings?: Record<string, unknown> } = {}) {
-		const configurationService = new ExperimentConfigurationService({
+		const configurationService = new TestExperimentConfigurationService({
 			[ChatConfiguration.WelcomePageSignInStyle]: style,
 			[ChatConfiguration.WelcomePageSignInEnabled]: options.signInEnabled ?? true,
 		}, options.userSettings);

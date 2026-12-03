@@ -50,6 +50,7 @@ import { CustomizationMarketplaceConfiguration } from '../../../../platform/cust
 import { KEYBINDING_CONTEXT_WEBVIEW_FIND_WIDGET_FOCUSED } from '../../../../workbench/contrib/webview/browser/webview.js';
 import { ChatConfiguration } from '../../../../workbench/contrib/chat/common/constants.js';
 import { getChatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
 import { readPaneSessions } from '../../../../workbench/services/sessions/browser/sessionGridPane.js';
 import { canShowApplicationMenu, SESSIONS_SHOW_APPLICATION_MENU_SETTING } from '../../../browser/parts/applicationMenu.js';
 export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementation {
@@ -93,6 +94,9 @@ export class SessionsChatAccessibilityHelp implements IAccessibleViewImplementat
 			}
 			if (getChatNativeComponentsRenderer(configurationService)) {
 				content.push(localize('sessionsChat.nativeComponents', "Responses marked with a vscode-ui code fence can show tables, charts, and expandable details when {1} is enabled. A bar chart is read as a table of its labels and values. Press Enter or Space on expandable details to open or close them. Use Tab to focus a visual and press Shift+F10 to open its context menu. Choose Show Source to toggle the original markup. The chat Accessible View{0} presents each visual as text.", '<keybinding:editor.action.accessibleView>', ChatConfiguration.NativeComponentsEnabled));
+			}
+			if (getChatWorkPresentationRenderer(configurationService)) {
+				content.push(localize('sessionsChat.workPresentation', "An agent can end its work with a presentation: a summary with recordings, screenshots, or diagrams, and buttons for the next step, such as Create PR. Choosing a button sends its message to the agent. Under Needs your call, each item has its own option buttons; pressing one selects it and pressing it again clears it, and Send Decisions sends every choice as one message. Use Tab to move through a presentation and arrow keys to switch between its visual tabs. Under a recording, Comment at the current time opens a field for a comment on that moment; Enter adds it with the frame to the chat input, and each comment's marker seeks back to it. The Annotate button of a screenshot or recording opens a dialog to draw on it and add a note; Add to Chat attaches the result to the chat input, and Escape closes the dialog. The chat Accessible View{0} presents each presentation as text.", '<keybinding:editor.action.accessibleView>'));
 			}
 			if (!isWeb && configurationService.getValue<boolean>(ChatConfiguration.AppWindowScreenshotsEnabled)) {
 				content.push(getAppWindowScreenshotAccessibilityHelp());
