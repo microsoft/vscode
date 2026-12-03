@@ -48,15 +48,6 @@ function getOptionLabel(method: RemoteConnectionsMethod): string {
 		: localize('thisComputer.optionLabel', "{0}: {1}", methodLabels[method], methodDescriptions[method]);
 }
 
-interface ISharingFailure {
-	readonly method: RemoteConnectionsMethod;
-	/** The connection method whose log explains the failure. */
-	readonly logMethod: Exclude<RemoteConnectionsMethod, 'off'>;
-	readonly message: string;
-	/** The method that was active when the failure was reported. */
-	readonly activeMethod: RemoteConnectionsMethod;
-}
-
 /**
  * Shows how this computer is shared for remote connections, with a short description of each connection method,
  * above the table of other remote environments. Choosing a method applies it immediately.
@@ -84,8 +75,6 @@ export class ThisComputerSection extends Disposable {
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
-	private lastFailure: ISharingFailure | undefined;
-	private selections = 0;
 
 	constructor(
 		container: HTMLElement,
@@ -127,7 +116,7 @@ export class ThisComputerSection extends Disposable {
 		this.radio.domNode.classList.add('remotes-this-computer-options');
 		this.radio.domNode.setAttribute('aria-labelledby', labelId);
 		this.domNode.appendChild(this.radio.domNode);
-		this._register(this.radio.onDidSelect(index => { void this.selectMethod(this.methods[index]); }));
+		this._register(this.radio.onDidSelect(index => { void this.sharing.selectMethod(this.methods[index]); }));
 
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-this-computer-policy', { id: generateUuid() }));
@@ -154,8 +143,10 @@ export class ThisComputerSection extends Disposable {
 		const retry = this._register(new Button(failureActions, { ...defaultButtonStyles, secondary: true }));
 		retry.label = localize('thisComputer.tryAgain', "Try Again");
 		this._register(retry.onDidClick(() => {
-			if (this.lastFailure) {
-				void this.selectMethod(this.lastFailure.method, true);
+			const failure = this.sharing.failure;
+			if (failure) {
+				// Choosing the method again also retries a failed stop.
+				void this.sharing.selectMethod(failure.method);
 				// The failure and its actions hide while the choice is applied again.
 				this.radio.focusActiveItem();
 			}
@@ -184,25 +175,8 @@ export class ThisComputerSection extends Disposable {
 		].join('\n');
 	}
 
-	private async selectMethod(method: RemoteConnectionsMethod, retry = false): Promise<void> {
-		const selection = ++this.selections;
-		this.lastFailure = undefined;
-		this.update();
-		const feedback = await this.sharing.selectMethod(method, retry);
-		if (this._store.isDisposed || selection !== this.selections) {
-			return;
-		}
-		this.lastFailure = feedback?.error ? {
-			method,
-			logMethod: feedback.backend ?? (this.sharing.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel'),
-			message: feedback.error,
-			activeMethod: this.sharing.activeMethod,
-		} : undefined;
-		this.update();
-	}
-
 	private async openSharingLog(): Promise<void> {
-		const method = this.lastFailure?.logMethod ?? (this.sharing.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel');
+		const method = this.sharing.failure?.backend ?? (this.sharing.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel');
 		// The log opens in the workbench, behind the modal Remote Environments editor.
 		await this.commandService.executeCommand(CLOSE_MODAL_EDITOR_COMMAND_ID);
 		await this.commandService.executeCommand(method === 'devTunnel' ? RemoteTunnelCommandIds.showLog : showWindowLogActionId);
@@ -247,12 +221,8 @@ export class ThisComputerSection extends Disposable {
 		this.name.textContent = name ?? '';
 		this.rename.enabled = !!name && !state.isConnecting;
 
-		// A failure no longer applies once its choice takes effect later, for example after choosing it in the Remote Connections menu.
-		// A failed stop can already show Off when it is reported, so only a later change clears it.
-		if (this.lastFailure && !pending && active === this.lastFailure.method && active !== this.lastFailure.activeMethod) {
-			this.lastFailure = undefined;
-		}
-		const failure = this.lastFailure;
+		// The failure hides while choices are being applied; the sharing service clears it once its choice takes effect later.
+		const failure = pending ? undefined : this.sharing.failure;
 
 		const starting = (method: RemoteConnectionsMethod) => localize('thisComputer.starting', "Starting sharing via {0}...", methodLabels[method]);
 		let icon: ThemeIcon | undefined;

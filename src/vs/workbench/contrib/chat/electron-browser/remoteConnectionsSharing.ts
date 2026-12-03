@@ -129,9 +129,21 @@ interface IRemoteConnectionsSelectionOutcome {
 
 export interface IRemoteConnectionsSelectionFeedback {
 	readonly error?: string;
-	/** The connection method that the choice was applied with, so its log explains an {@link error}. */
-	readonly backend?: Exclude<RemoteConnectionsMethod, 'off'>;
 	readonly canceled?: boolean;
+}
+
+/**
+ * A choice that didn't change sharing as requested. A window keeps it, also while its Remote Environments editor
+ * is closed, until the next choice is applied or this choice takes effect later.
+ */
+export interface IRemoteConnectionsFailure {
+	/** The method that was chosen. */
+	readonly method: RemoteConnectionsMethod;
+	/** The connection method whose step failed. Its log explains the failure, and a failed stop is retried with it. */
+	readonly backend: Exclude<RemoteConnectionsMethod, 'off'>;
+	readonly message: string;
+	/** The method that was active when the failure was reported. */
+	readonly activeMethod: RemoteConnectionsMethod;
 }
 
 type RemoteConnectionsSelectMethodEvent = IConnectionTelemetryError & {
@@ -261,22 +273,47 @@ class RemoteConnectionsSelections {
 	private readonly _pendingMethod = observableValue<RemoteConnectionsMethod | undefined>(this, undefined);
 	/** The method chosen last while choices are being applied, otherwise `undefined`. */
 	readonly pendingMethod: IObservable<RemoteConnectionsMethod | undefined> = this._pendingMethod;
+	private readonly _failure = observableValue<IRemoteConnectionsFailure | undefined>(this, undefined);
+	/** How the last applied choice failed, otherwise `undefined`. */
+	readonly failure: IObservable<IRemoteConnectionsFailure | undefined> = this._failure;
 
-	async select(method: RemoteConnectionsMethod, apply: () => Promise<IRemoteConnectionsSelectionFeedback | undefined>): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
+	/**
+	 * @param apply Applies the choice, given the failure of the choice before it, and resolves to the choice's own failure,
+	 * or to `canceled` when sign-in was canceled.
+	 */
+	async select(method: RemoteConnectionsMethod, apply: (previousFailure: IRemoteConnectionsFailure | undefined) => Promise<IRemoteConnectionsFailure | 'canceled' | undefined>): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
 		const selection = ++this._latest;
 		this._unresolved++;
 		this._pendingMethod.set(method, undefined);
 		try {
 			return await this._sequencer.queue(async () => {
-				if (selection === this._latest) {
-					return apply();
+				if (selection !== this._latest) {
+					return undefined;
 				}
-				return undefined;
+				const previousFailure = this._failure.get();
+				this._failure.set(undefined, undefined);
+				const result = await apply(previousFailure);
+				// A later choice reports its own outcome.
+				if (selection === this._latest) {
+					this._failure.set(typeof result === 'object' ? result : undefined, undefined);
+				}
+				return result === 'canceled' ? { canceled: true } : result ? { error: result.message } : undefined;
 			});
 		} finally {
 			if (--this._unresolved === 0) {
 				this._pendingMethod.set(undefined, undefined);
 			}
+		}
+	}
+
+	/**
+	 * Forgets the failure once its choice takes effect later, for example after choosing it in another window.
+	 * A failed stop can already read as off when it is reported, so only a later change clears it.
+	 */
+	resolveFailure(activeMethod: RemoteConnectionsMethod): void {
+		const failure = this._failure.get();
+		if (failure && activeMethod === failure.method && activeMethod !== failure.activeMethod) {
+			this._failure.set(undefined, undefined);
 		}
 	}
 }
@@ -329,9 +366,13 @@ export class RemoteConnectionsSharing extends Disposable {
 		this._selections = getSelections(this._remoteTunnelService);
 		this._register(autorun(reader => {
 			this._selections.pendingMethod.read(reader);
+			this._selections.failure.read(reader);
 			this._onDidChange.fire();
 		}));
-		this._register(this._state.onDidChangeState(() => this._onDidChange.fire()));
+		this._register(this._state.onDidChangeState(() => {
+			this._selections.resolveFailure(this.activeMethod);
+			this._onDidChange.fire();
+		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(CONFIGURATION_KEY_HOST_NAME)) {
 				void this._loadName('devTunnel');
@@ -369,6 +410,11 @@ export class RemoteConnectionsSharing extends Disposable {
 		return this._selections.pendingMethod.get();
 	}
 
+	/** How the last choice applied in this window failed, otherwise `undefined`. */
+	get failure(): IRemoteConnectionsFailure | undefined {
+		return this._selections.failure.get();
+	}
+
 	/** The name other clients see for this computer with the configured connection method. */
 	get name(): string | undefined {
 		return this.usesGitHubEnvironment ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
@@ -389,22 +435,24 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	/**
-	 * Applies choices in order, skipping superseded choices that haven't started.
-	 * @param retry Retries a failed stop, even when sharing already reads as off.
+	 * Applies choices in order, skipping superseded choices that haven't started. Choosing Off again retries a
+	 * failed stop, even when sharing already reads as off.
 	 */
-	selectMethod(method: RemoteConnectionsMethod, retry = false): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
-		return this._selections.select(method, () => this._applySelection(method, retry));
+	selectMethod(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
+		return this._selections.select(method, previousFailure => this._applySelection(method, previousFailure));
 	}
 
-	private async _applySelection(method: RemoteConnectionsMethod, retry: boolean): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
+	private async _applySelection(method: RemoteConnectionsMethod, previousFailure: IRemoteConnectionsFailure | undefined): Promise<IRemoteConnectionsFailure | 'canceled' | undefined> {
 		const previousMethod = await this._readActiveMethod();
+		// A GitHub Environment reads as off before it is withdrawn, so a failed withdrawal is retried with the connection method that failed.
+		const withdraw = method === 'off' && previousFailure?.method === 'off' && previousFailure.backend === 'githubEnvironment';
 		// Read once the choice is applied, because an earlier choice can change the connection method while this one waits.
-		const backend = method !== 'off' ? method : this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
+		const backend = method !== 'off' ? method : withdraw || this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		const gitHubEnvironments = this.gitHubEnvironmentsAvailability;
 		let outcome: IRemoteConnectionsSelectionOutcome;
 		let errorMessage: string | undefined;
 		try {
-			outcome = await this._applyMethod(method, previousMethod !== 'off', retry);
+			outcome = await this._applyMethod(method, previousMethod !== 'off', withdraw);
 		} catch (error) {
 			outcome = { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, 'unknown') };
 			this._notificationService.error(error);
@@ -422,7 +470,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			...outcome.failure,
 		});
 		if (outcome.failure?.failureReason === 'canceled') {
-			return { canceled: true };
+			return 'canceled';
 		}
 		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled' || outcome.result === 'unavailable'
 			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.")
@@ -430,7 +478,8 @@ export class RemoteConnectionsSharing extends Disposable {
 			: outcome.result === 'applied' && method !== 'off' && activeMethod !== method
 				? localize('remoteConnections.notStarted', "See the sharing log for details.")
 				: undefined);
-		return error ? { error, backend } : undefined;
+		// Switching to a GitHub Environment first stops the Dev Tunnel, whose log explains why that failed.
+		return error ? { method, backend: outcome.failure?.failureReason === 'stopDevTunnel' ? 'devTunnel' : backend, message: error, activeMethod } : undefined;
 	}
 
 	/** Reads sharing services directly because the state source can lag or be replaced while a choice waits. */
@@ -450,7 +499,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 	}
 
-	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean, retry: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
+	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean, withdraw: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
 		if (method === 'githubEnvironment' && !this._availabilityService.available.get()) {
 			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.unavailable', "GitHub Environments are currently unavailable.")));
 			return { result: 'unavailable' };
@@ -463,8 +512,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			if (enabled) {
 				return this._toggleSharing();
 			}
-			// A GitHub Environment reads as off before withdrawing it, so a failed withdrawal is retried without toggling sharing on.
-			return retry && this.usesGitHubEnvironment ? this._withdrawGitHubEnvironment() : { result: 'unchanged' };
+			return withdraw ? this._withdrawGitHubEnvironment() : { result: 'unchanged' };
 		}
 		if (this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method)) {
 			try {

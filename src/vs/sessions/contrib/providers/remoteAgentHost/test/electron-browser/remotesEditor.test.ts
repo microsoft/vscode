@@ -384,7 +384,7 @@ suite('RemotesEditor', () => {
 			});
 		}
 
-		test('a failed stop keeps its failure, opens the log of the connection method it stopped and retries the withdrawal', async () => {
+		test('a failed stop keeps its failure after reopening, opens the log of the connection method it stopped and retries the withdrawal', async () => {
 			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
 			const commands: string[] = [];
 			instantiation.stub(INotificationService, 'error', () => { });
@@ -405,16 +405,40 @@ suite('RemotesEditor', () => {
 			option(container, 'off').click();
 			await timeout(0);
 			const failed = read(container);
-			const failure = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
-			failure.querySelector<HTMLElement>('.monaco-link')!.click();
+			// Open Sharing Log closes the modal editor.
+			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
 			await timeout(0);
-			failure.querySelector<HTMLElement>('.monaco-button')!.click();
+			editor.clearInput();
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
-			assert.deepStrictEqual({ failed, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
+			const reopened = read(container);
+			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-button')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ failed, reopened, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
 				failed: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
+				reopened: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
 				retried: { selected: 'off', status: invitation, failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', showWindowLogActionId],
 				withdrawals: [false],
+			});
+		});
+
+		test('a Dev Tunnel that doesn\'t stop while switching to GitHub Environment opens the Dev Tunnel log', async () => {
+			const { editor, container, input, instantiation, tunnel } = createDescribedEditor();
+			const commands: string[] = [];
+			instantiation.stub(INotificationService, 'error', () => { });
+			instantiation.stub(ICommandService, { executeCommand: async (id: string) => { commands.push(id); return undefined; } });
+			tunnel.stopTunnel = async () => { throw new Error('The tunnel did not stop'); };
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			option(container, 'githubEnvironment').click();
+			await timeout(0);
+			const failed = read(container);
+			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ failed, commands }, {
+				failed: { selected: 'off', status: '', failure: ['Sharing via GitHub Environment didn\'t start.', 'The tunnel did not stop'] },
+				commands: ['workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog],
 			});
 		});
 
