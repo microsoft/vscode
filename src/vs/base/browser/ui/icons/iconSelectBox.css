@@ -12,8 +12,10 @@
 	outline: 0 !important;
 }
 
+/* Cells align by their tops, since a text option's baseline differs from a codicon's */
 .icon-select-box .icon-select-icons-container > .icon-container {
 	display: inline-flex;
+	vertical-align: top;
 	cursor: pointer;
 	font-size: 20px;
 	align-items: center;

@@ -424,6 +424,35 @@ suite('Menu', () => {
 		}, { beside: true, overlapsRow: true, inWindow: true, fullSize: true, scrolls: false });
 	});
 
+	test('content that grows while open stays where it is, moving only to fit the window, so the pointer stays over it', () => {
+		const frame = append(document.body, $('div'));
+		disposables.add(toDisposable(() => frame.remove()));
+		frame.style.cssText = `position: fixed; top: ${mainWindow.innerHeight - 160}px; left: 100px; width: 240px;`;
+		let delegate: IMenuContentDelegate;
+		let panel: HTMLElement;
+		const action = disposables.add(new MenuContentAction('appearance', 'Appearance', (container, host) => {
+			delegate = host;
+			panel = append(container, $('div.panel', { tabindex: '-1' }));
+			panel.style.cssText = 'width: 200px; height: 60px;';
+			return { focus: () => panel.focus(), dispose: () => panel.remove() };
+		}, async () => { }));
+		const menu = disposables.add(new Menu(frame, [action, toAction({ id: 'plain', label: 'Plain', run: () => { } })], {}, unthemedMenuStyles));
+		menu.trigger(0);
+		const container = frame.querySelector<HTMLElement>('.monaco-menu-content')!;
+		const before = container.getBoundingClientRect();
+		// Like More, near the bottom of the content, expanding a picker that no longer fits below
+		const pointer = { x: before.left + 10, y: before.bottom - 5 };
+		panel!.style.height = '260px';
+		delegate!.layout!();
+		const after = container.getBoundingClientRect();
+		assert.deepStrictEqual({
+			pointerInside: after.left <= pointer.x && pointer.x <= after.right && after.top <= pointer.y && pointer.y <= after.bottom,
+			sameLeft: after.left === before.left,
+			inWindow: after.top >= 0 && after.bottom <= mainWindow.innerHeight + 1,
+			fullSize: after.height >= 260,
+		}, { pointerInside: true, sameLeft: true, inWindow: true, fullSize: true });
+	});
+
 	test('a pointer heading for open content across sibling rows keeps it open, and resting on a sibling hands it the hover', async () => {
 		const clock = sinon.useFakeTimers();
 		const frame = append(document.body, $('div'));

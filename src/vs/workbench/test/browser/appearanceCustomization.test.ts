@@ -406,6 +406,29 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({ hex, search }, { hex: [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'], search: ring });
 	});
 
+	test('the hex color and its icon are black or white, whichever contrasts more with the color, not the workbench icon color', () => {
+		const { host, openMenu, query } = setup({ appearance: { icon: 'rocket', color: '#1e1e1e' } });
+		host.classList.add('monaco-workbench');
+		host.style.setProperty('--vscode-icon-foreground', 'rgb(1, 2, 3)');
+		// As the workbench colors every codicon
+		dom.append(host, dom.$('style')).textContent = '.monaco-workbench .codicon { color: var(--vscode-icon-foreground); }';
+		const menu = openMenu();
+		menu.trigger(0);
+		const header = query('.appearance-hex-header')!;
+		const paint = () => [header, header.querySelector<HTMLElement>('.codicon')!].map(element => dom.getWindow(element).getComputedStyle(element).color);
+		// Dark gray, then a blue that is dark by brightness but contrasts more with black, then yellow
+		const actual = ['#1e1e1e', '#3b8eea', '#e5e510'].map(color => {
+			press(header, 'Enter', 13);
+			const hex = query<HTMLInputElement>('.appearance-hex-input')!;
+			type(hex, color);
+			press(hex, 'Enter', 13);
+			return paint();
+		});
+		menu.dispose();
+		const white = 'rgb(255, 255, 255)', black = 'rgb(0, 0, 0)';
+		assert.deepStrictEqual(actual, [[white, white], [black, black], [black, black]]);
+	});
+
 	test('Reset to Default clears only its own property', () => {
 		const { host, openMenu, query, queryAll, panel, swatches, patches, resets, summaries } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		host.style.setProperty('--vscode-disabledForeground', 'rgb(1, 2, 3)');
@@ -543,23 +566,54 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
-	test('an emoji is applied only when an input method composition ends, and Escape belongs to the composition', () => {
+	test('an input method converting its own script, perhaps to an emoji, is applied only when the composition ends, and Escape belongs to it', () => {
 		const { openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		input.focus();
 		input.dispatchEvent(new CompositionEvent('compositionstart'));
-		type(input, '🎉');
+		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'すし' }));
+		type(input, 'すし');
+		// One of the conversion candidates is an emoji
+		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: '🍣' }));
+		type(input, '🍣');
 		press(input, 'Escape', 27, { isComposing: true });
-		const composing = { open: !!panel(), patches: patches.length };
-		input.dispatchEvent(new CompositionEvent('compositionend'));
+		const composing = { open: !!panel(), patches: patches.length, value: input.value };
+		input.dispatchEvent(new CompositionEvent('compositionend', { data: '🍣' }));
 		const ended = { open: !!panel(), value: input.value };
 		menu.dispose();
 		assert.deepStrictEqual({ composing, ended, patches }, {
-			composing: { open: true, patches: 0 },
+			composing: { open: true, patches: 0, value: '🍣' },
 			ended: { open: true, value: '' },
-			patches: [{ icon: '🎉' }],
+			patches: [{ icon: '🍣' }],
+		});
+	});
+
+	test('an emoji picker composing its emoji, after any keyword it searched for, applies it without waiting for the composition to end', () => {
+		const { openMenu, query, panel, patches } = setup();
+		const menu = openMenu();
+		menu.trigger(1);
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		const grid = query('.icon-select-icons-container')!;
+		input.focus();
+		input.dispatchEvent(new CompositionEvent('compositionstart'));
+		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'rock' }));
+		type(input, 'rock');
+		const searching = { patches: patches.length, value: input.value };
+		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: '🚀' }));
+		type(input, '🚀');
+		const picked = { open: !!panel(), value: input.value, gridFocused: dom.getActiveElement() === grid };
+		// A composition ending later, even with the emoji committed again, applies nothing more
+		input.value = '🚀';
+		input.dispatchEvent(new CompositionEvent('compositionend', { data: '🚀' }));
+		const ended = { open: !!panel(), value: input.value };
+		menu.dispose();
+		assert.deepStrictEqual({ searching, picked, ended, patches }, {
+			searching: { patches: 0, value: 'rock' },
+			picked: { open: true, value: '', gridFocused: true },
+			ended: { open: true, value: '' },
+			patches: [{ icon: '🚀' }],
 		});
 	});
 

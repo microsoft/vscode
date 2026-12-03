@@ -177,7 +177,7 @@
 	font: inherit;
 }
 
-/* Like the editor color picker's header, light text on dark colors and dark text on light ones */
+/* Like the editor color picker's header, light text on dark colors and dark text on light ones, whichever contrasts more */
 .appearance-panel .appearance-hex-header {
 	display: flex;
 	align-items: center;
@@ -193,6 +193,11 @@
 
 .appearance-panel .appearance-hex-header.light {
 	color: black;
+}
+
+/* The icon matches the hex value, rather than the workbench's icon color, so both stay readable on the fill */
+.appearance-panel .appearance-hex-header .codicon {
+	color: inherit;
 }
 
 .appearance-panel .appearance-hex-header.empty {

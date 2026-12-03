@@ -419,8 +419,8 @@ class AppearanceColorEditor extends Disposable {
 		this.synchronizing = false;
 		const mixed = this.model.color === mixedAppearanceValue;
 		this.header.classList.toggle('empty', !color);
-		// Like the editor color picker's header, dark text on light colors and light text on dark ones
-		this.header.classList.toggle('light', !!color?.isLighter());
+		// Dark text on light colors and light text on dark ones, whichever contrasts more with the color
+		this.header.classList.toggle('light', !!color && color.getContrastRatio(Color.black) > color.getContrastRatio(Color.white));
 		this.header.style.backgroundColor = hex ?? '';
 		this.headerValue.textContent = hex ?? (mixed ? localize('mixed', "Mixed") : localize('hexColorPlaceholder', "Hex Color"));
 		this.header.setAttribute('aria-label', hex ? localize('hexColorValue', "Hex color {0}", hex) : mixed ? localize('hexColorMixed', "Hex color, mixed") : localize('hexColorNotSet', "Hex color, not set"));
@@ -508,29 +508,52 @@ class AppearanceIconSearch extends Disposable {
 	 * One emoji entered in the search, as an operating system emoji picker or a paste inserts it, is applied at once,
 	 * even after typed search text. The search clears and focus moves to the grid, where the emoji is now the current
 	 * option, so the picker closes while the menu stays open.
+	 *
+	 * An emoji picker may insert through a composition that stays open while the picker does, so its emoji applies as
+	 * soon as the composition holds it. An input method's own script is still converting, perhaps to an emoji among its
+	 * candidates, and is judged only when the composition ends.
 	 */
 	private listenForEmoji(): void {
 		const search = this.picker.searchBox;
+		const hasNonAscii = (text: string) => [...text].some(character => character.codePointAt(0)! > 0x7f);
+		let applying = false;
 		const apply = (inserted: string | null | undefined) => {
+			if (applying) {
+				return;
+			}
 			// Inserted text still in the search is judged on its own, so earlier typing does not hide an emoji
 			const emoji = (inserted && search.value.includes(inserted) ? toSingleEmoji(inserted) : undefined) ?? toSingleEmoji(search.value);
 			// Digits, # and * are emoji characters too, but typed bare they are a search
-			if (!emoji || ![...emoji].some(character => character.codePointAt(0)! > 0x7f)) {
+			if (!emoji || !hasNonAscii(emoji)) {
 				return;
 			}
 			this.model.apply({ icon: emoji });
-			search.value = '';
-			this.picker.focusOptions();
+			applying = true;
+			try {
+				search.value = '';
+				// Leaving the search ends an open composition, which may commit the emoji into it again
+				this.picker.focusOptions();
+			} finally {
+				applying = false;
+			}
+			if (toSingleEmoji(search.value) === emoji) {
+				search.value = '';
+			}
 		};
-		let composing = false;
-		// Partial input method text is not judged until the composition ends
-		this._register(dom.addDisposableListener(search.inputElement, 'compositionstart', () => { composing = true; }));
+		let composition: { converting: boolean } | undefined;
+		this._register(dom.addDisposableListener(search.inputElement, 'compositionstart', () => { composition = { converting: false }; }));
+		this._register(dom.addDisposableListener(search.inputElement, 'compositionupdate', (e: CompositionEvent) => {
+			// Non-ASCII text that is not an emoji is an input method's own script
+			if (composition && e.data && !toSingleEmoji(e.data) && hasNonAscii(e.data)) {
+				composition.converting = true;
+			}
+		}));
 		this._register(dom.addDisposableListener(search.inputElement, 'compositionend', (e: CompositionEvent) => {
-			composing = false;
+			composition = undefined;
 			apply(e.data);
 		}));
 		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.INPUT, e => {
-			if (!composing) {
+			if (!composition?.converting) {
 				apply((e as InputEvent).data);
 			}
 		}));

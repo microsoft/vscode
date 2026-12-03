@@ -83,6 +83,21 @@ export function layoutMenuContentAround(windowDimensions: Dimension, content: Di
 }
 
 /**
+ * Keeps open menu content that changed size at {@link position}, moving it only as far as it must to fit the window,
+ * so the part under the pointer stays under it. Content larger than the window scrolls in the whole window.
+ */
+function keepMenuContentInWindow(windowDimensions: Dimension, content: Dimension, position: { readonly top: number; readonly left: number }): IMenuContentLayout {
+	const maxWidth = content.width > windowDimensions.width ? windowDimensions.width : undefined;
+	const maxHeight = content.height > windowDimensions.height ? windowDimensions.height : undefined;
+	return {
+		top: Math.max(0, Math.min(position.top, windowDimensions.height - (maxHeight ?? content.height))),
+		left: Math.max(0, Math.min(position.left, windowDimensions.width - (maxWidth ?? content.width))),
+		maxWidth,
+		maxHeight,
+	};
+}
+
+/**
  * Whether a pointer that moved from {@link from} to {@link to} is heading for {@link target}: `to` lies in the
  * triangle between `from` and the edge of `target` that faces it.
  */
@@ -1003,6 +1018,8 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 	private mysubmenu: Menu | IMenuContent | null = null;
 	private submenuContainer: HTMLElement | undefined;
+	/** Where the open content was placed, so it stays there when its size changes. */
+	private contentPosition: { top: number; left: number } | undefined;
 	private submenuIndicator: HTMLElement | undefined;
 	private readonly submenuDisposables = this._register(new DisposableStore());
 	private mouseOver: boolean = false;
@@ -1147,6 +1164,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 				this.submenuDisposables.clear();
 				this.submenuContainer = undefined;
 			}
+			this.contentPosition = undefined;
 		}
 	}
 
@@ -1283,6 +1301,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 					}
 				}, true));
 				this.mysubmenu = this.parentData.submenu;
+				this.contentPosition = undefined;
 				this._layoutSubmenu();
 				this.mysubmenu.focus(selectFirstItem);
 				return;
@@ -1359,7 +1378,9 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		const viewBox = this.submenuContainer.getBoundingClientRect();
 		const windowDimensions = new Dimension(window.innerWidth, window.innerHeight);
 		let layoutResult: IMenuContentLayout;
-		if (this.contentAction && layout(windowDimensions.width, viewBox.width, { position: this.expandDirection.horizontal === HorizontalDirection.Right ? LayoutAnchorPosition.Before : LayoutAnchorPosition.After, offset: entryBoxUpdated.left, size: entryBoxUpdated.width }).result === 'overlap') {
+		if (this.contentAction && this.contentPosition) {
+			layoutResult = keepMenuContentInWindow(windowDimensions, Dimension.lift(viewBox), this.contentPosition);
+		} else if (this.contentAction && layout(windowDimensions.width, viewBox.width, { position: this.expandDirection.horizontal === HorizontalDirection.Right ? LayoutAnchorPosition.Before : LayoutAnchorPosition.After, offset: entryBoxUpdated.left, size: entryBoxUpdated.width }).result === 'overlap') {
 			// Content has no room beside its row; overlapping like a text submenu would cover the row that opened it
 			layoutResult = layoutMenuContentAround(windowDimensions, Dimension.lift(viewBox), entryBox);
 		} else {
@@ -1384,6 +1405,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		this.submenuContainer.style.left = `${(left - viewBox.left) / submenuZoom}px`;
 		this.submenuContainer.style.top = `${(top - viewBox.top) / submenuZoom}px`;
 		if (this.contentAction && this.mysubmenu && !(this.mysubmenu instanceof Menu)) {
+			this.contentPosition = { top, left };
 			this.mysubmenu.layout?.();
 		}
 	}
