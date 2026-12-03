@@ -138,6 +138,7 @@ export class ColorDetector extends Disposable implements IEditorContribution {
 		}
 
 		this._localToDispose.add(this._editor.onDidChangeModelContent(() => {
+			this._computePromise?.cancel();
 			if (!this._timeoutTimer) {
 				this._timeoutTimer = new TimeoutTimer();
 				this._timeoutTimer.cancelAndSet(() => {

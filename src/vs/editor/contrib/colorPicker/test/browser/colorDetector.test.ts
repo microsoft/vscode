@@ -8,7 +8,7 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../common/core/range.js';
-import { DocumentColorProvider } from '../../../../common/languages.js';
+import { DocumentColorProvider, IColorInformation } from '../../../../common/languages.js';
 import { ILanguageFeaturesService } from '../../../../common/services/languageFeatures.js';
 import { ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
 import { createTextModel } from '../../../../test/common/testTextModel.js';
@@ -105,6 +105,23 @@ suite('ColorDetector', () => {
 				{ withoutColors, withColors },
 				{ withoutColors: { width: '', margin: '' }, withColors: { width: '0.8em', margin: '0.2em', decorations: 1 } }
 			);
+		});
+	});
+
+	test('ignores color ranges returned after the document changed', async () => {
+		await withAsyncTestCodeEditor('#ff0000', {}, async (editor, _viewModel, instantiationService) => {
+			const colors = new DeferredPromise<IColorInformation[]>();
+			store.add(instantiationService.get(ILanguageFeaturesService).colorProvider.register('*', {
+				provideDocumentColors: () => colors.p,
+				provideColorPresentations: () => []
+			}));
+			useStyledContainer(editor);
+			const detector = store.add(instantiationService.createInstance(ColorDetector, editor));
+			editor.executeEdits('test', [{ range: new Range(1, 1, 1, 1), text: 'prefix ' }]);
+			await colors.complete([{ range: new Range(1, 1, 1, 8), color: { red: 1, green: 0, blue: 0, alpha: 1 } }]);
+			await timeout(0);
+
+			assert.strictEqual(detector.limitReporter.computed, 0);
 		});
 	});
 

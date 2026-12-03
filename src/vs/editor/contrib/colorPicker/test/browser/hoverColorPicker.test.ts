@@ -6,7 +6,9 @@
 import assert from 'assert';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Iterable } from '../../../../../base/common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MouseTarget } from '../../../../browser/controller/mouseTarget.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -18,8 +20,10 @@ import { PositionAffinity } from '../../../../common/model.js';
 import { ILanguageFeaturesService } from '../../../../common/services/languageFeatures.js';
 import { withAsyncTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
 import { EditorHoverStatusBar } from '../../../hover/browser/contentHoverStatusBar.js';
+import { HoverStartSource } from '../../../hover/browser/hoverOperation.js';
+import { HoverRangeAnchor } from '../../../hover/browser/hoverTypes.js';
 import { ColorDetector } from '../../browser/colorDetector.js';
-import { createColorHover } from '../../browser/colorPickerParticipantUtils.js';
+import { createColorHover, updateEditorModel } from '../../browser/colorPickerParticipantUtils.js';
 import { isOnColorDecoratorOf } from '../../browser/hoverColorPicker/hoverColorPicker.js';
 import { ColorHover, HoverColorPickerParticipant } from '../../browser/hoverColorPicker/hoverColorPickerParticipant.js';
 
@@ -80,6 +84,29 @@ suite('Hover color picker', () => {
 				onWhite: true,
 				onBlack: false
 			});
+		});
+	});
+
+	test('edits the moved color while its provider has yet to refresh', async () => {
+		await withAsyncTestCodeEditor('red red!', {}, async (editor, _viewModel, instantiationService) => {
+			const color = { red: 1, green: 0, blue: 0, alpha: 1 };
+			store.add(instantiationService.get(ILanguageFeaturesService).colorProvider.register('*', {
+				provideDocumentColors: () => [new Range(1, 1, 1, 4), new Range(1, 5, 1, 8)].map(range => ({ range, color })),
+				provideColorPresentations: (_model, info) => [{ label: 'blue', textEdit: { range: info.range, text: 'blue' } }]
+			}));
+			const container = mainWindow.document.createElement('div');
+			editor.getContainerDomNode = () => container;
+			const detector = editor.registerAndInstantiateContribution(ColorDetector.ID, ColorDetector);
+			await Event.toPromise(detector.limitReporter.onDidChange);
+
+			editor.executeEdits('test', [{ range: new Range(1, 1, 1, 4), text: '#ff0000' }]);
+			const anchor = new HoverRangeAnchor(0, new Range(1, 9, 1, 9), undefined, undefined);
+			const participant = instantiationService.createInstance(HoverColorPickerParticipant, editor);
+			const hovers = participant.computeAsync(anchor, editor.getModel().getDecorationsInRange(anchor.range), HoverStartSource.Mouse, CancellationToken.None);
+			const [hover] = await Iterable.asyncToArray(hovers);
+			store.add(hover.model);
+			updateEditorModel(editor, hover.range, hover.model);
+			assert.strictEqual(editor.getModel().getValue(), '#ff0000 blue!');
 		});
 	});
 
