@@ -11,7 +11,7 @@ import { structuralEquals } from '../../../../../base/common/equals.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../../base/common/resources.js';
-import { hasKey } from '../../../../../base/common/types.js';
+import { hasKey, isObject } from '../../../../../base/common/types.js';
 import { stableStringify } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -68,6 +68,27 @@ const mcpConfiguredInstallationContract = {
 };
 
 const maxConfiguredEntries = 128;
+
+/**
+ * Resolves the receipt id of the owned (catalog-installed) MCP installation that
+ * provides `serverName`, or `undefined` for manually configured servers. The
+ * runtime refuses to start, enable, disable or stop an owned server without it.
+ */
+export async function findOwnedMcpInstallationId(rpc: Partial<Pick<CopilotClient['rpc'], 'mcp'>>, policySessionId: string, serverName: string): Promise<string | undefined> {
+	if (!rpc.mcp?.installations?.list) {
+		return undefined;
+	}
+	const result = await rpc.mcp.installations.list({ contract: mcpInstallationContract, policySessionId });
+	if (result.kind !== 'outcome' || result.outcome.kind !== 'listed' && result.outcome.kind !== 'recovered') {
+		return undefined;
+	}
+	const installation = result.outcome.installations.find(candidate => candidate.identity.serverName === serverName);
+	if (!installation) {
+		return undefined;
+	}
+	const portable: IPortableInstallationSummary = installation;
+	return portable.record?.installationId ?? portable.installationId;
+}
 const maxConfiguredKeyBytes = 1024;
 const installationSecretReferencePattern = /\$\{installation-secret:(?<id>[^}]*)\}/g;
 const planSecretPlaceholderPattern = /^\$\{secret:(?<id>[^}]+)\}$/;
@@ -1209,9 +1230,9 @@ export class CopilotCustomizationInstallations extends Disposable {
 	/** Reads the plan's card, downloading a URL card, and verifies it against the plan's digest. */
 	private async readMcpCardServer(card: McpServerCardReference, plan: McpInstallPlanned): Promise<ReturnType<typeof parseMcpGalleryServerConfiguration>> {
 		// An embedded card holds the bytes the plan was made from, so it is not downloaded again.
-		const data = parseMcpCard(card.kind === 'embedded'
+		const data = normalizeMcpServerCard(parseMcpCard(card.kind === 'embedded'
 			? card.data
-			: await this.downloadMcpCard(card.url, maxMcpCardBytes, 'copilotCustomizationInstallations.resolveMcpPackageConfiguration'));
+			: await this.downloadMcpCard(card.url, maxMcpCardBytes, 'copilotCustomizationInstallations.resolveMcpPackageConfiguration')));
 		const digest = createHash('sha256').update(stableStringify(data)).digest('hex');
 		if (plan.provenance.cardDigest.algorithm !== 'sha256-rfc8785' || digest !== plan.provenance.cardDigest.value) {
 			throw new Error(localize('copilot.customizationInstallation.mcpCardChanged', "The MCP server card changed after installation review. Refresh Browse and try again."));
@@ -1829,6 +1850,17 @@ function parseMcpCard(text: string): unknown {
 	} catch {
 		throw new Error(localize('copilot.customizationInstallation.mcpCardInvalid', "The MCP server card contains invalid JSON."));
 	}
+}
+
+/**
+ * Wraps a bare `server.json` document as `{ server }`, matching the Copilot runtime's
+ * `normalise_server_card` before canonical digest verification and schema parsing.
+ */
+function normalizeMcpServerCard(data: unknown): unknown {
+	if (isObject(data) && !Object.hasOwn(data, 'server') && Object.hasOwn(data, 'name') && typeof (data as { readonly name?: unknown }).name === 'string') {
+		return { server: data };
+	}
+	return data;
 }
 
 /** Finds the single stdio package in a verified card that the plan's package choice describes. */

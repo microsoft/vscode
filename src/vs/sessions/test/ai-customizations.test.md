@@ -21,6 +21,14 @@ In the treatment, Automations and Customizations are the first rows in the Sessi
 
 ## SCENARIOS
 
+### Customizations entry points
+
+1. Leave `chat.customizations.showInChatInput` unset. Both editor and Agents windows show Customizations in the chat input; editor windows do not also show it in the Chat toolbar.
+2. Set it to `false`. Editor windows show Customizations in the Chat toolbar instead. Agents windows hide it from the input without adding a chat toolbar button.
+3. In the Agents window, verify the Sessions view keeps its Customizations entry with either input setting. With `sessions.sidebar.separateNavigation` enabled, toggle `sessions.sidebar.customizationsAtBottom` and verify the entry moves between the navigation rows and the bottom section.
+4. Navigate to each entry using the keyboard and activate it with Enter or Space. Verify the Customizations editor opens and the hover's settings link opens `chat.customizations.showInChatInput`.
+5. Disable AI features and verify all Customizations entry points are hidden.
+
 ### Customization discovery
 
 #### Preconditions
@@ -236,7 +244,7 @@ This tests the transition from the empty state to having an active workspace sel
 
 #### Notes
 
-- This validates that `AgenticPromptsService.getSourceFolders()` correctly redirects user creation to `~/.copilot/`
+- This validates that `PromptsService.getSourceFolders()` correctly redirects user creation to `~/.copilot/`
 - The VS Code profile folder should never be used for user creation in sessions
 
 ---

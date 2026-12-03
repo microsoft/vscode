@@ -150,7 +150,7 @@ export interface ICustomizationMarketplaceManagementProvider {
 	 */
 	readonly onDidChangeMarketplaces: Event<void>;
 	list(sessionResource: URI): Promise<readonly ICustomizationMarketplaceInfo[]>;
-	/** Omit the session for a global mutation through the local provider. */
+	/** Omit the session for a global mutation through the owning provider. */
 	add(sessionResource: URI | undefined, source: string): Promise<ICustomizationMarketplaceInfo>;
 	queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
 	remove(sessionResource: URI, name: string, force?: boolean): Promise<ICustomizationMarketplaceRemoveResult>;
@@ -158,6 +158,8 @@ export interface ICustomizationMarketplaceManagementProvider {
 }
 
 export interface ICustomizationMcpConfigurationProvider {
+	/** Names a provider-owned destination that does not require a client-side configuration file. */
+	readonly label?: string;
 	addGlobal(name: string, config: IMcpServerConfiguration): Promise<void>;
 }
 
@@ -197,6 +199,11 @@ export interface IHarnessDescriptor {
 	 * with a plain "New X" manual-creation button (like sessions).
 	 */
 	readonly hideGenerateButton?: boolean;
+	/**
+	 * Customization types that keep the "Generate with AI" button even when
+	 * {@link hideGenerateButton} is `true`.
+	 */
+	readonly showGenerateButtonFor?: readonly PromptsType[];
 	/**
 	 * Per-section overrides for the create button behavior.
 	 *
@@ -342,16 +349,6 @@ export interface ICustomizationItem {
 	readonly argumentHint?: string;
 	/** Optional inline/context-menu actions specific to this item. */
 	readonly actions?: readonly ICustomizationItemAction[];
-}
-
-export interface ICustomizationAgentRef {
-	readonly id: string;
-
-	readonly uri: URI;
-	/** Agent name (from frontmatter `name`, or file-derived) */
-	readonly name: string;
-	/** Optional short description for UI preview (from frontmatter `description`) */
-	readonly description?: string;
 }
 
 export type AgentFileToolAvailability = 'available' | 'unavailable' | 'disabled';
@@ -613,18 +610,6 @@ export interface ICustomizationHarnessService {
 	 * given harness and fall back to an untitled session resource.
 	 */
 	getSessionResourceForHarness(harnessId: string): URI;
-}
-
-/**
- * Minimal slash-command metadata resolved from the active harness.
- */
-export interface ICustomizationSlashCommand {
-	readonly uri: URI;
-	readonly type: PromptsType.prompt | PromptsType.skill;
-	readonly name: string;
-	readonly description?: string;
-	readonly userInvocable: boolean;
-	readonly sessionTypes?: readonly string[];
 }
 
 // #region Shared descriptor constants

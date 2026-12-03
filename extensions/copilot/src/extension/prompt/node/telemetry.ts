@@ -3,15 +3,26 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { createHash } from 'node:crypto';
 import type { ChatRequestModeInstructions, TextDocument } from 'vscode';
 import { ChatLocation } from '../../../platform/chat/common/commonTypes';
 import { TextDocumentSnapshot } from '../../../platform/editing/common/textDocumentSnapshot';
 import { ITelemetryService, multiplexProperties, TelemetryProperties } from '../../../platform/telemetry/common/telemetry';
 import { TelemetryData } from '../../../platform/telemetry/common/telemetryData';
 import { generateUuid } from '../../../util/vs/base/common/uuid';
+import { ContributedToolName, ToolName } from '../../tools/common/toolNames';
 import { Conversation } from '../common/conversation';
 
 export type ConversationalBaseTelemetryData = ConversationalTelemetryData<{ messageId: string }, { promptTokenLen: number; messageCharLen: number }>;
+
+const builtInToolNames = new Set<string>([...Object.values(ToolName), ...Object.values(ContributedToolName)]);
+
+export function getStandardToolCounts(counts: ReadonlyMap<string, number>): Record<string, number> {
+	return Object.fromEntries(Array.from(counts, ([name, count]) => [
+		builtInToolNames.has(name) ? name : `sha256:${createHash('sha256').update(name).digest('hex')}`,
+		count,
+	]));
+}
 
 export function createTelemetryWithId(): ConversationalBaseTelemetryData {
 	const uniqueId = generateUuid();

@@ -17,22 +17,22 @@ import { isObject } from '../../../../../../base/common/types.js';
 import type { AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
 import { readAgentModelByokIdentifier } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
-import { copilotEntraDiscoveryResource, copilotEntraResources } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
+import { copilotEntraDiscoveryResource, copilotEntraResources, copilotServiceForResource } from '../../../../../../platform/agentHost/common/copilotEntraAuthentication.js';
 import { AgentHostAuthenticationPendingError } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { agentEntitlementHintMeta, readAgentEntitlementHint, type IAgentEntitlementHint } from '../../../../../../platform/agentHost/common/meta/agentEntitlementHintMeta.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, type IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
 import { deriveGitHubEndpoints } from '../../../../../../platform/github/common/githubEndpoints.js';
 import { gitHubCopilotResource } from '../../../../../../platform/agentHost/common/githubEndpoints.js';
-import { type McpAuthRequirement, type McpOAuthClient, type ModelSelection, type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { AuthenticateTarget, McpServerAuthenticateTarget } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { type McpAuthRequirement, type McpOAuthClient, type ModelSelection, type ModelSource, type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { getAuthenticateTargetIdentity, type AuthenticateTarget, type McpServerAuthenticateTarget } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { copilotConnectorsScope, copilotCredentialBaselineScopes } from '../../../../../../platform/github/common/connectors/connectors.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { type AgentInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { type AgentInfo, type SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -63,20 +63,24 @@ export function agentHostMcpServerId(authority: string, serverName: string, reso
 
 /**
  * Whether creating a session with the selected model requires the agent's protected-resource authentication.
+ * @param registered The host's registered model sources, whose models are called with the user's own credential.
  */
-export function modelRequiresAgentAuthentication(agent: AgentInfo | undefined, model: ModelSelection | undefined): boolean {
+export function modelRequiresAgentAuthentication(agent: AgentInfo | undefined, model: ModelSelection | undefined, registered: readonly ModelSource[] = []): boolean {
 	if (!agent?.protectedResources?.length) {
 		return false;
 	}
 	const requiresAuthentication = agent.protectedResources.some(resource => resource.required !== false);
-	if (!agent.models.some(candidate => readAgentModelByokIdentifier(candidate) !== undefined)) {
+	// Only a registered source's models are the user's own: a registered source has a registration, and the agent's own sources don't.
+	const isUserProvided = (candidate: SessionModelInfo) => readAgentModelByokIdentifier(candidate) !== undefined
+		|| (candidate.modelSourceId !== undefined && registered.some(source => source.id === candidate.modelSourceId && source.provider === agent.provider && source.registration !== undefined));
+	if (!agent.models.some(isUserProvided)) {
 		return requiresAuthentication;
 	}
 	if (!model) {
 		return true;
 	}
 	const selectedModel = agent.models.find(candidate => candidate.id === model.id);
-	return !selectedModel || readAgentModelByokIdentifier(selectedModel) === undefined;
+	return !selectedModel || !isUserProvided(selectedModel);
 }
 
 function assertAuthenticationAccepted(result: unknown): void {
@@ -110,8 +114,8 @@ export class AgentHostAuthTokenCache {
 	 * Forwards a token once per resource/scope/target combination. Same-token callers share
 	 * and await an in-flight authentication.
 	 */
-	async authenticate(resource: string, scopes: readonly string[] | undefined, token: string, authenticate: () => Promise<unknown>, accountId?: string, entitlement?: IAgentEntitlementHint, target?: AuthenticateTarget, identity?: IForwardedAuthenticationIdentity): Promise<boolean> {
-		const credentialKey = JSON.stringify([token, accountId, entitlement?.trackingId, entitlement?.sku]);
+	async authenticate(resource: string, scopes: readonly string[] | undefined, token: string, authenticate: () => Promise<unknown>, accountId?: string, entitlement?: IAgentEntitlementHint, target?: AuthenticateTarget, identity?: IForwardedAuthenticationIdentity, idToken?: string): Promise<boolean> {
+		const credentialKey = JSON.stringify([token, accountId, entitlement?.trackingId, entitlement?.sku, idToken]);
 		const key = this._key(resource, scopes, target);
 		const globalGeneration = this._globalGeneration;
 		const keyGeneration = this._keyGenerations.get(key) ?? 0;
@@ -134,7 +138,7 @@ export class AgentHostAuthTokenCache {
 			if (!this._isCurrentGeneration(key, globalGeneration, keyGeneration)) {
 				throw new CancellationError();
 			}
-			return this.authenticate(resource, scopes, token, authenticate, accountId, entitlement, target, identity);
+			return this.authenticate(resource, scopes, token, authenticate, accountId, entitlement, target, identity, idToken);
 		}
 
 		if (this._completedTokens.get(key)?.credentialKey === credentialKey) {
@@ -237,7 +241,7 @@ export class AgentHostAuthTokenCache {
 	}
 
 	private _key(resource: string, scopes: readonly string[] | undefined, target?: AuthenticateTarget): string {
-		return `${resource}\x00${JSON.stringify([[...new Set(scopes)].sort(), ...(target ? [target.kind, target.session, target.customizationId] : [])])}`;
+		return `${resource}\x00${JSON.stringify([[...new Set(scopes)].sort(), ...(target ? getAuthenticateTargetIdentity(target) : [])])}`;
 	}
 }
 
@@ -721,6 +725,8 @@ export interface IAgentHostAuthenticateRequest {
 	/** The access token's remaining lifetime in seconds, when known. */
 	readonly expiresIn?: number;
 	readonly accountId?: string;
+	/** The ID Token the provider issued with the access token, forwarded unchanged. */
+	readonly idToken?: string;
 	readonly _meta?: Record<string, unknown>;
 }
 
@@ -749,6 +755,7 @@ interface IForwardedAuthenticationSession {
 	readonly id?: string;
 	readonly account?: AuthenticationSession['account'];
 	readonly authorizationServer?: URI;
+	readonly idToken?: string;
 }
 
 function resolveAuthenticationOptions(accessor: ServicesAccessor, options: IAgentHostAuthenticationOptions): IResolvedAgentHostAuthenticationOptions {
@@ -802,7 +809,7 @@ async function forwardAuthenticationToken(
 	};
 	if (options.authTokenCache) {
 		const identity = session?.id && session.account ? { sessionId: session.id, accountId: session.account.id } : undefined;
-		return options.authTokenCache.authenticate(resource, scopes ?? [], token, () => options.authenticate(request), request.accountId, readAgentEntitlementHint(request), options.target, identity);
+		return options.authTokenCache.authenticate(resource, scopes ?? [], token, () => options.authenticate(request), request.accountId, readAgentEntitlementHint(request), options.target, identity, request.idToken);
 	}
 	assertAuthenticationAccepted(await options.authenticate(request));
 	return true;
@@ -825,6 +832,7 @@ export function toAuthenticateRequest(
 		token: session?.accessToken ?? '',
 		...(expiresAfter !== undefined && Number.isInteger(expiresAfter) && expiresAfter > 0 ? { expiresIn: Math.ceil(expiresAfter / 1000) } : {}),
 		...(accountId !== undefined ? { accountId } : {}),
+		...(session?.idToken ? { idToken: session.idToken } : {}),
 		...(entitlement ? { _meta: agentEntitlementHintMeta(entitlement) } : {}),
 	};
 }
@@ -882,14 +890,20 @@ export async function authenticateProtectedResources(
 	const defaultAccountService = accessor.get(IDefaultAccountService);
 	const logService = accessor.get(ILogService);
 	const resolvedOptions = resolveAuthenticationOptions(accessor, options);
+	// Read once: a service remembered while this pass looks up a credential must not make it forward a second service.
+	const rememberedService = defaultAccountService.currentDefaultAccount?.copilotService;
 	for (const agent of agents) {
 		const resources = agent.protectedResources ?? [];
-		// With several named optional Microsoft service resources offered, the window cannot tell which one the user means, so it forwards none of them.
+		// With several named optional Microsoft service resources offered, the window forwards only the service remembered for the default account.
 		const isOptionalService = (r: ProtectedResourceMetadata) => r.required === false && isCopilotEntraServiceResource(r);
 		const choosesBetweenServices = resources.filter(r => isOptionalService(r) && !!r.resource_name).length > 1;
 		for (const resource of resources) {
 			if (choosesBetweenServices && isOptionalService(resource)) {
-				continue;
+				if (!rememberedService || copilotServiceForResource(resource.resource) !== rememberedService) {
+					continue;
+				}
+				// An earlier challenge answer may have sent this credential already; the host takes it as the choice only now, so it is sent again.
+				resolvedOptions.authTokenCache?.invalidate(resource.resource, resource.scopes_supported);
 			}
 			await authenticateProtectedResourceWithServices(authenticationService, defaultAccountService, logService, resource, resolvedOptions);
 		}

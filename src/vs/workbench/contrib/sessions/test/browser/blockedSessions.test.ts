@@ -16,13 +16,14 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IAgentHostSessionsProvider, IAgentMergeClientState } from '../../common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from '../../browser/sessionsProvidersService.js';
+import { SessionAgentMergeService } from '../../browser/sessionAgentMerge.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
 import { IGitHubService } from '../../browser/github/githubService.js';
 import { GitHubPullRequestCIModel } from '../../browser/github/models/githubPullRequestCIModel.js';
 import { GitHubPullRequestModel } from '../../browser/github/models/githubPullRequestModel.js';
 import { GitHubPullRequestReviewThreadsModel } from '../../browser/github/models/githubPullRequestReviewThreadsModel.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest, IGitHubPullRequestReviewThread } from '../../common/github/types.js';
-import { ISession, IGitHubInfo, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ISession, IGitHubInfo, ISessionArtifact, SessionArtifactKind, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { BlockedSessionReason, BlockedSessions } from '../../browser/blockedSessions.js';
 
@@ -48,7 +49,7 @@ suite('BlockedSessions', () => {
 				return providerId === provider.id ? provider as T : undefined;
 			}
 		};
-		const service = store.add(new BlockedSessions(management as unknown as ISessionsManagementService, gitHubService as unknown as IGitHubService, new NullLogService(), providers, configuration));
+		const service = store.add(new BlockedSessions(management as unknown as ISessionsManagementService, gitHubService as unknown as IGitHubService, new NullLogService(), new SessionAgentMergeService(providers, configuration)));
 		// Keep the derived live so per-session model references are actually read.
 		store.add(autorun(reader => { service.blockedSessions.read(reader); }));
 		return { service, management, configuration };
@@ -96,6 +97,40 @@ suite('BlockedSessions', () => {
 		const session = new TestSession('ci', SessionStatus.Completed, { pr: { owner: 'owner', repo: 'repo', number: 7 } });
 		const { service } = createService([session], gitHub);
 		assert.deepStrictEqual(blockedOccurrences(service), [`${BlockedSessionReason.FailingCI}:sha7`]);
+	});
+
+	test('failing CI of a pull request recorded as an artifact of another repository blocks the session', () => {
+		const gitHub = new TestGitHubService();
+		gitHub.setPullRequest('owner', 'repo', 7, openPullRequest(7, 'sha7'));
+		gitHub.setCIStatus('owner', 'repo', 7, 'sha7', GitHubCIOverallStatus.Success);
+		gitHub.setPullRequest('owner', 'dependency', 3, openPullRequest(3, 'sha3'));
+		gitHub.setCIStatus('owner', 'dependency', 3, 'sha3', GitHubCIOverallStatus.Failure);
+		const session = new TestSession('ci', SessionStatus.Completed, {
+			pr: { owner: 'owner', repo: 'repo', number: 7 },
+			recordedPullRequests: ['https://github.com/owner/dependency/pull/3'],
+		});
+		const { service } = createService([session], gitHub);
+		assert.deepStrictEqual(blockedOccurrences(service), [`${BlockedSessionReason.FailingCI}:sha3`]);
+	});
+
+	test('Agent Merge fixing the session folder\'s CI leaves failing CI of a recorded pull request of another repository blocking', () => {
+		const gitHub = new TestGitHubService();
+		gitHub.setPullRequest('owner', 'repo', 7, openPullRequest(7, 'sha7'));
+		gitHub.setCIStatus('owner', 'repo', 7, 'sha7', GitHubCIOverallStatus.Failure);
+		gitHub.setPullRequest('owner', 'dependency', 3, openPullRequest(3, 'sha3'));
+		gitHub.setCIStatus('owner', 'dependency', 3, 'sha3', GitHubCIOverallStatus.Failure);
+		const session = new TestSession('ci', SessionStatus.Completed, {
+			pr: { owner: 'owner', repo: 'repo', number: 7 },
+			recordedPullRequests: ['https://github.com/owner/dependency/pull/3'],
+		});
+		const { service } = createService([session], gitHub);
+		const withoutAgentMerge = blockedOccurrences(service);
+		session.agentMergeState.set({ enabled: true }, undefined);
+
+		assert.deepStrictEqual({ withoutAgentMerge, withAgentMerge: blockedOccurrences(service) }, {
+			withoutAgentMerge: [`${BlockedSessionReason.FailingCI}:sha7,sha3`],
+			withAgentMerge: [`${BlockedSessionReason.FailingCI}:sha3`],
+		});
 	});
 
 	test('reports CI failures independently while preserving the input-needed blocked reason', () => {
@@ -310,6 +345,8 @@ function openPullRequest(number: number, headSha: string): IGitHubPullRequest {
 interface ITestSessionOptions {
 	readonly archived?: boolean;
 	readonly pr?: { owner: string; repo: string; number: number };
+	/** Links of GitHub pull requests recorded as artifacts of the session. */
+	readonly recordedPullRequests?: readonly string[];
 	readonly updatedAt?: Date;
 }
 
@@ -322,6 +359,7 @@ class TestSession {
 	readonly isArchived: IObservable<boolean>;
 	readonly updatedAt: IObservable<Date>;
 	readonly workspace: IObservable<unknown>;
+	readonly artifacts: IObservable<readonly ISessionArtifact[]>;
 
 	private readonly _status: ISettableObservable<SessionStatus>;
 
@@ -340,6 +378,9 @@ class TestSession {
 		this.workspace = observableValue<unknown>(`test.workspace.${id}`, {
 			folders: [{ gitRepository: { gitHubInfo: gitHubInfoObs } }],
 		});
+		this.artifacts = observableValue<readonly ISessionArtifact[]>(`test.artifacts.${id}`, (options.recordedPullRequests ?? []).map(link => ({
+			id: link, kind: SessionArtifactKind.PullRequest, label: '', isArtifact: true, isGitHub: true, link: URI.parse(link),
+		})));
 	}
 
 	setStatus(status: SessionStatus): void {

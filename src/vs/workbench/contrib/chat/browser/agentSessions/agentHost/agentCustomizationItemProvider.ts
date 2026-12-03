@@ -40,7 +40,9 @@ import { getHookSourceFormat, HookSourceFormat } from '../../../common/promptSyn
 import { AgentCustomizationContentExpander } from './agentCustomizationContentExpander.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { type ISyncedCustomizationOrigin } from './syncedCustomizationBundler.js';
-import { IAgentSource, ICustomAgent, IPromptPath, IPromptsService, PromptsStorage as PromptStorage } from '../../../common/promptSyntax/service/promptsService.js';
+import { IAgentSource, ICustomAgent, IExtensionPromptPath, IPromptsService, PromptsStorage as PromptStorage } from '../../../common/promptSyntax/service/promptsService.js';
+import { IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
+import { IAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
 import { getChatSessionType } from '../../../common/model/chatUri.js';
 import { ChatModeKind } from '../../../common/constants.js';
 import { localize } from '../../../../../../nls.js';
@@ -78,12 +80,14 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 
 	constructor(
 		private readonly _connection: Pick<IAgentConnection, 'clientId' | 'resourceUris'>,
-		private readonly _getItemActions: ((customization: PluginCustomization, clientId: string | undefined) => ICustomizationItemAction[] | undefined) | undefined,
+		private readonly _getItemActions: ((customization: PluginCustomization, clientId: string | undefined, sessionResource: URI) => ICustomizationItemAction[] | undefined) | undefined,
 		private readonly _resolveSyncedOrigin: ((syncedUri: URI) => ISyncedCustomizationOrigin | undefined) | undefined,
 		@IFileService private readonly _fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostCustomizationService private readonly _customAgentsService: IAgentHostCustomizationService,
 		@IPromptsService private readonly _promptsService: IPromptsService,
+		@IChatExtensionCustomizationsService private readonly _extensionCustomizations: IChatExtensionCustomizationsService,
+		@IAgenticSkillsService private readonly _agenticSkills: IAgenticSkillsService,
 		@ILabelService private readonly _labelService: ILabelService,
 	) {
 		super();
@@ -92,7 +96,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		this._register(this._customAgentsService.onDidChangeCustomizations(() => {
 			this._onDidChange.fire();
 		}));
-		this._register(this._promptsService.onDidChangeSkills(() => {
+		this._register(this._agenticSkills.onDidChange(() => {
 			this._onDidChange.fire();
 		}));
 	}
@@ -172,7 +176,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			userInvocable: undefined,
 			actions: [
 				...(clientId === undefined ? getAgentHostPluginEnablementActions(this._customAgentsService, undefined, sessionResource, customization, this._customAgentsService.getWorkingDirectories(sessionResource).length > 0) : []),
-				...(this._getItemActions?.(customization, clientId) ?? []),
+				...(this._getItemActions?.(customization, clientId, sessionResource) ?? []),
 			],
 		};
 	}
@@ -465,7 +469,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 					status: toStatusString(sessionCustomization.load),
 					statusMessage: toStatusMessage(sessionCustomization.load),
 					enabled: isCustomizationEnabled(sessionCustomization),
-					disabledReason: getCustomizationDisabledReason(sessionCustomization),
+					disabledReason: getCustomizationDisabledReason(sessionCustomization, isBundleItem ? undefined : sessionCustomization),
 					delivery,
 					isBundleItem,
 					isDraft: draftPlugins.has(sessionCustomization),
@@ -566,8 +570,8 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			});
 		}
 
-		const disabledBuiltinSkills = this._promptsService.getDisabledPromptFiles(PromptsType.skill);
-		const builtinSkills = await this._promptsService.listPromptFilesForStorage(PromptsType.skill, PromptStorage.builtIn, token);
+		const disabledBuiltinSkills = this._agenticSkills.getDisabledSkills();
+		const builtinSkills = await this._agenticSkills.getSkills(token);
 		if (token.isCancellationRequested) {
 			return [];
 		}
@@ -713,9 +717,9 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 	}
 
 	private async getAgentSources(sessionResource: URI, agents: readonly AgentCustomization[], token: CancellationToken): Promise<readonly { readonly source: IAgentSource; readonly sourceUri: URI | undefined }[]> {
-		let extensionFiles: readonly IPromptPath[] = [];
+		let extensionFiles: readonly IExtensionPromptPath[] = [];
 		try {
-			extensionFiles = await this._promptsService.listPromptFilesForStorage(PromptsType.agent, PromptStorage.extension, token);
+			extensionFiles = await this._extensionCustomizations.getExtensionPromptFiles(PromptsType.agent, token);
 		} catch (error) {
 			if (isCancellationError(error)) {
 				throw error;
@@ -725,11 +729,9 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 		const extensionLabels = new Map<string, string>();
 		const extensionIdsByUri = new ResourceMap<string>();
 		for (const file of extensionFiles) {
-			if (file.storage === PromptStorage.extension) {
-				const id = file.extension.identifier.value;
-				extensionLabels.set(ExtensionIdentifier.toKey(id), file.extension.displayName || file.extension.name);
-				extensionIdsByUri.set(file.uri, id);
-			}
+			const id = file.extension.identifier.value;
+			extensionLabels.set(ExtensionIdentifier.toKey(id), file.extension.displayName || file.extension.name);
+			extensionIdsByUri.set(file.uri, id);
 		}
 		const sessionCustomizations = this._customAgentsService.getCustomizations(sessionResource);
 		const containers = [...sessionCustomizations, ...this.getDraftCustomizations(sessionCustomizations)].filter((candidate): candidate is PluginCustomization | DirectoryCustomization =>

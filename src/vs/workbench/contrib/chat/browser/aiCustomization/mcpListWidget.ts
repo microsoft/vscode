@@ -52,7 +52,7 @@ import { LocalMcpServerScope } from '../../../../services/mcp/common/mcpWorkbenc
 import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { mcpServerIcon } from './aiCustomizationIcons.js';
-import { createMcpSignInButton, registerMcpInlineButtonAction, registerMcpSignInButtonAction, resetMcpSignInButton } from './mcpServerSignInButton.js';
+import { createMcpSignInButton, registerMcpInlineButtonAction, registerMcpSignInButtonAction } from './mcpServerSignInButton.js';
 import { formatDisplayName, truncateToFirstLine } from './aiCustomizationListWidget.js';
 import { MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { createInstantHoverDelegate, getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -78,10 +78,8 @@ import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { IMcpServerConfiguration, McpServerType } from '../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { createWorkbenchMcpServerDetailInput, IMcpServerDefinitionUnavailable, IMcpServerDetailInput, IMcpServerProvenance, isMcpServerDetailMigratable } from './embeddedMcpServerDetail.js';
-import { createCustomizationCardPrimaryAction, CustomizationCardListController, focusFirstCustomizationTreeItem, getVirtualizedSectionMinimumHeight, layoutVirtualizedSections, setVirtualizedRowActionsTabbable, stopListRowActionKeyDownPropagation, trackCustomizationCardPrimaryActionFocus } from './customizationCardList.js';
-import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
-import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
-import { WorkbenchList, WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
+import { focusFirstCustomizationTreeItem, setVirtualizedRowActionsTabbable, stopListRowActionKeyDownPropagation } from './customizationCardList.js';
+import { WorkbenchObjectTree } from '../../../../../platform/list/browser/listService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ExtensionEditorTab, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { ActiveSessionMcpServerMatcher, type AgentHostMcpServer, getRuntimeServerMatchKeys, getUniqueMcpMatchKeys, isMcpServerInUse } from './mcpServerCount.js';
@@ -257,14 +255,6 @@ interface IMcpGroupHeaderEntry extends ICustomizationGroupHeaderEntry {
 }
 
 type IMcpSectionEntry = IMcpGroupHeaderEntry | IMcpInstalledEntry | IMcpMarketplaceEntry;
-
-interface IMcpSectionList {
-	readonly list: WorkbenchList<IMcpSectionEntry>;
-	readonly delegate: McpSectionDelegate;
-	readonly entries: readonly IMcpSectionEntry[];
-	readonly container: HTMLElement;
-	readonly key: string;
-}
 
 class McpSectionDelegate implements IListVirtualDelegate<IMcpSectionEntry> {
 	constructor(private readonly getInstalledHeight: (element: IMcpInstalledEntry) => number) { }
@@ -866,20 +856,6 @@ function createMcpStartButton(parent: HTMLElement, store: Pick<DisposableStore, 
 	return startButton;
 }
 
-function createMcpShowOutputButton(parent: HTMLElement, store: Pick<DisposableStore, 'add'>, serverLabel: string): Button {
-	const showOutputLabel = localize('showMcpServerOutput', "Show output for {0}", serverLabel);
-	const showOutputButton = store.add(new Button(parent, {
-		...getButtonStyles({ buttonSecondaryHoverBackground: undefined }),
-		secondary: true,
-		small: true,
-		title: showOutputLabel,
-		ariaLabel: showOutputLabel,
-	}));
-	showOutputButton.label = localize('output', "Show Output");
-	showOutputButton.element.classList.add('mcp-server-show-output');
-	return showOutputButton;
-}
-
 async function startMcpEntry(entry: IMcpInstalledEntry): Promise<void> {
 	const activeSessionServer = getActiveSessionServer(entry);
 	if (activeSessionServer) {
@@ -1116,15 +1092,6 @@ function getMcpDisabledLabel(reason: CustomizationDisabledReason | undefined): s
 		return getCustomizationDisabledLabel(reason);
 	}
 	return localize('mcpDisabledGlobally', "Disabled (Globally)");
-}
-
-function getMcpEntryErrorMessage(entry: IMcpInstalledEntry): string | undefined {
-	const activeSessionServer = getActiveSessionServer(entry);
-	if (activeSessionServer) {
-		return getMcpErrorMessage(activeSessionServer.status, activeSessionServer.state?.kind === McpServerStatus.Error ? activeSessionServer.state.error?.message : undefined);
-	}
-	const connectionState = entry.type === 'session-server-item' ? undefined : entry.localServer?.connectionState.get();
-	return getMcpErrorMessage(connectionState?.state, connectionState?.state === McpConnectionState.Kind.Error ? connectionState.message : undefined);
 }
 
 export function getMcpErrorMessage(state: McpStatusKind | undefined, message: string | undefined): string | undefined {
@@ -1564,36 +1531,6 @@ function getMcpLocalEnablement(entry: Exclude<IMcpInstalledEntry, IMcpSessionSer
 		?? ContributionEnablementState.EnabledProfile;
 }
 
-function getMcpStatusKind(entry: IMcpInstalledEntry, isSessionsWindow: boolean): McpStatusKind | undefined {
-	if (entry.type === 'session-server-item') {
-		return getActiveSessionServerPresentation(entry.server).status;
-	}
-	if (entry.activeSessionServer !== undefined) {
-		return getActiveSessionServerPresentation(entry.activeSessionServer).status;
-	}
-	if (isContributionDisabled(getMcpLocalEnablement(entry))) {
-		return 'disabled';
-	}
-	if (!isSessionsWindow) {
-		const state = entry.localServer?.connectionState.get().state;
-		return state;
-	}
-	return undefined;
-}
-
-function getMcpEntryAriaLabel(element: IMcpInstalledEntry, isSessionsWindow: boolean, compatibilityKind: CustomizationMcpServerCompatibilityKind | undefined, migratable: boolean, labelService: ILabelService, agentPluginService: IAgentPluginService, extensionsWorkbenchService?: IExtensionsWorkbenchService): string {
-	const label = getMcpEntryLabelWithSource(element, labelService, agentPluginService, extensionsWorkbenchService);
-	const statusKind = getMcpStatusKind(element, isSessionsWindow);
-	const disabledReason = statusKind === 'disabled' ? getMcpDisabledReason(element) : undefined;
-	const status = getMcpStatusPresentation(statusKind, disabledReason);
-	const compatibility = getMcpRowMessagePresentation(compatibilityKind, migratable);
-	const errorMessage = statusKind === McpServerStatus.Error || statusKind === McpConnectionState.Kind.Error ? getMcpEntryErrorMessage(element) : undefined;
-	return [compatibility?.label, status?.label, errorMessage].reduce<string>(
-		(result, detail) => detail ? localize('mcpServerAriaLabelWithStatus', "{0}, {1}", result, detail) : result,
-		label,
-	);
-}
-
 function getMcpDisabledReason(entry: IMcpInstalledEntry): CustomizationDisabledReason | undefined {
 	if (entry.type === 'session-server-item') {
 		return entry.server.disabledReason;
@@ -1612,6 +1549,27 @@ function getMcpDisabledReason(entry: IMcpInstalledEntry): CustomizationDisabledR
 
 function getWorkbenchServerMatchKeys(server: IWorkbenchMcpServer): string[] {
 	return getUniqueMcpMatchKeys([server.id, server.name, server.label]);
+}
+
+function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICustomizationMarketplaceInstallationSnapshot): IRecordedCustomizationMarketplaceResource | undefined {
+	if (!inventory.installations.length || entry.type === 'connector-item' || (entry.type === 'builtin-item' && (entry.extensionId || entry.collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX)))) {
+		return undefined;
+	}
+	const host = getActiveSessionServer(entry);
+	const localSource = !host || entry.type === 'session-server-item' || entry.type === 'provider-item'
+		? undefined
+		: getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
+	const hostMatchesRow = host && !host.isClientBundled && !host.isPluginProvided && !host.connectorName && !host.hostConfiguration
+		&& (!host.source || host.source === 'user')
+		&& (entry.type === 'session-server-item' || (localSource && isEqual(localSource, host.sourceUri)));
+	const matches = inventory.installations.filter(installation => {
+		const target = installation.state.target;
+		return installation.installationId && installation.state.kind === 'installed' && target.kind === 'mcp' && (
+			entry.type === 'provider-item' ? installation.installationId === entry.id :
+				hostMatchesRow && target.id === host.id && (target.name === undefined || target.name === host.name)
+		);
+	});
+	return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function createProviderMcpEntries(
@@ -1656,28 +1614,6 @@ export function getActiveSessionServerPresentation(server: AgentHostMcpServer): 
 		enabled: server.enabled,
 		status: server.waitingForSessionStart ? 'waitingForSessionStart' : server.enabled ? server.authenticating ? 'authenticating' : server.status : 'disabled',
 	};
-}
-
-export function updateMcpCardRuntimePresentation(
-	statusIcon: HTMLElement,
-	primaryAction: HTMLElement,
-	description: HTMLElement,
-	statusKind: McpStatusKind | undefined,
-	disabledReason: CustomizationDisabledReason | undefined,
-	ariaLabel: string,
-	descriptionText: string,
-): void {
-	const statusPresentation = getMcpStatusPresentation(statusKind, disabledReason);
-	statusIcon.className = 'mcp-server-state-icon';
-	statusIcon.style.display = statusPresentation?.icon ? '' : 'none';
-	if (statusPresentation?.icon) {
-		statusIcon.classList.add(statusPresentation.className, ...ThemeIcon.asClassNameArray(statusPresentation.icon));
-		statusIcon.setAttribute('aria-label', statusPresentation.label);
-	} else {
-		statusIcon.removeAttribute('aria-label');
-	}
-	primaryAction.setAttribute('aria-label', ariaLabel);
-	description.textContent = descriptionText;
 }
 
 export function shouldLoadMcpGallerySnapshot(visible: boolean, query: string, itemCount: number, failed: boolean, loading: boolean, accessEnabled: boolean): boolean {
@@ -2149,10 +2085,6 @@ export class McpListWidget extends Disposable {
 	private browseCustomizationsButton!: Button;
 	private searchAndButtonContainer!: HTMLElement;
 	private searchInput!: InputBox;
-	private cardContainer!: HTMLElement;
-	private cardScrollable!: DomScrollableElement;
-	private cardScrollableNode!: HTMLElement;
-	private sectionLayoutContainer: HTMLElement | undefined;
 	private listContainer!: HTMLElement;
 	private list!: WorkbenchObjectTree<IMcpSectionEntry>;
 	private emptyContainer!: HTMLElement;
@@ -2180,7 +2112,6 @@ export class McpListWidget extends Disposable {
 	private gallerySearchLoading = false;
 	private visible = false;
 	private mcpAccessEnabled = false;
-	private firstCardFocusElement: HTMLElement | undefined;
 	private narrowLayout = false;
 	private wideLayout = false;
 	private lastHeight: number = 0;
@@ -2188,10 +2119,6 @@ export class McpListWidget extends Disposable {
 	private lastHeaderHeight = 0;
 	private _layoutDeferred = false;
 	private galleryCts: CancellationTokenSource | undefined;
-	private readonly cardDisposables = this._register(new DisposableStore());
-	private readonly pendingSectionLayout = this._register(new MutableDisposable());
-	private readonly cardListControllers = new WeakMap<HTMLElement, CustomizationCardListController>();
-	private sectionLists: IMcpSectionList[] = [];
 	private readonly connectorsCancellation = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly connectorActionCancellation = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly connectorChangeListener = this._register(new MutableDisposable());
@@ -2447,25 +2374,6 @@ export class McpListWidget extends Disposable {
 		const disabledText = DOM.append(disabledHeader, $('.empty-text'));
 		disabledText.textContent = localize('mcpAccessDisabledTitle', "MCP servers are disabled");
 		this.disabledMessage = DOM.append(this.disabledContainer, $('.empty-subtext'));
-
-		this.cardContainer = $('.plugin-card-container');
-		this.cardScrollable = this._register(new DomScrollableElement(this.cardContainer, {
-			horizontal: ScrollbarVisibility.Hidden,
-			vertical: ScrollbarVisibility.Auto,
-			useShadows: false,
-		}));
-		this._register(DOM.addDisposableListener(this.cardContainer, DOM.EventType.SCROLL, () => {
-			this.cardScrollable.setScrollPosition({ scrollTop: this.cardContainer.scrollTop });
-		}));
-		this.cardScrollableNode = this.cardScrollable.getDomNode();
-		this.cardScrollableNode.classList.add('plugin-card-scrollable');
-		this.cardScrollableNode.style.display = 'none';
-		this.element.appendChild(this.cardScrollableNode);
-		const cardResizeObserver = this._register(new DOM.DisposableResizeObserver(
-			'McpListWidget.cardScrollable',
-			() => this.cardScrollable.scanDomNode(),
-		));
-		this._register(cardResizeObserver.observe(this.cardScrollableNode));
 
 		this.listContainer = DOM.append(this.element, $('.mcp-list-container.customization-tree-container'));
 		const delegate = new McpSectionDelegate(() => MCP_INSTALLED_ITEM_HEIGHT);
@@ -2891,14 +2799,6 @@ export class McpListWidget extends Disposable {
 		}
 	}
 
-	private addSurfaceActivation(surface: HTMLElement, label: string, callback: () => void, ...classNames: string[]): HTMLButtonElement {
-		const primaryAction = createCustomizationCardPrimaryAction(surface, label, ...classNames);
-		trackCustomizationCardPrimaryActionFocus(primaryAction, surface.closest<HTMLElement>('.plugin-home-row') ?? surface, this.cardDisposables);
-		this.firstCardFocusElement ??= primaryAction;
-		this.cardDisposables.add(DOM.addDisposableListener(primaryAction, 'click', callback));
-		return primaryAction;
-	}
-
 	private getMcpServerCompatibilityKind(entry: IMcpInstalledEntry, reader?: IReader): CustomizationMcpServerCompatibilityKind | undefined {
 		const id = getMcpServerCompatibilityId(entry);
 		return id ? (reader ? this.mcpServerCompatibility.read(reader) : this.mcpServerCompatibility.get()).get(id) : undefined;
@@ -3081,33 +2981,6 @@ export class McpListWidget extends Disposable {
 		});
 	}
 
-	private layoutMcpSectionLists(): void {
-		const content = this.sectionLayoutContainer;
-		if (!content || content.clientWidth === 0) {
-			return;
-		}
-		const heights = layoutVirtualizedSections(content, this.sectionLists.map(section => ({
-			container: section.container,
-			contentHeight: section.list.contentHeight,
-			minimumHeight: getVirtualizedSectionMinimumHeight(section.entries.map((_entry, index) => index), index => section.list.getElementHeight(index)),
-		})));
-		for (let index = 0; index < this.sectionLists.length; index++) {
-			const section = this.sectionLists[index];
-			const height = heights[index];
-			section.container.style.height = `${height}px`;
-			if (height > 0) {
-				section.list.layout(height, section.container.clientWidth || undefined);
-			}
-		}
-	}
-
-	private scheduleMcpSectionLayout(): void {
-		this.pendingSectionLayout.value = DOM.scheduleAtNextAnimationFrame(DOM.getWindow(this.element), () => {
-			this.layoutMcpSectionLists();
-			this.cardScrollable.scanDomNode();
-		});
-	}
-
 	private getAvailableGalleryServers(): IWorkbenchMcpServer[] {
 		const installedKeys = new Set<string>();
 		for (const presentation of this.installedEntries) {
@@ -3204,8 +3077,6 @@ export class McpListWidget extends Disposable {
 			};
 		});
 
-		this.cardScrollableNode.style.display = 'none';
-		this.cardDisposables.clear();
 		const isFiltering = !!this.searchQuery.trim();
 		const children: IObjectTreeElement<IMcpSectionEntry>[] = this.currentTreeGroups.map(group => ({
 			element: group.element,
@@ -3298,7 +3169,6 @@ export class McpListWidget extends Disposable {
 		}));
 		add.element.classList.add('plugin-installed-action', 'plugin-card-ghost-button', 'plugin-card-icon-button');
 		add.icon = Codicon.add;
-		this.firstCardFocusElement ??= add.element;
 		disposables.add(add.onDidClick(() => this.addServer(workspaceFolder)));
 	}
 
@@ -3352,239 +3222,6 @@ export class McpListWidget extends Disposable {
 		});
 	}
 
-	protected appendInstalledServerRow(parent: HTMLElement, presentation: IMcpInstalledPresentation): void {
-		let entry = presentation.entry;
-		const rowKey = getMcpRowKey(entry);
-		const label = getMcpEntryLabel(entry);
-		const row = DOM.append(parent, $('.plugin-list-item.plugin-home-row.mcp-installed-home-row'));
-		const enabled = this.isInstalledEntryEnabled(entry);
-		row.classList.toggle('disabled', !enabled && !getActiveSessionServer(entry)?.waitingForSessionStart);
-
-		const content = DOM.append(row, $('.mcp-installed-card-content'));
-		const primaryAction = this.addSurfaceActivation(content, getMcpEntryAriaLabel(entry, this.workspaceService.isSessionsWindow, this.getMcpServerCompatibilityKind(entry), this.isMcpServerMigratable(entry), this.labelService, this.agentPluginService, this.extensionsWorkbenchService), () => this._onDidSelectServer.fire(this.createInstalledMcpServerDetailInput(entry)));
-		const details = DOM.append(primaryAction, $('.plugin-list-item-details'));
-		const nameRow = DOM.append(details, $('.plugin-list-item-name-row'));
-		const name = DOM.append(nameRow, $('.plugin-list-item-name'));
-		name.textContent = formatDisplayName(label);
-		name.title = label;
-		const sessionStartBadge = createMcpSessionStartBadge(nameRow, this.cardDisposables, this.hoverService);
-		const description = DOM.append(details, $('.plugin-list-item-description'));
-		const compatibilityMessage = DOM.append(content, $('.mcp-server-compatibility-message'));
-		const compatibilityMessageDisposables = this.cardDisposables.add(new DisposableStore());
-
-		const actions = DOM.append(row, $('.plugin-list-item-action'));
-		const getEntry = () => entry;
-		const signIn = this.appendInstalledServerSignIn(actions, getEntry);
-		const start = this.appendInstalledServerStart(actions, getEntry);
-		const errorActions = DOM.append(actions, $('.mcp-server-error-actions'));
-		const statusIcon = DOM.append(errorActions, $('span.mcp-server-state-icon'));
-		const showOutput = this.appendInstalledServerShowOutput(errorActions, getEntry);
-		const toggle = entry.type === 'provider-item' ? undefined : this.appendInstalledServerToggle(actions, getEntry);
-		const more = this.cardDisposables.add(new Button(actions, {
-			...getButtonStyles({
-				buttonSecondaryBackground: undefined,
-				buttonSecondaryForeground: undefined,
-				buttonSecondaryHoverBackground: undefined,
-				buttonSecondaryBorder: undefined,
-			}),
-			secondary: true,
-			ariaLabel: localize('mcpMoreActionsAria', "More actions for {0}", label),
-		}));
-		more.element.classList.add('plugin-card-icon-button');
-		more.icon = Codicon.ellipsis;
-		this.cardDisposables.add(more.onDidClick(() => this.showMcpServerActions(entry, more.element)));
-		this.cardListControllers.get(parent)?.addItem({
-			row,
-			primaryAction,
-			label,
-			actions: [compatibilityMessage, signIn?.element, start.element, showOutput.element, toggle?.element, more.element].filter((action): action is HTMLElement => action !== undefined),
-			contextMenuAction: more.element,
-		});
-
-		this.cardDisposables.add(autorun(reader => {
-			if (entry.type !== 'session-server-item') {
-				getMcpLocalEnablement(entry, reader);
-				entry.localServer?.connectionState.read(reader);
-			}
-			const compatibilityKind = this.getMcpServerCompatibilityKind(entry, reader);
-			const migratable = this.isMcpServerMigratable(entry, reader);
-			updateMcpCompatibilityMessage(compatibilityMessage, compatibilityKind, compatibilityMessageDisposables, () => this._onDidRequestOpenMigrations.fire(), migratable);
-			updateMcpCardRuntimePresentation(
-				statusIcon,
-				primaryAction,
-				description,
-				getMcpStatusKind(entry, this.workspaceService.isSessionsWindow),
-				getMcpDisabledReason(entry),
-				getMcpEntryAriaLabel(entry, this.workspaceService.isSessionsWindow, compatibilityKind, migratable, this.labelService, this.agentPluginService, this.extensionsWorkbenchService),
-				this.getInstalledEntryDescription(entry),
-			);
-			start.update();
-			showOutput.update();
-			toggle?.update();
-			sessionStartBadge.style.display = getActiveSessionServer(entry)?.waitingForSessionStart ? '' : 'none';
-			row.classList.toggle('disabled', !this.isInstalledEntryEnabled(entry) && !getActiveSessionServer(entry)?.waitingForSessionStart);
-		}));
-		this.cardDisposables.add(this.agentHostCustomizationService.onDidChangeCustomizations(() => {
-			const updated = this.installedEntries.find(candidate => getMcpRowKey(candidate.entry) === rowKey)?.entry;
-			if (!updated) {
-				return;
-			}
-			entry = updated;
-			const compatibilityKind = this.getMcpServerCompatibilityKind(entry);
-			const migratable = this.isMcpServerMigratable(entry);
-			updateMcpCompatibilityMessage(compatibilityMessage, compatibilityKind, compatibilityMessageDisposables, () => this._onDidRequestOpenMigrations.fire(), migratable);
-			updateMcpCardRuntimePresentation(
-				statusIcon,
-				primaryAction,
-				description,
-				getMcpStatusKind(entry, this.workspaceService.isSessionsWindow),
-				getMcpDisabledReason(entry),
-				getMcpEntryAriaLabel(entry, this.workspaceService.isSessionsWindow, compatibilityKind, migratable, this.labelService, this.agentPluginService, this.extensionsWorkbenchService),
-				this.getInstalledEntryDescription(entry),
-			);
-			signIn?.update();
-			start.update();
-			showOutput.update();
-			toggle?.update();
-			sessionStartBadge.style.display = getActiveSessionServer(entry)?.waitingForSessionStart ? '' : 'none';
-			row.classList.toggle('disabled', !this.isInstalledEntryEnabled(entry) && !getActiveSessionServer(entry)?.waitingForSessionStart);
-		}));
-	}
-
-	private appendInstalledServerSignIn(parent: HTMLElement, getEntry: () => IMcpInstalledEntry): { readonly element: HTMLElement; update(): void } | undefined {
-		if (getActiveSessionServer(getEntry()) === undefined) {
-			return undefined;
-		}
-
-		const label = getMcpEntryLabel(getEntry());
-		const signInButton = createMcpSignInButton(parent, this.cardDisposables, label);
-		const actionDisposables = this.cardDisposables.add(new DisposableStore());
-		let hasAuthRequiredAction = false;
-		const update = () => {
-			const isAuthRequired = getMcpStatusKind(getEntry(), this.workspaceService.isSessionsWindow) === McpServerStatus.AuthRequired;
-			if (hasAuthRequiredAction !== isAuthRequired) {
-				actionDisposables.clear();
-				resetMcpSignInButton(signInButton, label, true);
-				hasAuthRequiredAction = isAuthRequired;
-				if (isAuthRequired) {
-					registerMcpSignInButtonAction(actionDisposables, signInButton, label, async () => {
-						const activeSessionServer = getActiveSessionServer(getEntry());
-						if (!activeSessionServer) {
-							return;
-						}
-						try {
-							return await authenticateMcpServer(this.agentHostCustomizationService, this.customizationHarnessService.activeSessionResource.get(), activeSessionServer.id);
-						} catch (error) {
-							this.notificationService.error(localize('mcpAuthenticationFailed', "Unable to sign in to {0}: {1}", label, getErrorMessage(error)));
-							return false;
-						}
-					});
-				}
-			}
-			signInButton.element.style.display = isAuthRequired ? '' : 'none';
-		};
-		update();
-		return { element: signInButton.element, update };
-	}
-
-	private appendInstalledServerStart(parent: HTMLElement, getEntry: () => IMcpInstalledEntry): { readonly element: HTMLElement; update(): void } {
-		const startButton = createMcpStartButton(parent, this.cardDisposables, getMcpEntryLabel(getEntry()));
-		registerMcpInlineButtonAction(this.cardDisposables, startButton, async () => {
-			startButton.enabled = false;
-			try {
-				await startMcpEntry(getEntry());
-			} finally {
-				startButton.enabled = true;
-			}
-		});
-		const update = () => {
-			const state = getMcpStatusKind(getEntry(), this.workspaceService.isSessionsWindow);
-			startButton.element.style.display = isMcpServerStartable(state) ? '' : 'none';
-		};
-		update();
-		return { element: startButton.element, update };
-	}
-
-	private appendInstalledServerShowOutput(parent: HTMLElement, getEntry: () => IMcpInstalledEntry): { readonly element: HTMLElement; update(): void } {
-		const showOutputButton = createMcpShowOutputButton(parent, this.cardDisposables, getMcpEntryLabel(getEntry()));
-		registerMcpInlineButtonAction(this.cardDisposables, showOutputButton, () => this.showMcpServerOutput(getEntry()));
-		const update = () => {
-			const state = getMcpStatusKind(getEntry(), this.workspaceService.isSessionsWindow);
-			showOutputButton.element.style.display = state === McpServerStatus.Error || state === McpConnectionState.Kind.Error ? '' : 'none';
-		};
-		update();
-		return { element: showOutputButton.element, update };
-	}
-
-	private appendInstalledServerToggle(parent: HTMLElement, getEntry: () => IMcpInstalledEntry): { readonly element: HTMLElement; update(): void } {
-		const label = getMcpEntryLabel(getEntry());
-		let enabled = this.isInstalledEntryEnabled(getEntry());
-		const disabledLabel = DOM.append(parent, $('.mcp-server-disabled-label'));
-		const toggle = this.cardDisposables.add(this.instantiationService.createInstance(CustomizationToggle, { ariaLabel: label, checked: enabled }));
-		const switchElement = toggle.domNode;
-		DOM.append(parent, switchElement);
-		const updateLabel = () => {
-			const waitingForSessionStart = getActiveSessionServer(getEntry())?.waitingForSessionStart;
-			const blockedByPlugin = getMcpDisabledReason(getEntry())?.source === 'plugin';
-			const toggleLabel = enabled
-				? localize('disableMcpServerAria', "Disable {0}", label)
-				: localize('enableMcpServerAria', "Enable {0}", label);
-			const accessibleLabel = waitingForSessionStart
-				? localize('mcpServerWaitingForSessionStartAria', "{0}, Waiting for Session Start", label)
-				: blockedByPlugin ? localize('mcpServerManagedByPluginAria', "{0} is disabled by its plugin", label) : toggleLabel;
-			toggle.setAriaLabel(accessibleLabel);
-		};
-		updateLabel();
-		this.cardDisposables.add(toggle.onChange(checked => {
-			enabled = checked;
-			updateLabel();
-			this.setInstalledEntryEnabled(getEntry(), enabled);
-			status(enabled
-				? localize('mcpServerEnabledStatus', "{0} enabled.", label)
-				: localize('mcpServerDisabledStatus', "{0} disabled.", label));
-		}));
-		const update = () => {
-			enabled = this.isInstalledEntryEnabled(getEntry());
-			const disabledReason = getMcpDisabledReason(getEntry());
-			const activeSessionServer = getActiveSessionServer(getEntry());
-			const waitingForSessionStart = activeSessionServer?.waitingForSessionStart === true;
-			disabledLabel.textContent = enabled || waitingForSessionStart ? '' : getMcpDisabledLabel(disabledReason);
-			disabledLabel.style.display = enabled || waitingForSessionStart ? 'none' : '';
-			toggle.disabled = waitingForSessionStart || disabledReason?.source === 'plugin';
-			toggle.checked = waitingForSessionStart && activeSessionServer ? getCustomizationScopeEnablement(activeSessionServer).global : enabled;
-			updateLabel();
-		};
-		update();
-		return { element: switchElement, update };
-	}
-
-	protected appendMarketplaceServerRow(parent: HTMLElement, server: IWorkbenchMcpServer): void {
-		const row = DOM.append(parent, $('.plugin-list-item.plugin-home-row.plugin-marketplace-home-row'));
-		const primaryAction = this.addSurfaceActivation(row, localize('marketplaceMcpServerRowAriaLabel', "{0}. Available to install from the MCP marketplace.", server.label), () => this._onDidSelectServer.fire(createWorkbenchMcpServerDetailInput(server)));
-		const details = DOM.append(primaryAction, $('.plugin-list-item-details'));
-		const nameRow = DOM.append(details, $('.plugin-list-item-name-row'));
-		const name = DOM.append(nameRow, $('.plugin-list-item-name'));
-		name.textContent = server.label;
-		name.title = server.label;
-		const description = DOM.append(details, $('.plugin-list-item-description'));
-		description.textContent = truncateToFirstLine(server.description || localize('mcpNoDescription', "No description provided."));
-		const actions = DOM.append(row, $('.plugin-list-item-action'));
-		const install = this.cardDisposables.add(new Button(actions, {
-			...getButtonStyles({ buttonSecondaryHoverBackground: undefined }),
-			secondary: true,
-			ariaLabel: localize('installMcpServerAria', "Install {0}", server.label),
-		}));
-		install.element.classList.add('plugin-list-item-install-button');
-		install.label = localize('install', "Install");
-		this.cardDisposables.add(install.onDidClick(() => this.installMarketplaceServer(server, install)));
-		this.cardListControllers.get(parent)?.addItem({
-			row,
-			primaryAction,
-			label: server.label,
-			actions: [install.element],
-		});
-	}
-
 	private async installMarketplaceServer(server: IWorkbenchMcpServer, button: Button): Promise<void> {
 		button.label = localize('installing', "Installing...");
 		button.enabled = false;
@@ -3601,15 +3238,6 @@ export class McpListWidget extends Disposable {
 			button.enabled = true;
 			this.notificationService.error(localize('mcpInstallFailed', "Unable to install MCP server: {0}", getErrorMessage(error)));
 		}
-	}
-
-	private getInstalledEntryDescription(entry: IMcpInstalledEntry): string {
-		const description = entry.type === 'server-item'
-			? entry.server.description
-			: entry.type === 'builtin-item' || entry.type === 'connector-item' || entry.type === 'provider-item'
-				? entry.description
-				: '';
-		return truncateToFirstLine(description || localize('mcpNoDescription', "No description provided."));
 	}
 
 	private isInstalledEntryEnabled(entry: IMcpInstalledEntry): boolean {
@@ -3657,12 +3285,6 @@ export class McpListWidget extends Disposable {
 		const activeSessionMatcher = new ActiveSessionMcpServerMatcher(activeSessionServers);
 		const runtimeServersById = new Map(runtimeServers.map(server => [server.definition.id, server]));
 		const marketplaceInstallations = this.marketplaceInstallService.installations.get();
-		const providerEntries = createProviderMcpEntries(marketplaceInstallations.installations, [
-			...localServers.flatMap(getWorkbenchServerMatchKeys),
-			...runtimeServers.flatMap(getRuntimeServerMatchKeys),
-			...activeSessionServers.flatMap(server => getUniqueMcpMatchKeys([server.id, server.name, server.displayName])),
-		], query);
-
 		if (query) {
 			this.filteredServers = localServers.filter(server => customizationSearchMatchesAny(query, [server.label, server.description]));
 		} else {
@@ -3744,8 +3366,10 @@ export class McpListWidget extends Disposable {
 			...otherBuiltinServers.map(({ server, activeSessionServer, extensionId }) => ({ entry: createBuiltinEntry(server, activeSessionServer, extensionId) })),
 			...connectorMcpEntries.map(entry => ({ entry })),
 			...activeSessionBuiltinEntries.map(entry => ({ entry })),
-			...providerEntries.map(entry => ({ entry })),
 		];
+		const representedInstallations = new Set(this.installedEntries.map(({ entry }) => getProviderMcpInstallation(entry, marketplaceInstallations)?.installationId));
+		const providerEntries = createProviderMcpEntries(marketplaceInstallations.installations.filter(installation => !representedInstallations.has(installation.installationId)), [], query);
+		this.installedEntries.push(...providerEntries.map(entry => ({ entry })));
 		this.installedEntries = preserveMcpEntryOrder(this.installedEntries, this.installedEntryOrder);
 		this.element.classList.toggle('show-mcp-item-icons', this.installedEntries.some(({ entry }) => hasMcpInstalledEntryIcon(entry)));
 
@@ -3835,10 +3459,8 @@ export class McpListWidget extends Disposable {
 		const headerHeight = this.sectionTitleHeader.offsetHeight;
 		this.lastHeaderHeight = headerHeight;
 		const listHeight = getCustomizationTreeContentHeight(this.element, this.listContainer, availableHeight);
-		this.cardScrollableNode.style.height = `${listHeight}px`;
 		this.listContainer.style.height = `${listHeight}px`;
 		this.list.layout(listHeight, width);
-		this.scheduleMcpSectionLayout();
 	}
 
 	/**
@@ -3968,12 +3590,6 @@ export class McpListWidget extends Disposable {
 			: getMcpServerOutputHandler(this.outputService, entry.type === 'session-server-item' ? undefined : entry.localServer, undefined, this._closeCustomizationEditor);
 	}
 
-	private async showMcpServerOutput(entry: IMcpInstalledEntry): Promise<void> {
-		const currentEntry = resolveMcpEntry(entry, this.agentHostCustomizationService, this.customizationHarnessService.activeSessionResource.get());
-		const showOutput = currentEntry && this.getMcpServerOutputHandler(currentEntry);
-		await showOutput?.();
-	}
-
 	private getMcpServerActions(entry: IMcpInstalledEntry, disposables: DisposableStore): IAction[] {
 		const sessionResource = this.customizationHarnessService.activeSessionResource.get();
 		const currentEntry = resolveMcpEntry(entry, this.agentHostCustomizationService, sessionResource);
@@ -3999,18 +3615,34 @@ export class McpListWidget extends Disposable {
 				actions.push(outputAction);
 			}
 		}
+		const installationId = getProviderMcpInstallation(entry, this.marketplaceInstallService.installations.get())?.installationId;
+		if (installationId) {
+			const uninstall = disposables.add(this.createProviderUninstallAction(getMcpEntryLabel(entry), sessionResource, installationId));
+			const uninstallIndex = actions.findIndex(action => action.id === MCP_UNINSTALL_ACTION_ID);
+			if (uninstallIndex !== -1) {
+				actions.splice(uninstallIndex, 1, uninstall);
+			} else {
+				return Separator.join(actions, [uninstall]);
+			}
+		}
 		return actions;
+	}
+
+	private createProviderUninstallAction(label: string, sessionResource: URI, installationId: string): Action {
+		return new Action(MCP_UNINSTALL_ACTION_ID, localize('uninstallMcpServer', "Uninstall"), undefined, true, async () => {
+			try {
+				await this.marketplaceInstallService.uninstallProviderInstallation(sessionResource, installationId);
+			} catch (error) {
+				if (!isCancellationError(error)) {
+					this.notificationService.error(localize('uninstallMcpServerFailed', "Could not uninstall the MCP server '{0}': {1}", label, getErrorMessage(error)));
+				}
+			}
+		});
 	}
 
 	private getMcpServerManagementActions(entry: IMcpInstalledEntry, disposables: DisposableStore): IAction[] {
 		if (entry.type === 'provider-item') {
-			return [disposables.add(new Action(
-				MCP_UNINSTALL_ACTION_ID,
-				localize('uninstall', "Uninstall"),
-				undefined,
-				true,
-				() => this.marketplaceInstallService.uninstall(entry.marketplaceRecord.resource),
-			))];
+			return [];
 		}
 
 		if (entry.type === 'session-server-item') {
@@ -4066,7 +3698,26 @@ export class McpListWidget extends Disposable {
 				actions.push(disposables.add(sourceAction));
 			}
 
-			if (plugin) {
+			if (entry.extensionId && sourceAction) {
+				actions.push(new Separator());
+				actions.push(disposables.add(new Action(
+					'mcpServer.uninstallExtensionProvided',
+					localize('uninstallExtensionProvidedMcp', "Uninstall..."),
+					undefined,
+					true,
+					async () => {
+						const result = await this.dialogService.confirm({
+							type: 'info',
+							message: localize('cannotUninstallExtensionProvidedMcp', "This MCP server is provided by an extension."),
+							detail: localize('cannotUninstallExtensionProvidedMcpDetail', "Extension-provided servers can't be uninstalled individually. Open the extension to manage it."),
+							primaryButton: localize({ key: 'openMcpServerExtension', comment: ['&& denotes a mnemonic'] }, "&&Open Extension"),
+						});
+						if (result.confirmed) {
+							await sourceAction.run();
+						}
+					},
+				)));
+			} else if (plugin) {
 				if (actions.length > 0) {
 					actions.push(new Separator());
 				}

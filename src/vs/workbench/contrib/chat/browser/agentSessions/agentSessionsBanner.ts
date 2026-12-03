@@ -14,10 +14,10 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
 import { ICommandService, CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
-import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
+import { logExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 
@@ -257,16 +257,6 @@ export function createAgentsBanner(
 	}));
 
 	return { element, disposables, visible, shownSignInCard };
-}
-
-/**
- * Logs the experiment trigger of an experiment-controlled setting, unless the user configured the setting. Their value then overrides
- * the one the experiment assigns, so the experiment doesn't change what they see.
- */
-function logUnconfiguredSettingExperimentTrigger(telemetryService: ITelemetryService, configurationService: IConfigurationService, settingId: string): void {
-	if (!isConfigured(configurationService.inspect(settingId))) {
-		logSettingExperimentTrigger(telemetryService, settingId);
-	}
 }
 
 /**

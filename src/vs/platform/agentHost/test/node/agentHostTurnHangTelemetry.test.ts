@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { createHash } from 'crypto';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
@@ -23,7 +24,8 @@ import { AgentSession, IAgent } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
-import { SessionInputRequestKind } from '../../common/state/protocol/state.js';
+import { withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { CustomizationType, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
 import { ActionType, type ChatAction } from '../../common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete } from '../common/chatActionBuilders.js';
 import { buildDefaultChatUri, buildSubagentChatUri, ChatInputQuestionKind, MessageKind, ResponsePartKind, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind } from '../../common/state/sessionState.js';
@@ -45,6 +47,7 @@ import { AgentSessionRegistry, IAgentSessionRegistry } from '../../node/agentSes
 import { AdditionalWorktreeLifecycleService, IAdditionalWorktreeLifecycleService } from '../../node/chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { createTestAgentHostProviderService } from './testAgentHostProviderService.js';
@@ -61,6 +64,7 @@ import { AgentHostArtifactEventService, IAgentHostArtifactEventService } from '.
 import { AgentHostArtifactIntegrationDirectory, IAgentHostArtifactIntegrationDirectory } from '../../node/artifactIntegrations/agentHostArtifactIntegrationDirectory.js';
 import { ArtifactIntegrationRegistry } from '../../../artifactIntegrations/common/artifactIntegrationRegistry.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from '../../node/agentHostToolCallTracker.js';
+import { IFolderIsolationService } from '../../node/chatContributions/folderIsolation/folderIsolation.js';
 import { AgentHostTurnTracker, IAgentHostTurnTracker, TURN_ACTIVITY_NONE, TURN_HANG_THRESHOLD_MS } from '../../node/agentHostTurnTracker.js';
 import { AgentHostTurnService, IAgentHostTurnService } from '../../node/agentHostTurnService.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter } from '../../node/agentHostTelemetryReporter.js';
@@ -210,6 +214,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			[IAgentHostAuthenticationService, authenticationService],
 			[IAgentHostLocalTurns, sharedLocalTurns],
 			[ILogService, logService],
+			[IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService],
 			[IAgentConfigurationService, configService],
 			[IAgentHostChangesetService, new FakeChangesetService()],
 			[IAgentHostCheckpointService, checkpointService],
@@ -246,6 +251,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 				updateSessionWorkspace: async () => { },
 			} satisfies ISessionWorkspaceConversionService],
 			[IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves],
+			[IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart],
 			[IAgentHostArchivedChatWorkspaceService, { _serviceBrand: undefined, setChatWorkspaceAttached: async () => { } } satisfies IAgentHostArchivedChatWorkspaceService],
 		);
 		const instantiationService = disposables.add(new InstantiationService(services, /*strict*/ true));
@@ -404,7 +410,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			hangReason: 'waitingOnUser',
 			isExpected: true,
 			blockedOn: SessionInputRequestKind.ToolConfirmation,
-			toolId: 'write',
+			toolId: `sha256:${createHash('sha256').update('write').digest('hex')}`,
 			toolSourceKind: 'agentHost',
 			inFlightToolCallCount: 1,
 		}]);
@@ -791,7 +797,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			hangReason: 'runningTool',
 			isExpected: true,
 			blockedOn: undefined,
-			toolId: 'run_tests',
+			toolId: `sha256:${createHash('sha256').update('run_tests').digest('hex')}`,
 			toolSourceKind: 'client',
 			inFlightToolCallCount: 1,
 		}]);
@@ -830,7 +836,27 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		assert.deepStrictEqual(hangEvents().map(e => ({
 			toolId: e.data.toolId,
 			toolSourceKind: e.data.toolSourceKind,
-		})), [{ toolId: 'lookup', toolSourceKind: 'mcp' }]);
+		})), [{ toolId: `sha256:${createHash('sha256').update('lookup').digest('hex')}`, toolSourceKind: 'mcp' }]);
+	}));
+
+	test('reports a hung tool of an MCP server bundled with the runtime by name', () => runWithFakedTimers({}, async () => {
+		setupSession();
+		stateManager.setSessionCustomizations(sessionKey, [{
+			type: CustomizationType.McpServer,
+			id: 'computer-use',
+			uri: 'mcp://computer-use/server',
+			name: 'computer-use',
+			state: { kind: McpServerStatus.Ready },
+			_meta: withMcpServerSourceMeta(undefined, 'builtin'),
+		}]);
+		startTurn('turn-bundled');
+		fire(chatToolCallStart('turn-bundled', 'tc-bundled', 'computer-use-click', 'computer-use-click', { contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'computer-use' } }));
+		await timeout(TURN_HANG_THRESHOLD_MS);
+
+		assert.deepStrictEqual(hangEvents().map(e => ({
+			toolId: e.data.toolId,
+			toolSourceKind: e.data.toolSourceKind,
+		})), [{ toolId: 'computer-use-click', toolSourceKind: 'mcp' }]);
 	}));
 
 	test('names the tool the blocker gates, not another tool that happens to be running', () => runWithFakedTimers({}, async () => {
@@ -852,7 +878,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			inFlightToolCallCount: e.data.inFlightToolCallCount,
 		})), [{
 			hangReason: 'waitingOnUser',
-			toolId: 'write',
+			toolId: `sha256:${createHash('sha256').update('write').digest('hex')}`,
 			inFlightToolCallCount: 2,
 		}]);
 	}));

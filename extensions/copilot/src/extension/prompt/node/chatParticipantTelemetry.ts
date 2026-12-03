@@ -35,7 +35,7 @@ import { getGitHubCopilotRequestTeForRound } from '../common/toolCallRound';
 import { IDocumentContext } from './documentContext';
 import { IIntent } from './intents';
 import { RepoInfoTelemetry } from './repoInfoTelemetry';
-import { ConversationalBaseTelemetryData, ConversationalTelemetryData, createTelemetryWithId, extendUserMessageTelemetryData, getCodeBlocks, getModeNameForTelemetry, sendModelMessageTelemetry, sendOffTopicMessageTelemetry, sendUserActionTelemetry, sendUserMessageTelemetry } from './telemetry';
+import { ConversationalBaseTelemetryData, ConversationalTelemetryData, createTelemetryWithId, extendUserMessageTelemetryData, getCodeBlocks, getModeNameForTelemetry, getStandardToolCounts, sendModelMessageTelemetry, sendOffTopicMessageTelemetry, sendUserActionTelemetry, sendUserMessageTelemetry } from './telemetry';
 
 // #region: internal telemetry for responses
 
@@ -477,12 +477,12 @@ export abstract class ChatTelemetry<C extends IDocumentContext | undefined = IDo
 			return;
 		}
 
-		const toolCounts = toolCallRounds.reduce((acc, round) => {
-			round.toolCalls.forEach(call => {
-				acc[call.name] = (acc[call.name] || 0) + 1;
-			});
-			return acc;
-		}, {} as Record<string, number>);
+		const toolCounts = new Map<string, number>();
+		for (const round of toolCallRounds) {
+			for (const call of round.toolCalls) {
+				toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
+			}
+		}
 
 		const invalidToolCallCount = toolCallRounds.reduce((acc, round) => {
 			if (round.toolInputRetry > 0) {
@@ -508,7 +508,7 @@ export abstract class ChatTelemetry<C extends IDocumentContext | undefined = IDo
 			conversationId: this._conversation.sessionId,
 			requestId: this.telemetryMessageId,
 			responseType,
-			toolCounts: JSON.stringify(toolCounts),
+			toolCounts: JSON.stringify(Object.fromEntries(toolCounts)),
 			model: this._endpoint.model
 		};
 
@@ -536,7 +536,7 @@ export abstract class ChatTelemetry<C extends IDocumentContext | undefined = IDo
 				"requestId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Id for the current turn request." },
 				"numRequests": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "The total number of requests made" },
 				"turnIndex": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "The conversation turn index" },
-				"toolCounts": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": false, "comment": "The number of times each tool was used" },
+				"toolCounts": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": false, "comment": "Invocation counts keyed by built-in name or SHA-256 hash of any other name." },
 				"sessionDuration": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "The time since the session started" },
 				"turnDuration": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "The time since the turn started" },
 				"promptTokenCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many tokens were in the last generated prompt." },
@@ -551,7 +551,10 @@ export abstract class ChatTelemetry<C extends IDocumentContext | undefined = IDo
 				"parallelToolCallsTotal": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "Total number of tool calls that were part of a parallel round." }
 			}
 		*/
-		this._telemetryService.sendMSFTTelemetryEvent('toolCallDetails', toolCallProperties, toolCallMeasurements);
+		this._telemetryService.sendMSFTTelemetryEvent('toolCallDetails', {
+			...toolCallProperties,
+			toolCounts: JSON.stringify(getStandardToolCounts(toolCounts)),
+		}, toolCallMeasurements);
 
 		this._telemetryService.sendInternalMSFTTelemetryEvent('toolCallDetailsInternal', {
 			...toolCallProperties,

@@ -12,7 +12,7 @@ import { Disposable, DisposableStore, MutableDisposable } from '../../base/commo
 import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
 import { GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, IAgentHostConnection, IAgentHostStarter } from '../../platform/agentHost/common/agent.js';
 import { reportAgentHostProcessError } from '../../platform/agentHost/common/agentHostProcessTelemetry.js';
-import type { IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostIpcChannels, IAgentService, IAgentHostManagementService, IMissionControlOptions } from '../../platform/agentHost/common/agentService.js';
 import { reviveConnectionDiagnosticError } from '../../platform/agentHost/common/connectionDiagnostics.js';
@@ -300,6 +300,15 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		this._connectionCount = 0;
 		this._githubEnvironmentRegistered = false;
 		this._lifetimeToken.clear();
+
+		if (e.code === AgentHostRestartRequestedExitCode) {
+			this._logService.info('ServerAgentHostManager: agent host exited to restart at a client\'s request; starting it again');
+			this._connection = undefined;
+			this._connectionStore.clear();
+			this._startPromise = undefined;
+			void this.ensureStarted().catch(() => undefined);
+			return;
+		}
 
 		const willRestart = this._restartCount < Constants.MaxRestarts;
 		reportAgentHostProcessError(this._telemetryService, {

@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService, NullLoggerService } from '../../../log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { IAgentHostConnection, IAgentHostShutdownRequest, IAgentHostStarter, IAgentHostStartRequest } from '../../common/agent.js';
-import type { IAgentHostProcessExitDiagnostics, IAgentHostProcessExitEvent } from '../../common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitDiagnostics, type IAgentHostProcessExitEvent } from '../../common/agentHostProcessExit.js';
 import { AgentHostOTelPolicyState, buildAgentHostOTelEnv, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { AgentHostProcessManager } from '../../node/agentHostService.js';
 
@@ -41,6 +41,8 @@ class TestAgentHostStarter implements IAgentHostStarter {
 	readonly connectionStores: DisposableStore[] = [];
 	startCount = 0;
 	shutdownCount = 0;
+	/** Whether each graceful shutdown was followed by a start right away. */
+	readonly shutdownRestarts: boolean[] = [];
 	isDisposed = false;
 	private _startError: Error | undefined;
 	private _startBarrier: DeferredPromise<void> | undefined;
@@ -73,8 +75,9 @@ class TestAgentHostStarter implements IAgentHostStarter {
 			client,
 			store,
 			onDidProcessExit: exitEmitter.event,
-			shutdown: async () => {
+			shutdown: async options => {
 				this.shutdownCount++;
+				this.shutdownRestarts.push(options?.restart === true);
 				await this._shutdownBarrier?.p;
 			},
 		};
@@ -120,9 +123,10 @@ class TestAgentHostStarter implements IAgentHostStarter {
 		return this._shutdownBarrier;
 	}
 
-	requestShutdown(): Promise<void> {
+	requestShutdown(restart = false): Promise<void> {
 		let shutdownPromise: Promise<void> | undefined;
 		this._onWillShutdown.fire({
+			restart,
 			join: promise => shutdownPromise = promise,
 		});
 		if (!shutdownPromise) {
@@ -415,6 +419,17 @@ suite('AgentHostProcessManager', () => {
 		});
 	});
 
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const { starter, telemetryService } = await createManager();
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await starter.waitForStartCount(i + 2);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errorEvents: telemetryService.errorEvents }, { startCount: 8, errorEvents: [] });
+	});
+
 	test('retries a failed start on the next connection request', async () => {
 		const starter = new TestAgentHostStarter();
 		const telemetryService = new TestTelemetryService();
@@ -531,6 +546,25 @@ suite('AgentHostProcessManager', () => {
 		}, {
 			shutdownCount: 1,
 			connectionDisposed: true,
+		});
+	});
+
+	test('tells the host whether it starts again right after shutting down', async () => {
+		const quit = await createManager();
+		await quit.starter.requestShutdown();
+		const restartToUpdate = await createManager();
+		await restartToUpdate.starter.requestShutdown(true);
+		const hostRestart = await createManager();
+		await hostRestart.manager.restart();
+
+		assert.deepStrictEqual({
+			quit: quit.starter.shutdownRestarts,
+			restartToUpdate: restartToUpdate.starter.shutdownRestarts,
+			hostRestart: hostRestart.starter.shutdownRestarts,
+		}, {
+			quit: [false],
+			restartToUpdate: [true],
+			hostRestart: [true],
 		});
 	});
 
