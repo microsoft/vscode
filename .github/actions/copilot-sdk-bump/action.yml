@@ -7,6 +7,7 @@ inputs:
       `detect` sets `proceed` and the versions when a newer, signed `@microsoft/copilot-sdk` is on npm and no pull request bumps to it yet.
       `verify` sets `copilotRuntimeVersion` after `pnpm update`, then checks that only the SDK pins and lockfile records changed.
       `publish` commits the bump on a `copilot-sdk-bump/<version>` branch and opens a labeled draft pull request.
+      `notes` saves the public release notes of the Copilot runtime and the SDK for the versions in the bump, for the agent.
     required: true
 
 outputs:
@@ -22,6 +23,9 @@ outputs:
   previous_version:
     description: "For `detect`, the SDK version that's pinned now."
     value: ${{ steps.run.outputs.previous_version }}
+  previous_runtime_version:
+    description: "For `detect`, the `copilotRuntimeVersion` that's pinned now, or empty when it isn't an exact version."
+    value: ${{ steps.run.outputs.previous_runtime_version }}
   integrities:
     description: "For `detect`, a JSON object of the integrity of each SDK package whose npm signature verified. `verify` requires exactly these in the lockfiles."
     value: ${{ steps.run.outputs.integrities }}

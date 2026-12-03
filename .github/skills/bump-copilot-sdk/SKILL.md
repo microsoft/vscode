@@ -157,7 +157,7 @@ The final response to the user gives the PR link and its draft state, the versio
 The `copilot-sdk-bump` workflow (`.github/workflows/copilot-sdk-bump.md`) runs this skill without a person, private access or credentials:
 
 - Steps 1 and 2 run before you start: a deterministic job resolves the version from public npm, checks its registry signatures, updates the pins and lockfiles, and opens the draft PR. You can't change manifests or lockfiles. A version missing from the VS Code feed fails pipeline 720, which the maintainer runs.
-- Step 3: without `github/copilot-agent-runtime`, use the package in `node_modules` and the public `microsoft/copilot-sdk` repository, and say what you couldn't check.
+- Step 3: without `github/copilot-agent-runtime`, use the runtime and SDK release notes that the workflow saves, the package in `node_modules` and the public `microsoft/copilot-sdk` repository. List behavior changes that no release note explains under **Needs human review**, for a maintainer to check with the compare above.
 - Step 4: re-recording model traffic needs credentials, so list the affected tests under **Needs human review**.
 - Step 5: don't queue 720 or wait for CI, which a PR from `GITHUB_TOKEN` doesn't start. The maintainer starts both before merging.
 - Step 6: the workflow owns the PR description. Post yours as one PR comment.
