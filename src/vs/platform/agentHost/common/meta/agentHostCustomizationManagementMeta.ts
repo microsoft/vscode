@@ -3,4 +3,4 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-export { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement } from './vscode/agentHostCustomizationManagementMeta.js';
+export { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability, supportsAgentHostCatalogManagement } from './vscode/agentHostCustomizationManagementMeta.js';
