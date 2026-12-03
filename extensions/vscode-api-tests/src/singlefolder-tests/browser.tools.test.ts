@@ -321,30 +321,22 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 
 			if (request.url === '/set-workspace') {
 				response.setHeader('Set-Cookie', `vscode-browser-workspace-smoke=${token}; Path=/; SameSite=Lax`);
-				response.end(`<title>workspace-cookie-set</title><img src="http://localhost:${port}/workspace-probe">`);
+				response.end(`<title>waiting-for-workspace-probe</title><img src="http://localhost:${port}/workspace-probe?attempt=0" onload="document.title = 'workspace-cookie-set'" onerror="document.title = 'workspace-probe-error'">`);
 				return;
 			}
 
 			if (request.url === '/wait-for-network-filter') {
 				response.end(`<title>waiting-for-network-filter</title><script>
-					async function waitForNetworkFilter() {
-						for (;;) {
-							try {
-								await fetch('http://localhost:${port}/network-filter-probe', { mode: 'no-cors', cache: 'no-store' });
-							} catch {
-								document.title = 'network-filter-ready';
-								return;
-							}
-							await new Promise(resolve => setTimeout(resolve, 50));
-						}
+					let attempt = 0;
+					function waitForNetworkFilter() {
+						const image = new Image();
+						image.onload = () => setTimeout(waitForNetworkFilter, 50);
+						image.onerror = () => { document.title = 'network-filter-ready'; };
+						// A new URL avoids Chromium's decoded-image cache.
+						image.src = 'http://localhost:${port}/workspace-probe?attempt=' + attempt++;
 					}
 					waitForNetworkFilter();
 				</script>`);
-				return;
-			}
-
-			if (request.url === '/network-filter-probe') {
-				response.end();
 				return;
 			}
 
@@ -378,9 +370,11 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 				return;
 			}
 
-			if (request.url === '/workspace-probe') {
+			if (request.url?.startsWith('/workspace-probe?')) {
 				workspaceProbeReceived = true;
-				response.end();
+				response.setHeader('Content-Type', 'image/svg+xml');
+				response.setHeader('Cache-Control', 'no-store');
+				response.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>');
 				return;
 			}
 
