@@ -48291,11 +48291,31 @@ suite('AgentService (node dispatcher)', () => {
 			id: 'reference', type: SessionArtifactType.PullRequest, label: url, link: url, isArtifact: false,
 		}]));
 
-		await localService.linkChatPullRequest(session, URI.parse(chat), url, undefined);
+		await localService.linkChatPullRequest(session, URI.parse(chat), url, undefined, 'refs/remotes/origin/release');
 
-		assert.deepStrictEqual(readSessionArtifacts(stateManager.getSessionState(session.toString())?._meta).map(({ id, isArtifact, origin }) => ({ id, isArtifact, origin })), [
-			{ id: 'reference', isArtifact: true, origin: { chat } },
-		]);
+		assert.deepStrictEqual({
+			artifacts: readSessionArtifacts(stateManager.getSessionState(session.toString())?._meta).map(({ id, isArtifact, origin }) => ({ id, isArtifact, origin })),
+			baseBranch: await getTestSessionStateStore(localService).readBaseBranchWithoutImport(session, undefined),
+		}, {
+			artifacts: [{ id: 'reference', isArtifact: true, origin: { chat } }],
+			baseBranch: 'refs/remotes/origin/release',
+		});
+	});
+
+	test('a checkout is in use by others while another unarchived session works in it or in a folder inside it', async () => {
+		const localService = disposables.add(createTestAgentService(
+			new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+		));
+		registerTestAgentProvider(localService, disposables.add(new MockAgent('copilot')));
+		const clone = URI.file('/repo');
+		const session = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [clone] });
+		const chat = URI.parse(buildDefaultChatUri(session.toString()));
+		const alone = await localService.isCheckoutInUseByOthers(chat, clone);
+		const other = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [URI.joinPath(clone, 'src')] });
+		const withOther = await localService.isCheckoutInUseByOthers(chat, clone);
+		getStateManager(localService).dispatchServerAction(other.toString(), { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+		const withOtherArchived = await localService.isCheckoutInUseByOthers(chat, clone);
+		assert.deepStrictEqual({ alone, withOther, withOtherArchived }, { alone: false, withOther: true, withOtherArchived: false });
 	});
 
 	suite('artifact automation transcript', () => {

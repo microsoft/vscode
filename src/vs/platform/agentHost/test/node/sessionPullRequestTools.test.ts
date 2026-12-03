@@ -32,6 +32,8 @@ suite('Pull request checkout tool', () => {
 		readonly chatClone?: URI;
 		/** The clones that can check the pull request out in place. */
 		readonly inPlace?: readonly URI[];
+		/** Whether other chats or sessions work in the clones; `share` in the harness changes it. */
+		readonly shared?: boolean;
 		readonly canAskUser?: boolean;
 		readonly canChangeWorkspace?: boolean;
 		/** Whether the chat can move to a new worktree of the chosen clone. */
@@ -46,7 +48,7 @@ suite('Pull request checkout tool', () => {
 		readonly answers?: readonly string[];
 	}
 
-	function createHarness({ clones = [first, second], chatClone, inPlace = [second], canAskUser = true, canChangeWorkspace = true, worktreeAllowed = true, trusted = true, move = 'scheduled', linkFails = false, endTurnWhileSearching = false, answers = [] }: IHarnessOptions = {}) {
+	function createHarness({ clones = [first, second], chatClone, inPlace = [second], shared = false, canAskUser = true, canChangeWorkspace = true, worktreeAllowed = true, trusted = true, move = 'scheduled', linkFails = false, endTurnWhileSearching = false, answers = [] }: IHarnessOptions = {}) {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const session = 'copilotcli:/session';
 		const chat = buildDefaultChatUri(session);
@@ -94,6 +96,7 @@ suite('Pull request checkout tool', () => {
 				}
 				return { clones: clones.map(toClone), chatClone: chatClone && toClone(chatClone) };
 			},
+			isCheckoutShared: async () => shared,
 			canCheckOutInPlace: async (_chat, _turnId, candidate) => {
 				calls.push(`trust ${candidate.repositoryRoot.fsPath}`);
 				if (!trusted) {
@@ -104,7 +107,7 @@ suite('Pull request checkout tool', () => {
 			},
 			checkOutPullRequestInPlace: async candidate => {
 				calls.push(`check out in ${candidate.repositoryRoot.fsPath}`);
-				return { branchName: 'pr-123', restore: async () => { } };
+				return { branchName: 'pr-123', baseBranch: 'refs/remotes/origin/main', restore: async () => { } };
 			},
 			requestWorkspaceUpdate: (_chat, turnId, folder, isolation, url, checkOutInPlace) => {
 				calls.push(`move to ${isolation ? 'a worktree of ' : ''}${folder.fsPath} for ${url} after ${turnId}${checkOutInPlace ? ', checking it out there first' : ''}`);
@@ -113,8 +116,8 @@ suite('Pull request checkout tool', () => {
 				}
 				return move === 'scheduled';
 			},
-			linkPullRequest: async (_chat, url) => {
-				calls.push(`link ${url}`);
+			linkPullRequest: async (_chat, url, baseBranch) => {
+				calls.push(`link ${url} against ${baseBranch}`);
 				if (linkFails) {
 					throw new Error('The session is gone.');
 				}
@@ -128,7 +131,8 @@ suite('Pull request checkout tool', () => {
 			}
 		};
 		const display = (result: string) => getServerToolDisplay(toolName, { pullRequest: pullRequestUrl }, { success: true, text: result })?.pastTenseMessage;
-		return { calls, questions, checkOutsInPlace, run, display };
+		const share = () => { shared = true; };
+		return { calls, questions, checkOutsInPlace, run, display, share };
 	}
 
 	test('is deferred, confirmed and offered only where the chat can change its workspace', () => {
@@ -146,6 +150,7 @@ suite('Pull request checkout tool', () => {
 			assertCanChangeWorkspace: unused,
 			resolvePullRequest: unused,
 			findClones: unused,
+			isCheckoutShared: unused,
 			canCheckOutInPlace: unused,
 			checkOutPullRequestInPlace: unused,
 			requestWorkspaceUpdate: unused,
@@ -224,7 +229,7 @@ suite('Pull request checkout tool', () => {
 		const linkedResult = await linked.run();
 		const unlinked = createHarness({ clones: [first], inPlace: [first], move: 'unchanged', linkFails: true, answers: ['inPlace'] });
 		const unlinkedResult = await unlinked.run();
-		const expectedCalls = [`resolve ${pullRequestUrl}`, `trust ${first.fsPath}`, `inspect ${first.fsPath}`, `move to ${first.fsPath} for ${pullRequestUrl} after turn-1, checking it out there first`, `check out in ${first.fsPath}`, `link ${pullRequestUrl}`];
+		const expectedCalls = [`resolve ${pullRequestUrl}`, `trust ${first.fsPath}`, `inspect ${first.fsPath}`, `move to ${first.fsPath} for ${pullRequestUrl} after turn-1, checking it out there first`, `check out in ${first.fsPath}`, `link ${pullRequestUrl} against refs/remotes/origin/main`];
 		assert.deepStrictEqual({ linked: linked.calls, unlinked: unlinked.calls, linkedDisplay: linked.display(linkedResult) }, {
 			linked: expectedCalls,
 			unlinked: expectedCalls,
@@ -232,6 +237,23 @@ suite('Pull request checkout tool', () => {
 		});
 		assert.match(linkedResult, /this chat's folder, on the new branch 'pr-123'\. Continue the user's task here\.$/);
 		assert.match(unlinkedResult, /on the new branch 'pr-123'\. Continue the user's task here\. Linking the pull request to this chat failed: The session is gone\.$/);
+	});
+
+	test('does not check out in a clone others work in, neither offering it nor once the chat moves', async () => {
+		const sharedClone = createHarness({ clones: [first], inPlace: [first], shared: true });
+		await sharedClone.run();
+		const sharedLater = createHarness({ answers: ['1', 'inPlace'] });
+		await sharedLater.run();
+		sharedLater.share();
+		const checkOutError = await sharedLater.checkOutsInPlace[0]().then(() => undefined, (error: Error) => error.message);
+		assert.deepStrictEqual({ sharedClone: { calls: sharedClone.calls, questions: sharedClone.questions }, sharedLater: { calls: sharedLater.calls, checkOutError } }, {
+			// Not even trust is asked, as it is only needed to inspect the clone for checking out in place
+			sharedClone: { calls: [`resolve ${pullRequestUrl}`, `move to a worktree of ${first.fsPath} for ${pullRequestUrl} after turn-1`], questions: [] },
+			sharedLater: {
+				calls: [`resolve ${pullRequestUrl}`, `trust ${second.fsPath}`, `inspect ${second.fsPath}`, `move to ${second.fsPath} for ${pullRequestUrl} after turn-1, checking it out there first`],
+				checkOutError: `Pull request microsoft/vscode#123 was not checked out in ${second.fsPath}, because another chat or session now works there. Check it out again to use a new worktree.`,
+			},
+		});
 	});
 
 	test('refuses before asking about or reading a clone when the chat cannot change its workspace, cannot move to a worktree of the clone, or the clone is not trusted', async () => {

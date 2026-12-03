@@ -52,8 +52,12 @@ export interface IChatIsolationHost {
 	isolateChatFolder?(session: URI, chat: URI, folder: URI, credentials: IAgentHostCredentialSource | undefined): Promise<URI>;
 	/** Whether a move of folders of `chat` on their own is already scheduled, which a move of the chat must not race. */
 	hasPendingFolderIsolation?(chat: URI): boolean;
-	/** Records the pull request checked out in the folder `chat` moved to as its artifact, and associates it with that folder. */
-	linkChatPullRequest?(session: URI, chat: URI, pullRequestUrl: string, credentials: IAgentHostCredentialSource | undefined): Promise<void>;
+	/**
+	 * Records the pull request checked out in the folder `chat` moved to as its artifact, associates it with that folder
+	 * when the folder's GitHub repository is the pull request's, and, given `baseBranch`, compares the chat's Branch
+	 * Changes against it.
+	 */
+	linkChatPullRequest?(session: URI, chat: URI, pullRequestUrl: string, credentials: IAgentHostCredentialSource | undefined, baseBranch: string | undefined): Promise<void>;
 }
 
 /** How {@link ISessionWorkspaceConversionService.requestChatIsolation} moves a chat. */
@@ -82,6 +86,8 @@ export interface ISessionWorkspaceUpdateOptions {
 
 /** What {@link ISessionWorkspaceUpdateOptions.prepareFolder} changed in the requested folder. */
 export interface IPreparedSessionWorkspaceFolder {
+	/** The branch the chat's Branch Changes compare against once it moved into the folder. */
+	readonly baseBranch?: string;
 	/** Undoes the preparation. */
 	restore(): Promise<void>;
 }
@@ -115,6 +121,8 @@ interface IPendingSessionWorkspaceConversion {
 	readonly pullRequestUrl?: string;
 	/** See {@link ISessionWorkspaceUpdateOptions.prepareFolder}. */
 	readonly prepareFolder?: () => Promise<IPreparedSessionWorkspaceFolder>;
+	/** The {@link IPreparedSessionWorkspaceFolder.baseBranch} of the requested folder's preparation, once it ran. */
+	preparedBaseBranch?: string;
 	readonly initiatingClientId: string;
 	readonly prompt: string | undefined;
 	readonly showTransition: boolean;
@@ -746,7 +754,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			return;
 		}
 		try {
-			await this._chatIsolationHost.linkChatPullRequest(URI.parse(pending.owner), pending.chat, pending.pullRequestUrl, pending.credentials);
+			await this._chatIsolationHost.linkChatPullRequest(URI.parse(pending.owner), pending.chat, pending.pullRequestUrl, pending.credentials, pending.preparedBaseBranch);
 		} catch (error) {
 			this._logService.warn(`[SessionWorkspaceConversionService] Failed to link ${pending.pullRequestUrl} to ${pending.chat.toString()}: ${toErrorMessage(error)}`);
 		}
@@ -815,6 +823,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		};
 		try {
 			preparedFolder = await pending.prepareFolder?.();
+			pending.preparedBaseBranch = preparedFolder?.baseBranch;
 			assertWorkspace();
 			if (pending.replaceSessionWorkspace) {
 				const sessionDirectory = this._stateManager.getSessionSummary(session.toString())?.workingDirectories?.[0];
@@ -976,6 +985,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			throw new Error('The workspace-less session changed while waiting for workspace trust.');
 		}
 		const preparedFolder = await pending.prepareFolder?.();
+		pending.preparedBaseBranch = preparedFolder?.baseBranch;
 		let resolvedWorkspace: IResolvedWorkspace;
 		try {
 			resolvedWorkspace = await this._resolveWorkspace(session, chat, workspaceFolder, isolation, workspaceTrustRequired, initiatingClientId, prompt, state.config?.values, pending.credentials, pending.pullRequestUrl);

@@ -1257,6 +1257,7 @@ suite('WorktreeIsolation', () => {
 		let hiddenChanges = false;
 		let pullRequestBranchExists = false;
 		let hookFails = false;
+		let baseFetchFails = false;
 		let onFetch: (() => void) | undefined;
 		const calls: string[] = [];
 		// Git switches before it runs the post-checkout hook, whose failure fails the command.
@@ -1275,7 +1276,13 @@ suite('WorktreeIsolation', () => {
 			revParse: async (_root, expression) => expression === 'HEAD' ? head : expression === 'refs/heads/pr-42' ? 'pull-request-commit' : undefined,
 			hasUncommittedChanges: async (_root, options) => dirty || (hiddenChanges && options?.strict === true),
 			branchExists: async (_root, name) => name === 'pr-42' && pullRequestBranchExists,
-			fetch: async (_root, branch) => { calls.push(`fetch ${branch.name}`); onFetch?.(); },
+			fetch: async (_root, branch) => {
+				calls.push(`fetch ${branch.name}`);
+				onFetch?.();
+				if (baseFetchFails && branch.name === 'upstream/main') {
+					throw new Error('Could not fetch');
+				}
+			},
 			createBranch: async (_root, name, options) => { calls.push(`create ${name} at ${options?.startPoint} track=${options?.track} checkout=${options?.checkout}`); switchTo(name); },
 			checkout: async (_root, treeish) => { calls.push(`checkout ${treeish}`); switchTo(treeish); },
 			deleteRefs: async (_root, refs) => { calls.push(`delete ${refs.join(', ')}`); },
@@ -1304,7 +1311,10 @@ suite('WorktreeIsolation', () => {
 		const changedDuringFetch = await failureOf(isolation.checkOutPullRequestInPlace(clone, resolved));
 		onFetch = undefined;
 		dirty = false;
+		// A stale base does not stop the checkout.
+		baseFetchFails = true;
 		const checkout = await isolation.checkOutPullRequestInPlace(clone, resolved);
+		baseFetchFails = false;
 		await checkout.restore();
 		const committedTo = await isolation.checkOutPullRequestInPlace(clone, resolved);
 		head = 'new-commit';
@@ -1323,7 +1333,7 @@ suite('WorktreeIsolation', () => {
 		const hookFailure = await failureOf(isolation.checkOutPullRequestInPlace(clone, resolved));
 
 		const cannotCheckOut = `Pull request #42 can no longer be checked out in '${repoRoot.fsPath}': it must be on its default branch with no uncommitted changes, and without a branch named 'pr-42'.`;
-		assert.deepStrictEqual({ cleanInPlace, withChanges, withHiddenChanges, withBranch, onAnotherBranch, refused, changedDuringFetch, hookFailure, branchAfterHookFailure: currentBranch, branchName: checkout.branchName, calls }, {
+		assert.deepStrictEqual({ cleanInPlace, withChanges, withHiddenChanges, withBranch, onAnotherBranch, refused, changedDuringFetch, hookFailure, branchAfterHookFailure: currentBranch, branchName: checkout.branchName, baseBranch: checkout.baseBranch, calls }, {
 			cleanInPlace: true,
 			withChanges: false,
 			withHiddenChanges: false,
@@ -1334,16 +1344,17 @@ suite('WorktreeIsolation', () => {
 			hookFailure: 'post-checkout hook failed',
 			branchAfterHookFailure: 'main',
 			branchName: 'pr-42',
+			baseBranch: 'refs/remotes/upstream/main',
 			calls: [
 				// The clone changed while fetching
-				'fetch upstream/feature/pr',
-				'fetch upstream/feature/pr', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
+				'fetch upstream/feature/pr', 'fetch upstream/main',
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
 				// A commit on the branch keeps it
-				'fetch upstream/feature/pr', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'commit',
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'commit',
 				// So do changes only a strict status reports
-				'fetch upstream/feature/pr', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'hidden changes',
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'hidden changes',
 				// A checkout that failed after it switched is undone, also when the hook fails switching back
-				'fetch upstream/feature/pr', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
+				'fetch upstream/feature/pr', 'fetch upstream/main', 'create pr-42 at refs/remotes/upstream/feature/pr track=true checkout=true', 'checkout main', 'delete refs/heads/pr-42',
 			],
 		});
 	});

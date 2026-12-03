@@ -170,6 +170,8 @@ export interface IPullRequestClones {
 /** A pull request checked out in a clone itself. */
 export interface IPullRequestInPlaceCheckout {
 	readonly branchName: string;
+	/** The pull request's base branch, as a remote-tracking ref, which the checkout is reviewed against. */
+	readonly baseBranch: string;
 	/**
 	 * While the clone is still on {@link branchName} as it was checked out, without commits or changes since, checks the
 	 * branch it was on out again and deletes {@link branchName}.
@@ -1538,6 +1540,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	async checkOutPullRequestInPlace(clone: IPullRequestClone, pullRequest: IResolvedPullRequest): Promise<IPullRequestInPlaceCheckout> {
 		const { repositoryRoot, remote } = clone;
 		const branchName = getPullRequestBranchName(pullRequest.number);
+		const baseBranch = toRemoteBranch(remote.name, pullRequest.baseRef);
 		const cannotCheckOut = () => new Error(localize('agentHost.pullRequest.cannotCheckOutInPlace', "Pull request #{0} can no longer be checked out in '{1}': it must be on its default branch with no uncommitted changes, and without a branch named '{2}'.", pullRequest.number, repositoryRoot.fsPath, branchName));
 		// Serialized with worktree creation in the same repository, which fetches into it too.
 		const checkedOut = await this._worktreeCreationSequencer.queue(repositoryRoot.toString(), async () => {
@@ -1551,6 +1554,12 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				await this._gitService.fetch(repositoryRoot, headBranch, { timeout: 60_000 });
 			} catch (error) {
 				throw new Error(localize('agentHost.pullRequest.fetchFailed', "Couldn't fetch branch '{0}' of pull request #{1} from remote '{2}': {3}", pullRequest.headRef, pullRequest.number, remote.name, errorMessage(error)));
+			}
+			// Branch Changes compare against the base, which a failed fetch only leaves stale, as for a worktree of the pull request.
+			try {
+				await this._gitService.fetch(repositoryRoot, baseBranch, { timeout: 60_000 });
+			} catch (error) {
+				this._logService.warn(`[${this._logLabel}] Failed to fetch base branch '${pullRequest.baseRef}' of pull request #${pullRequest.number}: ${errorMessage(error)}`);
 			}
 			// The user can keep working in the clone while the fetch runs.
 			if (await this._getInPlaceCheckoutBase(clone, pullRequest.number) !== previous) {
@@ -1572,6 +1581,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		this._logService.info(`[${this._logLabel}] Checked out pull request #${pullRequest.number} ('${pullRequest.headRef}') on '${branchName}' in '${repositoryRoot.fsPath}'`);
 		return {
 			branchName,
+			baseBranch: baseBranch.ref,
 			restore: () => this._worktreeCreationSequencer.queue(repositoryRoot.toString(), () => this._restorePullRequestCheckout(repositoryRoot, branchName, checkedOut.previous, checkedOut.head)),
 		};
 	}

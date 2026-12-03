@@ -37,6 +37,11 @@ export interface IPullRequestCheckoutToolAccessor {
 	 */
 	findClones(chat: URI, turnId: string, pullRequest: IResolvedPullRequest): Promise<IPullRequestClones>;
 	/**
+	 * Whether a chat or session other than `chat` works in the clone's checkout, whose files checking a pull request
+	 * out in it would change.
+	 */
+	isCheckoutShared(chat: URI, clone: IPullRequestClone): Promise<boolean>;
+	/**
 	 * Whether the pull request can be checked out in the clone itself (see
 	 * {@link IAgentHostWorktreeIsolation.canCheckOutPullRequestInPlace}). Asks the user to trust the clone first,
 	 * unless the chat's tools are auto-approved, and throws when it is not trusted.
@@ -51,8 +56,11 @@ export interface IPullRequestCheckoutToolAccessor {
 	 * chat moves into it, and is restored when the move then fails.
 	 */
 	requestWorkspaceUpdate(chat: URI, turnId: string, folder: URI, isolation: boolean, pullRequestUrl: string, checkOutInPlace?: () => Promise<IPullRequestInPlaceCheckout>): boolean;
-	/** Links the pull request checked out in the chat's folder to the chat. */
-	linkPullRequest(chat: URI, pullRequestUrl: string): Promise<void>;
+	/**
+	 * Links the pull request checked out in the chat's folder to the chat, and, given `baseBranch`, compares the chat's
+	 * Branch Changes against it.
+	 */
+	linkPullRequest(chat: URI, pullRequestUrl: string, baseBranch?: string): Promise<void>;
 }
 
 const cloneQuestionId = 'pullRequestClone';
@@ -215,7 +223,8 @@ async function checkOut(accessor: IPullRequestCheckoutToolAccessor | undefined, 
 	accessor.assertCanChangeWorkspace(chat, turnId, clone.repositoryRoot);
 
 	let inPlace = false;
-	if (accessor.canAskUser(context.chatUri) && await accessor.canCheckOutInPlace(chat, turnId, clone, pullRequest.number)) {
+	// Checking the pull request out in a checkout others work in would change their files.
+	if (accessor.canAskUser(context.chatUri) && !await accessor.isCheckoutShared(chat, clone) && await accessor.canCheckOutInPlace(chat, turnId, clone, pullRequest.number)) {
 		const folderName = basename(clone.repositoryRoot) || clone.repositoryRoot.fsPath;
 		const answer = await askServerToolSingleSelect(stateManager, context, turnId, {
 			id: checkoutQuestionId,
@@ -242,15 +251,21 @@ async function checkOut(accessor: IPullRequestCheckoutToolAccessor | undefined, 
 	}
 
 	const branchName = getPullRequestBranchName(pullRequest.number);
-	const checkOutInPlace = () => accessor.checkOutPullRequestInPlace(clone, pullRequest);
+	const checkOutInPlace = async () => {
+		// Others may have started working in the clone since the user chose.
+		if (await accessor.isCheckoutShared(chat, clone)) {
+			throw new Error(localize('checkoutPullRequest.checkoutShared', "Pull request {0} was not checked out in {1}, because another chat or session now works there. Check it out again to use a new worktree.", name, clone.repositoryRoot.fsPath));
+		}
+		return accessor.checkOutPullRequestInPlace(clone, pullRequest);
+	};
 	if (accessor.requestWorkspaceUpdate(chat, turnId, clone.repositoryRoot, false, pullRequest.url, checkOutInPlace)) {
 		return `${scheduledResultPrefix} ${name} in ${folder} on the new branch '${branchName}', and moving this chat there, is scheduled. End this turn now without calling more tools or replying. The host will check the pull request out, move only this chat, and continue the original task automatically. Other chats remain unchanged.`;
 	}
 	// The chat already works in the clone, so nothing waits for the turn to end.
-	await checkOutInPlace();
+	const checkout = await checkOutInPlace();
 	const checkedOut = `Pull request ${name} is checked out in ${folder}, this chat's folder, on the new branch '${branchName}'. Continue the user's task here.`;
 	try {
-		await accessor.linkPullRequest(chat, pullRequest.url);
+		await accessor.linkPullRequest(chat, pullRequest.url, checkout.baseBranch);
 	} catch (error) {
 		return `${checkedOut} Linking the pull request to this chat failed: ${toErrorMessage(error)}`;
 	}

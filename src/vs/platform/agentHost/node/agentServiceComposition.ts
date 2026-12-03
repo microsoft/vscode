@@ -355,6 +355,7 @@ export function createAgentServiceComposition(
 					assertCanChangeWorkspace: (chat, turnId, folder) => requireWorkspaceConversion().assertCanUpdateSessionWorkspace(chat, turnId, turnTracker.getInitiatorClientId(chat.toString(), turnId), folder),
 					resolvePullRequest: (chat, pullRequestUrl) => pullRequestResolver.resolve(pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), chatOwnership.getChatOwner(chat.toString())),
 					findClones: (chat, turnId, pullRequest) => agentService!.findPullRequestClones(chat, turnTracker.getInitiatorClientId(chat.toString(), turnId), pullRequest),
+					isCheckoutShared: (chat, clone) => agentService!.isCheckoutInUseByOthers(chat, clone.repositoryRoot),
 					canCheckOutInPlace: async (chat, turnId, clone, pullRequestNumber) => {
 						// Reading the working tree can run what the repository configures.
 						await requireWorkspaceConversion().requireWorkspaceTrust(chat, clone.repositoryRoot, turnTracker.getInitiatorClientId(chat.toString(), turnId));
@@ -364,7 +365,7 @@ export function createAgentServiceComposition(
 					requestWorkspaceUpdate: (chat, turnId, folder, isolation, pullRequestUrl, checkOutInPlace) => requireWorkspaceConversion().requestSessionWorkspaceUpdate(
 						chat, turnId, folder, isolation, turnTracker.getInitiatorClientId(chat.toString(), turnId), callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat),
 						{ pullRequestUrl, ...(checkOutInPlace ? { prepareFolder: checkOutInPlace } : {}) }),
-					linkPullRequest: (chat, pullRequestUrl) => agentService!.linkChatPullRequest(URI.parse(chatOwnership.requireChatOwner(chat.toString())), chat, pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat)),
+					linkPullRequest: (chat, pullRequestUrl, baseBranch) => agentService!.linkChatPullRequest(URI.parse(chatOwnership.requireChatOwner(chat.toString())), chat, pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), baseBranch),
 				},
 			),
 		);
@@ -391,7 +392,7 @@ export function createAgentServiceComposition(
 			setChatWorkingDirectory: (session, chat, directory, replaceSessionWorkspace, expectedSessionDirectories, additionalDirectories) => agentService!.setChatWorkingDirectory(session, chat, directory, replaceSessionWorkspace, expectedSessionDirectories, additionalDirectories),
 			isolateChatFolder: (session, chat, folder, credentials) => agentService!.isolateChatFolder(session, chat, folder, credentials),
 			hasPendingFolderIsolation: chat => folderIsolationService.value?.isRequested(chat.toString()) === true,
-			linkChatPullRequest: (session, chat, pullRequestUrl, credentials) => agentService!.linkChatPullRequest(session, chat, pullRequestUrl, credentials),
+			linkChatPullRequest: (session, chat, pullRequestUrl, credentials, baseBranch) => agentService!.linkChatPullRequest(session, chat, pullRequestUrl, credentials, baseBranch),
 		}));
 		services.set(ISessionWorkspaceConversionService, workspaceConversionService.value);
 		folderIsolationService.value = owned.add(instantiationService.createInstance(FolderIsolationService, {
