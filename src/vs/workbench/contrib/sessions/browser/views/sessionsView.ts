@@ -48,6 +48,7 @@ import { IWorkspaceFolderRepositories } from '../workspaceFolderRepositories.js'
 import { SessionsInScope } from '../sessionScope.js';
 import { SessionsWindowScopeController } from './sessionsWindowScopeController.js';
 import { SessionsWindowChats } from './sessionsWindowChats.js';
+import { SessionsActivityBar } from './sessionsActivityBar.js';
 import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, NO_LABEL_FILTER_ID, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { ISessionLabelsService } from '../sessionLabelsService.js';
 import { SessionsViewHasLabelsContext } from './sessionLabelActions.js';
@@ -68,6 +69,8 @@ import { PANEL_SECTION_BORDER } from '../../../../common/theme.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { getMainWindowHost, ISessionHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { ISessionsService } from '../sessionsService.js';
+import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ISessionDraftsService } from '../sessionDraftsService.js';
 import { IScheduledChatsService } from '../scheduledChatsService.js';
 import { IChatScheduledRequest } from '../../../chat/common/model/chatViewModel.js';
@@ -576,6 +579,7 @@ export class SessionsView extends ViewPane {
 	private readonly scoped: IObservable<boolean> | undefined;
 	private readonly windowScope: SessionsWindowScopeController;
 	private readonly windowChats: SessionsWindowChats;
+	private sessionsActivityBar: SessionsActivityBar | undefined;
 
 	constructor(
 		options: ISessionsViewOptions,
@@ -592,6 +596,7 @@ export class SessionsView extends ViewPane {
 		@ISessionsProvidersService private readonly sessionsProvidersService: ISessionsProvidersService,
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@ISessionsService private readonly sessionsService: ISessionsService,
+		@ICommandService private readonly commandService: ICommandService,
 		@ISessionComparisonService private readonly sessionComparisonService: ISessionComparisonService,
 		@IHostService private readonly hostService: IHostService,
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
@@ -722,7 +727,20 @@ export class SessionsView extends ViewPane {
 			return work && ((item: IPendingSessionItem) => item.isQuickChat !== true && !!item.folderUri && work.worksInScope(item.folderUri));
 		});
 		const sessionsContainer = DOM.append(parent, $('.agent-sessions-container'));
-		this.sidebarSplitViewContainer = DOM.append(sessionsContainer, $('.agent-sessions-sidebar-splitview-container'));
+		const sidebarBody = DOM.append(sessionsContainer, $('.agent-sessions-sidebar-body'));
+		const activityBar = this.sessionsActivityBar = this._register(this.instantiationService.createInstance(SessionsActivityBar, sidebarBody, () => this.sessionsControl?.focus(), () => {
+			// Another docked label starts over: its sessions replace the ones that were open, on a new session
+			this.sessionsService.closeAllSessions();
+			this.commandService.executeCommand(NEW_SESSION_ACTION_ID);
+		}));
+		this.sidebarSplitViewContainer = DOM.append(sidebarBody, $('.agent-sessions-sidebar-splitview-container'));
+		this._register(runOnChange(activityBar.visible, () => this.layoutSidebarSplitView()));
+		this._register(this.sessionsManagementService.onDidStartSession(session => {
+			const labelId = activityBar.selectedLabel.get();
+			if (labelId) {
+				this.sessionLabelsService.updateSessionLabels([session.sessionId], { add: [labelId] });
+			}
+		}));
 
 		// Sessions section (top, fills available space)
 		const sessionsSection = DOM.append(this.sidebarSplitViewContainer, $('.agent-sessions-section'));
@@ -802,6 +820,7 @@ export class SessionsView extends ViewPane {
 			focusNewSessionInput: () => this.sessionsService.focusActiveSession(),
 			scoped: this.scoped,
 			sessionScope,
+			dockedLabels: activityBar,
 			pendingSessionScope,
 			scopeBar: scopePickFixed,
 			scopePickFixed,
@@ -928,6 +947,7 @@ export class SessionsView extends ViewPane {
 		// A collapsed view, or one in a hidden part of the window, would count down a notice the user can't see.
 		listNotification.setVisible(this.isBodyVisible());
 		this._register(this.onDidChangeBodyVisibility(() => listNotification.setVisible(this.isBodyVisible())));
+		this._register(this.onDidChangeBodyVisibility(() => this.updateSessionsActivityBar()));
 		this._register(this.undoService.registerPresenter({
 			isVisible: () => this.isBodyVisible(),
 			show: notice => listNotification.show(notice),
@@ -1006,7 +1026,7 @@ export class SessionsView extends ViewPane {
 			onDidChange: Event.None,
 			layout: height => {
 				sessionsSection.style.height = `${height}px`;
-				this.sessionsControl?.layout(this.sessionsControlContainer?.offsetHeight ?? 0, this.currentBodyWidth);
+				this.sessionsControl?.layout(this.sessionsControlContainer?.offsetHeight ?? 0, this.sidebarSplitViewContainer?.clientWidth ?? this.currentBodyWidth);
 			},
 		};
 
@@ -1014,6 +1034,7 @@ export class SessionsView extends ViewPane {
 		const aiVisibilityChanged = observableSignalFromEvent(this, this.scopedContextKeyService.onDidChangeContext);
 		this._register(autorun(reader => {
 			aiVisibilityChanged.read(reader);
+			this.updateSessionsActivityBar();
 			this.refreshCustomizationsPresentation(reader);
 		}));
 
@@ -1626,6 +1647,7 @@ export class SessionsView extends ViewPane {
 
 		this.currentBodyHeight = height;
 		this.currentBodyWidth = width;
+		this.updateSessionsActivityBar();
 		this.updateHeaderLayout();
 		this.refreshCustomizationsPresentation();
 		this.layoutSidebarSplitView();
@@ -1634,7 +1656,12 @@ export class SessionsView extends ViewPane {
 			return;
 		}
 
-		this.sessionsControl.layout(this.sessionsControlContainer.offsetHeight, width);
+		this.sessionsControl.layout(this.sessionsControlContainer.offsetHeight, this.sidebarSplitViewContainer?.clientWidth ?? width);
+	}
+
+	/** The bar shows in the window's column, apart from the view, so it shows only while the view does. */
+	private updateSessionsActivityBar(): void {
+		this.sessionsActivityBar?.setEnabled(this.isBodyVisible() && !isPhoneLayout(this.layoutService) && this.scopedContextKeyService.contextMatchesRules(ChatContextKeys.enabled));
 	}
 
 	private layoutSidebarSplitView(): void {

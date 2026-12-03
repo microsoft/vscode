@@ -7,7 +7,7 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposa
 import { Event, Emitter } from '../../base/common/event.js';
 import { onUnexpectedError } from '../../base/common/errors.js';
 import { alert } from '../../base/browser/ui/aria/aria.js';
-import { EventType, addDisposableListener, getClientArea, size, IDimension, isAncestorUsingFlowTo, computeScreenAwareSize, getActiveDocument, getWindows, getActiveWindow, isActiveDocument, getWindow, getWindowId, getActiveElement, Dimension, isHTMLElement } from '../../base/browser/dom.js';
+import { EventType, addDisposableListener, getClientArea, size, IDimension, isAncestorUsingFlowTo, computeScreenAwareSize, getActiveDocument, getWindows, getActiveWindow, isActiveDocument, getWindow, getWindowId, getActiveElement, Dimension, isHTMLElement, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
 import { onDidChangeFullscreen, isFullscreen, isWCOEnabled } from '../../base/browser/browser.js';
 import { isWindows, isLinux, isMacintosh, isWeb, isIOS } from '../../base/common/platform.js';
 import { EditorInputCapabilities, GroupIdentifier, isResourceEditorInput, IUntypedEditorInput, pathsToEditors } from '../common/editor.js';
@@ -49,6 +49,8 @@ import { mark } from '../../base/common/performance.js';
 import { IExtensionService } from '../services/extensions/common/extensions.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { DeferredPromise, Promises } from '../../base/common/async.js';
+import { autorun } from '../../base/common/observable.js';
+import { registerSessionsActivityBarHost, SessionsActivityBarColumn } from './parts/sessions/sessionsActivityBarHost.js';
 import { IBannerService } from '../services/banner/browser/bannerService.js';
 import { IPaneCompositePartService } from '../services/panecomposite/browser/panecomposite.js';
 import { AuxiliaryBarPart } from './parts/auxiliarybar/auxiliaryBarPart.js';
@@ -325,6 +327,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 	private titleBarPartView!: ISerializableView;
 	private bannerPartView!: ISerializableView;
 	private activityBarPartView!: ISerializableView;
+	/** The Sessions Activity Bar column, beside the activity bar, shown while the bar of a Sessions list is in it. */
+	private sessionsActivityBarColumn: SessionsActivityBarColumn | undefined;
 	private sideBarPartView!: ISerializableView;
 	private panelPartView!: ISerializableView;
 	private auxiliaryBarPartView!: ISerializableView;
@@ -1801,9 +1805,24 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			this.chatPartView = chatPart;
 		}
 
+		const sessionsActivityBarColumn = this.sessionsActivityBarColumn = this._register(new SessionsActivityBarColumn());
+		this._register(registerSessionsActivityBarHost(this.mainContainer, sessionsActivityBarColumn));
+
 		this.workbenchGrid = this.createWorkbenchGrid();
 		this.mainContainer.prepend(this.workbenchGrid.element);
 		this.mainContainer.setAttribute('role', 'application');
+		// Applied on the next frame, so the grid does not change while it lays out the view whose bar enters the column
+		const sessionsActivityBarScheduler = this._register(new MutableDisposable());
+		this._register(autorun(reader => {
+			sessionsActivityBarColumn.occupied.read(reader);
+			sessionsActivityBarScheduler.value ??= scheduleAtNextAnimationFrame(getWindow(this.mainContainer), () => {
+				sessionsActivityBarScheduler.clear();
+				const visible = sessionsActivityBarColumn.occupied.read(undefined);
+				if (this.workbenchGrid.isViewVisible(sessionsActivityBarColumn) !== visible) {
+					this.workbenchGrid.setViewVisible(sessionsActivityBarColumn, visible);
+				}
+			});
+		}));
 		this.logStartupLayout();
 
 		this.listenToGridPartVisibility();
@@ -1873,10 +1892,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		if (this.chatPartView) {
 			viewMap[Parts.CHAT_PART] = this.chatPartView;
 		}
+		if (this.sessionsActivityBarColumn) {
+			viewMap[SessionsActivityBarColumn.ID] = this.sessionsActivityBarColumn;
+		}
 
 		const workbenchGrid = SerializableGrid.deserialize(
 			this.createGridDescriptor(),
-			{ fromJSON: ({ type }: { type: Parts }) => viewMap[type] },
+			{ fromJSON: ({ type }: { type: string }) => viewMap[type] },
 			{ proportionalLayout: false }
 		);
 		workbenchGrid.edgeSnapping = this.state.runtime.mainWindowFullscreen;
@@ -2578,6 +2600,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			} else {
 				this.workbenchGrid.moveViewTo(this.auxiliaryBarPartView, [2, 0]);
 			}
+		}
+
+		// The Sessions Activity Bar column stays on the outer edge of the secondary side bar
+		if (this.sessionsActivityBarColumn) {
+			const column = this.sessionsActivityBarColumn;
+			const columnSize = this.workbenchGrid.isViewVisible(column) ? column.minimumWidth : Sizing.Invisible(column.minimumWidth);
+			this.workbenchGrid.moveView(column, columnSize, this.auxiliaryBarPartView, sideBarPosition === Position.LEFT ? Direction.Right : Direction.Left);
 		}
 
 		// Maintain focus after moving parts
@@ -3639,7 +3668,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		editor.size -= chat.visible ? chat.size : 0;
 	}
 
-	private arrangeMiddleSectionNodes(nodes: { editor: ISerializedNode; chat?: ISerializedNode; panel: ISerializedNode; activityBar: ISerializedNode; sideBar: ISerializedNode; auxiliaryBar: ISerializedNode }, availableWidth: number, availableHeight: number): ISerializedNode[] {
+	private arrangeMiddleSectionNodes(nodes: { editor: ISerializedNode; chat?: ISerializedNode; panel: ISerializedNode; activityBar: ISerializedNode; sessionsActivityBar?: ISerializedNode; sideBar: ISerializedNode; auxiliaryBar: ISerializedNode }, availableWidth: number, availableHeight: number): ISerializedNode[] {
 		const activityBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN) ? 0 : nodes.activityBar.size;
 		const sideBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN) ? 0 : nodes.sideBar.size;
 		const auxiliaryBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN) ? 0 : nodes.auxiliaryBar.size;
@@ -3728,7 +3757,21 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 		}
 
+		// The Sessions Activity Bar column, on the outer edge of the secondary side bar
+		if (nodes.sessionsActivityBar) {
+			this.insertBesideNode(result, nodes.auxiliaryBar, nodes.sessionsActivityBar, sideBarPosition === Position.LEFT);
+		}
+
 		return result;
+	}
+
+	private insertBesideNode(siblings: ISerializedNode[], reference: ISerializedNode, node: ISerializedNode, after: boolean): boolean {
+		const index = siblings.indexOf(reference);
+		if (index !== -1) {
+			siblings.splice(after ? index + 1 : index, 0, node);
+			return true;
+		}
+		return siblings.some(sibling => sibling.type === 'branch' && this.insertBesideNode(sibling.data, reference, node, after));
 	}
 
 	private createGridDescriptor(): ISerializedGrid {
@@ -3825,8 +3868,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			};
 		}
 
+		const sessionsActivityBarNode: ISerializedLeafNode | undefined = this.sessionsActivityBarColumn ? {
+			type: 'leaf',
+			data: { type: SessionsActivityBarColumn.ID },
+			size: this.sessionsActivityBarColumn.minimumWidth,
+			visible: this.sessionsActivityBarColumn.occupied.get()
+		} : undefined;
+
 		const middleSection: ISerializedNode[] = this.arrangeMiddleSectionNodes({
 			activityBar: activityBarNode,
+			sessionsActivityBar: sessionsActivityBarNode,
 			auxiliaryBar: auxiliaryBarNode,
 			editor: editorNode,
 			chat: chatNode,

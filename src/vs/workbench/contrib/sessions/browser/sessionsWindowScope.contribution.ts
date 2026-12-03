@@ -71,9 +71,9 @@ registerAction2(class OpenSessionLabelInNewWindowAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, section?: ISessionSection): Promise<void> {
-		if (section?.sessionLabel) {
-			const label = section.sessionLabel;
+	override async run(accessor: ServicesAccessor, sectionOrLabelId?: ISessionSection | string): Promise<void> {
+		const label = typeof sectionOrLabelId === 'string' ? accessor.get(ISessionLabelsService).getLabel(sectionOrLabelId) : sectionOrLabelId?.sessionLabel;
+		if (label) {
 			await openSessionsWindowScopeInNewWindow(accessor, { labels: [label.id], groups: [] }, { name: label.name, icon: Codicon.tag.id, color: label.color });
 		}
 	}

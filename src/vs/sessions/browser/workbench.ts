@@ -79,6 +79,7 @@ import { MobileNavigationStack } from './mobileNavigationStack.js';
 import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID, registerMobileSheetNavigation } from '../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { MobileTitlebarPart } from './parts/mobile/mobileTitlebarPart.js';
 import { observeSessionActivityBarSize, registerSessionActivityBarExternalHost, SessionActivityBarColumn } from '../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
+import { registerSessionsActivityBarHost, SessionsActivityBarColumn } from '../../workbench/browser/parts/sessions/sessionsActivityBarHost.js';
 import { getMobileViewportDimension, IMobileVisualViewport } from './parts/mobile/mobileVisualViewport.js';
 import { autorun, derived, IObservable } from '../../base/common/observable.js';
 import { ISessionsService } from '../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -464,6 +465,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected customViewGridPartView!: ISerializableView;
 	/** The column at the right of the side pane that the Session Activity Bar of the active chat shows in, in the desktop layout. */
 	private sessionActivityBarColumn: SessionActivityBarColumn | undefined;
+	/** The Sessions Activity Bar column, at the left of the window, shown while the bar of the Sessions list is in it. */
+	private sessionsActivityBarColumn: SessionsActivityBarColumn | undefined;
 	/** The size of the Session Activity Bar in {@link sessionActivityBarColumn}, chosen from its context menu. */
 	private sessionActivityBarSize: IObservable<MenuActivityBarSize> | undefined;
 	private sessionActivityBarSizeKey: IContextKey<string> | undefined;
@@ -1719,6 +1722,10 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			}));
 			viewMap[SessionActivityBarColumn.ID] = column;
 			this._register(registerSessionActivityBarExternalHost(this.mainContainer, column));
+
+			const sessionsColumn = this.sessionsActivityBarColumn = this._register(new SessionsActivityBarColumn());
+			viewMap[SessionsActivityBarColumn.ID] = sessionsColumn;
+			this._register(registerSessionsActivityBarHost(this.mainContainer, sessionsColumn));
 		}
 
 		const fromJSON = ({ type }: { type: string }) => viewMap[type];
@@ -1739,6 +1746,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}));
 		this._registerGridMaximizationListener();
 		this._registerSessionActivityBarColumn();
+		this._registerSessionsActivityBarColumn();
 
 		// If the editor is restored visible, it already has an established
 		// width, so a later reveal must not force an even split over it.
@@ -1864,6 +1872,34 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 				if (visible) {
 					this.workbenchGrid.resizeView(column, { width: column.minimumWidth, height: this.workbenchGrid.getViewSize(column).height });
 				}
+			}
+		};
+		this._register(autorun(reader => {
+			column.occupied.read(reader);
+			scheduler.value ??= scheduleAtNextAnimationFrame(getWindow(this.mainContainer), apply);
+		}));
+		this._register(this.workbenchGrid.onDidChangeViewMaximized(maximized => {
+			if (!maximized) {
+				apply();
+			}
+		}));
+	}
+
+	/**
+	 * Shows the Sessions Activity Bar column while the bar of the Sessions list is in it, on the next frame, so the grid
+	 * does not change while it lays out the view whose bar enters the column.
+	 */
+	private _registerSessionsActivityBarColumn(): void {
+		const column = this.sessionsActivityBarColumn;
+		if (!column) {
+			return;
+		}
+		const scheduler = this._register(new MutableDisposable());
+		const apply = () => {
+			scheduler.clear();
+			const visible = column.occupied.get();
+			if (!this.workbenchGrid.hasMaximizedView() && this.workbenchGrid.isViewVisible(column) !== visible) {
+				this.workbenchGrid.setViewVisible(column, visible);
 			}
 		};
 		this._register(autorun(reader => {
@@ -2036,6 +2072,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			visible: false
 		}] : [];
 
+		// The first column of the content row, at the left of the sessions side bar; shown once the bar of the Sessions list is in it.
+		const sessionsActivityBarColumnNodes: ISerializedLeafNode[] = this.sessionsActivityBarColumn ? [{
+			type: 'leaf',
+			data: { type: SessionsActivityBarColumn.ID },
+			size: this.sessionsActivityBarColumn.minimumWidth,
+			visible: false
+		}] : [];
+
 		// Top right section: Chat Bar | Editor [| Auxiliary Bar] | Custom View Grid (horizontal).
 		// When docked, the auxiliary bar is inside the editor part and
 		// omitted from the grid; otherwise it is its own trailing grid column.
@@ -2065,6 +2109,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 						{
 							type: 'branch',
 							data: [
+								...sessionsActivityBarColumnNodes,
 								sideBarNode,
 								...this._topRightSectionChildren(chatColumn, editorNode, auxiliaryBarNode, customViewGridNode),
 								...sessionActivityBarColumnNodes,
@@ -2089,7 +2134,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// Content section: Sidebar | Right section (horizontal)
 		const contentSection: ISerializedNode = {
 			type: 'branch',
-			data: [sideBarNode, rightSection, ...sessionActivityBarColumnNodes],
+			data: [...sessionsActivityBarColumnNodes, sideBarNode, rightSection, ...sessionActivityBarColumnNodes],
 			size: contentHeight
 		};
 

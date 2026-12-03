@@ -326,6 +326,11 @@ interface ISessionsListControlOptions {
 	readonly scoped?: IObservable<boolean>;
 	/** List-side window scope; providers retain their complete inventories. */
 	readonly sessionScope?: IObservable<ReadonlySet<string> | undefined>;
+	readonly dockedLabels?: {
+		readonly selectedLabel: IObservable<string | undefined>;
+		isDocked(labelId: string): boolean;
+		toggle(labelId: string): void;
+	};
 	readonly pendingSessionScope?: IObservable<((item: IPendingSessionItem) => boolean) | undefined>;
 	/**
 	 * Whether grouping by time lists the sessions without a workspace in the "Chats" section, flat, as the other groupings
@@ -1126,6 +1131,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this.options.sessionScope) {
 			this._register(runOnChange(this.options.sessionScope, () => this.update()));
 		}
+		if (this.options.dockedLabels) {
+			this._register(runOnChange(this.options.dockedLabels.selectedLabel, () => this.update()));
+		}
 		if (this.options.pendingSessionScope) {
 			this._register(runOnChange(this.options.pendingSessionScope, () => this.update()));
 		}
@@ -1877,10 +1885,13 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const availableLabels = new Set(this._sessionLabelsService.getLabels().map(label => label.id));
 		// Under a label filter, a workspace without the sessions it shows lists only when it has a selected label itself
 		const windowScope = this._windowScopeService.scope.get();
+		const dockedLabel = this.options.dockedLabels?.selectedLabel.get();
 		const isListedByLabels = (uri: URI) => {
 			const labelIds = this._sessionLabelsService.getWorkspaceLabels(this.getWorkspaceLabelKey(uri)).map(label => label.id);
 			// A window with a scope lists a workspace without the sessions it shows only when the workspace has one of the scope's labels
-			return this.filters.matchesLabels(labelIds, availableLabels) && (!windowScope || labelIds.some(labelId => windowScope.labels.includes(labelId)));
+			return this.filters.matchesLabels(labelIds, availableLabels)
+				&& (!dockedLabel || labelIds.includes(dockedLabel))
+				&& (!windowScope || labelIds.some(labelId => windowScope.labels.includes(labelId)));
 		};
 		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed, isListedByLabels) : undefined;
 		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
@@ -1897,10 +1908,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			providerIds: scopedProviderIds,
 			workspaces: this.workspacesService,
 		};
-		const pendingDraftItems = [
+		const pendingDraftItems = (dockedLabel ? [] : [
 			...(this.options.scheduledSessions?.get() ?? []),
 			...(scheduledOnly ? [] : draftsSection?.items ?? []),
-		].filter(item => matchesPendingSession(item, this.filters, pendingFilters)
+		]).filter(item => matchesPendingSession(item, this.filters, pendingFilters)
 			&& (this.options.pendingSessionScope?.get()?.(item) ?? true));
 		const showNavigationShortcuts = this.options.showNavigationShortcuts?.() === true;
 
@@ -1952,6 +1963,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			scopedProviderIds,
 			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees)
 				&& this.filters.matchesLabels(this.getEffectiveLabels(session).map(label => label.id), availableLabels)
+				&& (!dockedLabel || this.getEffectiveLabels(session).some(label => label.id === dockedLabel))
 				&& (!windowScope || matchesSessionsWindowScope(windowScope, session, this.getEffectiveLabels(session).map(label => label.id), this._sessionGroupsService)),
 			matchesInboxScope: session => this.filters.matchesInboxScope(session, undefined, this.workspacesService),
 			hasInboxScope: this.filters.hasInboxScope,
@@ -4970,6 +4982,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (grouping === SessionsGrouping.Label && isLabelSection(section.id)) {
 			groups.push(['1_state', [this.getMarkAllSessionsReadAction(() => section.summarySessions ?? section.sessions)]]);
 			if (section.sessionLabel) {
+				const dockedLabels = this.options.dockedLabels;
+				if (dockedLabels) {
+					const labelId = section.sessionLabel.id;
+					organize.push(toAction({
+						id: 'sessions.toggleDockedLabel',
+						label: dockedLabels.isDocked(labelId)
+							? localize('undockLabel', "Undock from Sessions Activity Bar")
+							: localize('dockLabel', "Dock in Sessions Activity Bar"),
+						run: () => dockedLabels.toggle(labelId),
+					}));
+				}
 				groups.push(['4_manage', this.getLabelManageActions(section.sessionLabel)]);
 			}
 		}
