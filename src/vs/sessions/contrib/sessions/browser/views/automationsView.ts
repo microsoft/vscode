@@ -28,7 +28,6 @@ import { IActionViewItemService } from '../../../../../platform/actions/browser/
 import { SubmenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { getAutomationAfterDate } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
-import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -379,8 +378,6 @@ class AutomationCardsSection extends Disposable {
 	private partialState: AutomationCatalogueState = 'ready';
 	private partialUnavailableProviders: readonly IAutomationProviderDescriptor[] = [];
 	private manageRemotesVisible = false;
-	private managedDisconnectedProviderIds: ReadonlySet<string> = new Set();
-	private ignoredGitHubEnvironmentProviderIds: ReadonlySet<string> = new Set();
 	private pendingFocusAutomationId: string | undefined;
 	private focusRequestGeneration = 0;
 
@@ -403,7 +400,6 @@ class AutomationCardsSection extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@IRemoteAgentHostService private readonly remoteAgentHostService: IRemoteAgentHostService,
-		@IMissionControlEnvironmentService private readonly missionControlEnvironmentService: IMissionControlEnvironmentService,
 	) {
 		super();
 		// Storage restores the preference; delayed storage echoes must not overwrite live input.
@@ -1225,7 +1221,7 @@ class AutomationCardsSection extends Disposable {
 		emptyDescription.textContent = localize('noAutomationsDesc', "Describe what you want to automate, then choose when it runs.");
 		const manageRemotesTarget = DOM.append(this.unavailableContainer, $('div.automations-manage-remotes-target'));
 		const description = DOM.append(this.unavailableContainer, $('div.automations-cards-state-description.automations-cards-unavailable-message'));
-		description.textContent = localize('automationsUnavailableDescription', "One or more providers are disconnected, disabled, or do not support automations.");
+		description.textContent = localize('automationsUnavailableDescription', "One or more providers are disabled or do not support automations.");
 		return { createButton: this.renderStateCreateButton(this.unavailableContainer), description, manageRemotesTarget };
 	}
 
@@ -1263,12 +1259,9 @@ class AutomationCardsSection extends Disposable {
 			const presentation = getAutomationRemoteStatusPresentation(
 				unavailableProviders,
 				configuredEntries,
-				this.missionControlEnvironmentService.hosts.read(reader).map(host => host.id),
 				remoteManagementEnabled,
 			);
-			const managedDisconnectedProviderIds = presentation.replacedTunnelProviderIds;
-			const ignoredGitHubEnvironmentProviderIds = presentation.ignoredGitHubEnvironmentProviderIds;
-			const visible = catalogueState === 'unavailable' && managedDisconnectedProviderIds.size > 0;
+			const visible = catalogueState === 'unavailable' && presentation.replacedTunnelProviderIds.size > 0;
 			const connectedCount = getConnectedAutomationRemoteCount(presentation.tunnelEntries, this.remoteAgentHostService.connections);
 			const countLabel = localize('automationsDetectedRemotes', "{0}/{1} remotes detected", connectedCount, presentation.tunnelEntries.length);
 			count.textContent = countLabel;
@@ -1277,20 +1270,11 @@ class AutomationCardsSection extends Disposable {
 				this.focusRoot.focus();
 			}
 			container.style.display = visible ? '' : 'none';
-			const managedProvidersChanged = managedDisconnectedProviderIds.size !== this.managedDisconnectedProviderIds.size
-				|| [...managedDisconnectedProviderIds].some(id => !this.managedDisconnectedProviderIds.has(id));
-			const ignoredProvidersChanged = ignoredGitHubEnvironmentProviderIds.size !== this.ignoredGitHubEnvironmentProviderIds.size
-				|| [...ignoredGitHubEnvironmentProviderIds].some(id => !this.ignoredGitHubEnvironmentProviderIds.has(id));
-			if (this.manageRemotesVisible !== visible || managedProvidersChanged || ignoredProvidersChanged) {
+			if (this.manageRemotesVisible !== visible) {
 				this.manageRemotesVisible = visible;
-				this.managedDisconnectedProviderIds = managedDisconnectedProviderIds;
-				this.ignoredGitHubEnvironmentProviderIds = ignoredGitHubEnvironmentProviderIds;
-				if (catalogueState === 'unavailable') {
-					this.renderUnavailableMessage(this.unavailableDescription, unavailableProviders);
+				if (catalogueState === 'unavailable' && automations.length > 0) {
 					const hasPartialMessage = this.renderUnavailableMessage(this.partialStateMessage, unavailableProviders);
-					if (automations.length > 0) {
-						this.partialStateContainer.style.display = hasPartialMessage || visible ? '' : 'none';
-					}
+					this.partialStateContainer.style.display = hasPartialMessage || visible ? '' : 'none';
 				}
 			}
 		}));
@@ -1330,6 +1314,7 @@ class AutomationCardsSection extends Disposable {
 			return;
 		}
 		const isError = catalogueState === 'error';
+		this.partialErrorIcon.style.display = '';
 		this.partialStateContainer.style.display = '';
 		this.partialStateContainer.classList.toggle('automations-cards-partial-state-error', isError);
 		if (catalogueState === 'unavailable') {
@@ -1342,11 +1327,11 @@ class AutomationCardsSection extends Disposable {
 	}
 
 	private renderUnavailableMessage(container: HTMLElement, unavailableProviders: readonly IAutomationProviderDescriptor[]): boolean {
-		const visibleProviders = unavailableProviders.filter(provider =>
-			!this.ignoredGitHubEnvironmentProviderIds.has(provider.id)
-			&& (!this.manageRemotesVisible || !this.managedDisconnectedProviderIds.has(provider.id)));
-		const reasons = getUnavailableAutomationsReasons(visibleProviders);
-		const suppressedAllReasons = unavailableProviders.length > 0 && visibleProviders.length === 0;
+		const reasons = getUnavailableAutomationsReasons(unavailableProviders);
+		const suppressedAllReasons = unavailableProviders.length > 0 && reasons.length === 0;
+		if (container === this.partialStateMessage) {
+			this.partialErrorIcon.style.display = suppressedAllReasons ? 'none' : '';
+		}
 		container.style.display = suppressedAllReasons ? 'none' : '';
 		if (reasons.length === 1) {
 			container.textContent = reasons[0];

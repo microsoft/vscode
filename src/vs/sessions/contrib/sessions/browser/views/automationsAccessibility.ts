@@ -12,7 +12,6 @@ import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../
 import { getAutomationAfterDate } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
@@ -61,7 +60,7 @@ class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplement
 				localize('automationsCustomView.help.panel', "Use {0} to open or close the Terminal below Automations. Use {1} to open or close Output. New local terminals start in your user profile because this view has no active session workspace.", '<keybinding:workbench.action.terminal.toggleTerminal>', '<keybinding:workbench.action.output.toggleOutput>'),
 			] : []),
 			localize('automationsCustomView.help.settings', "By default, Shared automations and run history only include shared automations you created. When cloud automations are enabled, the View options menu in the view header offers Refresh cloud automations to reload definitions and history. When shared automations created by others or with unknown creators are discovered, this menu also offers Show automations created by others to include their automations and runs. This preference is remembered on this machine. Use the arrow keys to reach View options, Enter or Space to open its menu, and Escape to close it."),
-			localize('automationsCustomView.help.manageRemotes', "When a dev tunnel is disconnected and remote management is enabled, the unavailable message shows how many dev tunnels are detected followed by Manage Remotes. Tab to this link and press Enter or Space to open Remote Environments, where you can manage dev tunnels. GitHub Environments do not appear in Automations warnings or this count."),
+			localize('automationsCustomView.help.manageRemotes', "When a dev tunnel is disconnected and remote management is enabled, the remote status shows how many dev tunnels are detected followed by Manage Remotes. Tab to this link and press Enter or Space to open Remote Environments, where you can manage dev tunnels. GitHub Environments do not appear in this count."),
 			localize('automationsCustomView.help.disabled', "Disabled automations are shown by default and sort last within Your automations or Shared automations. The View options menu always offers Show disabled automations, even when cloud automations are disabled. Activate it to show or hide disabled automations in both sections. Your choice is remembered on this machine. Shared automations is hidden when none of its cards remain visible; use View options to reveal disabled shared automations. Empty states offer Show disabled at the end of the description only when they represent automations hidden by this filter. Tab to this text action and press Enter or Space to reveal them. The empty state and Built-in Templates are shown when no cards remain visible. Run history and the Accessible View are not filtered."),
 			localize('automationsCustomView.help.authority', "Automations run on their selected provider, not in this window. Creation and changes require an available provider that supports automations. Run now requests execution from that provider; a disconnected or unsupported provider never falls back to local execution. To use another provider, duplicate the automation. The original history stays with its provider, and an enabled original keeps scheduling until you disable it."),
 			localize('automationsCustomView.help.conditions', "For Agent Host automations, expand Advanced Settings in the automation dialog with Enter or Space, then Tab to Disable after. Advanced Settings starts collapsed. Select End Date opens the shared calendar and time picker. A saved end date appears on that button; activate it to change the date, or choose Clear to remove it. You can also ask an agent in chat to set an end date and time. Manual runs remain available after the end date. Use Remove end date in a card's More menu to clear the end date. Removing the end date does not enable a disabled automation."),
@@ -120,7 +119,6 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const configurationService = accessor.get(IConfigurationService);
 		const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
-		const missionControlEnvironmentService = accessor.get(IMissionControlEnvironmentService);
 		const storageService = accessor.get(IStorageService);
 		const restoreFocus = createFocusRestorer(layoutService);
 		return new AccessibleContentProvider(
@@ -146,7 +144,6 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 				const remoteStatusPresentation = getAutomationRemoteStatusPresentation(
 					unavailableProviders,
 					remoteAgentHostService.configuredEntries,
-					missionControlEnvironmentService.hosts.get().map(host => host.id),
 					remoteManagementEnabled,
 				);
 				return buildAutomationsAccessibleContent(
@@ -248,7 +245,7 @@ export function buildAutomationsAccessibleContent(automations: readonly IAutomat
 	} else if (catalogueState === 'unavailable') {
 		lines.push(unavailableProviders.length > 0
 			? formatUnavailableAutomationsMessage(unavailableProviders)
-			: localize('automationsAccessibleView.unavailable', "Some automations are unavailable. One or more providers are disconnected, disabled, or do not support automations."));
+			: localize('automationsAccessibleView.unavailable', "Some automations are unavailable. One or more providers are disabled or do not support automations."));
 	} else if (catalogueState === 'error') {
 		lines.push(localize('automationsAccessibleView.loadError', "Unable to load automations."));
 	} else {
