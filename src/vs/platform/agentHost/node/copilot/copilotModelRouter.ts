@@ -26,11 +26,17 @@ export interface IModelRouterCandidate {
 	readonly facts?: string;
 }
 
+export interface IModelRouterRecentTurn {
+	readonly prompt: string;
+	readonly response: string;
+	readonly route?: string;
+}
+
 export interface IModelRouterFollowUp {
 	readonly currentModel: string;
 	readonly currentEffort: string | undefined;
-	/** The chat's recent turns, oldest first: each user prompt and the final assistant text. */
-	readonly recentTurns: readonly { readonly prompt: string; readonly response: string }[];
+	/** The chat's recent turns, oldest first: each user prompt, the final assistant text, and the route the turn ran on when this router picked it. */
+	readonly recentTurns: readonly IModelRouterRecentTurn[];
 	readonly turns: number;
 	readonly lastTurnState: string | undefined;
 	readonly lastTurnToolCalls: number;
@@ -55,6 +61,8 @@ export interface IModelRouterPick {
 	readonly probabilities: Readonly<Record<string, number>>;
 	/** Expected effort rank, from 0 (low) to 4 (max). */
 	readonly effortScore?: number;
+	/** For a follow-up: the route of the earlier turn its message carries on with, or no route for new work, and how likely that answer is. */
+	readonly carriesOn?: { readonly route: string | undefined; readonly probability: number };
 	/** The facts about the turn the decision was told, which can be fewer or shorter than it was offered. */
 	readonly facts?: readonly string[];
 	/** The call behind this pick. A picker that reports it has its decision shown in the chat. */
@@ -101,14 +109,12 @@ const CONTINUATION = /^\s*(ok(ay)?|yes|yep|sure|continue|proceed|next|go ahead|d
 /** How many earlier turns a follow-up decision sees. */
 const RECENT_TURNS = 4;
 
-/** The thresholds a follow-up must clear to move a running chat to the route its message fits. */
+/** What decides whether a follow-up moves a running chat to the route its message fits. */
 export const modelRouterSwitchPolicy = {
-	/** How sure the picker must be about the new model. */
-	minPickProbability: 0.6,
-	/** How far the new model must lead the current one, so a near tie does not move the chat. */
-	minLead: 0.25,
-	/** Turns to stay put after a switch, so one chat cannot flap between models. */
-	cooldownTurns: 2,
+	/** From this on, the message carries on with an earlier turn, and the chat runs on that turn's route. */
+	minCarriesOn: 0.5,
+	/** How sure the picker must be about the route for new work: the same bar as for a first message. */
+	minPickProbability: MIN_PICK_CONFIDENCE,
 } as const;
 
 /** How far a follow-up's score must move from the current effort, so a borderline score does not change it. */
@@ -145,29 +151,28 @@ export function decideModelRouterEffort({ current, score, supported }: IModelRou
 }
 
 /** Whether a follow-up moves the chat, or the rule that kept it where it is. */
-export type ModelRouterSwitchDecision = 'switch' | 'samePick' | 'lowScore' | 'smallLead' | 'cooldown';
+export type ModelRouterSwitchDecision = 'switch' | 'returns' | 'carriesOn' | 'samePick' | 'lowScore';
 
 export interface IModelRouterSwitchInput {
 	readonly currentModel: string;
 	readonly pick: IModelRouterPick;
-	readonly turnsSinceSwitch: number | undefined;
 }
 
-/** Decides whether a follow-up moves the chat: it does when its message clearly fits another route. */
-export function decideModelRouterSwitch({ currentModel, pick, turnsSinceSwitch }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
+/**
+ * Decides whether a follow-up moves the chat. A message that carries on with an earlier turn runs on
+ * that turn's route, which is where the chat is unless it left that work for a question on the side.
+ * Any other message is new work, and goes to the route it fits as a first message does.
+ */
+export function decideModelRouterSwitch({ currentModel, pick }: IModelRouterSwitchInput): ModelRouterSwitchDecision {
 	const policy = modelRouterSwitchPolicy;
+	if (pick.carriesOn?.route && pick.carriesOn.probability >= policy.minCarriesOn) {
+		return pick.carriesOn.route === currentModel ? 'carriesOn' : 'returns';
+	}
 	if (!pick.model || pick.model === currentModel) {
 		return 'samePick';
 	}
-	const pickProbability = pick.probabilities[pick.model] ?? pick.confidence;
-	if (pickProbability < policy.minPickProbability) {
+	if ((pick.probabilities[pick.model] ?? pick.confidence) < policy.minPickProbability) {
 		return 'lowScore';
-	}
-	if (pickProbability - (pick.probabilities[currentModel] ?? 0) < policy.minLead) {
-		return 'smallLead';
-	}
-	if (turnsSinceSwitch !== undefined && turnsSinceSwitch < policy.cooldownTurns) {
-		return 'cooldown';
 	}
 	return 'switch';
 }
@@ -313,7 +318,10 @@ export class CopilotModelRouter {
 			followUp: {
 				currentModel: routeKey(current),
 				currentEffort,
-				recentTurns: previousTurns.slice(-RECENT_TURNS).map(turn => ({ prompt: turn.message.text, response: finalResponseText(turn) })),
+				recentTurns: previousTurns.slice(-RECENT_TURNS).map(turn => {
+					const route = routeOfTurn(turn, router, routes);
+					return { prompt: turn.message.text, response: finalResponseText(turn), ...(route ? { route } : {}) };
+				}),
 				turns: previousTurns.length,
 				lastTurnState: lastTurn?.state,
 				lastTurnToolCalls: toolCalls.length,
@@ -328,28 +336,27 @@ export class CopilotModelRouter {
 			this._logService.warn(`[ModelRouter] ${request.chat}: follow-up pick failed; staying on ${current.model.id}`, error);
 			return { ...stay, ...decisionsOf(context, current, stay.routed, { request: pickRequest, error }) };
 		}
-		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick, turnsSinceSwitch: turnsSinceLastSwitch(previousTurns) });
-		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${describeDecision(pick)}`);
+		const outcome = decideModelRouterSwitch({ currentModel: routeKey(current), pick });
+		this._logService.info(`[ModelRouter] ${request.chat}: follow-up ${outcome}; current=${current.model.id} pick=${pick.model}${pick.carriesOn ? ` carriesOn=${pick.carriesOn.route ?? 'new work'} (${pick.carriesOn.probability})` : ''}${describeDecision(pick)}`);
 		const effort = router.effort === 'auto' && !current.effort
 			? decideModelRouterEffort({ current: currentEffort, score: pick.effortScore, supported: current.supportedEfforts })
 			: this._effortFor(context, current, undefined);
-		const target = routes.find(route => routeKey(route) === pick.model);
-		if (outcome !== 'switch' || !target) {
+		const target = routes.find(route => routeKey(route) === (outcome === 'returns' ? pick.carriesOn?.route : pick.model));
+		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, note: describeStay(outcome, routeKey(current)) });
 		}
-		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick });
+		const note = outcome === 'returns' ? localize('modelRouter.decision.returns', "The chat went back to {0}: the message carries on with earlier work there, so the routes' scores were not used.", routeKey(target)) : undefined;
+		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick, note });
 	}
 }
 
 /** The rule that kept a chat on `route` when the decision named another one. */
 function describeStay(outcome: ModelRouterSwitchDecision, route: string): string | undefined {
 	switch (outcome) {
+		case 'carriesOn':
+			return localize('modelRouter.decision.carriesOn', "The chat stayed on {0}: the message carries on with earlier work there, so the routes' scores were not used.", route);
 		case 'lowScore':
 			return localize('modelRouter.decision.lowScore', "The chat stayed on {0}: a route must score {1} or more to move it.", route, modelRouterSwitchPolicy.minPickProbability);
-		case 'smallLead':
-			return localize('modelRouter.decision.smallLead', "The chat stayed on {0}: a route must lead the chat's route by {1} or more to move it.", route, modelRouterSwitchPolicy.minLead);
-		case 'cooldown':
-			return localize('modelRouter.decision.cooldown', "The chat stayed on {0}: it moved in its last {1} turns, and stays put that long after a move.", route, modelRouterSwitchPolicy.cooldownTurns);
 		default:
 			return undefined;
 	}
@@ -466,6 +473,16 @@ function finalResponseText(turn: Turn): string {
 	return '';
 }
 
+/** The route an earlier turn ran on, when this router picked it and still has that route. */
+function routeOfTurn(turn: Turn, router: IModelRouter, routes: readonly IResolvedModelRoute[]): string | undefined {
+	const routed = readUsageInfoMeta(turn.usage).modelRouted;
+	if (routed?.router !== router.name) {
+		return undefined;
+	}
+	const route = currentRouteOf(routes, { model: routed.chosenModel, effort: routed.effort, ...(routed.routeName ? { routeName: routed.routeName } : {}), ...(routed.routeReference ? { routeReference: routed.routeReference } : {}) });
+	return route && routeKey(route);
+}
+
 /**
  * The model and effort the chat last ran on, and the router that picked them. A pick counts as
  * that router's only while no other selection came after it: a later turn that selected another
@@ -530,10 +547,4 @@ function isOnLongContext(turns: readonly Turn[]): boolean {
 		}
 	}
 	return false;
-}
-
-/** How many turns a chat has stayed on its model since a turn last changed it, or `undefined` when none did. */
-function turnsSinceLastSwitch(turns: readonly Turn[]): number | undefined {
-	const last = turns.findLastIndex(turn => readUsageInfoMeta(turn.usage).modelRouted?.switchedFrom);
-	return last < 0 ? undefined : turns.length - 1 - last;
 }

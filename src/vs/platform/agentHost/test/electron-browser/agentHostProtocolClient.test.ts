@@ -13,6 +13,7 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationError, errorHandler, getErrorCode, setUnexpectedErrorHandler, transformErrorForSerialization, transformErrorFromSerialization } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { autorun, observableValue } from '../../../../base/common/observable.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -53,7 +54,7 @@ import { isActionKnownToVersion, PROTOCOL_VERSION } from '../../common/state/pro
 import { ActionType, AuthRequiredReason, type ActionEnvelope, type ChatTurnCompleteAction, type ChatTurnStartedAction, type SessionActiveClientSetAction, type SessionActiveClientRemovedAction, type SessionTitleChangedAction } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { chatReducer } from '../../common/state/sessionReducers.js';
-import { AuthenticateTargetKind, ClientProtocolError, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot } from '../../common/state/sessionProtocol.js';
+import { AuthenticateTargetKind, ClientProtocolError, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot, isMcpServerAuthenticateTarget } from '../../common/state/sessionProtocol.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
@@ -1715,6 +1716,151 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual(findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey), { enabled: false, trustedUris: [] });
 	});
 
+	test('workspace trust evaluates remote workspace candidates via getUriTrustInfo for Dev Containers', async () => {
+		const transport = disposables.add(new TestProtocolTransport());
+		const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+		const identity = `vscode-remote://${authority}`;
+		const containerFolder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/repo' });
+		const secondFolder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/other' });
+		const onDidChangeTrustedFolders = disposables.add(new Emitter<void>());
+		const onDidChangeFolders = disposables.add(new Emitter<void>());
+		let folders: URI[] = [containerFolder];
+		const trustedFolders = new Set<string>([containerFolder.toString()]);
+		const trustService = new class extends TestWorkspaceTrustManagementService {
+			override onDidChangeTrustedFolders = onDidChangeTrustedFolders.event;
+			override getTrustedUris() { return [URI.file('/Users/alex/repo')]; }
+			override async getUriTrustInfo(uri: URI) {
+				return { uri, trusted: trustedFolders.has(uri.toString()) };
+			}
+		};
+		const client = disposables.add(new AgentHostProtocolClient(
+			identity,
+			transport,
+			{
+				resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
+				workspaceTrustCandidates: { getUris: () => folders, onDidChange: onDidChangeFolders.event },
+			},
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			trustService,
+			createWorkspaceTrustServices().request,
+		));
+		await connectClient(client, transport);
+		await timeout(0);
+		const afterConnect = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		// Unrelated folder trust change must not transiently revoke the Dev Container folder.
+		transport.sentMessages.length = 0;
+		onDidChangeTrustedFolders.fire();
+		await timeout(0);
+		const messagesAfterUnrelatedChange = transport.sentMessages.length;
+
+		// Adding a second trusted folder updates the forwarded list; revoking trust clears it.
+		folders = [containerFolder, secondFolder];
+		trustedFolders.add(secondFolder.toString());
+		onDidChangeFolders.fire();
+		await timeout(0);
+		const afterAddFolder = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		transport.sentMessages.length = 0;
+		trustedFolders.clear();
+		onDidChangeTrustedFolders.fire();
+		await timeout(0);
+		const afterRevoke = findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey);
+
+		assert.deepStrictEqual({ afterConnect, messagesAfterUnrelatedChange, afterAddFolder, afterRevoke }, {
+			afterConnect: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+			messagesAfterUnrelatedChange: 0,
+			afterAddFolder: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString(), URI.file('/workspaces/other').toString()] },
+			afterRevoke: { enabled: true, trustedUris: [] },
+		});
+	});
+
+	test('workspace trust matches remote trust authorities and canonical SSH authorities from getTrustedUris', async () => {
+		const hexPlainMybox = 'ssh-remote+7b22686f73744e616d65223a226d79626f78227d';
+		const mappedTransport = disposables.add(new TestProtocolTransport());
+		const mappedTrust = new TestWorkspaceTrustManagementService();
+		mappedTrust.trustedUris = [
+			URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+mybox', path: '/home/dev/repo' }),
+			URI.from({ scheme: Schemas.vscodeRemote, authority: hexPlainMybox, path: '/home/dev/hex' }),
+			URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+other', path: '/other' }),
+		];
+		const mappedClient = disposables.add(new AgentHostProtocolClient('ssh://mybox', mappedTransport, undefined, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, mappedTrust, createWorkspaceTrustServices().request));
+		mappedClient.setRemoteTrustAuthorities(['ssh-remote+mybox']);
+		await connectClient(mappedClient, mappedTransport);
+
+		const hexEditorTransport = disposables.add(new TestProtocolTransport());
+		const hexEditorIdentity = `vscode-remote://${hexPlainMybox}`;
+		const hexEditorClient = disposables.add(new AgentHostProtocolClient(
+			hexEditorIdentity,
+			hexEditorTransport,
+			{ resourceUris: createEditorRemoteAgentHostResourceUriMapper(hexPlainMybox, agentHostAuthority(hexEditorIdentity)) },
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			mappedTrust,
+			createWorkspaceTrustServices().request,
+		));
+		await connectClient(hexEditorClient, hexEditorTransport);
+
+		assert.deepStrictEqual({
+			mapped: findRootConfigValue(mappedTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+			hexEditor: findRootConfigValue(hexEditorTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+		}, {
+			mapped: { enabled: true, trustedUris: [URI.file('/home/dev/repo').toString(), URI.file('/home/dev/hex').toString()] },
+			hexEditor: { enabled: true, trustedUris: [URI.file('/home/dev/repo').toString(), URI.file('/home/dev/hex').toString()] },
+		});
+	});
+
+	test('workspace trust tracks folders approved via RequestAgentHostWorkspaceTrustExtensionMethod for canonical-backed remotes', async () => {
+		const transport = disposables.add(new TestProtocolTransport());
+		const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+		const identity = `vscode-remote://${authority}`;
+		const approved = new Set<string>();
+		const trustService = new class extends TestWorkspaceTrustManagementService {
+			override getTrustedUris() { return []; }
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: approved.has(uri.toString()) }; }
+		};
+		const requestService = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				approved.add(options.uri.toString());
+				return true;
+			}
+		};
+		const client = disposables.add(new AgentHostProtocolClient(
+			identity,
+			transport,
+			{ resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)) },
+			new NullLogService(),
+			createPermissionService(),
+			new TestConfigurationService(),
+			NullTelemetryService,
+			workspaceTrustEnablementService,
+			trustService,
+			requestService,
+		));
+		await connectClient(client, transport);
+		transport.sentMessages.length = 0;
+
+		transport.fireExtensionRequest(91, RequestAgentHostWorkspaceTrustExtensionMethod, {
+			workspace: URI.file('/workspaces/extra').toString(),
+		});
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			forwardedTrust: findRootConfigValue(transport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+			response: transport.sentMessages.at(-1),
+		}, {
+			forwardedTrust: { enabled: true, trustedUris: [URI.file('/workspaces/extra').toString()] },
+			response: { jsonrpc: '2.0', id: 91, result: { trusted: true } },
+		});
+	});
+
 	test('exposes client-owned connection kind independently of host identity', async () => {
 		const kinds = [undefined, AgentHostClientConnectionKind.WebPubSub, AgentHostClientConnectionKind.MissionControl, AgentHostClientConnectionKind.SSH];
 		const actual = [];
@@ -1857,7 +2003,7 @@ suite('AgentHostProtocolClient', () => {
 	test('retains targeted MCP authentication independently for reconnect replay', async () => {
 		const { client, transport } = createClient();
 		const resource = 'https://mcp.slack.com';
-		const target = (customizationId: string) => ({ kind: AuthenticateTargetKind.McpServer, session: 'other-agent://tenant/session', customizationId });
+		const target = (customizationId: string) => ({ kind: AuthenticateTargetKind.McpServer as const, session: 'other-agent://tenant/session', customizationId });
 		const send = async (params: AuthenticateParams) => {
 			const pending = client.authenticate(params);
 			const request = transport.sentMessages[transport.sentMessages.length - 1] as JsonRpcRequest;
@@ -1869,7 +2015,7 @@ suite('AgentHostProtocolClient', () => {
 		await send({ resource, scopes: ['read'], token: 'second-token', target: target('second') });
 		await send({ resource, scopes: ['read'], token: '', target: target('first') });
 
-		assert.deepStrictEqual([...client['_authentication'].values()].map(entry => [entry.params.token, entry.params.target?.customizationId]), [
+		assert.deepStrictEqual([...client['_authentication'].values()].map(entry => [entry.params.token, isMcpServerAuthenticateTarget(entry.params.target) ? entry.params.target.customizationId : undefined]), [
 			['provider-token', undefined],
 			['second-token', 'second'],
 		]);
@@ -1920,7 +2066,7 @@ suite('AgentHostProtocolClient', () => {
 				return `copilot-sealed.v1.${request.key.key_id}.ciphertext`;
 			}));
 			await initialize(client, transport);
-			const target = { kind: AuthenticateTargetKind.McpServer, session: 'opaque-session://tenant/id', customizationId: 'server/one' };
+			const target = { kind: AuthenticateTargetKind.McpServer as const, session: 'opaque-session://tenant/id', customizationId: 'server/one' };
 			const provider = await acknowledgeAuthentication(transport, client.authenticate({ resource, token: 'provider-token', scopes: ['write', 'read'], expiresIn: 300, idToken: 'id-token' }));
 			const mcp = await acknowledgeAuthentication(transport, client.authenticate({ resource, token: 'mcp-token', scopes: ['read'], target }));
 			assert.deepStrictEqual({
@@ -3560,26 +3706,31 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
-	test('liveness watchdog does not time out local child-process connections', async () => {
-		const clock = sinon.useFakeTimers();
-		const transport = disposables.add(new TestProtocolTransport(AgentHostClientConnectionKind.Local));
-		const { client } = createClient(transport);
-		let closeCount = 0;
-		disposables.add(client.onDidClose(() => closeCount++));
-		disposables.add(toDisposable(() => {
-			client.dispose();
-			clock.restore();
-		}));
-		await clock.tickAsync(60_000);
+	for (const [label, connectionKind] of [
+		['local child-process', AgentHostClientConnectionKind.Local],
+		['remote extension host', AgentHostClientConnectionKind.RemoteExtensionHost],
+	] as const) {
+		test(`liveness watchdog does not time out ${label} connections`, async () => {
+			const clock = sinon.useFakeTimers();
+			const transport = disposables.add(new TestProtocolTransport(connectionKind));
+			const { client } = createClient(transport, undefined, { hasHighLoad: () => false });
+			let closeCount = 0;
+			disposables.add(client.onDidClose(() => closeCount++));
+			disposables.add(toDisposable(() => {
+				client.dispose();
+				clock.restore();
+			}));
+			await clock.tickAsync(60_000);
 
-		assert.deepStrictEqual({
-			sentPing: transport.sentMessages.some(isPingRequest),
-			closeCount,
-		}, {
-			sentPing: true,
-			closeCount: 0,
+			assert.deepStrictEqual({
+				sentPing: transport.sentMessages.some(isPingRequest),
+				closeCount,
+			}, {
+				sentPing: true,
+				closeCount: 0,
+			});
 		});
-	});
+	}
 
 	test('liveness stops after the connection is closed', async () => {
 		return runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
@@ -6781,7 +6932,7 @@ suite('AgentHostProtocolClient', () => {
 				transports[0].fireMessage({ jsonrpc: '2.0', id: first.id, result: {} });
 				await acknowledgeRoot(transports[0], 0);
 				await connecting;
-				const target = { kind: AuthenticateTargetKind.McpServer, session: 'opaque-session://tenant/id', customizationId: 'mcp/server' };
+				const target = { kind: AuthenticateTargetKind.McpServer as const, session: 'opaque-session://tenant/id', customizationId: 'mcp/server' };
 				const authenticatingMcp = client.authenticate({ resource, target, token: 'mcp-token' });
 				const mcp = await waitForRequestAtWithin(transports[0], 'authenticate', 1);
 				transports[0].fireMessage({ jsonrpc: '2.0', id: mcp.id, result: {} });
@@ -9309,6 +9460,107 @@ suite('AgentHostProtocolClient', () => {
 				await flushMicrotasks();
 				assert.deepStrictEqual(findRootConfigValue(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey), { enabled: true, trustedUris: [] });
 				client.dispose();
+			});
+		});
+
+		test('awaits deferred canonical workspace trust lookup before releasing queued requests on connect and reconnect', async function () {
+			this.timeout(10_000);
+			const authority = 'dev-container+2f55736572732f616c65782f7265706f';
+			const identity = `vscode-remote://${authority}`;
+			const folder = URI.from({ scheme: Schemas.vscodeRemote, authority, path: '/workspaces/repo' });
+			const transports: TestClientProtocolTransport[] = [];
+			let pendingTrust = new DeferredPromise<boolean>();
+			const trustService = new class extends TestWorkspaceTrustManagementService {
+				override getTrustedUris() { return []; }
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: await pendingTrust.p }; }
+			};
+			const client = disposables.add(new AgentHostProtocolClient(
+				identity,
+				() => {
+					const t = disposables.add(new TestClientProtocolTransport());
+					transports.push(t);
+					onDidCreateTransport.fire();
+					return t;
+				},
+				{
+					reconnectPolicy: immediateReconnectPolicy,
+					resourceUris: createEditorRemoteAgentHostResourceUriMapper(authority, agentHostAuthority(identity)),
+					workspaceTrustCandidates: { getUris: () => [folder] },
+				},
+				new NullLogService(),
+				createPermissionService(),
+				new TestConfigurationService(),
+				NullTelemetryService,
+				workspaceTrustEnablementService,
+				trustService,
+				createWorkspaceTrustServices().request,
+			));
+
+			// Initial connect: queue a session request while connecting; neither Connected nor the queued request may release until trust resolves.
+			let connectResolved = false;
+			const connectPromise = client.connect().then(() => { connectResolved = true; });
+			const initialListPromise = client.listSessions();
+			transports[0].connectDeferred.complete();
+			const initReq = await waitForRequest(transports[0], 'initialize');
+			transports[0].fireMessage({
+				jsonrpc: '2.0', id: initReq.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 5, agents: [] },
+			});
+			await flushMicrotasks();
+			const beforeConnectTrust = {
+				connectResolved,
+				state: client.connectionState,
+				listSent: findRequest(transports[0], 'listSessions') !== undefined,
+			};
+
+			pendingTrust.complete(true);
+			await connectPromise;
+			const initialListReq = await waitForRequest(transports[0], 'listSessions');
+			transports[0].fireMessage({ jsonrpc: '2.0', id: initialListReq.id, result: { items: [] } });
+			await initialListPromise;
+			const connectTrustIndex = transports[0].sentMessages.indexOf(findRootConfigNotification(transports[0].sentMessages, AgentHostWorkspaceTrustConfigKey));
+			const connectListIndex = transports[0].sentMessages.indexOf(initialListReq);
+
+			// Reconnect: defer canonical trust again and queue a request while reconnecting.
+			pendingTrust = new DeferredPromise<boolean>();
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const reconnectListPromise = client.listSessions();
+			const reconnectTransport = await waitForTransport(transports, 1);
+			reconnectTransport.connectDeferred.complete();
+			const reconnectReq = await waitForRequest(reconnectTransport, 'reconnect');
+			reconnectTransport.fireMessage({
+				jsonrpc: '2.0', id: reconnectReq.id,
+				result: { type: ReconnectResultType.Replay, actions: [], missing: [] },
+			});
+			await flushMicrotasks();
+			const beforeReconnectTrust = {
+				state: client.connectionState,
+				listSent: findRequest(reconnectTransport, 'listSessions') !== undefined,
+			};
+
+			pendingTrust.complete(true);
+			await waitForConnectedWithin(client);
+			const reconnectListReq = await waitForRequest(reconnectTransport, 'listSessions');
+			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: reconnectListReq.id, result: { items: [] } });
+			await reconnectListPromise;
+			const reconnectTrustIndex = reconnectTransport.sentMessages.indexOf(findRootConfigNotification(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey));
+			const reconnectListIndex = reconnectTransport.sentMessages.indexOf(reconnectListReq);
+
+			assert.deepStrictEqual({
+				beforeConnectTrust,
+				connectTrustValue: findRootConfigValue(transports[0].sentMessages, AgentHostWorkspaceTrustConfigKey),
+				connectTrustBeforeList: connectTrustIndex >= 0 && connectTrustIndex < connectListIndex,
+				beforeReconnectTrust,
+				reconnectTrustValue: findRootConfigValue(reconnectTransport.sentMessages, AgentHostWorkspaceTrustConfigKey),
+				reconnectTrustBeforeList: reconnectTrustIndex >= 0 && reconnectTrustIndex < reconnectListIndex,
+			}, {
+				beforeConnectTrust: { connectResolved: false, state: AgentHostClientState.Connecting, listSent: false },
+				connectTrustValue: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+				connectTrustBeforeList: true,
+				beforeReconnectTrust: { state: AgentHostClientState.Reconnecting, listSent: false },
+				reconnectTrustValue: { enabled: true, trustedUris: [URI.file('/workspaces/repo').toString()] },
+				reconnectTrustBeforeList: true,
 			});
 		});
 

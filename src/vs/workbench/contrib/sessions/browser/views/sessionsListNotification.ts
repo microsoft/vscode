@@ -19,6 +19,7 @@ import { autorun, observableValue } from '../../../../../base/common/observable.
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -42,6 +43,7 @@ class DismissActionViewItem extends ActionViewItem {
 export class SessionsListNotification extends Disposable {
 
 	private readonly notification = this._register(new MutableDisposable<DisposableStore>());
+	private readonly presentation = this._register(new MutableDisposable<DisposableStore>());
 	private accessibilityHelp: (() => AccessibleContentProvider) | undefined;
 	/** Whether the user can see the notices, such as while the view is expanded in a visible part of the window. */
 	private readonly visible = observableValue(this, true);
@@ -54,6 +56,7 @@ export class SessionsListNotification extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 	) {
 		super();
 	}
@@ -66,11 +69,11 @@ export class SessionsListNotification extends Disposable {
 	/** Shows a change or result for ten seconds, offering Undo when the notice can revert it. */
 	show(notice: ISessionsListNotice): ISessionsListNoticeHandle {
 		let message = notice.message;
-		const { store, element, label, closeBar, dismiss: dismissItem, progressClip } = this.createNotice(message, !!notice.undo && notice.showCountdown !== false);
+		const { store, presentation, element, label, closeBar, dismiss: dismissItem, progressClip } = this.createNotice(message, !!notice.undo && notice.showCountdown !== false);
 		store.add(toDisposable(() => notice.onDidClose?.()));
 		let undoButton: Button | undefined;
 		if (notice.undo) {
-			undoButton = store.add(new Button(element, { ...defaultButtonStyles, secondary: true, small: true }));
+			undoButton = presentation.add(new Button(element, { ...defaultButtonStyles, secondary: true, small: true }));
 			element.insertBefore(undoButton.element, closeBar.domNode);
 			undoButton.label = localize('undo', "Undo");
 			undoButton.setAriaLabel(localize('undoSessions', "Undo: {0}", message));
@@ -199,16 +202,52 @@ export class SessionsListNotification extends Disposable {
 	}
 
 	/** Replaces the current notice by a new one showing `message`, with Dismiss and, when `showBar` is set, the clip of a progress bar. */
-	private createNotice(message: string, showBar: boolean): { readonly store: DisposableStore; readonly element: HTMLElement; readonly label: HTMLElement; readonly closeBar: ActionBar; readonly dismiss: DismissActionViewItem; readonly progressClip: HTMLElement | undefined } {
+	private createNotice(message: string, showBar: boolean): { readonly store: DisposableStore; readonly presentation: DisposableStore; readonly element: HTMLElement; readonly label: HTMLElement; readonly closeBar: ActionBar; readonly dismiss: DismissActionViewItem; readonly progressClip: HTMLElement | undefined } {
 		this.notification.clear();
+		this.presentation.clear();
 		const store = this.notification.value = new DisposableStore();
+		const presentation = this.presentation.value = new DisposableStore();
 		const element = DOM.append(this.container, DOM.$('.sessions-list-notification'));
+		presentation.add(toDisposable(() => element.remove()));
+		const verticalOffset = 6;
+		let entrance: Animation | undefined;
+		if (!this.accessibilityService.isMotionReduced()) {
+			entrance = element.animate([
+				{ opacity: 0, transform: `translateY(${verticalOffset}px)` },
+				{ opacity: 1, transform: 'translateY(0)' },
+			], { duration: 150, easing: 'ease-out' });
+			presentation.add(toDisposable(() => entrance?.cancel()));
+		}
+		presentation.add(this.accessibilityService.onDidChangeReducedMotion(() => {
+			if (this.accessibilityService.isMotionReduced()) {
+				entrance?.cancel();
+				if (element.inert) {
+					this.presentation.clear();
+				}
+			}
+		}));
 		store.add(toDisposable(() => {
 			const hadFocus = DOM.isAncestor(DOM.getActiveElement(), element);
-			element.remove();
+			element.inert = true;
 			this.accessibilityHelp = undefined;
 			if (hadFocus) {
 				this.restoreFocus();
+			}
+			if (this._store.isDisposed || this.accessibilityService.isMotionReduced()) {
+				this.presentation.clear();
+			} else {
+				// Keep only the inert presentation alive; Undo and its lifetime end immediately.
+				const progress = entrance?.effect?.getComputedTiming().progress ?? 1;
+				const exit = element.animate([
+					{ opacity: progress, transform: `translateY(${verticalOffset * (1 - progress)}px)` },
+					{ opacity: 0, transform: `translateY(${verticalOffset}px)` },
+				], { duration: 100, easing: 'ease-out', fill: 'forwards' });
+				presentation.add(toDisposable(() => {
+					exit.onfinish = null;
+					exit.cancel();
+				}));
+				entrance?.cancel();
+				exit.onfinish = () => this.presentation.clear();
 			}
 		}));
 		const contextKeyService = store.add(this.contextKeyService.createScoped(element));
@@ -218,7 +257,7 @@ export class SessionsListNotification extends Disposable {
 		label.textContent = message;
 		store.add(this.hoverService.setupDelayedHover(label, () => ({ content: label.textContent ?? '' })));
 		let dismiss: DismissActionViewItem | undefined;
-		const closeBar = store.add(new ActionBar(element, { actionViewItemProvider: (action, options) => dismiss = new DismissActionViewItem(undefined, action, options) }));
+		const closeBar = presentation.add(new ActionBar(element, { actionViewItemProvider: (action, options) => dismiss = new DismissActionViewItem(undefined, action, options) }));
 		closeBar.push(store.add(new Action('sessions.dismissNotification', localize('dismiss', "Dismiss"), ThemeIcon.asClassName(Codicon.close), true, () => this.notification.clear())), { icon: true, label: false });
 		store.add(closeBar.onDidCancel(() => this.notification.clear()));
 		store.add(DOM.addDisposableListener(element, DOM.EventType.KEY_DOWN, event => {
@@ -232,7 +271,7 @@ export class SessionsListNotification extends Disposable {
 			progressClip = DOM.append(element, DOM.$('.sessions-list-notification-progress-clip'));
 			progressClip.setAttribute('aria-hidden', 'true');
 		}
-		return { store, element, label, closeBar, dismiss: dismiss!, progressClip };
+		return { store, presentation, element, label, closeBar, dismiss: dismiss!, progressClip };
 	}
 
 	/** Tells screen reader users on `target`, the notice's first control, how to open accessibility help. */

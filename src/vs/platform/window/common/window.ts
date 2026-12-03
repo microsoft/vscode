@@ -7,11 +7,10 @@ import { VSBuffer } from '../../../base/common/buffer.js';
 import { IStringDictionary } from '../../../base/common/collections.js';
 import { AGENTS_AUTHORITY } from '../../../base/common/network.js';
 import { PerformanceMark } from '../../../base/common/performance.js';
-import { isLinuxSnap, isMacintosh, isNative, isTahoeOrNewer, isWeb } from '../../../base/common/platform.js';
-import { env } from '../../../base/common/process.js';
+import { isMacintosh, isNative, isTahoeOrNewer, isWeb } from '../../../base/common/platform.js';
 import { URI, UriComponents, UriDto } from '../../../base/common/uri.js';
 import { ISandboxConfiguration } from '../../../base/parts/sandbox/common/sandboxTypes.js';
-import { IConfigurationService, isConfigured } from '../../configuration/common/configuration.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IEditorOptions } from '../../editor/common/editor.js';
 import { NativeParsedArgs } from '../../environment/common/argv.js';
 import { FileType } from '../../files/common/files.js';
@@ -105,14 +104,7 @@ export function isOpenedAuxiliaryWindow(candidate: IOpenedMainWindow | IOpenedAu
 	return typeof (candidate as IOpenedAuxiliaryWindow).parentId === 'number';
 }
 
-export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions {
-
-	/**
-	 * Opens the new empty window in Agents mode, showing the sessions of this
-	 * folder. Ignored where the window can't switch into Agents mode.
-	 */
-	readonly agentsModeScope?: URI;
-}
+export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions { }
 
 /** A multi-root workspace of an editor window. */
 export interface IAgentsWindowWorkspace {
@@ -236,6 +228,7 @@ export const enum AgentsWindowOpenSource {
 	ParallelWorkSameWindow = 'parallelWorkSameWindow',
 	ParallelWorkAllWindows = 'parallelWorkAllWindows',
 	WelcomeTryOut = 'welcomeTryOut',
+	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
 	AgentsLauncher = 'agentsLauncher',
@@ -268,6 +261,7 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ParallelWorkSameWindow:
 		case AgentsWindowOpenSource.ParallelWorkAllWindows:
 		case AgentsWindowOpenSource.WelcomeTryOut:
+		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:
 		case AgentsWindowOpenSource.AgentsLauncher:
@@ -461,21 +455,14 @@ export function getTitleBarStyle(configurationService: IConfigurationService): T
 	return TitlebarStyle.CUSTOM; // default to custom on all OS
 }
 
-export function getWindowControlsStyle(configurationService: IConfigurationService, snapEnvironment?: { isLinuxSnap: boolean; xdgSessionType: string | undefined }): WindowControlsStyle {
+export function getWindowControlsStyle(configurationService: IConfigurationService): WindowControlsStyle {
 	if (isWeb || isMacintosh || getTitleBarStyle(configurationService) === TitlebarStyle.NATIVE) {
 		return WindowControlsStyle.NATIVE; // only supported on Windows/Linux desktop with custom titlebar
 	}
 
-	const linuxSnap = snapEnvironment?.isLinuxSnap ?? isLinuxSnap;
-	const xdgSessionType = snapEnvironment ? snapEnvironment.xdgSessionType : env.XDG_SESSION_TYPE;
-	const controlsStyle = configurationService.inspect<WindowControlsStyle>('window.controlsStyle');
-	const isControlsStyleExplicitlyConfigured = isConfigured(controlsStyle) || controlsStyle.policyValue !== undefined || controlsStyle.memoryValue !== undefined;
-	if (linuxSnap && xdgSessionType === 'wayland' && !isControlsStyleExplicitlyConfigured) {
-		return WindowControlsStyle.CUSTOM;
-	}
-
-	if (controlsStyle.value === WindowControlsStyle.CUSTOM || controlsStyle.value === WindowControlsStyle.HIDDEN) {
-		return controlsStyle.value;
+	const style = configurationService.getValue<WindowControlsStyle>('window.controlsStyle');
+	if (style === WindowControlsStyle.CUSTOM || style === WindowControlsStyle.HIDDEN) {
+		return style;
 	}
 
 	return WindowControlsStyle.NATIVE; // default to native on all OS
@@ -684,18 +671,6 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	policiesData?: IStringDictionary<{ definition: PolicyDefinition; value: PolicyValue }>;
 
 	isSessionsWindow?: boolean;
-
-	/**
-	 * Whether the window is in Agents mode. Main remembers it per window
-	 * across reloads and restarts.
-	 */
-	agentsMode?: boolean;
-
-	/**
-	 * The folder whose sessions an empty window that was opened in Agents mode
-	 * starts on.
-	 */
-	agentsModeScope?: UriComponents;
 }
 
 /**

@@ -88,6 +88,7 @@ import {
 	type ToolCallContributor,
 	type IModelRoutedInfo,
 } from '../common/state/sessionState.js';
+import { AhpErrorCodes } from '../common/state/sessionProtocol.js';
 import { AgentHostInputRequestTracker } from './agentHostInputRequestTracker.js';
 import { AgentHostLocalTurns } from './agentHostLocalTurns.js';
 import { IAgentHostSessionTitleController } from './agentHostSessionTitleController.js';
@@ -626,6 +627,7 @@ export class AgentSideEffects extends Disposable {
 					supportsVision: m.supportsVision,
 					policyState: m.policyState,
 					configSchema: m.configSchema,
+					...(m.modelSourceId !== undefined ? { modelSourceId: m.modelSourceId } : {}),
 					_meta: m._meta,
 				})),
 				customizations: customizations?.length ? [...customizations] : undefined,
@@ -1729,6 +1731,7 @@ export class AgentSideEffects extends Disposable {
 			toolInput: e.shellCommand ?? getInlineToolInput(e.state.toolInput),
 			requestSandboxBypass: e.requestSandboxBypass,
 			shellLanguage: e.shellLanguage,
+			shellReadOnly: e.shellReadOnly,
 		};
 		// A write to a read-only host snapshot under the session attachments dir must be refused when
 		// we get an interactive confirmation for it (#331154), so decide this before (and instead of)
@@ -2468,6 +2471,8 @@ export class AgentSideEffects extends Disposable {
 				type: ActionType.ChatError,
 				turnId,
 				duration: this._turnDuration(turnStopWatch),
+				// Not resumable, even when the model source was unavailable: resuming continues the agent's conversation, which
+				// never received this prompt. Sending it again selects the model again.
 				part: createErrorResponsePart(error),
 			});
 			const endedTurn = this._completeTurn(turnChannel, turnId, 'error', failure);
@@ -2813,13 +2818,15 @@ function buildTurnFailure(stage: AgentHostTurnFailureStage, err: unknown): IAgen
 function buildTurnFailureError(stage: AgentHostTurnFailureStage, err: unknown): ErrorInfo {
 	const message = getErrorMessage(err);
 	const forwarded = tryParseForwardedChatError(err instanceof Error ? err.message : message);
-	const errorType = getErrorCode(err) === 'policyResolutionFailed' ? 'policyResolutionFailed'
+	const code = getErrorCode(err);
+	const errorType = code === 'policyResolutionFailed' || code === 'modelSourceUnavailable' ? code
 		: stage === 'modelSelection' ? 'modelSelectionFailed'
 			: stage === 'workingDirectory' ? 'workingDirectoryFailed' : 'sendFailed';
+	const errorCode = code === 'modelSourceUnavailable' ? { errorCode: AhpErrorCodes.ModelSourceUnavailable } : {};
 	if (forwarded) {
-		return { errorType, message: stripProxyErrorMarker(message), _meta: toChatErrorMeta(forwarded) };
+		return { errorType, ...errorCode, message: stripProxyErrorMarker(message), _meta: toChatErrorMeta(forwarded) };
 	}
-	return { errorType, message };
+	return { errorType, ...errorCode, message };
 }
 
 /** A routed turn's model, and the routing to publish once the chat is on it. A turn that keeps the chat's model has neither: its routing is published already. */

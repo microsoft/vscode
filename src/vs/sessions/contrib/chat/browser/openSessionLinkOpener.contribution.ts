@@ -13,7 +13,6 @@ import { localize } from '../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AGENT_HOST_CHAT_LINK_PATTERN, AGENT_HOST_SESSION_ONLY_LINK_PATTERN, AgentSessionLinkStatus, buildAgentSessionLinkPresentation, parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../platform/agentHost/common/openSessionLink.js';
 import { ILinkPresentation, ILinkPresentationService, ILinkPresentationWatcher } from '../../../../platform/dataChannel/common/dataChannel.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IOpenerService, OpenOptions } from '../../../../platform/opener/common/opener.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
@@ -52,7 +51,6 @@ export class OpenSessionLinkOpenerContribution extends Disposable implements IWo
 		@ISessionSummaryHoverService sessionSummaryHoverService: ISessionSummaryHoverService,
 		@ILabelService labelService: ILabelService,
 		@IChatWindowService private readonly _chatWindowService: IChatWindowService,
-		@IConfigurationService private readonly _configurationService: IConfigurationService,
 	) {
 		super();
 		this._register(openerService.registerOpener({
@@ -91,15 +89,15 @@ export class OpenSessionLinkOpenerContribution extends Disposable implements IWo
 
 	/**
 	 * The chat window the user activated the link in, if one. Only a user gesture redirects: a link a tool, an extension
-	 * or a command opens keeps opening in the main window, whichever window has focus. So does any link while chat windows
-	 * are off. The window's active chat is the clicked one: activating a group of the window makes its chat the active one.
+	 * or a command opens keeps opening in the main window, whichever window has focus. The window's active chat is the
+	 * clicked one: activating a group of the window makes its chat the active one.
 	 */
 	private _getSource(options: OpenOptions): IChatWindowLinkSource | undefined {
 		if (!options.fromUserGesture) {
 			return undefined;
 		}
 		// A page such as a canvas has focus outside the workbench, so it names its window.
-		return getChatWindowLinkSource(this._chatWindowService.getWindow(options.sourceWindowId ?? getWindowId(getActiveWindow())), this._configurationService);
+		return getChatWindowLinkSource(this._chatWindowService.getWindow(options.sourceWindowId ?? getWindowId(getActiveWindow())));
 	}
 
 	private async _open(resource: URI | string, openToSide: boolean, source: IChatWindowLinkSource | undefined): Promise<boolean> {

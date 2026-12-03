@@ -21,8 +21,9 @@ import { ISession, ISessionEnvironment } from '../../../../services/sessions/com
 import { isAgentHostProvider } from '../../common/agentHostSessionsProvider.js';
 import { AutomationSessionsListMode, SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionsTelemetryEnvironmentId } from '../../common/sessionsTelemetry.js';
+import { matchesWindowWorkspaceFile } from '../../../chat/common/sessionWorkspaceFile.js';
 
 export type SessionFilter =
 	| { readonly kind: 'harness' | 'environment' | 'worktree'; readonly id: string }
@@ -398,13 +399,38 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(folder), label: basename(folder), description: folder.path };
 	}
 
-	/** The workspace of a local `.code-workspace` file named `name`, as its row of the separate Workspaces header lists it. */
-	static toLocalInboxWorkspaceRow(workspaceFile: URI, name: string): IInboxWorkspaceFilter {
-		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(workspaceFile), label: name, description: workspaceFile.path, workspaceRow: true };
+	/** The {@link IInboxWorkspaceFilter.workspaceRow workspace row} of a local `.code-workspace` file, named `label`. */
+	static toLocalInboxWorkspaceFile(workspaceFile: URI, label: string): IInboxWorkspaceFilter {
+		return { environment: LOCAL_SESSIONS_ENVIRONMENT, resource: getComparisonKey(workspaceFile), label, description: workspaceFile.path, workspaceRow: true };
+	}
+
+	private static isSameWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, extUri: IExtUri): boolean {
+		return a.environment === b.environment && !!a.workspaceRow === !!b.workspaceRow && extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
+	}
+
+	/**
+	 * `scope` with `workspace` picked, keeping the picked environment unless the workspace is in another; `undefined` when it
+	 * is picked already, except that a {@link IInboxWorkspaceFilter.workspaceRow workspace row} picked again under another
+	 * label takes that label.
+	 */
+	private static pickInInboxScope(scope: IInboxScope, workspace: IInboxWorkspaceFilter | undefined, extUri: IExtUri): IInboxScope | undefined {
+		const { environment, workspace: current } = scope;
+		const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
+		const unchanged = workspace
+			? !!current && current !== 'none' && SessionsListFilters.isSameWorkspace(current, workspace, extUri) && (!workspace.workspaceRow || current.label === workspace.label)
+			: current === undefined;
+		if (keepsEnvironment && unchanged) {
+			return undefined;
+		}
+		return { environment: keepsEnvironment ? environment : undefined, workspace };
 	}
 
 	private readInboxScope(logService: ILogService): IInboxScope {
-		const scope = this.storageService.get(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.WORKSPACE);
+		return SessionsListFilters.readStoredInboxScope(this.storageService, logService);
+	}
+
+	private static readStoredInboxScope(storageService: IStorageService, logService: ILogService): IInboxScope {
+		const scope = storageService.get(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.WORKSPACE);
 		if (scope !== undefined) {
 			try {
 				const value: unknown = JSON.parse(scope);
@@ -509,7 +535,11 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		this.save();
 	}
 
+	/** Picks `workspace`, unless the pick is {@link setInboxScopeFixed fixed}: nothing widens a window scoped to its own workspace. */
 	setInboxWorkspace(workspace: IInboxScope['workspace']): void {
+		if (this.inboxScopeFixed) {
+			return;
+		}
 		this._inboxScope = { ...this._inboxScope, workspace };
 		this.save();
 	}
@@ -520,21 +550,20 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	 * a {@link IInboxWorkspaceFilter.workspaceRow workspace row} picked again under another label takes that label.
 	 */
 	pickInboxWorkspace(workspace: IInboxWorkspaceFilter | undefined): void {
-		const { environment, workspace: current } = this._inboxScope;
-		const keepsEnvironment = !workspace || !environment || environment.id === workspace.environment;
-		const unchanged = workspace
-			? !!current && current !== 'none' && this.isSameInboxWorkspace(current, workspace) && (!workspace.workspaceRow || current.label === workspace.label)
-			: current === undefined;
-		if (keepsEnvironment && unchanged) {
-			return;
+		const scope = SessionsListFilters.pickInInboxScope(this._inboxScope, workspace, this.uriIdentityService.extUri);
+		if (scope) {
+			this._inboxScope = scope;
+			this.save();
 		}
-		this._inboxScope = { environment: keepsEnvironment ? environment : undefined, workspace };
-		this.save();
 	}
 
 	setInboxEnvironment(environment: IInboxScope['environment']): boolean {
 		const workspace = this._inboxScope.workspace;
 		const resetWorkspace = !!environment && !!workspace && workspace !== 'none' && workspace.environment !== environment.id;
+		// A fixed pick keeps its workspace: an environment that would reset it to All Workspaces is not picked
+		if (resetWorkspace && this.inboxScopeFixed) {
+			return false;
+		}
 		this._inboxScope = { environment, workspace: resetWorkspace ? undefined : workspace };
 		this.save();
 		return resetWorkspace;
@@ -542,7 +571,9 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 
 	/**
 	 * Whether `session` is in the picked environment and workspace. A {@link IInboxWorkspaceFilter.workspaceRow workspace row}
-	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it.
+	 * matches the sessions created in its file, also under a name the file had before, as `workspaces` knows it. A
+	 * {@link setInboxScopeFixed fixed} pick, the window's own workspace, also matches the chats without a workspace, and as a
+	 * folder no session created in a workspace file.
 	 */
 	matchesInboxScope(session: ISession, reader?: IReader, workspaces?: Pick<ISessionWorkspacesService, 'getWorkspace'>): boolean {
 		const { environment, workspace } = this._inboxScope;
@@ -552,6 +583,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		if (workspace === 'none') {
 			return session.isQuickChat?.read(reader) === true;
 		}
+		// A fixed pick is the window's own workspace, whose Chats section lists the chats without a workspace in its environment
+		if (workspace && this.inboxScopeFixed && session.isQuickChat?.read(reader) === true) {
+			return session.environment === workspace.environment;
+		}
 		if (workspace?.workspaceRow) {
 			const workspaceFile = session.workspace.read(reader)?.workspaceConfig?.uri;
 			const resolve = (uri: URI) => workspaces?.getWorkspace(uri)?.uri ?? uri;
@@ -559,6 +594,10 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 				&& this.uriIdentityService.extUri.isEqual(resolve(workspaceFile), resolve(URI.parse(workspace.resource)));
 		}
 		if (workspace) {
+			// A fixed pick is the window's own folder, which has no session of a workspace file, also one that includes the folder
+			if (this.inboxScopeFixed && matchesWindowWorkspaceFile(undefined, session.workspace.read(reader)?.workspaceConfig?.uri, this.uriIdentityService.extUri) === false) {
+				return false;
+			}
 			const candidate = getInboxWorkspaceFilter(session, reader);
 			return !!candidate && this.isSameInboxWorkspace(candidate, workspace);
 		}
@@ -566,7 +605,7 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	}
 
 	isSameInboxWorkspace(a: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>, b: Pick<IInboxWorkspaceFilter, 'environment' | 'resource' | 'workspaceRow'>): boolean {
-		return a.environment === b.environment && !!a.workspaceRow === !!b.workspaceRow && this.uriIdentityService.extUri.isEqual(URI.parse(a.resource), URI.parse(b.resource));
+		return SessionsListFilters.isSameWorkspace(a, b, this.uriIdentityService.extUri);
 	}
 
 	getInboxWorkspaceLabel(workspace: IInboxWorkspaceFilter, options: readonly IInboxWorkspaceFilter[], environmentAvailable: boolean): string | undefined {
@@ -630,18 +669,12 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	/**
 	 * Fixes the picked inbox scope while the user can't change it, so that resetting it, undoing a reset, or reading the
 	 * filters again, such as of another profile, keeps it.
-	 * @param keepPick when unfixing, keeps the fixed pick and stores it as the user's, rather than reading the stored pick again
 	 */
-	setInboxScopeFixed(fixed: boolean, keepPick?: boolean): void {
+	setInboxScopeFixed(fixed: boolean): void {
 		if (this.inboxScopeFixed === fixed) {
 			return;
 		}
 		this.inboxScopeFixed = fixed;
-
-		if (!fixed && keepPick) {
-			this.storeInboxScope(this.hasInboxScope ? JSON.stringify(this._inboxScope) : undefined);
-			return;
-		}
 
 		// While fixed, the list ignored what was stored: pick up the stored scope again
 		if (!fixed) {
@@ -687,10 +720,14 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 	}
 
 	private storeInboxScope(value: string | undefined): void {
+		SessionsListFilters.storeInboxScope(this.storageService, value);
+	}
+
+	private static storeInboxScope(storageService: IStorageService, value: string | undefined): void {
 		if (value === undefined) {
-			this.storageService.remove(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.WORKSPACE);
+			storageService.remove(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, StorageScope.WORKSPACE);
 		} else {
-			this.storageService.store(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, value, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			storageService.store(SessionsListFilters.INBOX_SCOPE_STORAGE_KEY, value, StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		}
 	}
 }

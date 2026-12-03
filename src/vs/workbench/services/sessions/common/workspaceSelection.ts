@@ -28,6 +28,12 @@ export interface ISelectWorkspaceOptions {
 	/** Only replace an automatic default in a fresh, empty composer. */
 	readonly isDefault?: boolean;
 	/**
+	 * Only while the new chat's workspace selection is still this one, as its view's `getWorkspaceSelectionId` read it, and
+	 * the session of no newer selection is being created, such as one waiting for trust: a selection made meanwhile, from
+	 * any source, is kept.
+	 */
+	readonly expectedSelectionId?: number;
+	/**
 	 * The workspace configuration (a `.code-workspace` file) to select. The session works in its folders, whose default (first) folder is the selected folder,
 	 * unless {@link folders} are given. Without a workspace or folders, the selected folder is selected on its own.
 	 */
@@ -44,6 +50,14 @@ export interface ISelectNoWorkspaceOptions {
 	readonly preserveNavigation?: boolean;
 	/** Only replace an automatic default in a fresh, empty composer. */
 	readonly isDefault?: boolean;
+	/** Whether to persist the no-workspace choice in recent workspaces. */
+	readonly persist?: boolean;
+	/**
+	 * Whether this no-workspace selection is an automatic fallback (such as
+	 * skipping an untrusted pre-selected workspace) that an incoming trusted
+	 * default handoff may still replace.
+	 */
+	readonly automaticFallback?: boolean;
 }
 
 export type WorkspaceSelectionResult = 'applied' | 'notReady' | 'preserved';

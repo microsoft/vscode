@@ -10,6 +10,7 @@ import { autorun, derived, derivedOpts, IObservable, observableFromEvent, observ
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { extUri, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentHostEnablementService } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -27,7 +28,7 @@ import { IStorageService } from '../../../../../platform/storage/common/storage.
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
-import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
 import { ActiveAuxiliaryContext } from '../../../../common/contextkeys.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -50,6 +51,7 @@ import { shouldRevealSessionEditor } from '../../../chat/browser/agentSessions/a
 import { IAgentHostNewSessionFolderService } from '../../../chat/browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
 import { INewSessionTarget } from '../parts/chatView.js';
 import { ACTIVE_GROUP, IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { EditorsOrder } from '../../../../common/editor.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -73,7 +75,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: ChatViewSessionsOpenChatIn.ChatPanel,
 			tags: ['experimental'],
 			experiment: { mode: 'startup' },
-			agentsMode: { default: ChatViewSessionsOpenChatIn.ChatArea },
 			markdownDescription: localize('chat.viewSessions.openChatIn', "Controls where the chat of a session opens when it is selected in the sessions of the Chat view."),
 		},
 	},
@@ -130,6 +131,10 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 	async openComposer(target: INewSessionTarget | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
 		if (this._openComposerInEditor) {
 			const folder = target?.folderUri;
+			if (target?.noWorkspace) {
+				this._notificationService.error(localize('editorArea.noWorkspace', "Cannot start a chat without a workspace in Editor Area. Chat editors work in a folder. Switch Show Chat In to Chat Area to start it there."));
+				return;
+			}
 			if (target?.requireDevContainer) {
 				this._notificationService.error(folder
 					? localize('editorArea.devContainerFolder', "Cannot start a Dev Container chat for {0} in Editor Area. Chat editors do not support Dev Containers. Switch Show Chat In to Chat Area to start it there.", this._labelService.getUriLabel(folder))
@@ -175,7 +180,7 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 			}
 			return;
 		}
-		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer };
+		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer, ...(target.noWorkspace ? { noWorkspace: true } : {}) };
 		await this._chatViewHostService.newChat(aimed, { ownChat: true, preserveFocus: options?.preserveFocus });
 	}
 
@@ -213,6 +218,7 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		@ILocalChatAvailabilityService private readonly _localChatAvailabilityService: ILocalChatAvailabilityService,
 		@IViewDescriptorService private readonly _viewDescriptorService: IViewDescriptorService,
 		@IWorkbenchLayoutService private readonly _layoutService: IWorkbenchLayoutService,
+		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
 		@IChatWidgetService private readonly _chatWidgetService: IChatWidgetService,
 		@IEditorWindowShownChatService private readonly _shownChatService: IEditorWindowShownChatService,
 		@IEditorService private readonly _editorService: IEditorService,
@@ -230,10 +236,9 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 
 		const openChatIn = observableConfigValue<string>(ChatConfiguration.ChatViewSessionsOpenChatIn, ChatViewSessionsOpenChatIn.ChatPanel, configurationService);
 		const orientation = observableConfigValue<unknown>(ChatConfiguration.ChatViewSessionsOrientation, 'sideBySide', configurationService);
-		// Side by side as configured; in Agents mode always, as its layout is the sessions beside the chat part: a stacked
-		// orientation, such as one that hiding the sessions sidebar outside the mode wrote to the user settings, does not apply
+		// Side by side as configured, also in Agents mode: entering or leaving the mode does not change the layout
+		const sideBySide = derived(this, reader => orientation.read(reader) !== 'stacked');
 		const agentsMode = observableFromEvent(this, agentsModeService.onDidChange, () => agentsModeService.isActive);
-		const sideBySide = derived(this, reader => agentsMode.read(reader) || orientation.read(reader) !== 'stacked');
 		// What the chat part's host needs to show chats: not with AI features disabled, nor with agents disabled
 		const available = ContextKeyExpr.and(ChatContextKeys.enabled, AgentsViewAvailable)!;
 		const availableKeys = new Set(available.keys());
@@ -331,6 +336,8 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		// which restores each, nor as chat itself comes or goes
 		const handover = this._register(new MutableDisposable());
 		const editorHandover = this._register(new MutableDisposable());
+		// An editor the user asked for in or outside the mode does not open once the mode comes or goes meanwhile
+		this._register(agentsModeService.onWillChange(() => editorHandover.clear()));
 		// Whether chats moved to the chat part in Agents mode, such as by the mode's default of the setting. The mode's settings
 		// change before it reports the change, so this reads whether the window is in the mode, not its change event
 		let chatPartForAgentsMode = agentsModeService.isActive;
@@ -386,7 +393,11 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 		}));
 		this._register(runOnChange(state, (value, previous) => {
 			const fromChatPart = previous.configured && !value.configured;
-			const toEditorArea = value.editorArea && !previous.editorArea && !agentsModeService.isActive && (fromChatPart || !this._chatPartService.enabled.get());
+			// Only as the user changes the setting, such as with Show Chat In, also in the mode: not as the mode comes or goes with its
+			// settings, which change before the mode reports the change
+			const inAgentsMode = agentsModeService.isActive;
+			const modeUnchanged = value.agentsMode === inAgentsMode && previous.agentsMode === inAgentsMode;
+			const toEditorArea = value.editorArea && !previous.editorArea && modeUnchanged && (fromChatPart || !this._chatPartService.enabled.get());
 			const taken = fromChatPart ? this._takeFromChatPart(toEditorArea ? chatPartShown : this._shownChatService.shown.get())
 				: value.configured && !previous.configured ? this._takeFromChatView(chatViewShown) : undefined;
 			const chatPartMove = taken && moveChat(value.configured, taken);
@@ -420,6 +431,38 @@ export class ChatViewOpenInChatPartContribution extends Disposable implements IW
 			}
 		}));
 		this._hideMaximizeWhileSessionsOnly();
+		this._focusEditorAreaAsChatPartHides(editorArea);
+	}
+
+	/**
+	 * As the chat part hides for Editor Area while it has focus, the editor area takes the focus, as it does as the window
+	 * leaves Agents mode: the chat part, which is an editor part, would otherwise stay the active one, and the chats that
+	 * open in the active group, such as the one that moves and those of New, would open in it, out of sight.
+	 */
+	private _focusEditorAreaAsChatPartHides(editorArea: IObservable<boolean>): void {
+		// Where the chat part filled the editor area's place, the editor area shows again only after the chat part hid, which
+		// it can report more than once, the focus gone from it by then
+		let focusOnceEditorAreaShows = false;
+		this._register(this._layoutService.onDidChangePartVisibility(({ partId, visible }) => {
+			if (partId === Parts.CHAT_PART) {
+				if (visible) {
+					focusOnceEditorAreaShows = false;
+				} else if (editorArea.get() && this._layoutService.hasFocus(Parts.CHAT_PART)) {
+					focusOnceEditorAreaShows = true;
+				}
+			} else if (partId !== Parts.EDITOR_PART || !visible) {
+				return;
+			}
+			if (!focusOnceEditorAreaShows || !this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)) {
+				return;
+			}
+			focusOnceEditorAreaShows = false;
+			// Not once the focus moved on to another part meanwhile
+			const focusMovedOn = [Parts.SIDEBAR_PART, Parts.PANEL_PART, Parts.AUXILIARYBAR_PART].some(part => this._layoutService.hasFocus(part));
+			if (editorArea.get() && !focusMovedOn) {
+				this._editorGroupsService.mainPart.activeGroup.focus();
+			}
+		}));
 	}
 
 	private async _moveToEditorArea(resource: URI, token: CancellationToken): Promise<void> {

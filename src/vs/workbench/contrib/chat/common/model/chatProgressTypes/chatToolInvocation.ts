@@ -337,6 +337,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 		}
 		this.originMessage = preparedInvocation.originMessage ?? this.originMessage;
 		this.icon = preparedInvocation.icon ?? this.icon;
+		this.source = preparedInvocation.source ?? this.source;
 		this.pastTenseMessage = preparedInvocation.pastTenseMessage;
 		this.confirmationMessages = preparedInvocation.confirmationMessages;
 		this.presentation = preparedInvocation.presentation;
@@ -356,15 +357,7 @@ export class ChatToolInvocation implements IChatToolInvocation {
 			return;
 		}
 
-		if (preparedInvocation.invocationMessage) {
-			this.invocationMessage = preparedInvocation.invocationMessage;
-		}
-		this.originMessage = preparedInvocation.originMessage ?? this.originMessage;
-		this.icon = preparedInvocation.icon ?? this.icon;
-		this.pastTenseMessage = preparedInvocation.pastTenseMessage;
-		this.confirmationMessages = preparedInvocation.confirmationMessages;
-		this.presentation = preparedInvocation.presentation;
-		this.toolSpecificData = preparedInvocation.toolSpecificData;
+		this._updatePreparedInvocation(preparedInvocation, this.parameters);
 
 		if (!this.confirmationMessages?.title) {
 			return; // nothing to confirm

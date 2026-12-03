@@ -124,7 +124,7 @@ import {
 import { toAttachedContextDynamicVariable, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
 import { ChatErrorLevel, ChatRequestQueueKind, ConfirmedReason, ElicitationState, IChatProgress, IChatQuestionAnswers, IChatService, IChatToolInvocation, IRemotePendingRequest, ToolConfirmKind, type IChatAutoModeResolutionPart, type IChatMcpAuthenticationRequired, type IChatMcpAuthenticationRequiredServer, type IChatMcpStartingServer, type IChatMultiSelectAnswer, type IChatPlanReviewResult, type IChatResponseErrorDetails, type IChatSingleSelectAnswer, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
-import { isInConversationModelChoice } from '../../../common/modelSelection.js';
+import { getRegisteredLanguageModels, isInConversationModelChoice } from '../../../common/modelSelection.js';
 import { readAgentRuntimeModelConfiguration } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelConfigurationReport, type IAgentModelConfigurationReport } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { ChatSessionForkError, getChatSessionInitialMessageVariables, IChatSession, IChatSessionContentProvider, IChatSessionForkOptions, IChatSessionHistoryItem, IChatSessionItem, IChatSessionRequestHistoryItem, isTerminalCommandPrompt, type IChatInputCompletionItem, type IChatInputCompletionsParams, type IChatInputCompletionsResult, type IChatSessionInitialMessage, type IChatSessionServerRequest } from '../../../common/chatSessionsService.js';
@@ -182,6 +182,7 @@ import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnS
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
+import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
@@ -269,6 +270,12 @@ type AgentHostInvocationFailedClassification = {
  *   markdown / reasoning prefixes already covered by the snapshot.
  * - {@link onTurnEnded} fires once when the turn reaches a terminal state.
  */
+/** The chat that renders a claimed request and, for a tool call, that chat's request. */
+interface IRenderedRequestClaim {
+	readonly sessionResource: URI;
+	readonly chatRequestId?: string;
+}
+
 interface IObserveTurnOptions {
 	readonly backendSession: URI;
 	readonly sessionResource: URI;
@@ -313,6 +320,8 @@ interface IObserveTurnOptions {
 	 * session view renders those); nested subagents are observed recursively.
 	 */
 	readonly subAgentInvocationId?: string;
+	/** For subagent turns, the root chat turn that spawned the subagent: the chat request its tools run for. */
+	readonly rootTurnId?: string;
 	/** Keeps descendant observations alive with their root subagent, rather than an individual child turn. */
 	readonly subagentStore?: DisposableStore;
 	readonly subagentSnapshots?: ISubagentContext['snapshots'];
@@ -1460,13 +1469,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * Requests a turn observer is currently rendering, keyed by
 	 * {@link _toolCallKey} for tool calls and {@link _inputRequestKey} for chat
 	 * input requests (the two key shapes differ in arity, so they cannot
-	 * collide). The value is the claiming observer's session resource, which
-	 * the session-level responder uses as the chat context when it executes a
-	 * client tool so the tool runs against the chat that is actually rendering
-	 * it. The session-level responder defers to those observers so the inline
-	 * UI stays in charge of answering.
+	 * collide). The value is the claiming observer's session resource and
+	 * request, which the session-level responder uses as the chat context when
+	 * it executes a client tool so the tool runs against the chat that is
+	 * actually rendering it. The session-level responder defers to those
+	 * observers so the inline UI stays in charge of answering.
 	 */
-	private readonly _renderedRequests = observableValue<ReadonlyMap<string, URI>>(this, new Map());
+	private readonly _renderedRequests = observableValue<ReadonlyMap<string, IRenderedRequestClaim>>(this, new Map());
 	/** Tool calls whose protocol outcome has already been dispatched. */
 	private readonly _resolvedToolCalls = new Set<string>();
 	/**
@@ -2356,8 +2365,13 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 
 			// On-device models: a chat bound to an installed model that isn't loaded keeps its draft.
-			if (!this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat) && !request.acceptedConfirmationData?.length && !request.rejectedConfirmationData?.length
-				&& !await this._localModels.checkBeforeSend(request, this._extractRawModelId(request.userSelectedModelId), this._isAutoModelFusion(request.sessionResource))) {
+			const sendsTurn = !this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat) && !request.acceptedConfirmationData?.length && !request.rejectedConfirmationData?.length;
+			const selectedModelId = this._extractRawModelId(request.userSelectedModelId);
+			// Never run a turn on another model than the one selected: it can bill very differently.
+			if (sendsTurn && request.userSelectedModelId && !selectedModelId) {
+				return { errorDetails: { message: localize('agentHost.selectedModelUnavailable', "The selected model is not available in this session. Choose another model and try again."), isExpectedError: true } };
+			}
+			if (sendsTurn && !await this._localModels.checkBeforeSend(request, selectedModelId, this._isAutoModelFusion(request.sessionResource))) {
 				return {};
 			}
 
@@ -3409,7 +3423,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						&& readToolCallMeta(request.toolCall).toolSearchCandidates === undefined) {
 						return;
 					}
-					const execute = (contextSessionResource: URI | undefined) => {
+					const execute = (context: IRenderedRequestClaim | undefined) => {
 						startedRequest = request;
 						unobservedTimer.clear();
 						const requestGeneration = generation;
@@ -3418,7 +3432,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 							request,
 							backendSession,
 							sessionResource,
-							contextSessionResource,
+							context,
 							execution.source.token,
 							() => requestGeneration === generation && (invocationStarted || equals(request$.read(undefined), request)),
 							() => {
@@ -3439,7 +3453,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					};
 					if (claimant) {
 						execute(claimant);
-					} else if (!this._clientToolRequiresConfirmation(request.toolCall, backendSession, sessionResource)) {
+					} else if (!this._clientToolRequiresChatContext(request.toolCall, backendSession, sessionResource)) {
 						execute(undefined);
 					} else if (!unobservedTimer.value) {
 						const requestGeneration = generation;
@@ -3565,32 +3579,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return appTool;
 	}
 
-	/**
-	 * Whether an unclaimed client tool must wait for a rendering observer
-	 * before running. There is no protocol field for this, so we use the tool's
-	 * static {@link IToolData.canRequestPreApproval} signal: a tool that might
-	 * ask for pre-approval could pop a confirmation, which only makes sense
-	 * inside a live chat request. Limitation: this is a "might" signal — a tool
-	 * may set it yet auto-approve at runtime — so an unclaimed such tool is
-	 * conservatively made to wait (and denied on timeout) rather than risk a
-	 * headless modal nobody can answer. Only consulted for the unclaimed case;
-	 * a claimed call always runs with context regardless.
-	 */
-	private _clientToolRequiresConfirmation(toolCall: ToolCallState, backendSession: URI, sessionResource: URI): boolean {
-		return this._resolveClientTool(toolCall.toolName, backendSession, sessionResource)?.canRequestPreApproval === true;
+	/** Unclaimed tools that need chat context or might show a confirmation must wait for an observer. */
+	private _clientToolRequiresChatContext(toolCall: ToolCallState, backendSession: URI, sessionResource: URI): boolean {
+		const tool = this._resolveClientTool(toolCall.toolName, backendSession, sessionResource);
+		return tool?.requiresChatContext === true || tool?.canRequestPreApproval === true;
 	}
 
 	/**
 	 * The one place a client tool is actually invoked. Ensures the shared
 	 * invocation exists, parses the protocol input (preserving the tool-search
 	 * candidate handling), invokes the tool, and dispatches the protocol
-	 * completion. `contextSessionResource` is set when a turn observer is
+	 * completion. `context` is set when a turn observer is
 	 * rendering the call: a live chat request then exists, so confirmation
 	 * renders in the tool part, any pre-approval is honored, and side effects
 	 * attribute to that observer's chat. Without it the tool runs headlessly,
 	 * independent of whether the owning turn is live.
 	 */
-	private async _executeClientTool(request: ClientToolExecutionRequest, backendSession: URI, sessionResource: URI, contextSessionResource: URI | undefined, token: CancellationToken, isCurrent: () => boolean, markInvocationStarted: () => void): Promise<void> {
+	private async _executeClientTool(request: ClientToolExecutionRequest, backendSession: URI, sessionResource: URI, context: IRenderedRequestClaim | undefined, token: CancellationToken, isCurrent: () => boolean, markInvocationStarted: () => void): Promise<void> {
 		const chatURI = request.chat.toString();
 		const toolCall = request.toolCall;
 		const toolName = toolCall.toolName;
@@ -3671,7 +3676,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			parameters = { ...parameters, candidateTools: toolSearchCandidates };
 		}
 
-		this._logService.info(`[AgentHost] Running client tool: ${toolName} (callId=${toolCall.toolCallId}, withContext=${contextSessionResource !== undefined})`);
+		this._logService.info(`[AgentHost] Running client tool: ${toolName} (callId=${toolCall.toolCallId}, withContext=${context !== undefined})`);
 		let result: IToolResult | undefined;
 		let error: unknown;
 		try {
@@ -3679,13 +3684,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			result = await this._toolsService.invokeTool({
 				callId: toolCall.toolCallId,
 				toolId: toolData.id,
+				chatRequestId: context?.chatRequestId,
 				toolSessionResource,
 				originatingChatResource: getAgentHostSessionResource(sessionResource).with({
 					fragment: chatURI === this._getRawSessionState(backendSession.toString())?.defaultChat ? '' : getAgentHostChatId(chatURI),
 				}),
 				parameters,
-				context: contextSessionResource ? {
-					sessionResource: contextSessionResource,
+				context: context ? {
+					sessionResource: context.sessionResource,
+					requestId: request.turnId,
 					sandboxNetworkRestrictions: readToolCallMeta(toolCall)['vscode.copilotSandboxNetworkRestrictions'],
 				} : undefined,
 				chatStreamToolCallId: toolCall.toolCallId,
@@ -3714,15 +3721,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		});
 	}
 
-	/**
-	 * Denies a client tool call that needs confirmation but that no sub/agent
-	 * observer claimed within the grace window: there is no live surface to
-	 * answer it, so report a failed completion rather than pop a headless
-	 * modal.
-	 */
+	/** Fails a client tool call that needs a live chat but was not claimed within the grace window. */
 	private _denyClientTool(request: ClientToolExecutionRequest): void {
 		const toolCall = request.toolCall;
-		this._logService.warn(`[AgentHost] Denying client tool ${toolCall.toolName} (callId=${toolCall.toolCallId}): it can request confirmation but no session claimed it within ${UNOBSERVED_CLIENT_TOOL_GRACE_MS}ms`);
+		this._logService.warn(`[AgentHost] Denying client tool ${toolCall.toolName} (callId=${toolCall.toolCallId}): it needs a live chat but no observer claimed it within ${UNOBSERVED_CLIENT_TOOL_GRACE_MS}ms`);
 		this._resolveToolCall(request.chat.toString(), request.turnId, toolCall.toolCallId, {
 			type: ActionType.ChatToolCallComplete,
 			turnId: request.turnId,
@@ -3731,7 +3733,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				success: false,
 				pastTenseMessage: localize('agentHost.clientTool.unclaimed', "Couldn't run {0}", toolCall.displayName),
 				error: {
-					message: localize('agentHost.clientTool.unclaimedError', "{0} needs confirmation but no session was available to answer it.", toolCall.displayName),
+					message: localize('agentHost.clientTool.noLiveChat', "{0} cannot run without a live chat request.", toolCall.displayName),
 					code: 'clientUnavailable',
 				},
 			},
@@ -5036,11 +5038,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			// watcher it may execute this call, and it must find the shared
 			// invocation already created when it does.
 			this._setupClientToolCall(initial, part$, store, opts, subagentContext, renderedBySnapshot);
-			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, opts.sessionResource));
+			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, { sessionResource: opts.sessionResource, chatRequestId: opts.rootTurnId ?? opts.turnId }));
 		} else if (contributor?.kind === ToolCallContributorKind.Client) {
 			this._setupOtherClientToolCall(initial, part$, store, opts, subagentContext);
 		} else {
-			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, opts.sessionResource));
+			store.add(this._markToolCallRendered(opts.chatURI, opts.turnId, initial.toolCallId, { sessionResource: opts.sessionResource }));
 			this._setupServerToolCall(initial, part$, store, opts, subagentContext, renderedBySnapshot);
 		}
 	}
@@ -5054,8 +5056,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/** Claims a request as rendered until the returned disposable is disposed. */
-	private _markRendered(key: string, sessionResource: URI): IDisposable {
-		this._renderedRequests.set(new Map(this._renderedRequests.get()).set(key, sessionResource), undefined);
+	private _markRendered(key: string, claim: IRenderedRequestClaim): IDisposable {
+		this._renderedRequests.set(new Map(this._renderedRequests.get()).set(key, claim), undefined);
 		return toDisposable(() => {
 			const next = new Map(this._renderedRequests.get());
 			next.delete(key);
@@ -5068,7 +5070,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * session-level responder leaves its inline elicitation UI in charge.
 	 */
 	private _markInputRequestRendered(chatURI: string, requestId: string, sessionResource: URI): IDisposable {
-		return this._markRendered(this._inputRequestKey(chatURI, requestId), sessionResource);
+		return this._markRendered(this._inputRequestKey(chatURI, requestId), { sessionResource });
 	}
 
 	/**
@@ -5077,9 +5079,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 * claim also forgets the funnel entries, which is the only cleanup a tool
 	 * call that never reached `inputNeeded` ever gets.
 	 */
-	private _markToolCallRendered(chatURI: string, turnId: string, toolCallId: string, sessionResource: URI): IDisposable {
+	private _markToolCallRendered(chatURI: string, turnId: string, toolCallId: string, claim: IRenderedRequestClaim): IDisposable {
 		const key = this._toolCallKey(chatURI, turnId, toolCallId);
-		const rendered = this._markRendered(key, sessionResource);
+		const rendered = this._markRendered(key, claim);
 		return toDisposable(() => {
 			rendered.dispose();
 			this._forgetResolvedToolCall(key);
@@ -5353,7 +5355,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}));
 		this._refreshToolAuthenticationServerName(invocation, opts.sessionResource);
-		store.add(this._customizationService.onDidChangeCustomizations(() => this._refreshToolAuthenticationServerName(invocation, opts.sessionResource)));
+		// Server names matter only while the tool waits for authentication. Listening for every
+		// tool call would keep one listener per call on the shared emitter until the turn ends.
+		const waitingForAuthentication = derived(reader => invocation.state.read(reader).type === IChatToolInvocation.StateKind.WaitingForAuthentication);
+		store.add(autorun(reader => {
+			if (waitingForAuthentication.read(reader)) {
+				reader.store.add(this._customizationService.onDidChangeCustomizations(() => this._refreshToolAuthenticationServerName(invocation, opts.sessionResource)));
+			}
+		}));
 	}
 
 	private _refreshToolAuthenticationServerName(invocation: ChatToolInvocation, sessionResource: URI): void {
@@ -5571,7 +5580,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 
 		const rootInvocationId = opts.subAgentInvocationId ?? toolCallId;
-		void this._observeSubagentSession(opts.sessionResource, opts.backendSession, toolCallId, childChatUri, rootInvocationId, invocation, opts.sink, observationStore, subagentContext, perInvocationCredits, perInvocationModel, opts.subagentSnapshot?.toolCalls);
+		void this._observeSubagentSession(opts.sessionResource, opts.backendSession, toolCallId, childChatUri, rootInvocationId, opts.rootTurnId ?? opts.turnId, invocation, opts.sink, observationStore, subagentContext, perInvocationCredits, perInvocationModel, opts.subagentSnapshot?.toolCalls);
 		if (!observationStore.isDisposed) {
 			observationStore.hasActiveTurn.read(reader);
 		}
@@ -6678,6 +6687,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		parentToolCallId: string,
 		childChatUri: string,
 		rootInvocationId: string,
+		rootTurnId: string,
 		parentInvocation: ChatToolInvocation,
 		emitProgress: (parts: IChatProgress[]) => void,
 		disposables: SubagentChatObservation,
@@ -6843,6 +6853,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 						sink: emitProgress,
 						cancellationToken: cts.token,
 						subAgentInvocationId: rootInvocationId,
+						rootTurnId,
 						subagentStore: disposables,
 						subagentSnapshots: subagentContext.snapshots,
 						subAgentCreditsAccumulator: perInvocationCreditsAccumulator,
@@ -7041,7 +7052,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** Completes a live invocation and publishes its edit results and response text on every observation path. */
 	private _finalizeToolInvocation(invocation: ChatToolInvocation, toolCall: ICompletedToolCall, opts: IObserveTurnOptions): void {
 		const edits = finalizeToolInvocation(invocation, toolCall, opts.backendSession, this._config.connectionAuthority, this._config.connection.resourceUris);
-		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId);
+		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId, this._config.connection.resourceUris);
 		if (responseMarkdown) {
 			opts.sink([responseMarkdown]);
 		}
@@ -7376,10 +7387,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	private async _ensureRequiredAuthentication(model: ModelSelection | undefined): Promise<ProtectedResourceMetadata[]> {
-		const agentInfo = this._getRootState()?.agents.find(a => a.provider === this._config.provider);
+		const rootState = this._getRootState();
+		const agentInfo = rootState?.agents.find(a => a.provider === this._config.provider);
 		const protectedResources = agentInfo?.protectedResources ?? [];
 
-		if (modelRequiresAgentAuthentication(agentInfo, model) && this._config.resolveAuthentication) {
+		if (modelRequiresAgentAuthentication(agentInfo, model, rootState?.modelSources) && this._config.resolveAuthentication) {
 			const authenticated = await this._config.resolveAuthentication(protectedResources);
 			if (!authenticated) {
 				throw new Error(localize('agentHost.authRequired', "Authentication is required to start a session. Please sign in and try again."));
@@ -7950,14 +7962,15 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/**
 	 * Extracts the raw model id from a language-model service identifier.
 	 * E.g. "agent-host-copilot:claude-sonnet-4-20250514" → "claude-sonnet-4-20250514".
-	 * Foreign extension-host identifiers (`${vendor}/${id}`) are dropped so
-	 * the agent host falls back to its default model.
+	 * A foreign extension-host identifier (`${vendor}/${id}`) resolves to the
+	 * same model as this host publishes it, or `undefined` when it offers none.
 	 */
 	private _extractRawModelId(languageModelIdentifier: string | undefined): string | undefined {
 		if (!languageModelIdentifier) {
 			return undefined;
 		}
-		for (const vendor of [this._config.sessionType, ...this._config.modelIdentifierAliases ?? []]) {
+		const vendors = [this._config.sessionType, ...this._config.modelIdentifierAliases ?? []];
+		for (const vendor of vendors) {
 			const prefix = vendor + ':';
 			if (languageModelIdentifier.startsWith(prefix)) {
 				return languageModelIdentifier.substring(prefix.length);
@@ -7969,7 +7982,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return languageModelIdentifier.substring(targetSessionType.length + 1);
 		}
 		if (languageModelIdentifier.includes('/')) {
-			this._logService.warn(`[AgentHost] Dropping foreign model identifier '${languageModelIdentifier}' for session type '${this._config.sessionType}'; falling back to default model.`);
+			// Another pool's model, e.g. regular chat's: run it only as this host publishes that same model.
+			const metadata = this._languageModelsService.lookupLanguageModel(languageModelIdentifier);
+			const equivalent = metadata && findSameModel({ identifier: languageModelIdentifier, metadata }, getRegisteredLanguageModels(this._languageModelsService)
+				.filter(model => vendors.some(vendor => model.identifier.startsWith(`${vendor}:`))));
+			if (equivalent) {
+				return this._extractRawModelId(equivalent.identifier);
+			}
+			this._logService.warn(`[AgentHost] Dropping foreign model identifier '${languageModelIdentifier}' for session type '${this._config.sessionType}': this host does not offer it.`);
 			return undefined;
 		}
 		return languageModelIdentifier;

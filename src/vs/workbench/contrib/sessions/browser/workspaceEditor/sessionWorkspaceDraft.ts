@@ -5,7 +5,7 @@
 
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ISessionWorkspaceUpdate } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
 /** A workspace as the Workspace editor edits it. */
 export interface ISessionWorkspaceDraft {

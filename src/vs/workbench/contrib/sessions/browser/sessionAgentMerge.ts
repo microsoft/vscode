@@ -17,7 +17,8 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IAgentMergeClientState, isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, IChat, ISession } from '../../../services/sessions/common/session.js';
+import { getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, IChat, IGitHubPullRequestRef, ISession } from '../../../services/sessions/common/session.js';
+import { linkKey } from '../common/sessionLinks.js';
 
 const openPullRequestIcon = { ...Codicon.gitPullRequest, color: themeColorFromId('charts.green') };
 
@@ -159,6 +160,20 @@ export function getAgentMergeAwarePullRequestIcon(icon: ThemeIcon, agentMerge: I
 		return handlesBlockers ? openPullRequestIcon : icon;
 	}
 	return icon;
+}
+
+/**
+ * Whether Agent Merge fixes the failing CI of `pullRequest`, one of `session`'s pull requests: it is the session
+ * folder's pull request, which the session folder's Agent Merge handles, and that Agent Merge fixes CI. The CI of any
+ * other pull request the session recorded, such as one of another repository, is left to the user.
+ */
+export function isPullRequestCIFixedByAgentMerge(session: ISession, pullRequest: IGitHubPullRequestRef, agentMergeService: ISessionAgentMergeService, reader: IReader | undefined): boolean {
+	const sessionPullRequest = session.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.pullRequest;
+	if (!sessionPullRequest || linkKey(sessionPullRequest.uri.toString()) !== linkKey(pullRequest.uri.toString())) {
+		return false;
+	}
+	const agentMerge = agentMergeService.getConfigurationObservable(session).read(reader);
+	return agentMerge?.enabled === true && agentMerge.actions.fixCI;
 }
 
 /** Whether the pull-request icon represents blockers Agent Merge can own. */

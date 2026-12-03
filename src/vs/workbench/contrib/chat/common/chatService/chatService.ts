@@ -329,6 +329,8 @@ export interface IChatSystemNotificationPart {
 	workspaceName?: string;
 	/** Complete accessible description for non-visual presentation and announcements. */
 	accessibilityLabel?: string;
+	/** The model the notification names. Its name is part of the content, where the logo of its provider can lead it. */
+	model?: { readonly id: string; readonly name: string };
 }
 
 export interface IChatTask extends IChatTaskDto {
@@ -2169,6 +2171,13 @@ export interface IChatRequestAcceptedEvent {
 	readonly agentHostMessageOrigin?: MessageOrigin;
 }
 
+/** A request that is creating its session or in progress. */
+export interface IChatInFlightRequest {
+	readonly sessionType: string;
+	/** The request in progress, or `undefined` while it is still creating its session. */
+	readonly requestId: string | undefined;
+}
+
 export const IChatService = createDecorator<IChatService>('IChatService');
 
 export interface IChatService {
@@ -2311,6 +2320,11 @@ export interface IChatService {
 	 * Returns the contributed session types with a request that is materializing or in progress.
 	 */
 	getPendingRequestSessionTypes(): readonly string[];
+
+	/**
+	 * Returns the requests that are materializing or in progress.
+	 */
+	getInFlightRequests(): readonly IChatInFlightRequest[];
 
 	/**
 	 * For tests only!

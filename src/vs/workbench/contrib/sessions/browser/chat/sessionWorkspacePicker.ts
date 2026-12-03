@@ -52,10 +52,10 @@ import { IAgentHostFilterService } from '../../common/agentHostFilter.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService, isWorktreeWorkspaceUri } from '../sessionsRecentWorkspacesService.js';
 import { IAgentHostSessionsProvider, isAgentHostEnvironmentAvailable, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { SessionWorkspacePickerGroupContext } from '../../common/contextkeys.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { getSessionWorkspaceIcon } from '../workspaceEditor/sessionWorkspaceAppearance.js';
+import { getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
@@ -63,7 +63,7 @@ import { getStatusHover, getStatusLabel, removeRemoteHost, showRemoteHostOptions
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles, defaultCountBadgeStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerSamplesEnabledSettingId } from '../../common/devContainerAgentHostService.js';
+import { areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerSamplesEnabledSettingId, DevContainerWslcEnabledSettingId } from '../../common/devContainerAgentHostService.js';
 import { reportNewChatPickerClosed } from '../newChatPickerTelemetry.js';
 import { Menus } from '../menus.js';
 import { markOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
@@ -179,6 +179,8 @@ export interface IWorkspacePickerOptions {
 	 * a single folder and nothing else to offer, the picker shows it read-only. Unset or empty, it offers any workspace.
 	 */
 	readonly allowedFolders?: IObservable<readonly URI[]>;
+	/** The `.code-workspace` file whose default folder is the first of the {@link allowedFolders}: selecting that folder selects it as the workspace. */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
 	/** Whether the session of the selected folder can work in more folders, which the user then adds to it. */
 	readonly supportsSessionFolders?: IObservable<boolean>;
 	/** How the picker shows an allowed folder, such as a linked checkout of a window's folder: by its name and branch. */
@@ -357,6 +359,8 @@ export class WorkspacePicker extends Disposable {
 	private _noWorkspaceSelected = false;
 	/** Whether No Workspace is selected without remembering it in the recent workspaces, such as an environment's only choice. */
 	private _noWorkspaceUnpersisted = false;
+	/** Whether No Workspace was picked as an automatic fallback (e.g. instead of pre-selecting an untrusted workspace). */
+	private _noWorkspaceAutomaticFallback = false;
 	private _selectedResolved: IResolvedFolderWorkspace | undefined;
 	private _selectedDevContainerFolderUri: URI | undefined;
 	private _preselectionSource = NewSessionWorkspacePreselectionSource.None;
@@ -544,8 +548,8 @@ export class WorkspacePicker extends Disposable {
 		if (!uri || !this._workspacesEnabled.get()) {
 			return false;
 		}
-		// A workspace that is no longer listed, as a file of fewer than two folders is not, or whose file can no longer be
-		// read, keeping its last known folders, is no workspace to create a session in
+		// A workspace that is no longer listed, such as a recently opened workspace file reduced to one folder, or whose
+		// file can no longer be read, keeping its last known folders, is no workspace to create a session in
 		const workspace = this.selectedSessionWorkspace;
 		return !this.sessionWorkspacesService.getWorkspace(uri) || !workspace || !!workspace.missing;
 	}
@@ -560,6 +564,16 @@ export class WorkspacePicker extends Disposable {
 
 	/** The selections that followed the selected workspace's file, which {@link selectionId} leaves out. */
 	private _workspaceFollowingSelections = 0;
+
+	/**
+	 * Changes with every change of the selection, from any source: the user's picks, another's, restores, clears, its
+	 * session's folders and its workspace's file. Unlike {@link selectionId}, it tells whether anything changed at all.
+	 */
+	get selectionRevision(): number {
+		return this._selectionRevision;
+	}
+
+	private _selectionRevision = 0;
 
 	/** Removes a folder the user added to the session of the selected folder. */
 	removeSessionFolder(folder: URI): void {
@@ -734,6 +748,8 @@ export class WorkspacePicker extends Disposable {
 		@IProductService productService: IProductService,
 	) {
 		super();
+		// First, so that the revision has moved for every other listener of a change
+		this._register(Event.any<unknown>(this._onDidChangeSelection.event, this._onDidSelectWorkspace.event)(() => this._selectionRevision++));
 		// Read from the configuration, not the workspaces service, so that the service is only created while workspaces are on
 		this._workspacesEnabled = observableSessionWorkspacesEnabled(this.configurationService, productService);
 		let initialized = false;
@@ -810,9 +826,13 @@ export class WorkspacePicker extends Disposable {
 			// folder that leaves them, such as one removed from the window, gives way to the first of them
 			this._register(autorun(reader => {
 				allowedFolders.read(reader);
+				const allowedWorkspace = this.options.allowedWorkspace?.read(reader);
 				const allowed = this._getAllowedFolders();
 				if (allowed && this._selectedFolderUri && !this._isAllowedFolder(this._selectedFolderUri)) {
 					this.setSelectedWorkspace(allowed[0], { persist: false });
+				} else if (allowedWorkspace && this._selectedFolderUri && this._isAllowedWorkspaceFolder(this._selectedFolderUri) && !this.uriIdentityService.extUri.isEqual(this._selectedSessionWorkspaceUri, allowedWorkspace)) {
+					// Keeps the folders the user added, besides those of the workspace
+					this.setSelectedWorkspace(this._selectedFolderUri, { persist: false, providerId: this._selectedResolved?.providerId, sessionWorkspaceUri: allowedWorkspace, sessionFolders: this.sessionFolderUris });
 				}
 				this._reconcileSelectedAllowedFolder();
 				this._updateTriggerLabel();
@@ -875,7 +895,7 @@ export class WorkspacePicker extends Disposable {
 		}));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(DevContainerAgentHostEnabledSettingId) || e.affectsConfiguration(RemoteAgentHostsEnabledSettingId)
-				|| e.affectsConfiguration(DevContainerSamplesEnabledSettingId) || e.affectsConfiguration('chat.disableAIFeatures')) {
+				|| e.affectsConfiguration(DevContainerSamplesEnabledSettingId) || e.affectsConfiguration(DevContainerWslcEnabledSettingId) || e.affectsConfiguration('chat.disableAIFeatures')) {
 				this._clearDevContainerAvailability(true);
 			}
 		}));
@@ -1678,6 +1698,7 @@ export class WorkspacePicker extends Disposable {
 		this._pendingRestoredSessionWorkspaceUri = undefined;
 		this._noWorkspaceSelected = false;
 		this._noWorkspaceUnpersisted = false;
+		this._noWorkspaceAutomaticFallback = false;
 		this._preselectionSource = NewSessionWorkspacePreselectionSource.None;
 		this._selectionOrigin = WorkspaceSelectionOrigin.None;
 		if (this._shouldPersistSelection()) {
@@ -1694,12 +1715,21 @@ export class WorkspacePicker extends Disposable {
 			: this.recentWorkspacesService.isNoWorkspaceChecked());
 	}
 
+	isNoWorkspaceUnpersisted(): boolean {
+		return this._noWorkspaceSelected && this._noWorkspaceUnpersisted;
+	}
+
+	isNoWorkspaceAutomaticFallback(): boolean {
+		return this._noWorkspaceSelected && this._noWorkspaceAutomaticFallback;
+	}
+
 	/**
 	 * Selects No Workspace.
 	 * @param persist Whether to remember it as the selection of the recent workspaces, which the main window's composer
 	 *        starts from. Defaults to true.
+	 * @param automaticFallback Whether this selection is an automatic fallback (e.g. skipping an untrusted pre-selected workspace).
 	 */
-	selectNoWorkspace(userSelection = true, persist = true): void {
+	selectNoWorkspace(userSelection = true, persist = true, automaticFallback = false): void {
 		if (userSelection) {
 			this.options.onUserSelection?.();
 		}
@@ -1711,6 +1741,7 @@ export class WorkspacePicker extends Disposable {
 		this._applySelection(undefined);
 		this._noWorkspaceSelected = true;
 		this._noWorkspaceUnpersisted = !persist;
+		this._noWorkspaceAutomaticFallback = automaticFallback && !userSelection;
 		if (persist) {
 			this.recentWorkspacesService.checkNoWorkspace();
 		}
@@ -1768,7 +1799,7 @@ export class WorkspacePicker extends Disposable {
 			this._onDidRemoveAttachedContext.fire(additionalRepository.attachmentId);
 		}
 		this._selectedFolderUri = folderUri;
-		this._selectedSessionWorkspaceUri = sessionWorkspaceUri;
+		this._selectedSessionWorkspaceUri = sessionWorkspaceUri ?? (this._isAllowedWorkspaceFolder(folderUri) ? this.options.allowedWorkspace?.get() : undefined);
 		this._watchSelectedWorkspaceFile();
 		this._restoredSessionWorkspaceFolders = undefined;
 		this._pendingRestoredSessionWorkspaceUri = undefined;
@@ -1776,6 +1807,7 @@ export class WorkspacePicker extends Disposable {
 		this._selectedResolved = resolved;
 		this._noWorkspaceSelected = false;
 		this._noWorkspaceUnpersisted = false;
+		this._noWorkspaceAutomaticFallback = false;
 		this._watchSelectedGitHubInfo();
 		this._preselectionSource = source;
 		this._selectionOrigin = origin;
@@ -1824,6 +1856,7 @@ export class WorkspacePicker extends Disposable {
 		if (resolved) {
 			this._noWorkspaceSelected = false;
 			this._noWorkspaceUnpersisted = false;
+			this._noWorkspaceAutomaticFallback = false;
 		}
 		this._watchSelectedGitHubInfo();
 		this._preselectionSource = resolved ? source : NewSessionWorkspacePreselectionSource.None;
@@ -2152,7 +2185,7 @@ export class WorkspacePicker extends Disposable {
 		if (folderUri && this._isSelectedFolder(folderUri) && this._isNewWorktreeSelected()) {
 			return WORKSPACE_PICKER_WORKTREE_ICON;
 		}
-		const presentationIcon = folderUri && this._getAllowedFolderIcon(this.options.getAllowedFolderPresentation?.(folderUri));
+		const presentationIcon = folderUri && this._getAllowedFolderIcon(this._getAllowedFolderPresentation(folderUri));
 		if (presentationIcon) {
 			return presentationIcon;
 		}
@@ -2974,7 +3007,7 @@ export class WorkspacePicker extends Disposable {
 
 	private _getWorkspaceLabel(workspace: ISessionWorkspace, providerId: string | undefined): string {
 		const folderUri = workspace.folders[0]?.root;
-		const label = (folderUri && this.options.getAllowedFolderPresentation?.(folderUri)?.label) || this._getFolderWorkspaceLabel(workspace, providerId);
+		const label = (folderUri && this._getAllowedFolderPresentation(folderUri)?.label) || this._getFolderWorkspaceLabel(workspace, providerId);
 		return folderUri && this._isNewWorktreeSelected() && this._isSelectedFolder(folderUri)
 			? localize('workspacePicker.newWorktree.label', "{0} - New Worktree", label)
 			: label;
@@ -3277,7 +3310,7 @@ export class WorkspacePicker extends Disposable {
 
 	/**
 	 * The items of a picker restricted to its allowed folders ({@link IWorkspacePickerOptions.allowedFolders}): the folders,
-	 * New Worktree and the worktrees, with no recent workspace, no browse action and no No Workspace. Undefined for a picker that is not.
+	 * New Worktree and the worktrees, and No Workspace when offered, with no recent workspace and no browse action. Undefined for a picker that is not.
 	 */
 	protected _buildRestrictedItems(): IActionListItem<IWorkspacePickerItem>[] | undefined {
 		const allowedFolders = this._getAllowedFolders();
@@ -3287,7 +3320,7 @@ export class WorkspacePicker extends Disposable {
 		this._resolveSelectedAllowedFolder();
 		const folders = this._buildAllowedFolderItems(allowedFolders);
 		if (!folders.some(folder => folder.kind)) {
-			return this._withItemIcons(this._withNewWorktreeItem(folders.map(folder => folder.item)));
+			return this._withItemIcons(this._withNoWorkspaceItem(this._withNewWorktreeItem(folders.map(folder => folder.item))));
 		}
 
 		// The folder and New Worktree first, each with what it does below its name, as the Agents window's isolation picker
@@ -3302,13 +3335,19 @@ export class WorkspacePicker extends Disposable {
 		if (worktrees) {
 			items.push({ kind: ActionListItemKind.Separator, label: worktrees.title }, ...worktrees.items);
 		}
-		return this._withItemIcons(items);
+		return this._withItemIcons(this._withNoWorkspaceItem(items));
 	}
 
 	/** The folders the picker is restricted to; none restrict it. */
 	protected _getAllowedFolders(): readonly URI[] | undefined {
 		const allowedFolders = this.options.allowedFolders?.get();
 		return allowedFolders?.length ? allowedFolders : undefined;
+	}
+
+	/** Whether `folderUri` is the default folder of the {@link IWorkspacePickerOptions.allowedWorkspace allowed workspace}, which selects that workspace. */
+	private _isAllowedWorkspaceFolder(folderUri: URI): boolean {
+		const allowedFolders = this._getAllowedFolders();
+		return !!this.options.allowedWorkspace?.get() && !!allowedFolders && this.uriIdentityService.extUri.isEqual(allowedFolders[0], folderUri);
 	}
 
 	private _isAllowedFolder(folderUri: URI): boolean {
@@ -3356,6 +3395,14 @@ export class WorkspacePicker extends Disposable {
 			});
 		}
 		return items;
+	}
+
+	/**
+	 * How the picker shows `folderUri` while it is restricted to its allowed folders, such as a worktree of the window's folder;
+	 * an unrestricted picker shows every workspace as it is, as the Agents window's does.
+	 */
+	private _getAllowedFolderPresentation(folderUri: URI): IAllowedFolderPresentation | undefined {
+		return this._getAllowedFolders() ? this.options.getAllowedFolderPresentation?.(folderUri) : undefined;
 	}
 
 	/** The icon of an allowed folder as the picker shows it: a worktree's is the picker's worktree icon. */

@@ -10,7 +10,7 @@ import { RemoteLoggerChannelClient } from '../../log/common/logIpc.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostStartError, IAgentHostConnection, IAgentHostStarter } from '../common/agent.js';
 import { reportAgentHostProcessError } from '../common/agentHostProcessTelemetry.js';
-import type { IAgentHostProcessExitEvent } from '../common/agentHostProcessExit.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { AgentHostIpcChannels } from '../common/agentService.js';
 
@@ -66,7 +66,7 @@ export class AgentHostProcessManager extends Disposable {
 		if (this._starter.onWillShutdown) {
 			this._register(this._starter.onWillShutdown(request => {
 				this._wasQuitRequested = true;
-				request.join(this._shutdown().finally(() => this.dispose()));
+				request.join(this._shutdown(request.restart).finally(() => this.dispose()));
 			}));
 		}
 	}
@@ -119,7 +119,8 @@ export class AgentHostProcessManager extends Disposable {
 			if (connection) {
 				this._connection = undefined;
 				try {
-					await raceTimeout(connection.shutdown(), Constants.ShutdownTimeoutMs, () => {
+					// The host starts again right away, so it continues the chats it was running, as after a restart of VS Code.
+					await raceTimeout(connection.shutdown({ restart: true }), Constants.ShutdownTimeoutMs, () => {
 						this._logService.warn(`AgentHostProcessManager: agent host did not shut down before restart within ${Constants.ShutdownTimeoutMs}ms; terminating it`);
 					});
 				} catch (error) {
@@ -217,6 +218,12 @@ export class AgentHostProcessManager extends Disposable {
 			this._logService.info(`AgentHostProcessManager: agent host terminated with expected Windows shutdown code ${code}`);
 			return;
 		}
+		if (code === AgentHostRestartRequestedExitCode) {
+			// A client asked the host to restart: start it again without reporting a crash or using the restart budget.
+			this._logService.info('AgentHostProcessManager: agent host exited to restart at a client\'s request; starting it again');
+			this._startAgainAfterExit();
+			return;
+		}
 
 		const willRestart = this._restartCount < Constants.MaxRestarts;
 		reportAgentHostProcessError(this._telemetryService, {
@@ -230,26 +237,31 @@ export class AgentHostProcessManager extends Disposable {
 		if (willRestart) {
 			this._logService.error(`AgentHostProcessManager: agent host terminated unexpectedly with code ${code}`);
 			this._restartCount++;
-			const pendingLifecycle = this._startPromise;
-			const restart = () => {
-				if (!this._connection && !this._wasQuitRequested && !this._store.isDisposed) {
-					void this._ensureStarted().catch(error => this._logService.trace('AgentHostProcessManager: automatic restart failed', error));
-				}
-			};
-			if (pendingLifecycle) {
-				void pendingLifecycle.then(restart, restart);
-			} else {
-				restart();
-			}
+			this._startAgainAfterExit();
 		} else {
 			this._restartLimitReached = true;
 			this._logService.error(`AgentHostProcessManager: agent host terminated with code ${code}, giving up after ${Constants.MaxRestarts} restarts`);
 		}
 	}
 
-	private async _shutdown(): Promise<void> {
+	/** Starts the agent host again after its process exited, once any lifecycle operation in progress settles. */
+	private _startAgainAfterExit(): void {
+		const pendingLifecycle = this._startPromise;
+		const restart = () => {
+			if (!this._connection && !this._wasQuitRequested && !this._store.isDisposed) {
+				void this._ensureStarted().catch(error => this._logService.trace('AgentHostProcessManager: automatic restart failed', error));
+			}
+		};
+		if (pendingLifecycle) {
+			void pendingLifecycle.then(restart, restart);
+		} else {
+			restart();
+		}
+	}
+
+	private async _shutdown(restart: boolean): Promise<void> {
 		try {
-			await raceTimeout(this._shutdownGracefully(), Constants.ShutdownTimeoutMs, () => {
+			await raceTimeout(this._shutdownGracefully(restart), Constants.ShutdownTimeoutMs, () => {
 				this._logService.warn(`AgentHostProcessManager: agent host did not shut down within ${Constants.ShutdownTimeoutMs}ms; terminating it`);
 			});
 		} catch (error) {
@@ -259,7 +271,7 @@ export class AgentHostProcessManager extends Disposable {
 		}
 	}
 
-	private async _shutdownGracefully(): Promise<void> {
+	private async _shutdownGracefully(restart: boolean): Promise<void> {
 		try {
 			await this._startPromise;
 		} catch (error) {
@@ -267,6 +279,6 @@ export class AgentHostProcessManager extends Disposable {
 			return;
 		}
 
-		await this._connection?.shutdown();
+		await this._connection?.shutdown({ restart });
 	}
 }

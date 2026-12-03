@@ -125,8 +125,18 @@ export interface ISessionSection {
 	 * folder.
 	 */
 	readonly rootFolder?: URI;
-	/** The workspace that a workspace row lists while Group by Workspace separates groups and workspaces. */
+	/**
+	 * The local `.code-workspace` file that the session of {@link rootFolder} records as created in, of a workspace section:
+	 * what opening the section opens, rather than the root folder. Unset for a session created for folders alone.
+	 */
+	readonly workspaceFile?: URI;
+	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
+	/**
+	 * The user's workspaces that a workspace row without sessions lists under its label while Group by Workspace keeps
+	 * groups and workspaces together: several when their names are the same. New sessions of the row start in one of them.
+	 */
+	readonly listedWorkspaces?: readonly URI[];
 }
 
 /** A workspace that a section lists: its `.code-workspace` file, or the folder a standalone workspace is. */
@@ -213,6 +223,9 @@ export class SessionChatItem {
 }
 
 export type ISessionChatItem = SessionChatItem;
+
+/** Where a comparison participant session sits in its group's connector line. */
+export type SessionGroupConnectorPosition = 'middle' | 'last';
 
 export type SessionListItem = ISession | SessionChatItem | ISessionSection | ISessionGroupItem | ISessionShowMore | ISessionPlaceholder | IPendingSessionItem;
 

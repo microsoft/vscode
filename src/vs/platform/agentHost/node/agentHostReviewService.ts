@@ -237,14 +237,13 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 		}
 
 		const reviewedRef = buildReviewedRefName(this._sanitizedOwnerId(session));
-		let reviewedCommit = await this._gitService.revParse(repoRoot, reviewedRef);
 		const folderOwner = parseFolderChangesetOwnerUri(session);
-		let legacyReviewedCommit: string | undefined;
-		if (!reviewedCommit && folderOwner) {
-			const legacyReviewedRef = buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri));
-			legacyReviewedCommit = await this._gitService.revParse(repoRoot, legacyReviewedRef);
-			reviewedCommit = legacyReviewedCommit;
-		}
+		// The session's legacy ref, which counts only without the owner's own, is looked up alongside it.
+		const [ownReviewedCommit, legacyReviewedCommit] = await Promise.all([
+			this._gitService.revParse(repoRoot, reviewedRef),
+			folderOwner ? this._gitService.revParse(repoRoot, buildReviewedRefName(this._sanitizedOwnerId(folderOwner.sessionUri))) : undefined,
+		]);
+		const reviewedCommit = ownReviewedCommit || legacyReviewedCommit;
 		if (!reviewedCommit && options?.requireReviewedCommit) {
 			return undefined;
 		}
@@ -261,7 +260,7 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 			return undefined;
 		}
 
-		if (legacyReviewedCommit) {
+		if (!ownReviewedCommit && legacyReviewedCommit) {
 			await this._gitService.updateRef(repoRoot, reviewedRef, legacyReviewedCommit);
 		}
 		const reviewedTree = reviewedCommit

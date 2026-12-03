@@ -33,6 +33,12 @@ export const CloudSandboxEarlyPreparationSettingId = 'chat.agentHost.cloudSandbo
 export const CloudSandboxSessionFeedEnabledSettingId = 'chat.agentHost.cloudSandbox.sessionFeed.enabled';
 
 /**
+ * Configuration key showing the Ports panel of a cloud sandbox in the Agents Window. Disabled by
+ * default, because GitHub enables port forwarding per account.
+ */
+export const CloudSandboxPortForwardingEnabledSettingId = 'chat.agentHost.cloudSandbox.portForwarding.enabled';
+
+/**
  * Whether cloud sandbox sessions can be created or connected to. A sandbox is reached over the
  * remote-agent-host relay, so it needs that setting too.
  */
@@ -333,6 +339,13 @@ export interface ICloudSandboxEnvironment {
 	readonly encryption_keys?: readonly IHostEncryptionKey[];
 }
 
+/** A sandbox environment port forwarded to a private preview URL. */
+export interface ICloudSandboxForwardedPort {
+	readonly port: number;
+	/** Preview URL that requires the user's own GitHub sign-in; never attach credentials to it. */
+	readonly url: string;
+}
+
 /** Credential-free discovery metadata for a Mission Control environment. */
 export interface IMissionControlEnvironment {
 	readonly id: string;
@@ -446,6 +459,17 @@ export interface ICloudSandboxApiService {
 	listEnvironments(token: CancellationToken, options?: { readonly refresh?: boolean }): Promise<readonly IMissionControlEnvironment[]>;
 	/** Hard-delete an environment owned by the expected account; managed sandboxes also delete backing compute and storage. */
 	deleteEnvironment(environmentId: string, token: CancellationToken, expectedAccountKey: string): Promise<void>;
+	/**
+	 * Read an environment's forwarded ports without waking it.
+	 *
+	 * TODO: The live session feed doesn't advertise port changes yet. Read when a session opens and on demand,
+	 * never on a timer. Once the feed advertises port changes, read again when it does.
+	 */
+	listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]>;
+	/** Forward an environment port privately, or return its existing forwarding. */
+	forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort>;
+	/** Stop forwarding an environment port without stopping the server listening on it. */
+	stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void>;
 	/** Returns fresh credential-free inventory for the current account without issuing a request. */
 	getCachedEnvironments(): readonly IMissionControlEnvironment[] | undefined;
 
