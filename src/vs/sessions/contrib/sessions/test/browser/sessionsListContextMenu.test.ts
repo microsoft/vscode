@@ -608,7 +608,7 @@ suite('Sessions list context menus', () => {
 
 		dispatchContextMenu(row);
 		const actions = contextMenuService.delegate!.getActions();
-		const openOn = actions.find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Open on');
+		const openOn = actions.find((action): action is SubmenuAction => action instanceof SubmenuAction && action.label === 'Continue on');
 		contextMenuService.delegate!.onHide?.(false);
 		await instantiationService.invokeFunction(CommandsRegistry.getCommand(OPEN_SESSION_ON_WEB_COMMAND_ID)!.handler, [session]);
 
@@ -619,7 +619,7 @@ suite('Sessions list context menus', () => {
 				.flatMap(([, actions]) => actions.map(action => ({ label: action.label, enabled: action.enabled }))),
 			opened,
 		}, {
-			navigation: ['Open in', 'Open on', 'Open Customizations'],
+			navigation: ['Open in', 'Continue on', 'Open Customizations'],
 			openOn: isWeb ? ['Mobile'] : ['Web', 'Mobile'],
 			multiSelection: [...isWeb ? [] : [{ label: 'Web', enabled: false }], { label: 'Mobile', enabled: false }],
 			opened: ['https://vscode.dev/agents?session=cloud-sandbox-task%3A%2Ftask-1'],
