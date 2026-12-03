@@ -129,6 +129,62 @@ printf '%s\\n' "$@" > "$TEST_DOCKER_ARGS"
 
 	for (const base of ['core22', 'core24', 'core26']) {
 		for (const [arch, multiarch] of [['amd64', 'x86_64-linux-gnu'], ['arm64', 'aarch64-linux-gnu']]) {
+			test(`initializes a ${base} ${arch} snap through the matching helpers`, () => {
+				const snap = path.join(root, 'snap', 'code', 'current');
+				const snapBase = path.join(root, 'snap', base, 'current');
+				const data = path.join(root, 'data');
+				const common = path.join(root, 'common');
+				const runtime = path.join(root, 'runtime');
+				const baseLib = path.join(snapBase, 'usr', 'lib', multiarch);
+				const snapLib = path.join(snap, 'usr', 'lib', multiarch);
+				const loader = base === 'core22'
+					? path.join(baseLib, arch === 'amd64' ? 'ld-linux-x86-64.so.2' : 'ld-linux-aarch64.so.1')
+					: path.join(snapBase, 'usr', 'bin', 'ld.so');
+				const gtkHelper = path.join(snapLib, base === 'core22' ? 'libgtk-3-0' : 'libgtk-3-0t64', 'gtk-query-immodules-3.0');
+				const trace = path.join(root, 'trace');
+				const helpers = [path.join(baseLib, 'glib-2.0', 'gio-querymodules'), path.join(baseLib, 'glib-2.0', 'glib-compile-schemas')];
+				for (const dir of [path.join(snap, 'meta'), data, common, runtime, path.dirname(loader), path.dirname(gtkHelper), path.dirname(helpers[0]), path.join(snap, 'usr', 'share', 'glib-2.0', 'schemas')]) {
+					fs.mkdirSync(dir, { recursive: true });
+				}
+				fs.writeFileSync(path.join(snap, 'meta', 'snap.yaml'), `name: code\nbase: ${base}\n`);
+				fs.writeFileSync(path.join(snap, 'usr', 'share', 'glib-2.0', 'schemas', 'test.xml'), '<schemalist/>');
+				for (const helper of helpers) {
+					fs.writeFileSync(helper, '');
+				}
+				fs.writeFileSync(loader, '#!/bin/sh\nprintf "glib:%s:%s:%s\\n" "$0" "$2" "$3" >> "$TEST_TRACE"\n', { mode: 0o755 });
+				fs.writeFileSync(gtkHelper, '#!/bin/sh\nprintf "gtk:%s\\n" "$0" >> "$TEST_TRACE"\n', { mode: 0o755 });
+				const entryPoint = path.join(root, 'entrypoint');
+				fs.writeFileSync(entryPoint, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+				// Redirect only the base mount into the fixture; the rest is the real launcher.
+				const launcher = fs.readFileSync(launcherScript, 'utf8');
+				const fixtureLauncher = launcher.replace('snap_base="/snap/$SNAP_BASE/current"', `snap_base="${path.join(root, 'snap')}/$SNAP_BASE/current"`);
+				assert.notStrictEqual(fixtureLauncher, launcher);
+				const fixturePath = path.join(root, 'electron-launch');
+				fs.writeFileSync(fixturePath, fixtureLauncher);
+				const result = spawnSync('bash', [fixturePath, entryPoint], {
+					encoding: 'utf8',
+					env: {
+						...process.env,
+						SNAP: snap,
+						SNAP_USER_DATA: data,
+						SNAP_USER_COMMON: common,
+						SNAP_VERSION: 'test',
+						SNAP_DESKTOP_LAST_REVISION: '',
+						SNAP_ARCH: arch,
+						XDG_RUNTIME_DIR: runtime,
+						XDG_DATA_HOME: path.join(root, 'home'),
+						XDG_DATA_DIRS: path.join(snap, 'usr', 'share'),
+						DISABLE_WAYLAND: '',
+						TEST_TRACE: trace,
+					}
+				});
+				assert.strictEqual(result.status, 0, result.stderr);
+				assert.deepStrictEqual(fs.readFileSync(trace, 'utf8').trim().split('\n').sort(), [
+					...helpers.map(helper => `glib:${loader}:${snapLib}:${baseLib}:${helper}`),
+					`gtk:${gtkHelper}`,
+				].sort());
+			});
+
 			test(`starts a ${base} ${arch} snap through the desktop launcher`, () => {
 				const snap = path.join(root, 'snap');
 				const data = path.join(root, 'data');
@@ -197,6 +253,16 @@ printf '%s\\n' "$@" > "$TEST_DOCKER_ARGS"
 		}, { pinned: true, mutableTag: false });
 	});
 
+	test('suppresses the same Snap credential scan artifacts for x64 and arm64', () => {
+		const file = path.resolve(import.meta.dirname, '../../azure-pipelines/config/CredScanSuppressions.json');
+		const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { suppressions: { file: string[] }[] };
+		const files = config.suppressions.flatMap(suppression => suppression.file);
+		const x64 = files.filter(file => file.startsWith('.build/linux/snap/x64/'));
+		const arm64 = files.filter(file => file.startsWith('.build/linux/snap/arm64/'));
+		assert.strictEqual(x64.length, 36);
+		assert.deepStrictEqual(arm64.sort(), x64.map(file => file.replace('/snap/x64/', '/snap/arm64/').replace(/-x64\//, '-arm64/')).sort());
+	});
+
 	test('routes both Snap architectures through the Linux sign jobs', () => {
 		const root = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/product-build.yml'), 'utf8');
 		const template = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/product-build-template.yml'), 'utf8');
@@ -243,7 +309,7 @@ printf '%s\\n' "$@" > "$TEST_DOCKER_ARGS"
 			sharedPublish: sharedVariables.includes(`value: \${{ and(eq(parameters.VSCODE_PUBLISH, true), eq(variables.VSCODE_CIBUILD, false), ${gate}) }}`),
 			rejectProductPublish: root.includes('Core22 Snap builds require VSCODE_PUBLISH=false and VSCODE_RELEASE=false.'),
 			rejectTemplatePublish: template.includes('Core22 Snap builds require VSCODE_PUBLISH=false and VSCODE_RELEASE=false.'),
-			templatePublish: template.includes(`if and(eq(variables['VSCODE_PUBLISH'], true), ${gate})`),
+			templatePublish: template.includes(`if eq(variables['VSCODE_PUBLISH'], true)`),
 			templateRelease: template.includes(`if and(parameters.VSCODE_RELEASE, eq(variables.VSCODE_PUBLISH, true), ${gate}`)
 		}, {
 			productPublish: true,

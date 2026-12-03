@@ -11700,6 +11700,55 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
+	test('counts other devices connected through relay lanes and Dev Tunnels until they disconnect', () => {
+		const localDisposables = disposables.add(new DisposableStore());
+		const tracker = localDisposables.add(new AgentHostClientConnectionService());
+		const counts: number[] = [];
+		localDisposables.add(tracker.onDidChangeRemoteDeviceCount(count => counts.push(count)));
+		const [local, relay] = [0, 1].map(() => {
+			const listener = localDisposables.add(new MockProtocolServer());
+			const handler = localDisposables.add(new ProtocolServerHandler(
+				agentService,
+				stateManager,
+				listener,
+				{ hostLaunchKind: AgentHostLaunchKind.VSCodeMainProcess },
+				localDisposables.add(new AgentHostFileSystemProvider()),
+				logService,
+				telemetryService,
+				managedSettingsService,
+				tracker,
+				localDisposables.add(new MockDevContainerService()),
+				NullAgentHostOTelService,
+				new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+			));
+			const connect = (clientId: string, transport: MockProtocolTransport, meta?: Record<string, unknown>) => {
+				listener.simulateConnection(transport);
+				transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId, _meta: meta }));
+				return transport;
+			};
+			return { handler, connect };
+		});
+		const tunnel = (machineId?: string) => ({ 'vscode.clientConnectionKind': AgentHostClientConnectionKind.DevTunnel, ...(machineId ? { 'vscode.clientMachineId': machineId } : {}) });
+
+		local.connect('this-window', new MockProtocolTransport(AgentHostTransportKind.MessagePort));
+		local.connect('ssh-window', new MockProtocolTransport(AgentHostTransportKind.WebSocket), { 'vscode.clientConnectionKind': AgentHostClientConnectionKind.SSH });
+		local.connect('laptop-editor', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel('laptop'));
+		local.connect('laptop-agents', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel('laptop'));
+		const browser = local.connect('browser', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel());
+		const phone = relay.connect('phone', new MockProtocolTransport(AgentHostTransportKind.WebSocket, undefined, undefined, AgentHostClientConnectionKind.MissionControl));
+		const connected = tracker.getRemoteDeviceCount();
+		phone.simulateClose();
+		browser.simulateClose();
+		// One client connected over a Dev Tunnel and SSH counts while the tunnel is open.
+		const dualTunnel = local.connect('dual', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel());
+		local.connect('dual', new MockProtocolTransport(AgentHostTransportKind.WebSocket), { 'vscode.clientConnectionKind': AgentHostClientConnectionKind.SSH });
+		const withSsh = tracker.getRemoteDeviceCount();
+		dualTunnel.simulateClose();
+		local.handler.dispose();
+
+		assert.deepStrictEqual({ connected, withSsh, counts }, { connected: 3, withSsh: 2, counts: [1, 2, 3, 2, 1, 2, 1, 0] });
+	});
+
 	test('expires disconnected client reconnect history', () => {
 		return runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const firstTransport = connectClient('client');

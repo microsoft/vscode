@@ -32,6 +32,7 @@ export const SessionUsesCombinedConfigPickerContext = new RawContextKey<boolean>
 export const SessionUsesExperimentalComposerLayoutContext = new RawContextKey<boolean>('sessionUsesExperimentalComposerLayout', false, localize('sessionUsesExperimentalComposerLayout', "Whether the session chat input uses the experimental composer layout"));
 export const SessionSupportsRenameContext = new RawContextKey<boolean>('sessionSupportsRename', false, localize('sessionSupportsRename', "Whether the session can be renamed"));
 export const SessionSupportsDeleteContext = new RawContextKey<boolean>('sessionSupportsDelete', false, localize('sessionSupportsDelete', "Whether the session can be deleted"));
+export const SessionHasWebUrlContext = new RawContextKey<boolean>('sessionHasWebUrl', false, localize('sessionHasWebUrl', "Whether the session has a web page where it can be followed and steered, such as its GitHub task page"));
 export const SessionItemIsMultiSelectionContext = new RawContextKey<boolean>('sessionItem.isMultiSelection', false, localize('sessionItem.isMultiSelection', "Whether multiple sessions are selected in the sessions list"));
 export const SessionItemIsHighPriorityContext = new RawContextKey<boolean>('sessionItem.isHighPriority', false, localize('sessionItem.isHighPriority', "Whether all selected sessions are marked as high priority"));
 

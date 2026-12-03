@@ -239,4 +239,13 @@
 	justify-content: flex-start;
 }
 
+/* A plain notification is its description alone: a line of text. */
+.chat-input-notification-widget.plain .chat-input-notification-header {
+	display: none;
+}
+
+.chat-input-notification-widget.plain .chat-input-notification-body {
+	padding-left: 0;
+}
+
 /* Dismiss + mute icon buttons are styled by `.chat-input-notice-action`. */

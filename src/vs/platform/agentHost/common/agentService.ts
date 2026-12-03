@@ -168,6 +168,9 @@ export const AgentHostComputerUseEnabledSettingId = 'chat.agentHost.computerUse.
 /** Configuration key offering GitHub's Browser Use plugin to local agent-host Copilot sessions. */
 export const AgentHostBrowserUseEnabledSettingId = 'chat.agentHost.browserUse.enabled';
 
+/** Configuration key offering to continue agent sessions on the web and in GitHub Mobile, currently cloud sessions. */
+export const AgentHostOpenOnWebAndMobileSettingId = 'chat.agentHost.openOnWebAndMobile.enabled';
+
 /** Configuration key selecting the automatic session and chat title generation strategy. */
 export const AgentHostTitleGenerationSettingId = 'chat.agentHost.experimental.titleGeneration';
 
@@ -882,6 +885,12 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+
+	/** See {@link IAgentHostManagementService.getRemoteDeviceCount}. */
+	getRemoteDeviceCount(): Promise<number>;
+
 	/** Resolves after the WebSocket listener configured at process startup is bound. */
 	waitForConfiguredWebSocketServer(): Promise<void>;
 
@@ -964,6 +973,14 @@ export interface IAgentHostManagementService {
 	sealMissionControlCredential(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId(): Promise<string | undefined>;
 	getMissionControlEnvironmentName(): Promise<string | undefined>;
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+	/**
+	 * The number of other devices connected through a GitHub environment or a Dev Tunnel. Clients that report the same
+	 * machine count once. Clients do not announce leaving a GitHub environment, so one that has gone counts until its
+	 * relay lane times out.
+	 */
+	getRemoteDeviceCount(): Promise<number>;
 
 	/**
 	 * Local-only compatibility path for session fields not yet represented by
@@ -1759,6 +1776,11 @@ export interface IAgentHostService extends IAgentConnection {
 	sealMissionControlCredential?(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId?(): Promise<string | undefined>;
 	getMissionControlEnvironmentName?(): Promise<string | undefined>;
+	/**
+	 * The number of other devices connected to this computer through Remote Connections, `0` while the Agent Host is
+	 * not connected. Available only through the local native Agent Host management connection.
+	 */
+	readonly remoteDeviceCount?: IObservable<number>;
 	/**
 	 * Whether {@link createSession} can seed `importConversation` history
 	 * (supported by the local management connection and by AHP connections that

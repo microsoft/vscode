@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Promises, raceTimeout } from '../../../base/common/async.js';
+import type { Event } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
@@ -77,6 +78,15 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 
 	async getMissionControlEnvironmentName(): Promise<string | undefined> {
 		return this._missionControl?.environmentName;
+	}
+
+	// A getter is not enumerable, so the IPC channel starts buffering this event only once a client listens to it.
+	get onDidChangeRemoteDeviceCount(): Event<number> {
+		return this._connectionTrackerService.onDidChangeRemoteDeviceCount;
+	}
+
+	getRemoteDeviceCount(): Promise<number> {
+		return this._connectionTrackerService.getRemoteDeviceCount();
 	}
 
 	createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {

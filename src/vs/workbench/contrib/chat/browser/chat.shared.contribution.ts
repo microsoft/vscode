@@ -2545,6 +2545,14 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('chat.titleBar.openInAgentsWindow.enabled', "Controls whether the Open in Agents Window button is shown in the title bar."),
 			default: true,
 		},
+		[ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			markdownDescription: nls.localize('chat.titleBar.openInAgentsWindow.revealCurrentSession', "Open the chat you are working on when using the Open in Agents Window button in the title bar, if the Agents Window can show it. When disabled, show the New Session view instead. Requires `#chat.titleBar.openInAgentsWindow.enabled#`."),
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+		},
 		...agentsWindowHandoffConfigurationProperties,
 		'chat.approvedAccountOrganizations': {
 			type: 'array',

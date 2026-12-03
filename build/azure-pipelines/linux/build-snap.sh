@@ -11,6 +11,7 @@ case "${VSCODE_ARCH:-}" in
 esac
 
 SNAP_ROOT="$(pwd)/.build/linux/snap/$VSCODE_ARCH"
+# Ignore previously packed .snap files when locating the prepared source.
 SNAP_SOURCE=()
 for candidate in "$SNAP_ROOT"/code-*; do
   if [ -d "$candidate" ]; then
@@ -73,6 +74,7 @@ if [ "${VSCODE_SNAP_BUILD_CONTAINER:-}" != true ]; then
 
   dockerArgs=(--rm --platform "linux/$SNAP_ARCH" -e VSCODE_ARCH -e VSCODE_QUALITY -e VSCODE_SNAP_BASE
     -e VSCODE_SNAP_BUILD_CONTAINER=true -v "$(pwd):/work" -w /work)
+  # The private builder accepts a command; the public rocks need their entrypoint overridden.
   if [ "$SNAP_BASE" = core24 ] && [ "$VSCODE_ARCH" = x64 ]; then
     exec sudo -E docker run "${dockerArgs[@]}" "$SNAPCRAFT_IMAGE" /bin/bash -c "./build/azure-pipelines/linux/build-snap.sh"
   else
@@ -151,7 +153,7 @@ esac
   snapcraftLog=$(mktemp)
   trap 'rm -f "$snapcraftLog"' EXIT
 
-  # Retry Store initialization 429s only before any part or output exists.
+  # A partially built project cannot safely be retried as a fresh Store initialization.
   for delay in 30 60 120 0; do
     if run_as_root env "PATH=$SNAPCRAFT_PATH" snapcraft pack --destructive-mode "${SNAPCRAFT_TARGET_ARGS[@]}" --output "$SNAP_FILENAME" 2>&1 | tee "$snapcraftLog"; then
       break

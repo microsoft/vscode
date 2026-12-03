@@ -147,6 +147,7 @@ steps:
     - script: |
         set -e
         pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-snap"
+        # Preparation clears the architecture's Snap directory.
         mkdir -p .build/linux/snap/$(VSCODE_ARCH)/openssl
         tar -xzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.11.tgz --strip-components=3 --directory=.build/linux/snap/$(VSCODE_ARCH)/openssl package/$(VSCODE_ARCH)-linux/lib/libcrypto.a package/$(VSCODE_ARCH)-linux/lib/libssl.a
         ./build/azure-pipelines/linux/build-snap.sh
