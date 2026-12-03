@@ -18,11 +18,11 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsService, SessionPortOperationResult, SessionPortsState } from '../../../../../workbench/contrib/sessions/common/sessionPorts.js';
-import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISendRequestOptions, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { ISessionHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
-import { ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { OpenSessionDesktopAction, ViewSessionDesktopAction } from '../../browser/sessionDesktop.contribution.js';
 import { SESSION_DESKTOP_ENABLED_SETTING, SessionDesktopEditor, SessionDesktopEditorInput } from '../../browser/sessionDesktopEditor.js';
@@ -98,8 +98,14 @@ suite('SessionDesktopEditor', () => {
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
 		instantiationService.stub(ISessionPortsService, portsService(ports));
 		instantiationService.stub(IAccessibleViewService, new class extends mock<IAccessibleViewService>() { }());
+		const chatStatus = observableValue('chatStatus', sessionStatus);
+		const chat = new class extends mock<IChat>() {
+			override readonly status = chatStatus;
+		}();
 		const session = new class extends mock<ISession>() {
-			override readonly status = constObservable(sessionStatus);
+			override readonly sessionId = 'session-1';
+			override readonly status = chatStatus;
+			override readonly mainChat = constObservable(chat);
 		}();
 		instantiationService.stub(ISessionHostService, new class extends mock<ISessionHostService>() {
 			override getHostOfWindow(): ISessionHost {
@@ -109,9 +115,14 @@ suite('SessionDesktopEditor', () => {
 			}
 		}());
 		const stoppedSessions: ISession[] = [];
+		const sentRequests: { readonly toSessionChat: boolean; readonly query: string }[] = [];
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override async cancelCurrentRequest(target: ISession): Promise<void> {
 				stoppedSessions.push(target);
+				chatStatus.set(SessionStatus.Completed, undefined);
+			}
+			override async sendRequestInBackground(target: ISession, targetChat: IChat, options: ISendRequestOptions): Promise<void> {
+				sentRequests.push({ toSessionChat: target === session && targetChat === chat, query: options.query });
 			}
 		}());
 		const rfbs: TestRfb[] = [];
@@ -134,7 +145,7 @@ suite('SessionDesktopEditor', () => {
 		const parent = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		store.add({ dispose: () => parent.remove() });
 		editor.create(parent);
-		return { editor, parent, rfbs, session, stoppedSessions, configuration };
+		return { editor, parent, rfbs, session, chatStatus, stoppedSessions, sentRequests, configuration };
 	}
 
 	test('connects only while the setting is on, and disconnects when it is turned off', async () => {
@@ -213,9 +224,9 @@ suite('SessionDesktopEditor', () => {
 		});
 	});
 
-	test('takes control through port 6081 after stopping the agent, and returns to the read-only desktop on Shift+Escape', async () => {
+	test('takes control through port 6081 after stopping the agent, and returns to the read-only desktop and resumes the agent on Shift+Escape', async () => {
 		const ports = new TestSessionPorts('environment-1');
-		const { editor, parent, rfbs, session, stoppedSessions } = createEditor(ports, SessionStatus.InProgress);
+		const { editor, parent, rfbs, session, stoppedSessions, sentRequests } = createEditor(ports, SessionStatus.InProgress);
 		const desktop: ISessionPortItem = { portsId: ports.id, port: 6080, url: 'https://desktop.example/' };
 		const control: ISessionPortItem = { portsId: ports.id, port: 6081, url: 'https://control.example/' };
 		ports.state.set({ kind: 'loaded', ports: [desktop] }, undefined);
@@ -228,6 +239,7 @@ suite('SessionDesktopEditor', () => {
 		const snapshot = () => ({
 			status: editor.status,
 			button: button.hidden ? undefined : `${button.textContent}${button.classList.contains('disabled') ? ' (disabled)' : ''}`,
+			buttonAriaLabel: button.getAttribute('aria-label'),
 			hintShown: !hint.hidden,
 			shown: !controlScreen.hidden ? 'control' : !screen.hidden ? 'read-only' : undefined,
 			viewers: rfbs.map(rfb => ({ url: rfb.url, readOnly: rfb.viewOnly, disconnectCount: rfb.disconnectCount })),
@@ -248,34 +260,78 @@ suite('SessionDesktopEditor', () => {
 		const controlling = snapshot();
 		controlScreen.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, shiftKey: true, bubbles: true }));
 		const released = snapshot();
+		await timeout(0);
 		editor.clearInput();
 
 		assert.deepStrictEqual({
 			stoppedAgent: stoppedSessions.map(stopped => stopped === session),
+			resumedAgent: sentRequests,
 			forwardedPorts: ports.forwarded,
 			desktopFocused: rfbs[1].focusCount,
 			releasedKeys: rfbs[1].sent,
 			connecting, watching, taking, controlling, released,
 		}, {
 			stoppedAgent: [true],
+			resumedAgent: [{ toSessionChat: true, query: 'Continue' }],
 			forwardedPorts: [6081],
 			desktopFocused: 1,
 			releasedKeys: ['ShiftLeft up', 'ShiftRight up', 'ControlLeft up', 'ControlRight up', 'AltLeft up', 'AltRight up', 'MetaLeft up', 'MetaRight up'],
-			connecting: { status: 'Connecting to the desktop...', button: 'Take Control (disabled)', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
-			watching: { status: 'Showing the desktop. Input is not sent to it.', button: 'Take Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
-			taking: { status: 'Taking control of the desktop...', button: 'Release Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			connecting: { status: 'Connecting to the desktop...', button: 'Take Control (disabled)', buttonAriaLabel: 'Take Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			watching: { status: 'Showing the desktop. Input is not sent to it.', button: 'Take Control', buttonAriaLabel: 'Take Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			taking: { status: 'Taking control of the desktop...', button: 'Release Control', buttonAriaLabel: 'Release Control', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
 			controlling: {
-				status: 'You\'re controlling the desktop. Keyboard and mouse input goes to it.', button: 'Release Control', hintShown: true, shown: 'control', viewers: [
+				status: 'You\'re controlling the desktop. Keyboard and mouse input goes to it.', button: 'Release Control', buttonAriaLabel: 'Release Control and Let the Agent Continue', hintShown: true, shown: 'control', viewers: [
 					{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 },
 					{ url: 'wss://control.example/', readOnly: false, disconnectCount: 0 },
 				]
 			},
 			released: {
-				status: 'Showing the desktop. Input is not sent to it.', button: 'Take Control', hintShown: false, shown: 'read-only', viewers: [
+				status: 'Showing the desktop. Input is not sent to it.', button: 'Take Control', buttonAriaLabel: 'Take Control', hintShown: false, shown: 'read-only', viewers: [
 					{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 },
 					{ url: 'wss://control.example/', readOnly: false, disconnectCount: 1 },
 				]
 			},
+		});
+	});
+
+	test('releasing control resumes the agent only when the user releases it, and only if no newer turn started', async () => {
+		/** Takes control while the agent runs, does what the scenario says while in control, and returns what was sent to the agent. */
+		async function takeControlAndRelease(whileInControl: (controlRfb: TestRfb, chatStatus: ReturnType<typeof createEditor>['chatStatus']) => void) {
+			const ports = new TestSessionPorts('environment-1');
+			const desktop: ISessionPortItem = { portsId: ports.id, port: 6080, url: 'https://desktop.example/' };
+			const control: ISessionPortItem = { portsId: ports.id, port: 6081, url: 'https://control.example/' };
+			ports.state.set({ kind: 'loaded', ports: [desktop, control] }, undefined);
+			const { editor, parent, rfbs, chatStatus, sentRequests } = createEditor(ports, SessionStatus.InProgress);
+			const input = store.add(new SessionDesktopEditorInput());
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			rfbs[0].dispatchEvent(new CustomEvent('connect'));
+			parent.querySelector<HTMLElement>('.session-desktop-editor-control')!.click();
+			await timeout(0);
+			rfbs[1].dispatchEvent(new CustomEvent('connect'));
+			whileInControl(rfbs[1], chatStatus);
+			const button = parent.querySelector<HTMLElement>('.session-desktop-editor-control')!;
+			if (button.textContent === 'Release Control') {
+				button.click();
+			}
+			await timeout(0);
+			editor.clearInput();
+			return sentRequests.map(request => request.query);
+		}
+
+		assert.deepStrictEqual({
+			releasedWithButton: await takeControlAndRelease(() => { }),
+			releasedAfterUserMessage: await takeControlAndRelease((_rfb, chatStatus) => {
+				chatStatus.set(SessionStatus.InProgress, undefined);
+				chatStatus.set(SessionStatus.Completed, undefined);
+			}),
+			releasedWhileUserMessageRuns: await takeControlAndRelease((_rfb, chatStatus) => chatStatus.set(SessionStatus.InProgress, undefined)),
+			connectionClosed: await takeControlAndRelease(rfb => rfb.disconnect()),
+		}, {
+			releasedWithButton: ['Continue'],
+			releasedAfterUserMessage: [],
+			releasedWhileUserMessageRuns: [],
+			connectionClosed: [],
 		});
 	});
 

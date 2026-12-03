@@ -36,7 +36,7 @@ import { ISessionPortItem, ISessionPorts, ISessionPortsService, SessionPortsStat
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IEditorGroup } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
-import { SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { SESSION_DESKTOP_CONTROL_PORT, SESSION_DESKTOP_PORT, SessionDesktopViewer, SessionDesktopViewerState } from './sessionDesktopViewer.js';
 
 /** Whether the Desktop tab can be opened, and connects to the desktop of the current session. Off by default. */
@@ -106,11 +106,25 @@ export class SessionDesktopEditorSerializer implements IEditorSerializer {
 type SessionDesktopAction = 'forward' | 'reconnect' | 'refresh';
 
 /**
+ * The agent's turn that Take Control stopped. `stopping` until the chat stops running, then `stopped`, or `superseded`
+ * once a newer turn starts, such as when the user sends a message while in control.
+ */
+interface IStoppedTurn {
+	readonly session: ISession;
+	readonly chat: IChat;
+	state: 'stopping' | 'stopped' | 'superseded';
+}
+
+/** What the agent is told when the user hands the desktop back to it. Sent to the model, so not localized. */
+const RESUME_AGENT_QUERY = 'Continue';
+
+/**
  * Shows the desktop of the current session's forwarded port 6080 without sending input to it, and follows the session:
  * it reconnects when the forwarded address changes and disconnects when the port is no longer forwarded.
  *
  * Take Control stops the agent's turn and connects to port 6081, which accepts keyboard and mouse input, in place of
- * port 6080 until control is released.
+ * port 6080 until control is released. Releasing control with Release Control or Shift+Escape lets the agent continue
+ * the stopped turn, unless a newer turn started meanwhile. Control that ends any other way doesn't.
  */
 export class SessionDesktopEditor extends EditorPane {
 
@@ -119,6 +133,7 @@ export class SessionDesktopEditor extends EditorPane {
 	private readonly inputDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private readonly viewer = this._register(new MutableDisposable<SessionDesktopViewer>());
 	private readonly controlViewer = this._register(new MutableDisposable<SessionDesktopViewer>());
+	private readonly stoppedTurnWatcher = this._register(new MutableDisposable());
 	private container: HTMLElement | undefined;
 	private actionButton: Button | undefined;
 	private controlButton: Button | undefined;
@@ -138,6 +153,7 @@ export class SessionDesktopEditor extends EditorPane {
 	private control: 'starting' | 'active' | undefined;
 	/** Identifies the current attempt to take control, so that one that was released stops. */
 	private controlAttempt = 0;
+	private stoppedTurn: IStoppedTurn | undefined;
 	private _status = '';
 	private accessibilityHelpHintAnnounced = false;
 
@@ -179,7 +195,7 @@ export class SessionDesktopEditor extends EditorPane {
 		this._register(addDisposableListener(container, EventType.KEY_DOWN, e => {
 			if (this.control && new StandardKeyboardEvent(e).equals(KeyMod.Shift | KeyCode.Escape)) {
 				EventHelper.stop(e, true);
-				this.releaseControl();
+				this.releaseControl(undefined, true);
 			}
 		}, true));
 
@@ -188,7 +204,7 @@ export class SessionDesktopEditor extends EditorPane {
 		this._register(button.onDidClick(() => this.runAction()));
 		const controlButton = this.controlButton = this._register(new Button(toolbar, { ...defaultButtonStyles, secondary: true, small: true }));
 		controlButton.element.classList.add('session-desktop-editor-control');
-		this._register(controlButton.onDidClick(() => this.control ? this.releaseControl() : this.takeControl()));
+		this._register(controlButton.onDidClick(() => this.control ? this.releaseControl(undefined, true) : this.takeControl()));
 		this.statusElement = append(toolbar, $('span.session-desktop-editor-status', { id: statusId, role: 'status', 'aria-live': 'polite' }));
 		this.controlHint = append(toolbar, $('span.session-desktop-editor-control-hint'));
 		this.controlHint.textContent = localize('sessionDesktopEditor.controlHint', "Press Shift+Escape to release control.");
@@ -346,6 +362,7 @@ export class SessionDesktopEditor extends EditorPane {
 		if (attempt !== this.controlAttempt) {
 			return;
 		}
+		this.updateControl();
 
 		const state = ports.state.get();
 		let item = state.kind === 'loaded' ? state.ports.find(port => port.port === SESSION_DESKTOP_CONTROL_PORT) : undefined;
@@ -372,17 +389,49 @@ export class SessionDesktopEditor extends EditorPane {
 		void viewer.connect();
 	}
 
-	/** Stops the turn of the session whose ports these are, so that the agent doesn't act on the desktop at the same time. */
+	/**
+	 * Stops the turn of the session whose ports these are, so that the agent doesn't act on the desktop at the same time,
+	 * and remembers it so that releasing control can let the agent continue it.
+	 */
 	private async stopAgent(): Promise<void> {
 		const session = this.sessionHostService.getHostOfWindow(mainWindow.vscodeWindowId)?.session.get();
-		const status = session?.status.get();
-		if (!session || (status !== SessionStatus.InProgress && status !== SessionStatus.NeedsInput)) {
+		if (!session || !isRunning(session.status.get())) {
 			return;
 		}
+		const stoppedTurn: IStoppedTurn = { session, chat: session.mainChat.get(), state: 'stopping' };
+		this.stoppedTurn = stoppedTurn;
+		this.stoppedTurnWatcher.value = autorun(reader => {
+			const running = isRunning(stoppedTurn.chat.status.read(reader));
+			if (!running && stoppedTurn.state === 'stopping') {
+				stoppedTurn.state = 'stopped';
+			} else if (running && stoppedTurn.state === 'stopped') {
+				stoppedTurn.state = 'superseded';
+			}
+		});
 		try {
 			await this.sessionsManagementService.cancelCurrentRequest(session);
 		} catch (error) {
 			this.logService.warn(`[SessionDesktopEditor] Couldn't stop the agent before taking control of the desktop: ${error instanceof Error ? error.message : String(error)}`);
+			if (this.stoppedTurn === stoppedTurn) {
+				this.stoppedTurn = undefined;
+				this.stoppedTurnWatcher.clear();
+			}
+		}
+	}
+
+	/** Lets the agent continue the turn that Take Control stopped, if it is still stopped, no newer turn started, and the window still shows its session. */
+	private async resumeAgent(stoppedTurn: IStoppedTurn): Promise<void> {
+		const session = this.sessionHostService.getHostOfWindow(mainWindow.vscodeWindowId)?.session.get();
+		if (stoppedTurn.state !== 'stopped' || session?.sessionId !== stoppedTurn.session.sessionId || isRunning(stoppedTurn.chat.status.get())) {
+			return;
+		}
+		try {
+			await this.sessionsManagementService.sendRequestInBackground(stoppedTurn.session, stoppedTurn.chat, { query: RESUME_AGENT_QUERY });
+		} catch (error) {
+			this.logService.warn(`[SessionDesktopEditor] Couldn't let the agent continue after control of the desktop was released: ${error instanceof Error ? error.message : String(error)}`);
+			if (!this.control) {
+				this.setStatus(localize('sessionDesktopEditor.resumeFailed', "Couldn't let the agent continue. Continue the task from the chat."));
+			}
 		}
 	}
 
@@ -417,12 +466,19 @@ export class SessionDesktopEditor extends EditorPane {
 		}
 	}
 
-	/** Stops sending input to the desktop and shows the desktop of port 6080 again, with the given status or its own. */
-	private releaseControl(status?: string): void {
+	/**
+	 * Stops sending input to the desktop and shows the desktop of port 6080 again, with the given status or its own.
+	 * Only the user's explicit release resumes the agent; control that ends because the connection closed, the tab
+	 * closed or the session changed leaves the stopped turn stopped.
+	 */
+	private releaseControl(status?: string, resume = false): void {
 		if (!this.control) {
 			return;
 		}
 		const hadFocus = !!this.controlScreen && isAncestorOfActiveElement(this.controlScreen);
+		const stoppedTurn = this.stoppedTurn;
+		this.stoppedTurn = undefined;
+		this.stoppedTurnWatcher.clear();
 		this.control = undefined;
 		this.controlAttempt++;
 		this.controlViewer.clear();
@@ -435,6 +491,9 @@ export class SessionDesktopEditor extends EditorPane {
 		}
 		this.setStatus(status ?? this.watchStatus);
 		this.updateControl();
+		if (resume && stoppedTurn) {
+			this.resumeAgent(stoppedTurn);
+		}
 		// The desktop had focus, so keep it in the editor.
 		if (hadFocus) {
 			if (this.controlButton?.enabled && !this.controlButton.element.hidden) {
@@ -451,9 +510,20 @@ export class SessionDesktopEditor extends EditorPane {
 			return;
 		}
 		const hadFocus = button.hasFocus();
-		button.label = this.control
+		const label = this.control
 			? localize('sessionDesktopEditor.releaseControl', "Release Control")
 			: localize('sessionDesktopEditor.takeControl', "Take Control");
+		button.label = label;
+		const description = !this.control
+			? localize('sessionDesktopEditor.takeControlDescription', "Stop the agent and send your keyboard and mouse input to the desktop")
+			: this.stoppedTurn
+				? localize('sessionDesktopEditor.releaseControlAndResume', "Return to watching the desktop and let the agent continue if its task is still stopped")
+				: localize('sessionDesktopEditor.releaseControlDescription', "Return to watching the desktop");
+		button.setTitle(description);
+		// The accessible name starts with the visible label, so that voice control users can say it.
+		button.setAriaLabel(this.control && this.stoppedTurn
+			? localize('sessionDesktopEditor.releaseControlAndResumeLabel', "Release Control and Let the Agent Continue")
+			: label);
 		button.element.hidden = !this.shownItem;
 		button.enabled = !!this.control || this.watchConnected;
 		if (this.controlHint) {
@@ -565,6 +635,10 @@ export class SessionDesktopEditor extends EditorPane {
 			this.container.style.height = `${dimension.height}px`;
 		}
 	}
+}
+
+function isRunning(status: SessionStatus): boolean {
+	return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput;
 }
 
 function forwardingMessage(): string {
