@@ -48,6 +48,8 @@ import { AgentHostLocalTurns, IAgentHostLocalTurns } from './agentHostLocalTurns
 import { IAgentHostGitHubService } from './agentHostGitHubService.js';
 import { IAgentHostUtilityModelService } from './agentHostUtilityModelService.js';
 import { AgentHostStartupMarks, IAgentHostStartupPerformance } from './agentHostStartupPerformance.js';
+import { AgentHostAuthenticationCache } from './agentHostAuthenticationCache.js';
+import { resolveTunnelCommandLocation } from '../../remoteTunnel/node/codeTunnelCliProcess.js';
 
 export interface ICreateAgentHostRuntimeOptions {
 	readonly environmentService: INativeEnvironmentService;
@@ -157,6 +159,12 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 			rootConfigResource: agentServiceOptions.rootConfigResource,
 			providerConfigurations: agentServiceOptions.providerConfigurations,
 			transientProxyConfiguration: options.transientProxyConfiguration,
+			authenticationCache: new AgentHostAuthenticationCache(
+				process.env['VSCODE_AGENT_HOST_CLI'] ?? (environmentService.isBuilt && productService.tunnelApplicationName
+					? resolveTunnelCommandLocation(environmentService.appRoot, process.platform, productService.tunnelApplicationName, !!productService.win32VersionedUpdate)
+					: undefined),
+				agentServiceOptions.rootConfigResource!.fsPath,
+			),
 		});
 		const { fetchFn } = foundation;
 		startup.mark('configuration', { since: 'bootstrapStart' });

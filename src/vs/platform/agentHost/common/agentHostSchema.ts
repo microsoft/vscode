@@ -743,6 +743,7 @@ export const AgentHostOverlapProviderPreparationConfigKey = 'overlapProviderPrep
  */
 export const AgentHostPrewarmSessionsConfigKey = 'prewarmSessions';
 export const AgentHostKeepAwakeConfigKey = 'keepAwakeWhileWorking';
+export const AgentHostAuthenticationCachingConfigKey = 'authentication.cache';
 
 export const enum AgentHostKeepAwakeMode {
 	Never = 'never',
@@ -1212,6 +1213,12 @@ export const platformRootSchema = createSchema({
 		...agentHostKeepAwakeConfiguration,
 		title: localize('agentHost.config.keepAwake.title', "Keep Awake While Working"),
 		description: localize('agentHost.config.keepAwake.description', "Controls when this Agent Host prevents idle sleep while a chat is working. The display can turn off and explicit sleep is not inhibited."),
+	}),
+	[AgentHostAuthenticationCachingConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.authenticationCache.title', "Cache Authentication"),
+		description: localize('agentHost.config.authenticationCache.description', "Cache the last GitHub Copilot access token in the OS keychain so automations can authenticate without a connected client. Requires the VS Code CLI and a working OS keychain. Tokens cannot be refreshed and stop working when they expire. Signing out or disabling this setting clears the cache."),
+		default: false,
 	}),
 	[AgentHostShowExternalSessionsConfigKey]: schemaProperty<ChatExternalSessionsMode>({
 		type: 'string',

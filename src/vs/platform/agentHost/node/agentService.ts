@@ -1403,6 +1403,13 @@ export class AgentService extends Disposable implements IAgentService {
 				const provider = this._providerService.resolveProvider(template.provider);
 				return provider !== undefined && provider.isReadyForAutomation?.(template.model, reader) !== false;
 			},
+			canRecoverAuthentication: (template, reader) => {
+				const provider = this._providerService.resolveProvider(template.provider);
+				return provider !== undefined && this._authService.canRecoverCachedAuthentication(provider, reader);
+			},
+			recoverAuthentication: async () => {
+				await this._authService.recoverCachedAuthentication(this._providerService.getProviders());
+			},
 			allocateSession: async template => {
 				const provider = this._providerService.resolveProvider(template.provider);
 				if (!provider) {

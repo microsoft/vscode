@@ -202,6 +202,14 @@ Late ownership adoption moves unowned host Global/Workspace decisions through th
 
 The SDK hook contract currently supplies an event type, opaque action ID, enabled flag, origin, and human-readable source label, but no structured plugin identity, command body, or guaranteed source URI/range. Publish these actions using non-readable `agent-discovery` URIs and show the source-file limitation; do not parse labels or opaque IDs to fabricate ownership or navigation. Hook-only contributions therefore appear as actions, not invented plugin containers. MCP effective-source metadata is optional; keep opaque source/plugin IDs as metadata and do not infer cache paths when it is absent. Discovery describes the SDK's returned inventory, not all contents of disabled installations and not proof that hooks executed or MCP servers connected.
 
+### Opt-in authentication cache
+
+`chat.agentHost.authentication.cache` mirrors the default-off host setting `authentication.cache`. When enabled, the host caches its currently accepted GitHub Copilot access token in the OS keychain through the bundled CLI. The cache is isolated by the host configuration path; credentials travel over child-process pipes, never arguments or plaintext files. A missing CLI or unavailable keychain has no fallback.
+
+An automation that lacks GitHub authentication may try this cache once before creating its session. Normal provider authentication and readiness checks still apply; missing, expired or rejected credentials produce an explicit failed run instead of claiming success. This is an interim access-token cache, not refresh-token or durable account support: unknown expiry is not a guarantee of validity, and a client must sign in again when the credential stops working. Microsoft account authentication, session-sponsored/delegated credentials, targeted MCP authentication and repository credentials are not cached.
+
+Sign-out and setting disable clear the durable cache, and stale in-flight reads cannot repopulate it. An empty cleanup marker beside the host configuration records that keychain cleanup may be required; it contains no credential and is removed only after successful deletion, so a disabled restart retries cleanup without contacting the keychain for never-enabled profiles. Disabling caching does not sign a connected client out. Keychain failures are logged without credential values; a failed deletion during sign-out is also returned to the caller.
+
 ### Microsoft Copilot account context
 
 Behind the startup-effective M365 gate, authenticating the [Microsoft discovery resource](common/copilotEntraAuthentication.ts) starts runtime discovery, and authenticating a discovered service resource activates that service. [CopilotAccountService](node/copilot/copilotAccountService.ts) owns the tool-less SDK setup session that performs both. Keep these invariants:

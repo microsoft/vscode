@@ -15,11 +15,12 @@ import { IProductService } from '../../product/common/productService.js';
 import { IRequestService } from '../../request/common/request.js';
 import { TelemetryLevel } from '../../telemetry/common/telemetry.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
-import { AgentHostProxyConfigKey, AgentHostTelemetryLevelConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostAuthenticationCachingConfigKey, AgentHostProxyConfigKey, AgentHostTelemetryLevelConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema } from '../common/agentHostSchema.js';
 import { MissionControlUseLocalCredentialsConfigKey } from '../common/missionControlEnvironment.js';
 import { hostBuildInfoFromProduct } from '../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from './agentConfigurationService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationController, IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
+import type { ISecretStorageProvider } from '../../secrets/common/secrets.js';
 import { AgentHostGitHubEndpointService, IAgentHostGitHubEndpointService } from './agentHostGitHubEndpointService.js';
 import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { AgentHostProxyResolver, IAgentHostProxyResolver } from './agentHostProxyResolver.js';
@@ -119,6 +120,7 @@ export interface ICreateAgentServiceFoundationOptions {
 	readonly transientProxyConfiguration: boolean;
 	readonly proxyResolver?: IAgentHostProxyResolver;
 	readonly fetchFn?: typeof globalThis.fetch;
+	readonly authenticationCache?: ISecretStorageProvider;
 }
 
 export function createAgentServiceFoundation(options: ICreateAgentServiceFoundationOptions): IAgentServiceFoundation {
@@ -150,7 +152,12 @@ export function createAgentServiceFoundation(options: ICreateAgentServiceFoundat
 		isEnabled: () => configurationService.getRootValue(platformRootSchema, MissionControlUseLocalCredentialsConfigKey) === true,
 		getResources: () => [gitHubEndpointService.getCopilotResource(), gitHubEndpointService.getRepoResource()],
 		onDidChange: configurationService.onDidRootConfigChange,
-	}));
+	}, options.authenticationCache ? {
+		storage: options.authenticationCache,
+		isEnabled: () => configurationService.getRootValue(platformRootSchema, AgentHostAuthenticationCachingConfigKey) === true,
+		getResource: () => gitHubEndpointService.getCopilotResource(),
+		onDidChange: configurationService.onDidRootConfigChange,
+	} : undefined));
 
 	options.services.set(IAgentHostStateManager, stateManager);
 	options.services.set(IAgentConfigurationService, configurationService);
