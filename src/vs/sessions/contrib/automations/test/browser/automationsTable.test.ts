@@ -18,7 +18,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IChatModel, IChatRequestModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -1086,6 +1087,35 @@ suite('Automations modal table', () => {
 			recovered: { message: 'These sessions aren\'t available yet.', actions: [] },
 			incomplete: { message: 'Some sessions may be unavailable.', actions: ['Refresh', 'Manage Remotes'] },
 			commands: ['workbench.action.closeModalEditor', OPEN_REMOTES_EDITOR_COMMAND_ID],
+		});
+	});
+
+	test('Manage Remotes is offered for remotes that Remote Environments reconnects, not for a host added by address', async () => {
+		const byAddress: IRemoteAgentHostEntry = { name: 'Lab Host', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://127.0.0.1:47571' } };
+		const fromExtension: IRemoteAgentHostEntry = { name: 'Sim Box', connection: { type: RemoteAgentHostEntryType.Extension, address: 'ws://127.0.0.1:47581', extensionId: 'test.sim', extensionDisplayName: 'Sim' } };
+		const { container, widget, automations, configurationService } = setup(false, undefined, [byAddress, fromExtension]);
+		const settings = [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING];
+		for (const setting of settings) {
+			await configurationService.setUserConfiguration(setting, true);
+		}
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			affectsConfiguration: key => settings.includes(key),
+			affectedKeys: new Set(settings),
+			change: { keys: settings, overrides: [] },
+			source: ConfigurationTarget.USER,
+		});
+		const recoveries = ['Reconnect it in Manage Remotes, or select Refresh to check again.', 'Select Refresh to check again.'];
+		const disconnect = (entry: IRemoteAgentHostEntry) => {
+			automations.unavailableProviders.set([{ id: `agenthost-${agentHostAuthority(getEntryAddress(entry))}`, label: entry.name, unavailableReasonCode: 'disconnected' }], undefined);
+			return {
+				items: [...container.querySelectorAll('.automations-modal-topbar-status-item')].map(item => item.textContent),
+				manageRemotes: [...container.querySelectorAll<HTMLElement>('.automations-modal-topbar-status-link')].filter(link => link.getClientRects().length > 0).length,
+				recovery: widget.getAccessibilityContent().split('\n').find(line => recoveries.includes(line)),
+			};
+		};
+		assert.deepStrictEqual({ byAddress: disconnect(byAddress), fromExtension: disconnect(fromExtension) }, {
+			byAddress: { items: ['Lab Host is disconnected'], manageRemotes: 0, recovery: 'Select Refresh to check again.' },
+			fromExtension: { items: ['Sim Box is disconnected'], manageRemotes: 1, recovery: 'Reconnect it in Manage Remotes, or select Refresh to check again.' },
 		});
 	});
 

@@ -32,7 +32,7 @@ import { MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolb
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IMissionControlEnvironmentService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
-import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -178,7 +178,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private userRefresh: Promise<void> | undefined;
 	private readonly refreshing = observableValue(this, false);
 	private readonly refreshError = observableValue<string | undefined>(this, undefined);
-	/** Remote management is on and a remote is disconnected or unavailable, so Manage Remotes can help. */
+	/** Remote management is on and a remote that Remote Environments can reconnect is disconnected or unavailable. */
 	private readonly canManageRemotes = observableValue(this, false);
 	/** The Sessions lists recover with the top bar's guarded Refresh and Manage Remotes, which a page or the panel can hide. */
 	private readonly historyRecovery: IAutomationsModalHistoryRecovery = {
@@ -630,7 +630,11 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 			const remoteStatus = getAutomationRemoteStatusPresentation(unavailableProviders, remoteAgentHostService.configuredEntries, missionControlEnvironmentService.hosts.read(reader).map(host => host.id), managementEnabled);
-			const remoteProviderIds = new Set(remoteAgentHostService.configuredEntries.map(entry => `agenthost-${agentHostAuthority(getEntryAddress(entry))}`));
+			// Remote Environments reconnects tunnels, SSH, WSL, extension hosts and dev containers, but doesn't list hosts
+			// added by address in chat.remoteAgentHosts, so Manage Remotes isn't offered for those.
+			const remoteProviderIds = new Set(remoteAgentHostService.configuredEntries
+				.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.WebSocket)
+				.map(entry => `agenthost-${agentHostAuthority(getEntryAddress(entry))}`));
 			this.remoteStatus = {
 				managementEnabled,
 				tunnels: remoteStatus.tunnelEntries.length,
