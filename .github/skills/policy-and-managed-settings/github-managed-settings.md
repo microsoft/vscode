@@ -60,7 +60,9 @@ When effective (resolved across all channels, MDM first), only a fresh successfu
 
 ## Governance presence and third-party harnesses
 
-`IPolicyData.managedSettingsActive` is `true` when any channel supplies managed governance, independent of which keys VS Code declares. `thirdPartyAgentEnabledValue(harness)` (used by `Claude3PIntegration`/`Codex3PIntegration`) forces those harnesses off when preview features are disabled, governance is active, or `vscode.temporaryAllowLocalHarness` is `false`, because managed settings never reach Claude or Codex. The harness permissions `vscode.temporaryAllowLocalHarness` and `vscode.allowedHarnesses` never count as governance; empty or control-only server responses clear a cached governance flag.
+Managed-settings governance is presence-based, independent of which keys VS Code declares. The harness permissions `vscode.temporaryAllowLocalHarness` and `vscode.allowedHarnesses` do not count as governance; empty or control-only server responses clear a cached governance flag.
+
+The Agent Host decides managed-settings availability for Claude and Codex using its current credentials, including device managed settings when signed out of GitHub. It resolves policy on session or peer-chat creation, on new GitHub tokens, and when the Copilot client restarts after policy has been resolved, not on host startup alone. Advertising uses the last known policy; new conversations require a successful current resolution. Denial does not delete existing conversations. The client honors the user setting and device policy, and `thirdPartyAgentEnabledValue` applies only the account preview-features entitlement.
 
 ### Permitting Claude and Codex: `vscode.allowedHarnesses`
 
@@ -71,14 +73,14 @@ An administrator who accepts that boundary can permit one or both third-party ha
 ```
 
 - The list covers only `claude` and `codex`. Copilot and Local are unaffected.
-- Absent, governance presence disables both, as before. A present list replaces that block: it permits the harnesses it names and denies the others, so `[]` denies both, with or without other managed settings.
-- A permitted harness is exempt from the presence block only. The callback returns `undefined`, never `true`, so user settings, rollout defaults, editor preferences, and SDK availability still decide whether it is offered, and device policy, account and AI gates, the preview-features restriction, and `vscode.temporaryAllowLocalHarness: false` still deny it.
+- If the list is absent, the host denies both harnesses when governance is active. A present list replaces that block: it permits the harnesses it names and denies the others, so `[]` denies both even without other managed settings.
+- A permitted harness is exempt only from the host's governance-presence block. The host still denies it if `vscode.temporaryAllowLocalHarness` is `false`; client settings, rollout defaults, editor preferences, device policy, account and AI gates, preview entitlement, and SDK availability still apply independently.
 - **Permitting a harness does not govern it.** Claude and Codex do not receive or enforce Copilot runtime managed settings (permissions, sandbox, MCP and plugin controls, telemetry). The list records that the administrator accepts this; it does not extend enforcement.
-- IDs are exact lowercase. Entries that are not one of those IDs are ignored instead of invalidating the list, so a list can name a harness that only newer clients know without older clients denying `claude` and `codex`. A list with no recognized entry therefore denies both, like `[]`: `["Claude"]` permits nothing. Duplicates are harmless.
-- A value that is not an array is invalid and permits nothing. An invalid value and ignored entries each log one warning naming the key but not the value.
-- The list is one structured key, so the highest-precedence channel that supplies it wins outright: lists are never unioned, and an invalid value still masks a weaker channel's list. Server and file carry the array; native MDM carries it as a JSON string.
+- IDs are exact lowercase. Entries that are not one of those IDs are ignored instead of invalidating the list, so a list can name a harness that only newer hosts know without older hosts denying `claude` and `codex`. A list with no recognized entry therefore denies both, like `[]`: `["Claude"]` permits nothing. Duplicates are harmless.
+- A value that is not an array is invalid and permits nothing. Client diagnostics warn about invalid values and ignored entries, naming the key but not the value.
+- The host reads the list from the Copilot runtime's resolved `vscode` block, which the runtime selects whole from the highest-precedence channel that supplies one (device file, then server, then policy helper): lists are never unioned, and a higher-precedence `vscode` block without the list masks a weaker channel's list. Native MDM does not deliver the `vscode` block.
 
-Server delivery depends on the shared managed-settings schema declaring the key. Check that before relying on the server channel; the file and native MDM channels do not depend on it.
+The runtime preserves undeclared `vscode` keys only from github/copilot-agent-runtime#50184 onward. Older runtimes drop `allowedHarnesses` and `temporaryAllowLocalHarness`, so a governed account loses both harnesses even when the list permits one.
 
 ## Diagnostics
 

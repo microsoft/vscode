@@ -3951,6 +3951,76 @@ suite('CopilotAgent', () => {
 		].sort());
 	});
 
+	test('host harness policy resolves device settings on demand and refreshes only for changed GitHub credentials', async () => {
+		const client = new TestCopilotClient([], [{ id: 'gpt-4o', name: 'GPT-4o' }]);
+		const accountPolicy = new DeferredPromise<void>();
+		client.resolveManagedSettings = async ({ gitHubToken }) => {
+			if (gitHubToken) {
+				await accountPolicy.p;
+			}
+			return {
+				...client.managedSettingsResolution,
+				resolved: {
+					...client.managedSettingsResolution.resolved,
+					settings: { vscode: { allowedHarnesses: gitHubToken ? ['claude'] : ['codex'] } },
+				},
+			};
+		};
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(async () => {
+			await accountPolicy.complete();
+			await disposeAgent(agent);
+		});
+		const beforeCreation = { starts: client.startCallCount, requests: client.managedSettingsRequests.length };
+		const { deniedHarnesses: device } = await managedSettingsService.resolve();
+		await agent.authenticate('https://api.github.com', 'new-token');
+		const { deniedHarnesses: refreshing } = managedSettingsService.policy.get();
+		await accountPolicy.complete();
+		const { deniedHarnesses: account } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
+		await waitForState(agent.models, models => models.length > 0);
+		const requestsBeforeReapplyingToken = client.managedSettingsRequests.length;
+		await agent.authenticate('https://api.github.com', 'new-token');
+		const { deniedHarnesses: cached } = await managedSettingsService.resolve();
+		assert.deepStrictEqual({
+			beforeCreation,
+			device: [...device],
+			refreshing: [...refreshing],
+			account: [...account],
+			cached: [...cached],
+			stops: client.stopCallCount,
+			tokens: [...new Set(client.managedSettingsRequests.map(request => request.gitHubToken))],
+			requestsAfterReapplyingToken: client.managedSettingsRequests.length - requestsBeforeReapplyingToken,
+		}, {
+			beforeCreation: { starts: 0, requests: 0 },
+			device: ['claude'],
+			refreshing: ['claude'],
+			account: ['codex'],
+			cached: ['codex'],
+			stops: 0,
+			tokens: [undefined, 'new-token'],
+			requestsAfterReapplyingToken: 0,
+		});
+	});
+
+	test('host harness policy follows a restarted client once policy is in use', async () => {
+		const client = new TestCopilotClient([]);
+		let allowedHarnesses = ['codex'];
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: { vscode: { allowedHarnesses } } },
+		});
+		const { agent, configurationService, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: before } = await managedSettingsService.resolve();
+		allowedHarnesses = ['claude'];
+		configurationService.updateRootConfig({ [CopilotCliConfigKey.RuntimePath]: process.execPath });
+		await client.waitForCalls(() => client.stopCallCount === 1);
+		// Start the replacement client for an unrelated reason; the advertised policy must follow it.
+		await agent.getManagedSettingsDiagnostics();
+		const { deniedHarnesses: after } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: ['claude'], after: ['codex'] });
+	});
+
 	test('managed settings keep eager config resolution pending and apply restrictive approval modes', async () => {
 		const client = new TestCopilotClient([]);
 		const gate = new DeferredPromise<ManagedSettingsResolveResult>();

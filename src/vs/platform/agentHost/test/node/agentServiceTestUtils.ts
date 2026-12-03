@@ -48,6 +48,7 @@ import { AgentHostMacAccessibilityTrustService, IAgentHostMacAccessibilityTrustS
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { IAgentHostStartupPerformance } from '../../node/agentHostStartupPerformance.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
+import { IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostSessionTitleController, IAgentHostSessionTitleController, type AutomaticTitleGenerationStrategy } from '../../node/agentHostSessionTitleController.js';
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { IAgentHostGitHubService } from '../../node/agentHostGitHubService.js';
@@ -59,6 +60,7 @@ import { AgentHostUtilityModelService, IAgentHostUtilityModelService } from '../
 import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
 
 const compositions = new WeakMap<AgentService, IAgentServiceComposition>();
+const managedSettingsServices = new WeakMap<AgentService, IAgentHostManagedSettingsService>();
 const chatPersistenceServices = new WeakMap<AgentService, IAgentHostPeerChatPersistenceService>();
 const catalogDatabases = new WeakMap<AgentService, IAgentHostDatabase>();
 const sessionStateStores = new WeakMap<AgentService, IAgentHostSessionStateStore>();
@@ -160,6 +162,15 @@ export function whenArchivedChatWorkspaceUpdatesSettled(agentService: AgentServi
 
 export function getTestAgentHostProviderService(agentService: AgentService): IAgentHostProviderService {
 	return getTestAgentServiceComposition(agentService).providerService;
+}
+
+/** Returns the policy service; tests use unrestricted policy unless they override it. */
+export function getTestAgentHostManagedSettingsService(agentService: AgentService): IAgentHostManagedSettingsService {
+	const service = managedSettingsServices.get(agentService);
+	if (!service) {
+		throw new Error('AgentService was not created by createTestAgentService');
+	}
+	return service;
 }
 
 export function registerTestAgentProvider(agentService: AgentService, provider: import('../../common/agent.js').IAgent): void {
@@ -355,6 +366,9 @@ export function createTestAgentService(
 		services.set(IAgentService, composition.agentService);
 		composition.setContributions(instantiationService.invokeFunction(accessor => activateAgentHostContributions(accessor, instantiationService)));
 		compositions.set(composition.agentService, composition);
+		const managedSettingsService = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostManagedSettingsService));
+		foundationDisposables.add(managedSettingsService.setSource(async () => ({ deniedHarnesses: new Set() })));
+		managedSettingsServices.set(composition.agentService, managedSettingsService);
 		chatPersistenceServices.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostPeerChatPersistenceService)));
 		catalogDatabases.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostDatabase)));
 		sessionStateStores.set(composition.agentService, instantiationService.invokeFunction(accessor => accessor.get(IAgentHostSessionStateStore)));
