@@ -229,8 +229,8 @@
 		}
 	}
 
-	/* The actions column has no header and a fixed width: no column line before it */
-	.monaco-table > .monaco-split-view2 .monaco-sash.vertical:last-child::before {
+	/* The actions column has no header and a fixed width: no column line before it, also while the table shows its lines on hover */
+	.monaco-table > .monaco-split-view2 .sash-container .monaco-sash.vertical:last-child::before {
 		border-color: transparent;
 	}
 
