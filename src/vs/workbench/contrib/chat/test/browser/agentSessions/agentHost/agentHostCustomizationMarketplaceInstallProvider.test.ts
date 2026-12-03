@@ -4,13 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { DeferredPromise, disposableTimeout, timeout } from '../../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
-import { runWithFakedTimers } from '../../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentPluginInstallation, IAgentPluginInstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -26,7 +25,7 @@ import { type IMcpServerConfiguration, McpServerType } from '../../../../../../.
 import { AgentHostCustomizationMarketplaceInstallProvider, type IAgentHostCustomizationMarketplaceTarget } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from '../../../../browser/agentSessions/agentHost/customizationInstallationConfigurationService.js';
-import { IAgentPlugin, IAgentPluginService } from '../../../../common/plugins/agentPluginService.js';
+import { getCopilotCliPluginSourceId, IAgentPlugin, IAgentPluginService } from '../../../../common/plugins/agentPluginService.js';
 import { ContributionEnablementState, EnablementModel } from '../../../../common/enablement.js';
 import { InMemoryStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../../platform/workspace/common/workspaceTrust.js';
@@ -924,6 +923,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				override async applyCustomizationInstallation(_provider: string, { operationId }: { readonly operationId: string }) {
 					applied.push(operationId);
 					discoveredPlugins.set([installedPlugin], undefined);
+					plugins = [{ name: 'demo-plugin', marketplace: '', directSourceId }];
 					return {
 						kind: 'plugin' as const,
 						name: 'demo-plugin',
@@ -933,6 +933,10 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 					};
 				}
 				override async listPluginInstallations() { return plugins; }
+				override async setPluginEnabled(_provider: string, _plugin: string, enabled: boolean | null) {
+					assert.strictEqual(_plugin, directSourceId);
+					activations.push(enabled === true);
+				}
 			}(),
 			new class extends mock<IAgentHostConnectionsService>() {
 				override resolveSessionResourceIdentity() {
@@ -1030,40 +1034,27 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		});
 	});
 
-	for (const scenario of ['enabled', 'delayed discovery', 'not discovered', 'cancelled', 'cancelled during apply', 'cancelled during discovery', 'install refused', 'enable refused', 'reload failed', 'managed', 'ambiguous'] as const) {
-		test(`catalog activation: ${scenario}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	for (const scenario of ['enabled without discovery', 'cancelled', 'cancelled during apply', 'install refused', 'enable refused', 'managed', 'ambiguous', 'missing inventory'] as const) {
+		test(`catalog activation: ${scenario}`, async () => {
 			const cancellation = store.add(new CancellationTokenSource());
 			const calls: string[] = [];
 			const uri = URI.file('/plugins/direct');
+			const directSourceId = await getCopilotCliPluginSourceId({ kind: 'github', repository: 'owner/repo', sha: 'revision', path: 'plugins/canvas' });
 			const plugin = new class extends mock<IAgentPlugin>() {
 				override readonly uri = uri;
 				override readonly label = 'canvas';
-				override readonly policyEnablement = observableValue<boolean | undefined>('policy', scenario === 'managed' ? false : undefined);
 				override readonly copilotCliInstallation = {
-					name: 'canvas', marketplace: '', directSourceId: 'exact-source',
+					name: 'canvas', marketplace: '', directSourceId,
 					source: { kind: 'github' as const, repository: 'owner/repo', sha: 'revision', path: 'plugins/canvas' },
 				};
-				override async setEnabled(enabled: boolean) {
-					calls.push(`enable:${enabled}`);
-					if (scenario === 'enable refused') {
-						throw new Error('runtime policy refused');
-					}
-					calls.push('reload');
-					if (scenario === 'reload failed') {
-						throw new Error('reload failed');
-					}
+				override async setEnabled() {
+					throw new Error('Client-owned enablement must not be used');
 				}
 			}();
-			const wrongRoot = {
-				...plugin,
-				uri: URI.file('/plugins/other'),
-				copilotCliInstallation: {
-					...plugin.copilotCliInstallation,
-					directSourceId: 'other-source',
-					source: { ...plugin.copilotCliInstallation.source, path: 'plugins/other' },
-				},
-			};
 			pluginService.enablementModel.setEnabled(uri.toString(), ContributionEnablementState.DisabledProfile);
+			if (scenario !== 'enabled without discovery') {
+				discoveredPlugins.set([plugin], undefined);
+			}
 			const provider = store.add(createTestProvider(
 				'copilotcli', async () => true,
 				new class extends mock<IAgentHostService>() {
@@ -1080,20 +1071,21 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 						if (scenario === 'install refused') {
 							throw new Error('install refused');
 						}
-						if (scenario === 'delayed discovery') {
-							store.add(disposableTimeout(() => discoveredPlugins.set([wrongRoot, plugin], undefined), 1));
-						} else if (scenario === 'cancelled during discovery') {
-							store.add(disposableTimeout(() => {
-								cancellation.cancel();
-								discoveredPlugins.set([wrongRoot, plugin], undefined);
-							}, 1));
-						} else {
-							discoveredPlugins.set(scenario === 'not discovered' ? [wrongRoot] : scenario === 'ambiguous' ? [plugin, { ...plugin, uri: URI.file('/plugins/duplicate') }] : [wrongRoot, plugin], undefined);
-						}
 						if (scenario === 'cancelled during apply') {
 							cancellation.cancel();
 						}
 						return { kind: 'plugin' as const, name: 'canvas', repository: 'owner/repo', ref: 'revision', path: 'plugins/canvas' };
+					}
+					override async listPluginInstallations() {
+						const installation = { name: 'canvas', marketplace: '', directSourceId };
+						return scenario === 'missing inventory' ? [] : scenario === 'ambiguous' ? [installation, installation] : [installation];
+					}
+					override async setPluginEnabled(_provider: string, id: string, enabled: boolean | null, scope: string) {
+						assert.deepStrictEqual({ id, enabled, scope }, { id: directSourceId, enabled: true, scope: 'global' });
+						calls.push('enable:true');
+						if (scenario === 'enable refused' || scenario === 'managed') {
+							throw new Error('Runtime policy refused');
+						}
 					}
 				}(),
 				new class extends mock<IAgentHostConnectionsService>() {
@@ -1115,11 +1107,11 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				mediaType: 'application/vnd.github.copilot-plugin', tags: [], capabilities: [], representativeQueries: [],
 				installation: { kind: 'providerCatalog', resourceKind: 'plugin', selectionId: 'selection' },
 			}, cancellation.token);
-			const succeeds = scenario === 'enabled' || scenario === 'delayed discovery';
+			const succeeds = scenario === 'enabled without discovery';
 			if (succeeds) {
 				await install;
 			} else {
-				await assert.rejects(install, scenario.startsWith('cancelled') ? /Canceled/ : scenario === 'install refused' ? /install refused/ : scenario === 'not discovered' ? /was installed, but activation failed: The installed plugin was not discovered in time/ : /was installed, but activation failed/);
+				await assert.rejects(install, scenario.startsWith('cancelled') ? /Canceled/ : scenario === 'install refused' ? /install refused/ : /was installed, but activation failed/);
 			}
 			const applied = scenario !== 'cancelled' && scenario !== 'install refused';
 			assert.deepStrictEqual({
@@ -1127,11 +1119,11 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				changes,
 				state: pluginService.enablementModel.readEnabled(uri.toString()),
 			}, {
-				calls: scenario === 'cancelled' ? [] : succeeds || scenario === 'reload failed' ? ['install', 'enable:true', 'reload'] : scenario === 'enable refused' ? ['install', 'enable:true'] : ['install'],
-				changes: applied ? 2 : scenario === 'install refused' ? 1 : 0,
+				calls: scenario === 'cancelled' ? [] : succeeds || scenario === 'enable refused' || scenario === 'managed' ? ['install', 'enable:true'] : ['install'],
+				changes: applied ? 1 : scenario === 'install refused' ? 1 : 0,
 				state: ContributionEnablementState.DisabledProfile,
 			});
-		}));
+		});
 	}
 
 	test('routes MCP Gallery installation through the Agent Host SDK card flow', async () => {
@@ -1754,6 +1746,67 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		));
 		await assert.rejects(provider.getInstallations(URI.parse('vendor-session://remote/frontend'), CancellationToken.None), /selected local Agent Host session is unavailable/);
 		assert.strictEqual(localReads, 0);
+	});
+
+	test('remote catalog install activates through the harness without local discovery or enablement', async () => {
+		const frontend = URI.parse('remote-host-copilotcli:/frontend');
+		const backend = URI.parse('other-agent://host/opaque-session');
+		const chat = URI.parse('other-chat://host/opaque-chat');
+		const directSourceId = await getCopilotCliPluginSourceId({ kind: 'github', repository: 'owner/repo', sha: 'revision', path: 'plugins/demo' });
+		const calls: unknown[] = [];
+		const connection = new class extends mock<IAgentHostService>() {
+			override async searchCustomizationMarketplace(provider: string, session: URI) {
+				calls.push(['search', provider, session]);
+				return { kind: 'page' as const, items: [{ selectionId: 'selection', kind: 'plugin' as const, displayName: 'Demo', installable: true }] };
+			}
+			override async prepareCustomizationInstallation(provider: string, session: URI) {
+				calls.push(['prepare', provider, session]);
+				return ownedReview({ operationId: 'operation', action: 'install' as const, kind: 'plugin' as const, displayName: 'Demo', source: 'owner/repo', target: '/plugins', fileCount: 1, totalBytes: 10, installsDisabled: true, mcpServerCount: 0 });
+			}
+			override async applyCustomizationInstallation(provider: string, request: IAgentCustomizationInstallationApplyRequest) {
+				calls.push(['apply', provider, request]);
+				return { kind: 'plugin' as const, name: 'demo', repository: 'owner/repo', ref: 'revision', path: 'plugins/demo' };
+			}
+			override async listPluginInstallations(provider: string, session?: URI, operationChat?: URI) {
+				calls.push(['inventory', provider, session, operationChat]);
+				return [{ name: 'demo', marketplace: '', directSourceId }];
+			}
+			override async setPluginEnabled(provider: string, id: string, enabled: boolean | null, scope: string, session?: URI, operationChat?: URI) {
+				calls.push(['enable', provider, id, enabled, scope, session, operationChat]);
+			}
+			override async addMcpServerConfiguration(provider: string, name: string, config: IMcpServerConfiguration) {
+				calls.push(['mcp', provider, name, config]);
+			}
+		}();
+		const provider = store.add(createTestProvider(
+			'copilotcli', async () => true,
+			new class extends mock<IAgentHostService>() { }(),
+			new class extends mock<IAgentHostConnectionsService>() {
+				override resolveSessionResourceIdentity() { return { connectionAuthority: 'remote-host', backendSession: backend }; }
+			}(),
+			new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = Event.None;
+				override getBackendChatResource() { return chat; }
+			}(),
+			new class extends mock<IDialogService>() {
+				override async confirm() { return { confirmed: true }; }
+			}(),
+			new NullLogService(), pluginService,
+			{ target: { connection, connectionAuthority: 'remote-host', onDidChange: Event.None } },
+		));
+		const page = await provider.getFeed(frontend, 'feed', CancellationToken.None);
+		await provider.install(frontend, { ...page.items[0], sourceId: 'catalog' }, CancellationToken.None);
+		const config = { type: McpServerType.REMOTE, url: 'https://example.com/mcp' } as const;
+		await provider.addGlobal('docs', config);
+		assert.deepStrictEqual({ calls, discovered: discoveredPlugins.get() }, {
+			calls: [
+				['search', 'copilotcli', backend], ['prepare', 'copilotcli', backend],
+				['apply', 'copilotcli', { hostGeneration: 'generation', ownershipToken: 'token', operationId: 'operation' }],
+				['inventory', 'copilotcli', backend, chat], ['enable', 'copilotcli', directSourceId, true, 'global', backend, chat],
+				['mcp', 'copilotcli', 'docs', config],
+			],
+			discovered: [],
+		});
 	});
 
 	test('isolates native plugin operations, inventories and opaque scopes by the selected remote connection', async () => {

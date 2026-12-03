@@ -16,7 +16,7 @@ import { AgentHostProtocolClient } from '../../../../../platform/agentHost/brows
 import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { type AgentProvider, type AuthenticateParams, type AuthenticateResult } from '../../../../../platform/agentHost/common/agent.js';
 import { type IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
-import { supportsAgentHostPluginManagement } from '../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, getEntryAddress, getWorkspaceRemoteAgentHostAddresses } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { type ProtectedResourceMetadata } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { type AgentInfo, type RootState } from '../../../../../platform/agentHost/common/state/sessionState.js';
@@ -501,7 +501,10 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			readAgentModelCatalogStatus(connection.rootState.value, agent.provider));
 
 		agentStore.add(autorun(reader => {
-			const pluginManagement = agent.provider === 'copilotcli' && supportsAgentHostPluginManagement(connection.initializeResult.read(reader))
+			const initialized = connection.initializeResult.read(reader);
+			const hasPlugins = agent.provider === 'copilotcli' && supportsAgentHostPluginManagement(initialized);
+			const hasCatalog = agent.provider === 'copilotcli' && supportsAgentHostCatalogManagement(initialized);
+			const management = hasPlugins || hasCatalog
 				? reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationMarketplaceInstallProvider,
 					agent.provider,
 					() => this._resolveAuthenticationInteractively(address, connection, agent.protectedResources ?? []),
@@ -512,6 +515,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 					},
 				))
 				: undefined;
+			const pluginManagement = hasPlugins ? management : undefined;
 			const itemProvider = reader.store.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
 				connection,
 				(customization, clientId, sessionResource) => pluginController.getItemActions(customization, clientId, sessionResource, pluginManagement),
@@ -532,6 +536,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 				modelCatalogueStatus,
 				agentLabel,
 				pluginManagement,
+				hasCatalog ? management : undefined,
 			);
 			reader.store.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
 		}));

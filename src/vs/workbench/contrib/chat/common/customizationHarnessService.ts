@@ -158,6 +158,8 @@ export interface ICustomizationMarketplaceManagementProvider {
 }
 
 export interface ICustomizationMcpConfigurationProvider {
+	/** Names a provider-owned destination that does not require a client-side configuration file. */
+	readonly label?: string;
 	addGlobal(name: string, config: IMcpServerConfiguration): Promise<void>;
 }
 

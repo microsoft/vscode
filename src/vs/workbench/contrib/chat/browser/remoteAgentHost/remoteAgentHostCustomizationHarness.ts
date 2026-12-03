@@ -22,7 +22,7 @@ import { ROOT_STATE_URI, customizationId, type Customization } from '../../../..
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
-import { ICustomizationSyncProvider, type IHarnessDescriptor, type ICustomizationItemAction, type ICustomizationMarketplaceManagementProvider, type ICustomizationPluginInstallProvider } from '../../common/customizationHarnessService.js';
+import { ICustomizationSyncProvider, type IHarnessDescriptor, type ICustomizationItemAction, type ICustomizationMarketplaceManagementProvider, type ICustomizationPluginInstallProvider, type ICustomizationMarketplaceSearchProvider, type ICustomizationMcpConfigurationProvider } from '../../common/customizationHarnessService.js';
 import type { ICustomizationMarketplaceInstallProvider } from '../../common/customizationMarketplaceInstallService.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { CustomizationType } from '../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -184,6 +184,7 @@ export function createRemoteAgentHarnessDescriptor(
 	modelCatalogueStatus?: IObservable<AgentModelCatalogStatus | undefined>,
 	agentLabel?: string,
 	pluginManagement?: RemotePluginManagementProvider,
+	catalogManagement?: ICustomizationMarketplaceInstallProvider & ICustomizationMarketplaceSearchProvider & ICustomizationMcpConfigurationProvider,
 ): IHarnessDescriptor {
 	return {
 		id: harnessId,
@@ -197,8 +198,13 @@ export function createRemoteAgentHarnessDescriptor(
 		itemProvider,
 		syncProvider,
 		pluginActions: controller.pluginActions,
-		marketplaceInstallProvider: pluginManagement,
+		marketplaceInstallProvider: catalogManagement ?? pluginManagement,
 		marketplaceManagementProvider: pluginManagement,
 		pluginInstallProvider: pluginManagement,
+		marketplaceSearchProvider: catalogManagement,
+		mcpConfigurationProvider: catalogManagement ? {
+			label: displayName,
+			addGlobal: (name, config) => catalogManagement.addGlobal(name, config),
+		} : undefined,
 	};
 }
