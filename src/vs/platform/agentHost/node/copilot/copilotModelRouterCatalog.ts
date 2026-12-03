@@ -269,13 +269,20 @@ export class CopilotModelRouterCatalog extends Disposable {
 		return this._snapshot;
 	}
 
-	/** The snapshot after the latest scan, following any scan that starts in the meantime. */
+	/**
+	 * The snapshot after the latest scan, following any scan that starts in the meantime.
+	 * `undefined` when cancelled, or when the catalog was disposed, as it is when routers are turned off.
+	 */
 	async whenSettled(token: CancellationToken = CancellationToken.None): Promise<IModelRouterSnapshot | undefined> {
 		while (!token.isCancellationRequested) {
 			// A change already seen should be in the result, so don't wait out the rescan delay.
 			this._rescan.flush();
 			const generation = this._generation;
 			const snapshot = await raceCancellation(this._scan, token);
+			// A scan that was still running when the catalog was disposed is not what the host offers anymore.
+			if (this._store.isDisposed) {
+				return undefined;
+			}
 			if (snapshot === undefined || (generation === this._generation && !this._rescan.isScheduled())) {
 				return snapshot;
 			}

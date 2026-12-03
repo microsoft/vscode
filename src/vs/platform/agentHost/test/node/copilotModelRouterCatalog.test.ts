@@ -75,6 +75,22 @@ suite('CopilotModelRouterCatalog', () => {
 		assert.strictEqual(findModelRouter(snapshot, URI.file('/chat'), 'claude-opus-5'), undefined);
 	});
 
+	test('offers no routers once it is disposed, even from a scan that was still running', async () => {
+		let release!: () => void;
+		const source: IModelRouterSource = {
+			scope: 'user',
+			onDidChange: Event.None,
+			read: () => new Promise(resolve => release = () => resolve([{ uri: URI.file('/team'), scope: 'user', name: 'team', router: undefined, diagnostics: [] }])),
+			dispose: () => { },
+		};
+		const catalog = store.add(new CopilotModelRouterCatalog([source], new NullLogService()));
+		const settled = catalog.whenSettled();
+		// Routers are turned off while the scan is still reading.
+		catalog.dispose();
+		release();
+		assert.deepStrictEqual({ settled: await settled, later: await catalog.whenSettled() }, { settled: undefined, later: undefined });
+	});
+
 	test('routers that clients registered keep their own model ids beside a same-named router in the host\'s folders', async () => {
 		await write(agentsFolder, 'daily.model-router.yaml', router('On the host.'));
 		const registration = (id: string, description: string) => ({ id, format: 'code.visualstudio.com/model-router@1', definition: { fileName: 'daily.model-router.yaml', content: router(description) } });
