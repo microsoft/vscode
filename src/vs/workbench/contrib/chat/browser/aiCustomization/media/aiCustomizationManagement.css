@@ -2409,11 +2409,63 @@ per-word capitalization does not survive translation. */
 	line-height: 1.4;
 }
 
-.plugin-marketplaces-widget .marketplace-list-item-actions {
+.plugin-marketplaces-widget .marketplace-list-item-actions,
+.plugin-marketplaces-widget .marketplace-list-item-auto-update {
 	flex-shrink: 0;
 }
 
+.plugin-marketplaces-widget .marketplace-list-item-auto-update {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.plugin-marketplaces-widget .marketplace-list-item-auto-update-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	white-space: nowrap;
+}
+
 .plugin-marketplaces-widget .marketplaces-message {
+	padding-block: var(--vscode-spacing-size120);
+	color: var(--vscode-descriptionForeground);
+}
+
+.actions-needed-widget .actions-needed-list-item {
+	display: flex;
+	align-items: center;
+	height: 100%;
+	gap: var(--vscode-spacing-size80);
+	padding: 0 var(--vscode-spacing-size80);
+}
+
+.actions-needed-widget .actions-needed-list-item-text {
+	flex: 1;
+	min-width: 0;
+}
+
+.actions-needed-widget .actions-needed-list-item-name,
+.actions-needed-widget .actions-needed-list-item-description {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.actions-needed-widget .actions-needed-list-item-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.actions-needed-widget .actions-needed-list-item-description {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	line-height: 1.4;
+}
+
+.actions-needed-widget .actions-needed-list-item-actions {
+	flex-shrink: 0;
+}
+
+.actions-needed-widget .actions-needed-message {
 	padding-block: var(--vscode-spacing-size120);
 	color: var(--vscode-descriptionForeground);
 }

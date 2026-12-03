@@ -331,6 +331,34 @@ suite('PluginMarketplacesWidget', () => {
 		});
 	});
 
+	test('toggles auto-update for user marketplaces and shows managed marketplaces as admin-controlled', async () => {
+		const toggled = new DeferredPromise<[string, boolean]>();
+		const fixture = await createFixture({
+			marketplaces: [marketplace('team', { autoUpdate: false }), marketplace('enterprise', { managed: true }), marketplace('default', { isDefault: true })],
+			provider: { setAutoUpdate: async (name, enabled) => { toggled.complete([name, enabled]); } },
+		});
+		const rows = [...fixture.widget.element.querySelectorAll<HTMLElement>('.marketplace-list-item')];
+		const describe = (row: HTMLElement) => {
+			const toggle = row.querySelector<HTMLElement>('.monaco-switch');
+			return {
+				label: row.querySelector('.marketplace-list-item-auto-update-label')?.textContent,
+				toggle: toggle ? [toggle.getAttribute('aria-label'), toggle.getAttribute('aria-checked')] : undefined,
+			};
+		};
+		const before = rows.map(describe);
+		rows[0].querySelector<HTMLElement>('.monaco-switch')!.click();
+
+		assert.deepStrictEqual({ before, toggled: await toggled.p, errors: fixture.errors }, {
+			before: [
+				{ label: 'Auto Update', toggle: ['Auto update plugins from team', 'false'] },
+				{ label: 'Managed by your admin', toggle: undefined },
+				{ label: undefined, toggle: undefined },
+			],
+			toggled: ['team', true],
+			errors: [],
+		});
+	});
+
 	test('filters the superseded default feed and returns to Plugins with Escape', async () => {
 		const fixture = await createFixture({
 			marketplaces: [marketplace('awesome-copilot', { source: 'GitHub: github/awesome-copilot' }), marketplace('team')],

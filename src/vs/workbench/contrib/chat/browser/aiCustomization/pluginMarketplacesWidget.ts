@@ -10,6 +10,7 @@ import { InputBox } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IListRenderer } from '../../../../../base/browser/ui/list/list.js';
 import { RenderIndentGuides } from '../../../../../base/browser/ui/tree/abstractTree.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { Switch } from '../../../../../base/browser/ui/toggle/switch.js';
 import { Action, IAction, Separator } from '../../../../../base/common/actions.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -60,6 +61,9 @@ interface IMarketplaceEntry {
 	readonly reference?: IMarketplaceReference;
 	readonly provider?: ICustomizationMarketplaceManagementProvider;
 	readonly sessionResource: URI;
+	/** The user's auto-update preference, when the provider lets it be changed. */
+	readonly autoUpdate?: boolean;
+	readonly managed?: boolean;
 }
 
 type MarketplaceTreeEntry = IMarketplaceEntry | ICustomizationGroupHeaderEntry;
@@ -68,6 +72,7 @@ interface IMarketplaceTemplate {
 	readonly name: HTMLElement;
 	readonly source: HTMLElement;
 	readonly description: HTMLElement;
+	readonly autoUpdate: HTMLElement;
 	readonly toolbar: WorkbenchToolBar;
 	readonly store: DisposableStore;
 	readonly elementStore: DisposableStore;
@@ -161,16 +166,18 @@ export class PluginMarketplacesWidget extends Disposable {
 				const name = DOM.append(text, DOM.$('.marketplace-list-item-name'));
 				const source = DOM.append(text, DOM.$('.marketplace-list-item-description'));
 				const description = DOM.append(text, DOM.$('.marketplace-list-item-description'));
+				const autoUpdate = DOM.append(container, DOM.$('.marketplace-list-item-auto-update'));
 				const store = new DisposableStore();
 				const elementStore = store.add(new DisposableStore());
 				const toolbar = store.add(instantiationService.createInstance(WorkbenchToolBar, DOM.append(container, DOM.$('.marketplace-list-item-actions')), { hoverDelegate: this.hoverDelegate }));
-				return { name, source, description, toolbar, store, elementStore };
+				return { name, source, description, autoUpdate, toolbar, store, elementStore };
 			},
 			renderElement: (entry, _index, template) => {
 				template.elementStore.clear();
 				template.name.textContent = entry.name;
 				template.source.textContent = entry.source;
 				template.description.textContent = entry.description;
+				this.renderAutoUpdate(entry, template.autoUpdate, template.elementStore);
 				template.toolbar.setActions([], this.getActions(entry, template.elementStore));
 				template.elementStore.add(this.hoverService.setupDelayedHoverAtMouse(template.name, { content: this.getEntryLabel(entry) }));
 				template.elementStore.add(this.hoverService.setupDelayedHoverAtMouse(template.source, { content: entry.source }));
@@ -263,6 +270,40 @@ export class PluginMarketplacesWidget extends Disposable {
 		return [entry.name, entry.source, entry.description].filter(Boolean).join('. ');
 	}
 
+	private renderAutoUpdate(entry: IMarketplaceEntry, container: HTMLElement, store: DisposableStore): void {
+		DOM.clearNode(container);
+		if (entry.managed && entry.provider) {
+			DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', {}, localize('marketplaces.autoUpdateManaged', "Managed by your admin")));
+			return;
+		}
+		const provider = entry.provider;
+		if (entry.autoUpdate === undefined || !provider?.setAutoUpdate) {
+			return;
+		}
+		DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, localize('marketplaces.autoUpdate', "Auto Update")));
+		const toggle = store.add(new Switch({
+			checked: entry.autoUpdate,
+			ariaLabel: localize('marketplaces.autoUpdateAria', "Auto update plugins from {0}", entry.name),
+			title: localize('marketplaces.autoUpdateTitle', "Update installed plugins from this marketplace when a chat session starts"),
+			disabled: this.pending.has(entry.id),
+		}));
+		container.appendChild(toggle.domNode);
+		// Keep Enter and Space on the switch from also opening the row.
+		store.add(DOM.addDisposableListener(toggle.domNode, DOM.EventType.KEY_DOWN, event => {
+			if (event.key === 'Enter' || event.key === ' ') {
+				event.stopPropagation();
+			}
+		}));
+		store.add(toggle.onChange(enabled => {
+			void this.runEntry(entry, async () => {
+				await provider.setAutoUpdate!(entry.name, enabled);
+				status(enabled
+					? localize('marketplaces.autoUpdateOn', "Auto update turned on for {0}.", entry.name)
+					: localize('marketplaces.autoUpdateOff', "Auto update turned off for {0}.", entry.name));
+			});
+		}));
+	}
+
 	private updateSearchAriaLabel(): void {
 		const keybinding = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp')?.getAriaLabel();
 		this.search.setAriaLabel(this.configurationService.getValue<boolean>(AccessibilityVerbositySettingId.CustomizationDiscovery) && keybinding
@@ -321,7 +362,7 @@ export class PluginMarketplacesWidget extends Disposable {
 					type: 'marketplace', id: marketplace.name, name: marketplace.name, source: marketplace.source,
 					description: this.describeProviderMarketplace(marketplace),
 					removable: !marketplace.managed && !marketplace.isDefault, available: marketplace.available, targetGeneration: this.targetGeneration,
-					provider, sessionResource,
+					provider, sessionResource, autoUpdate: provider.setAutoUpdate ? marketplace.autoUpdate : undefined, managed: marketplace.managed,
 				}));
 			} else {
 				const { effectiveValues, extraValues } = readConfiguredMarketplaces(this.configurationService);

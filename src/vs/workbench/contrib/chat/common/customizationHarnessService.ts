@@ -126,6 +126,11 @@ export interface ICustomizationMarketplaceInfo {
 	readonly available: boolean;
 	/** Set when the user's GitHub Team provides this marketplace. */
 	readonly team?: boolean;
+	/**
+	 * The user's auto-update preference for this marketplace. Undefined when the preference cannot be
+	 * changed, for example for built-in, managed, or Team marketplaces.
+	 */
+	readonly autoUpdate?: boolean;
 }
 
 export interface ICustomizationMarketplaceRemoveResult {
@@ -157,6 +162,42 @@ export interface ICustomizationMarketplaceManagementProvider {
 	queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
 	remove(sessionResource: URI, name: string, force?: boolean): Promise<ICustomizationMarketplaceRemoveResult>;
 	refresh(sessionResource: URI, name?: string): Promise<readonly ICustomizationMarketplaceRefreshResult[]>;
+	/** Persists the marketplace's auto-update preference, which the harness runtime applies itself. */
+	setAutoUpdate?(name: string, enabled: boolean): Promise<void>;
+}
+
+/**
+ * Update availability for one installed plugin. When `error` is set, availability is unknown and
+ * must not be presented as up to date.
+ */
+export interface ICustomizationPluginUpdateCheck {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly updateAvailable: boolean;
+	readonly installedVersion?: string;
+	readonly latestVersion?: string;
+	readonly error?: string;
+}
+
+export interface ICustomizationPluginUpdateResult {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly success: boolean;
+	readonly previousVersion?: string;
+	readonly newVersion?: string;
+	readonly error?: string;
+}
+
+/** Checks for and applies plugin updates through the harness that owns plugin installation state. */
+export interface ICustomizationPluginUpdateProvider {
+	/** Fires when update availability may have changed, for example after plugins or marketplaces changed. */
+	readonly onDidChangeUpdates: Event<void>;
+	/** Compares installed plugins with cached catalogs without fetching. Requires an active session. */
+	checkForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]>;
+	/** Refreshes marketplace catalogs, then compares installed plugins with them. */
+	refreshAndCheckForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]>;
+	/** Updates the given `name@marketplace` specs, or every installed plugin when omitted. */
+	update(plugins?: readonly string[]): Promise<readonly ICustomizationPluginUpdateResult[]>;
 }
 
 export interface ICustomizationMcpConfigurationProvider {
@@ -277,6 +318,8 @@ export interface IHarnessDescriptor {
 	 * replace the operation providers above as the other sections move to them.
 	 */
 	readonly operations?: ICustomizationHarness;
+	/** Checks for and applies plugin updates through the harness runtime. */
+	readonly pluginUpdateProvider?: ICustomizationPluginUpdateProvider;
 }
 
 /** Organization control over a single customization. */

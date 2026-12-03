@@ -804,6 +804,18 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return client.refreshPluginMarketplaces!(provider, session, name, chat);
 	}
 
+	checkPluginUpdates(provider: string, session: URI, chat?: URI) {
+		return this._getManagementService().checkPluginUpdates(provider, session, chat);
+	}
+
+	updatePlugins(provider: string, plugins?: readonly string[]) {
+		return this._getManagementService().updatePlugins(provider, plugins);
+	}
+
+	setPluginMarketplaceAutoUpdate(provider: string, name: string, enabled: boolean) {
+		return this._getManagementService().setPluginMarketplaceAutoUpdate(provider, name, enabled);
+	}
+
 	async searchCustomizationMarketplace(provider: string, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
 		return (await this._getPluginManagementClient(true)).searchCustomizationMarketplace!(provider, session, request);
 	}

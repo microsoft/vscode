@@ -87,6 +87,7 @@ export const AICustomizationManagementSection = {
 	Models: 'models',
 	Tools: 'tools',
 	Extensions: 'extensions',
+	ActionsNeeded: 'actionsNeeded',
 	HarnessSettings: 'harnessSettings',
 } as const;
 

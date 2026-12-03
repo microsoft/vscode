@@ -24,7 +24,7 @@ import { IMcpGalleryManifestService } from '../../../../../../platform/mcp/commo
 import { IMcpGalleryService, McpGalleryResolveStatus } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import type { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
-import { ICustomizationMarketplaceInfo } from '../../../common/customizationHarnessService.js';
+import { ICustomizationMarketplaceInfo, ICustomizationPluginUpdateCheck, ICustomizationPluginUpdateProvider, ICustomizationPluginUpdateResult } from '../../../common/customizationHarnessService.js';
 import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
@@ -48,7 +48,7 @@ function formatCommandLine(parts: readonly string[]): string {
 }
 
 type AppliedPluginIdentity = Extract<IAgentCustomizationInstallationApplyResult, { readonly kind: 'plugin' }>;
-type MarketplaceConnection = Pick<IAgentHostService, 'installPlugin' | 'uninstallPlugin' | 'setPluginEnabled' | 'listPluginInstallations' | 'listPluginMarketplaces' | 'addPluginMarketplace' | 'browsePluginMarketplace' | 'removePluginMarketplace' | 'refreshPluginMarketplaces' | 'searchCustomizationMarketplace' | 'listCustomizationInstallations' | 'prepareCustomizationInstallation' | 'applyCustomizationInstallation' | 'recoverCustomizationInstallations' | 'addMcpServerConfiguration'>;
+type MarketplaceConnection = Pick<IAgentHostService, 'installPlugin' | 'uninstallPlugin' | 'setPluginEnabled' | 'listPluginInstallations' | 'listPluginMarketplaces' | 'addPluginMarketplace' | 'browsePluginMarketplace' | 'removePluginMarketplace' | 'refreshPluginMarketplaces' | 'searchCustomizationMarketplace' | 'listCustomizationInstallations' | 'prepareCustomizationInstallation' | 'applyCustomizationInstallation' | 'recoverCustomizationInstallations' | 'addMcpServerConfiguration'> & Partial<Pick<IAgentHostService, 'checkPluginUpdates' | 'updatePlugins' | 'setPluginMarketplaceAutoUpdate'>>;
 
 export interface IAgentHostCustomizationMarketplaceTarget {
 	readonly connection: IAgentConnection;
@@ -56,7 +56,7 @@ export interface IAgentHostCustomizationMarketplaceTarget {
 	readonly onDidChange: Event<void>;
 }
 
-export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements IAgentHostCustomizationManagement {
+export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements IAgentHostCustomizationManagement, ICustomizationPluginUpdateProvider {
 	private readonly agentHostService: MarketplaceConnection;
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	private readonly _onDidChangeMarketplaces = this._register(new Emitter<void>());
@@ -161,7 +161,10 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		if (!this.agentHostService.listPluginMarketplaces) {
 			throw new Error(localize('agentHost.marketplaceManagement.listUnavailable', "The selected agent does not support marketplace management."));
 		}
-		return this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+		const marketplaces = await this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+		return this.agentHostService.setPluginMarketplaceAutoUpdate
+			? marketplaces
+			: marketplaces.map(({ autoUpdate, ...marketplace }) => marketplace);
 	}
 
 	async add(sessionResource: URI | undefined, source: string) {
@@ -236,6 +239,39 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		const result = await this.agentHostService.refreshPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), name, this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 		this.fireMarketplacesChanged();
 		return result;
+	}
+
+	async setAutoUpdate(name: string, enabled: boolean): Promise<void> {
+		if (!this.agentHostService.setPluginMarketplaceAutoUpdate) {
+			throw new Error(localize('agentHost.marketplaceManagement.autoUpdateUnavailable', "The selected agent does not support marketplace auto-update."));
+		}
+		await this.agentHostService.setPluginMarketplaceAutoUpdate(this.providerId, name, enabled);
+		this.fireMarketplacesChanged();
+	}
+
+	get onDidChangeUpdates(): Event<void> {
+		return this.onDidChange;
+	}
+
+	async checkForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]> {
+		if (!this.agentHostService.checkPluginUpdates) {
+			throw new Error(localize('agentHost.pluginUpdates.checkUnavailable', "The selected agent does not support checking for plugin updates."));
+		}
+		return this.agentHostService.checkPluginUpdates(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+	}
+
+	async refreshAndCheckForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]> {
+		await this.refresh(sessionResource);
+		return this.checkForUpdates(sessionResource);
+	}
+
+	async update(plugins?: readonly string[]): Promise<readonly ICustomizationPluginUpdateResult[]> {
+		if (!this.agentHostService.updatePlugins) {
+			throw new Error(localize('agentHost.pluginUpdates.updateUnavailable', "The selected agent does not support updating plugins."));
+		}
+		const results = await this.agentHostService.updatePlugins(this.providerId, plugins);
+		this._onDidChange.fire();
+		return results;
 	}
 
 	getRecoveryAction(): ICustomizationMarketplaceSourceRecoveryAction | undefined {

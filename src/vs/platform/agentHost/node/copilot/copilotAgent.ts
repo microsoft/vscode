@@ -79,7 +79,7 @@ import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, ISyncedCustomization } fro
 import { withCustomizationSourceUri } from '../../common/meta/agentCustomizationMeta.js';
 import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
-import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
+import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
 import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
 import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
@@ -280,11 +280,20 @@ function getFusionTierModelName(id: string, metadata: CopilotAutoTierMetadata | 
 
 /** Marketplace display descriptions can omit revisions; use the runtime's user registration for exact identity. */
 function getUserMarketplaceSource(settings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'], name: string): string | undefined {
+	return getMarketplaceEntrySource(getUserMarketplaceEntries(settings)?.[name]);
+}
+
+type CopilotUserSettingsJsonValue = NonNullable<Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'][string]>['value'];
+type CopilotUserSettingsJsonObject = { [key: string]: CopilotUserSettingsJsonValue };
+
+function isJsonObject(value: CopilotUserSettingsJsonValue | undefined): value is CopilotUserSettingsJsonObject {
+	return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The marketplaces registered in the user's own settings, keyed by name. */
+function getUserMarketplaceEntries(settings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings']): CopilotUserSettingsJsonObject | undefined {
 	const marketplaces = settings.extraKnownMarketplaces?.value;
-	if (!marketplaces || typeof marketplaces !== 'object' || Array.isArray(marketplaces)) {
-		return undefined;
-	}
-	return getMarketplaceEntrySource(marketplaces[name]);
+	return isJsonObject(marketplaces) ? marketplaces : undefined;
 }
 
 type CopilotManagedSettingsValue = Awaited<ReturnType<CopilotManagedSettingsResolver['resolve']>>['resolved']['settings'];
@@ -320,6 +329,45 @@ function getManagedMarketplaceSources(settings: CopilotManagedSettingsValue): Re
 		return new Map();
 	}
 	return new Map(Object.entries(marketplaces).map(([name, entry]) => [name, getMarketplaceEntrySource(entry)]));
+}
+
+/** The runtime's first-party marketplace that auto-updates without an opt-in. */
+const COPILOT_AUTO_UPDATING_DEFAULT_MARKETPLACE = 'awesome-copilot';
+/** Session starts are frequent in the host, so the auto-update pass reruns at most this often. */
+const COPILOT_PLUGIN_AUTO_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * Returns the marketplaces whose installed plugins auto-update, mirroring the runtime's Copilot CLI rules: the built-in
+ * awesome-copilot, plus managed or user `extraKnownMarketplaces` entries with `autoUpdate: true`. Built-in marketplaces
+ * win same-name collisions, and a managed entry replaces a same-named user entry. Returns an empty set when auto-update
+ * is turned off in user or managed settings.
+ */
+export function getAutoUpdatingMarketplaces(
+	marketplaces: readonly { readonly name: string; readonly isDefault?: boolean }[],
+	userSettings: Awaited<ReturnType<CopilotClient['rpc']['user']['settings']['get']>>['settings'] | undefined,
+	managedSettings: CopilotManagedSettingsValue | undefined,
+): ReadonlySet<string> {
+	const managed = managedSettings && typeof managedSettings === 'object' && !Array.isArray(managedSettings) ? managedSettings : undefined;
+	if (userSettings?.autoUpdate?.value === false || managed?.autoUpdate === false) {
+		return new Set();
+	}
+	const managedMarketplaces = managed?.extraKnownMarketplaces;
+	const managedEntries = managedMarketplaces && typeof managedMarketplaces === 'object' && !Array.isArray(managedMarketplaces) ? managedMarketplaces : undefined;
+	const userEntries = userSettings ? getUserMarketplaceEntries(userSettings) : undefined;
+	const result = new Set<string>();
+	for (const marketplace of marketplaces) {
+		if (marketplace.isDefault) {
+			if (marketplace.name === COPILOT_AUTO_UPDATING_DEFAULT_MARKETPLACE) {
+				result.add(marketplace.name);
+			}
+			continue;
+		}
+		const entry = managedEntries && Object.hasOwn(managedEntries, marketplace.name) ? managedEntries[marketplace.name] : userEntries?.[marketplace.name];
+		if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.autoUpdate === true) {
+			result.add(marketplace.name);
+		}
+	}
+	return result;
 }
 
 export async function getCopilotManagedSettingsDiagnostics(
@@ -1567,6 +1615,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** Sessions that may issue SDK callbacks before joining `_chatEntriesBySdkId`. */
 	private readonly _sessionsPendingRegistration = this._register(new DisposableSet<CopilotAgentSession>());
 	private readonly _connectorRefreshTasks = new WeakMap<CopilotAgentSession, Promise<void>>();
+	/** The runtime auto-updates plugins only for Copilot CLI sessions, so the host applies the same pass to its own sessions. */
+	private _pluginAutoUpdate: Promise<void> | undefined;
+	private _lastPluginAutoUpdate: number | undefined;
 	/** Exact host chat URI -> persisted provider backing; live SDK sessions are tracked separately. */
 	private readonly _chatBackings = new Map<string, IPersistedChat>();
 	/** Selections awaiting replay survive a failed replacement or model update. */
@@ -4073,25 +4124,33 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const marketplaces = liveSession
 			? await liveSession.listPluginMarketplaces()
 			: (await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.plugins.marketplaces.list())).marketplaces;
-		const userSettings = !session && !chat
+		const sessionless = !session && !chat;
+		const userSettings = sessionless
 			? await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.user.settings.get())
-			: undefined;
+			: await this._retryAfterClosedConnection('listPluginMarketplaces', client => client.rpc.user.settings.get()).catch(error => {
+				// Only the auto-update preference depends on user settings here, so the inventory stays usable without it.
+				this._logService.warn('[Copilot] Could not read user settings for plugin marketplace auto-update', error);
+				return undefined;
+			});
+		const userMarketplaces = userSettings ? getUserMarketplaceEntries(userSettings.settings) : undefined;
 		const managedSources = liveSession ? undefined : await this._getManagedMarketplaceSources();
 		return marketplaces.map(marketplace => {
 			// Built-in marketplaces win same-name collisions with managed extraKnownMarketplaces.
 			const policyManaged = marketplace.managed !== true && !marketplace.isDefault && managedSources?.has(marketplace.name) === true;
 			const managed = marketplace.managed === true || policyManaged;
+			const userEntry = !managed && !marketplace.isDefault && marketplace.team !== true ? userMarketplaces?.[marketplace.name] : undefined;
 			return {
 				name: marketplace.name,
 				source: policyManaged
 					? managedSources?.get(marketplace.name) ?? marketplace.source
-					: userSettings && !managed && !marketplace.isDefault && !marketplace.team
+					: sessionless && userSettings && !managed && !marketplace.isDefault && !marketplace.team
 						? getUserMarketplaceSource(userSettings.settings, marketplace.name) ?? marketplace.source
 						: marketplace.source,
 				isDefault: marketplace.isDefault === true,
 				managed,
 				available: marketplace.available !== false,
 				...(marketplace.team === true ? { team: true } : {}),
+				...(isJsonObject(userEntry) ? { autoUpdate: userEntry.autoUpdate === true } : {}),
 			};
 		});
 	}
@@ -4195,6 +4254,143 @@ export class CopilotAgent extends Disposable implements IAgent {
 			success: entry.success,
 			error: entry.error,
 		}));
+	}
+
+	async checkPluginUpdates(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]> {
+		// The runtime compares versions against the session's cached catalogs, so a live chat is required.
+		const liveSession = this._findPluginOperationSession(session, chat);
+		const installed = await liveSession?.listInstalledPlugins();
+		if (!liveSession || !installed) {
+			throw new Error(localize('copilot.checkPluginUpdates.chatNotActive', "This chat is not active. Send a message in it, then try again."));
+		}
+		return Promise.all(installed.filter(plugin => plugin.marketplace).map(async (plugin): Promise<IAgentPluginUpdateCheck> => {
+			try {
+				const result = await liveSession.checkPluginUpdate(plugin.name, plugin.marketplace);
+				return {
+					name: plugin.name,
+					marketplace: plugin.marketplace,
+					updateAvailable: !result.error && result.updateAvailable,
+					installedVersion: result.installedVersion ?? plugin.version ?? undefined,
+					latestVersion: result.latestVersion ?? undefined,
+					...(result.error ? { error: result.error } : result.notFetched ? { error: localize('copilot.checkPluginUpdates.notFetched', "The marketplace catalog has not been fetched yet.") } : {}),
+				};
+			} catch (error) {
+				return { name: plugin.name, marketplace: plugin.marketplace, updateAvailable: false, installedVersion: plugin.version, error: getErrorMessage(error) };
+			}
+		}));
+	}
+
+	async updatePlugins(plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]> {
+		let results: IAgentPluginUpdateResult[];
+		if (!plugins) {
+			const result = await this._retryAfterClosedConnection('updatePlugins', client => client.rpc.plugins.updateAll());
+			results = result.results.map(entry => ({
+				name: entry.name,
+				marketplace: entry.marketplace,
+				success: entry.success,
+				previousVersion: entry.previousVersion,
+				newVersion: entry.newVersion,
+				error: entry.error,
+			}));
+		} else {
+			results = [];
+			for (const spec of plugins) {
+				const separator = spec.lastIndexOf('@');
+				const name = separator > 0 ? spec.slice(0, separator) : spec;
+				const marketplace = separator > 0 ? spec.slice(separator + 1) : '';
+				try {
+					const result = await this._retryAfterClosedConnection('updatePlugins', client => client.rpc.plugins.update({ name: spec }));
+					results.push({ name, marketplace, success: true, previousVersion: result.previousVersion, newVersion: result.newVersion });
+				} catch (error) {
+					results.push({ name, marketplace, success: false, error: getErrorMessage(error) });
+				}
+			}
+		}
+		if (results.some(result => result.success)) {
+			await Promise.all(this._allLiveSessions().map(session =>
+				this._queueChat(session.sessionId, session.sessionId, 'reloadPluginUpdate', () => session.reloadPlugins('update'))));
+			await this._refreshDiscoveredCustomizations();
+		}
+		return results;
+	}
+
+	async setPluginMarketplaceAutoUpdate(name: string, enabled: boolean): Promise<void> {
+		await this._retryAfterClosedConnection('setPluginMarketplaceAutoUpdate', async client => {
+			const { settings } = await client.rpc.user.settings.get();
+			const marketplaces = getUserMarketplaceEntries(settings);
+			const entry = marketplaces?.[name];
+			if (!marketplaces || !isJsonObject(entry)) {
+				throw new Error(localize('copilot.marketplaceAutoUpdate.notUserMarketplace', "Auto-update can only be changed for marketplaces you added."));
+			}
+			const { autoUpdate: _previous, ...rest } = entry;
+			// The runtime replaces the whole top-level key, so write back every other marketplace unchanged.
+			await client.rpc.user.settings.set({
+				settings: { extraKnownMarketplaces: { ...marketplaces, [name]: enabled ? { ...rest, autoUpdate: true } : rest } },
+			});
+		});
+	}
+
+	/**
+	 * Applies the runtime's session-start plugin auto-update, which it runs only for Copilot CLI sessions, to a host
+	 * session. Runs in the background, at most once per interval, and never fails the session.
+	 */
+	private _schedulePluginAutoUpdate(session: CopilotAgentSession): void {
+		if (this._pluginAutoUpdate || process.env['COPILOT_AUTO_UPDATE'] === 'false'
+			|| (this._lastPluginAutoUpdate !== undefined && Date.now() - this._lastPluginAutoUpdate < COPILOT_PLUGIN_AUTO_UPDATE_INTERVAL_MS)) {
+			return;
+		}
+		this._lastPluginAutoUpdate = Date.now();
+		this._pluginAutoUpdate = this._autoUpdatePlugins(session)
+			.catch(error => this._logService.warn(`[Copilot:${session.sessionId}] Plugin auto-update failed`, error))
+			.finally(() => { this._pluginAutoUpdate = undefined; });
+	}
+
+	private async _autoUpdatePlugins(session: CopilotAgentSession): Promise<void> {
+		const [installed, marketplaces, userSettings, managedSettings] = await Promise.all([
+			session.listInstalledPlugins(),
+			session.listPluginMarketplaces(),
+			this._retryAfterClosedConnection('autoUpdatePlugins', client => client.rpc.user.settings.get()),
+			this._ensureClient().then(client => this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token)).then(policy => policy.resolved.settings, error => {
+				this._logService.warn('[Copilot] Could not resolve managed settings for plugin auto-update', error);
+				return undefined;
+			}),
+		]);
+		const eligible = getAutoUpdatingMarketplaces(marketplaces.filter(marketplace => marketplace.available !== false), userSettings.settings, managedSettings);
+		const candidates = installed?.filter(plugin => plugin.marketplace && eligible.has(plugin.marketplace)) ?? [];
+		if (!candidates.length) {
+			return;
+		}
+		const refreshed = new Set<string>();
+		for (const result of await Promise.all([...new Set(candidates.map(plugin => plugin.marketplace))].map(name => session.refreshPluginMarketplaces(name)))) {
+			for (const entry of result) {
+				if (entry.success) {
+					refreshed.add(entry.name);
+				} else {
+					this._logService.warn(`[Copilot:${session.sessionId}] Could not refresh plugin marketplace '${entry.name}' for auto-update: ${entry.error ?? 'unknown error'}`);
+				}
+			}
+		}
+		const specs: string[] = [];
+		for (const plugin of candidates.filter(plugin => refreshed.has(plugin.marketplace))) {
+			try {
+				const check = await session.checkPluginUpdate(plugin.name, plugin.marketplace);
+				if (!check.error && !check.notFetched && check.updateAvailable) {
+					specs.push(`${plugin.name}@${plugin.marketplace}`);
+				}
+			} catch (error) {
+				this._logService.warn(`[Copilot:${session.sessionId}] Could not check '${plugin.name}@${plugin.marketplace}' for updates: ${getErrorMessage(error)}`);
+			}
+		}
+		if (!specs.length || this._isShuttingDown) {
+			return;
+		}
+		for (const result of await this.updatePlugins(specs)) {
+			if (result.success) {
+				this._logService.info(`[Copilot] Auto-updated plugin '${result.name}@${result.marketplace}' from ${result.previousVersion ?? 'unknown'} to ${result.newVersion ?? 'unknown'}`);
+			} else {
+				this._logService.warn(`[Copilot] Could not auto-update plugin '${result.name}@${result.marketplace}': ${result.error ?? 'unknown error'}`);
+			}
+		}
 	}
 
 	// SDK customization operations always bind to the hidden, credential-verified
@@ -12298,6 +12494,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		const entry = this._chatEntriesBySdkId.get(session.sessionId);
 		if (entry?.chatSession === session) {
+			this._schedulePluginAutoUpdate(session);
 			if (runtimePluginsChangedBeforeRegistration) {
 				entry.refreshRuntimePlugins();
 			} else if (isAgentChatDefaultChat({ resource: session.resourceUri, owner: session.ownerRef })) {

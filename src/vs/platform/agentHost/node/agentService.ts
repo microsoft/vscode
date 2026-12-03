@@ -7576,6 +7576,30 @@ export class AgentService extends Disposable implements IAgentService {
 		return provider.refreshPluginMarketplaces(session, name, chat);
 	}
 
+	checkPluginUpdates(providerId: AgentProvider, session: URI, chat?: URI) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.checkPluginUpdates) {
+			throw new Error(`Plugin update checks are unavailable for provider '${providerId}'.`);
+		}
+		return provider.checkPluginUpdates(session, chat);
+	}
+
+	updatePlugins(providerId: AgentProvider, plugins?: readonly string[]) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.updatePlugins) {
+			throw new Error(`Plugin updates are unavailable for provider '${providerId}'.`);
+		}
+		return provider.updatePlugins(plugins);
+	}
+
+	setPluginMarketplaceAutoUpdate(providerId: AgentProvider, name: string, enabled: boolean) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.setPluginMarketplaceAutoUpdate) {
+			throw new Error(`Plugin marketplace auto-update is unavailable for provider '${providerId}'.`);
+		}
+		return provider.setPluginMarketplaceAutoUpdate(name, enabled);
+	}
+
 	searchCustomizationMarketplace(providerId: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
 		const provider = this._providerService.getProvider(providerId);
 		if (!provider?.searchCustomizationMarketplace) {

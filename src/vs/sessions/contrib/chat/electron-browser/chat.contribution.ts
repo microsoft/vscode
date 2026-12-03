@@ -53,6 +53,7 @@ import { isAgentsWindowInvitationSource } from '../../../../workbench/contrib/ch
 import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { isAgentHostTarget, isLocalAgentHostTarget } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { getChatSessionType } from '../../../../workbench/contrib/chat/common/model/chatUri.js';
+import '../../../../workbench/contrib/chat/browser/aiCustomization/actionsNeeded.contribution.js';
 import '../../../../workbench/contrib/chat/browser/aiCustomization/copilotCanvases.contribution.js';
 import '../../../../workbench/contrib/chat/browser/chatManagement/modelRouters.contribution.js';
 import './chatBackgroundTool.contribution.js';

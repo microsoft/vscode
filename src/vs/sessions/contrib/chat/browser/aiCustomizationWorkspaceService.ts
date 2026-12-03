@@ -152,6 +152,7 @@ export class SessionsAICustomizationWorkspaceService implements IAICustomization
 		AICustomizationManagementSection.Tools,
 		AICustomizationManagementSection.Extensions,
 		AICustomizationManagementSection.Automations,
+		AICustomizationManagementSection.ActionsNeeded,
 		AICustomizationManagementSection.HarnessSettings,
 	];
 
