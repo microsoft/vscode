@@ -3,19 +3,40 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../common/agent.js';
 import { parseCopilotAgentSlashCommand } from '../../common/copilotAgentSlashCommand.js';
 import { getEffectiveAgents } from '../../common/customAgents.js';
+import { toCommandCompletionAttachmentMeta } from '../../common/meta/agentCompletionAttachmentMeta.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
+import { CompletionItem, CompletionItemKind, CompletionsParams } from '../../common/state/protocol/commands.js';
+import { MessageAttachmentKind } from '../../common/state/protocol/state.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { isAhpChatChannel, ResponsePartKind, type AgentCustomization, type URI as ProtocolURI } from '../../common/state/sessionState.js';
+import { isAhpChatChannel, ResponsePartKind, type AgentCustomization, type ISessionWithDefaultChat, type URI as ProtocolURI } from '../../common/state/sessionState.js';
+import { CompletionTriggerCharacter, IAgentHostCompletionItemProvider, type IAgentHostCompletionContext } from '../agentHostCompletions.js';
+import { extractLeadingSlashToken, matchesSlashCompletion } from '../agentHostSlashCompletion.js';
 import { ILocalChatCommand, ILocalChatCommandContext, ILocalChatCommandHandling, ILocalChatCommandRequest, LocalChatCommandRegistry } from './localChatCommand.js';
 
 /** The name that selects the provider's default agent instead of a custom one. */
 const DEFAULT_AGENT_NAME = 'agent';
+/** {@link DEFAULT_AGENT_NAME} as the completions offer it, matching the default entry of the agent picker. */
+const DEFAULT_AGENT_NAME_LABEL = 'Agent';
+const AGENT_SLASH_COMMAND = 'agent';
+
+/**
+ * The chat a `/agent` command or completion on `channel` addresses, and the agents it can select,
+ * when that chat runs Copilot; `undefined` otherwise, so other harnesses keep `/agent` for their agent.
+ */
+function getAgentCommandTarget(state: ISessionWithDefaultChat | undefined, channel: ProtocolURI): { readonly chat: ProtocolURI; readonly agents: readonly AgentCustomization[] } | undefined {
+	const chat = isAhpChatChannel(channel) ? channel : state?.defaultChat;
+	if (!state || !chat || (state.chats.find(summary => summary.resource === chat)?.provider ?? state.provider) !== COPILOT_CLI_AGENT_PROVIDER_ID) {
+		return undefined;
+	}
+	return { chat, agents: getEffectiveAgents(state.customizations).filter(agent => readAgentCustomizationMeta(agent).userInvocable !== false) };
+}
 
 /**
  * The Copilot `/agent [name]` command: selects the custom agent the chat's next
@@ -35,17 +56,11 @@ export class AgentLocalCommand extends Disposable implements ILocalChatCommand {
 
 	tryHandle(request: ILocalChatCommandRequest): ILocalChatCommandHandling | undefined {
 		const name = parseCopilotAgentSlashCommand(request.text);
-		const state = name !== undefined ? this._context.getState(request.turnChannel) : undefined;
-		const chat = isAhpChatChannel(request.turnChannel) ? request.turnChannel : state?.defaultChat;
-		if (name === undefined || !state || !chat) {
+		const target = name !== undefined ? getAgentCommandTarget(this._context.getState(request.turnChannel), request.turnChannel) : undefined;
+		if (name === undefined || !target) {
 			return undefined;
 		}
-		const provider = state.chats.find(summary => summary.resource === chat)?.provider ?? state.provider;
-		if (provider !== COPILOT_CLI_AGENT_PROVIDER_ID) {
-			return undefined;
-		}
-		const agents = getEffectiveAgents(state.customizations).filter(agent => readAgentCustomizationMeta(agent).userInvocable !== false);
-		return { run: () => this._run(request.turnChannel, request.turnId, chat, name.trim(), agents) };
+		return { run: () => this._run(request.turnChannel, request.turnId, target.chat, name.trim(), target.agents) };
 	}
 
 	private async _run(channel: ProtocolURI, turnId: string, chat: ProtocolURI, name: string, agents: readonly AgentCustomization[]): Promise<void> {
@@ -83,3 +98,68 @@ export class AgentLocalCommand extends Disposable implements ILocalChatCommand {
 }
 
 LocalChatCommandRegistry.register(AgentLocalCommand);
+
+/**
+ * Offers `/agent` in Copilot chats and, after it, the names the command accepts: the selectable
+ * agents and `Agent` for the default. Accepting `/agent` asks again for the names; accepting a
+ * name sends the command when nothing follows the cursor.
+ */
+export class AgentCommandCompletionProvider implements IAgentHostCompletionItemProvider {
+	readonly kinds: ReadonlySet<CompletionItemKind> = new Set([CompletionItemKind.UserMessage]);
+	readonly triggerCharacters = [CompletionTriggerCharacter.Slash, CompletionTriggerCharacter.Space] as const;
+
+	constructor(private readonly _getState: (channel: ProtocolURI) => ISessionWithDefaultChat | undefined) { }
+
+	async provideCompletionItems(params: CompletionsParams, _context: IAgentHostCompletionContext, _token: CancellationToken): Promise<readonly CompletionItem[]> {
+		const leading = extractLeadingSlashToken(params.text, params.offset);
+		const argument = leading ? undefined : /^\/agent\s+(?<typed>\S*)$/i.exec(params.text.slice(0, params.offset));
+		if ((!leading || !matchesSlashCompletion(leading.typed, AGENT_SLASH_COMMAND)) && !argument?.groups) {
+			return [];
+		}
+		const target = getAgentCommandTarget(this._getState(params.channel), params.channel);
+		if (!target) {
+			return [];
+		}
+		if (leading) {
+			return [{
+				insertText: `/${AGENT_SLASH_COMMAND} `,
+				rangeStart: leading.rangeStart,
+				rangeEnd: leading.rangeEnd,
+				attachment: {
+					type: MessageAttachmentKind.Simple,
+					label: `/${AGENT_SLASH_COMMAND}`,
+					_meta: toCommandCompletionAttachmentMeta({
+						command: AGENT_SLASH_COMMAND,
+						description: localize('agentHostAgent.completion', "Select the agent for the next request"),
+						retriggerSuggestions: true,
+					}),
+				},
+			}];
+		}
+		const typed = argument!.groups!.typed;
+		const rangeStart = params.offset - typed.length;
+		let rangeEnd = params.offset;
+		while (rangeEnd < params.text.length && !/\s/.test(params.text[rangeEnd])) {
+			rangeEnd++;
+		}
+		const canSubmitOnAccept = !/\S/.test(params.text.slice(rangeEnd));
+		const choices = [
+			{ name: DEFAULT_AGENT_NAME_LABEL, description: localize('agentHostAgent.completion.default', "Use the default agent") },
+			...target.agents.map(agent => ({ name: agent.name, description: agent.description })),
+		];
+		return choices.filter(choice => matchesSlashCompletion(typed, choice.name)).map((choice): CompletionItem => ({
+			insertText: choice.name,
+			rangeStart,
+			rangeEnd,
+			attachment: {
+				type: MessageAttachmentKind.Simple,
+				label: choice.name,
+				_meta: toCommandCompletionAttachmentMeta({
+					command: AGENT_SLASH_COMMAND,
+					...(choice.description ? { description: choice.description } : {}),
+					...(canSubmitOnAccept ? { submitOnAccept: true } : {}),
+				}),
+			},
+		}));
+	}
+}

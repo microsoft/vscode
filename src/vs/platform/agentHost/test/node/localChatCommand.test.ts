@@ -14,7 +14,9 @@ import { chatTurnStarted } from '../common/chatActionBuilders.js';
 import { buildChatUri, buildDefaultChatUri, CustomizationType, MessageKind, ResponsePartKind, SessionStatus, type Message } from '../../common/state/sessionState.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
-import '../../node/localCommands/agentLocalCommand.js';
+import { AgentCommandCompletionProvider } from '../../node/localCommands/agentLocalCommand.js';
+import { CompletionItemKind } from '../../common/state/protocol/commands.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { IAgentHostLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { IAgentHostPeerChatPersistenceService } from '../../node/agentHostPeerChatStore.js';
 import { IAgentHostSessionTitleController } from '../../node/agentHostSessionTitleController.js';
@@ -113,7 +115,7 @@ suite('AgentHostLocalCommands', () => {
 				const reply = stateManager.getChatState(chat)?.turns.find(turn => turn.id === turnId)?.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : '').join('');
 				return { handled, reply, agent: stateManager.getChatState(chat)?.draft?.agent?.uri };
 			};
-			return { stateManager, chat, persisted, send };
+			return { stateManager, session, chat, persisted, send };
 		}
 
 		test('selects a named agent in the addressed chat\'s draft, keeping the rest of it, and replies', async () => {
@@ -147,6 +149,32 @@ suite('AgentHostLocalCommands', () => {
 		test('leaves /agent of another harness to its agent', async () => {
 			const { send } = setup('claude');
 			assert.deepStrictEqual(await send('/agent code reviewer'), { handled: false, reply: undefined, agent: undefined });
+		});
+		test('completes /agent, then the agent names, in Copilot chats only', async () => {
+			const complete = async (provider: string, text: string) => {
+				const { stateManager, session } = setup(provider);
+				const items = await new AgentCommandCompletionProvider(channel => stateManager.getSessionState(channel)).provideCompletionItems(
+					{ kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length }, { chat: undefined }, CancellationToken.None);
+				return items.map(item => ({ insertText: item.insertText, range: [item.rangeStart, item.rangeEnd], meta: item.attachment._meta }));
+			};
+
+			assert.deepStrictEqual({
+				command: await complete('copilotcli', '/ag'),
+				names: (await complete('copilotcli', '/agent ')).map(item => item.insertText),
+				filtered: await complete('copilotcli', '/agent tw'),
+				otherCommand: await complete('copilotcli', '/ren'),
+				otherHarness: await complete('claude', '/ag'),
+			}, {
+				command: [{ insertText: '/agent ', range: [0, 3], meta: { command: 'agent', description: 'Select the agent for the next request', retriggerSuggestions: true } }],
+				// Hidden agents are not offered.
+				names: ['Agent', 'Code Reviewer', 'twin', 'Twin'],
+				filtered: [
+					{ insertText: 'twin', range: [7, 9], meta: { command: 'agent', submitOnAccept: true } },
+					{ insertText: 'Twin', range: [7, 9], meta: { command: 'agent', submitOnAccept: true } },
+				],
+				otherCommand: [],
+				otherHarness: [],
+			});
 		});
 	});
 });
