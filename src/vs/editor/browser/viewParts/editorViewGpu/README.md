@@ -111,6 +111,18 @@ changed: typing redraws a line or two, scrolling what scrolls into view, and
 the minimap paints only the lines that changed. Turning it off redraws every
 frame in full, which tells whether a wrong picture comes from it.
 
+## Canvas size
+
+The canvas's backing store is the device pixels the browser shows it in, as
+`ResizeObserver`'s `device-pixel-content-box` reports them, so each of its
+pixels lands on one of the display's. At a fractional scale those can be a
+pixel more or less than the canvas's CSS size times the scale, depending on
+where the editor sits, and a canvas of that size would be stretched to fit:
+text would blur, and subpixel (ClearType) text's color stripes would no longer
+fall on the display's. The observer reports after layout and before paint, so
+a frame drawn at the rounded size is drawn again at the observed one before it
+shows. Where the browser can't observe device pixels, the size is rounded.
+
 ## Scrolling by compositor
 
 `editor.experimental.editorViewOverscan` (on by default) makes the canvas draw
