@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { Emitter } from '../../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
@@ -645,6 +645,31 @@ suite('ChatInputModelSelectionController', () => {
 			pendingAfterLoad: false,
 			current: current.identifier,
 			reason: ModelSelectionReason.FirstAvailable,
+		});
+	});
+
+	test('pending programmatic selection settles when absence becomes conclusive without a model change', async () => {
+		const modelChanges = disposables.add(new Emitter<string>());
+		const state: IRuntimeState = { models: [], sessionType: 'local' };
+		const vendorsAsked = new DeferredPromise<void>();
+		const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, modelChanges, [])));
+
+		const result = controller.requestProgrammaticSelection(
+			() => state.models.find(model => model.identifier === 'test/does-not-exist'),
+			'chat:one',
+			{ isAbsenceConclusive: () => vendorsAsked.isSettled, whenAbsenceMayBeConclusive: vendorsAsked.p },
+		);
+		const pendingWhileAsking = controller.hasPendingProgrammaticSelection();
+		await vendorsAsked.complete();
+
+		assert.deepStrictEqual({
+			pendingWhileAsking,
+			result: await result,
+			pendingAfterAsking: controller.hasPendingProgrammaticSelection(),
+		}, {
+			pendingWhileAsking: true,
+			result: false,
+			pendingAfterAsking: false,
 		});
 	});
 

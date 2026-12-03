@@ -16,6 +16,7 @@ import {
 	getAgentHostByokManageModelsIdentifier,
 	getNextModelInCycle,
 	hasModelsTargetingSession,
+	isModelCatalogComplete,
 	isModelHiddenInPicker,
 	isModelSupportedForInlineChat,
 	resolveEditedRequestSelection,
@@ -1727,6 +1728,27 @@ suite('ChatInputModelUtils', () => {
 				edited: 'gpt-5.5',
 				noEditInFlight: 'claude-opus-4.8',
 				editedMatchesComposer: 'gpt-5.5',
+			});
+		});
+	});
+
+	suite('isModelCatalogComplete', () => {
+		test('waits only for an empty Copilot list once every vendor was asked', () => {
+			const copilotModel = createModel('gpt-4o', 'GPT-4o');
+			const byokModel = createModel('llama', 'Llama', { vendor: 'ollama' });
+			const resolved = (...vendors: string[]) => (vendor: string) => vendors.includes(vendor);
+			assert.deepStrictEqual({
+				noVendors: isModelCatalogComplete([], resolved(), []),
+				allPublished: isModelCatalogComplete(['copilot', 'ollama'], resolved('copilot', 'ollama'), [copilotModel, byokModel]),
+				vendorWithoutProvider: isModelCatalogComplete(['copilot', 'ollama'], resolved('copilot'), [copilotModel]),
+				emptyByokVendor: isModelCatalogComplete(['copilot', 'ollama'], resolved('copilot', 'ollama'), [copilotModel]),
+				emptyCopilot: isModelCatalogComplete(['copilot', 'ollama'], resolved('copilot', 'ollama'), [byokModel]),
+			}, {
+				noVendors: true,
+				allPublished: true,
+				vendorWithoutProvider: true,
+				emptyByokVendor: true,
+				emptyCopilot: false,
 			});
 		});
 	});

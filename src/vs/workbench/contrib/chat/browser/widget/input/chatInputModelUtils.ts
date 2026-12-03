@@ -187,6 +187,20 @@ export function shouldDropAgnosticDraftModel(
  * resource keeps its `untitled-` path until the session is started, so it stays accurate
  * regardless of load timing. Local sessions have no such marker and rely on `hasNoRequests`.
  */
+/**
+ * Whether every vendor has published all the models it will, judged once each one has been asked
+ * for them. A vendor still unresolved then has no provider and never publishes, while an empty
+ * Copilot list stays transient until its token-backed discovery completes.
+ */
+export function isModelCatalogComplete(
+	vendors: readonly string[],
+	hasResolvedVendor: (vendor: string) => boolean,
+	liveModels: readonly ILanguageModelChatMetadataAndIdentifier[],
+): boolean {
+	return vendors.every(vendor => !hasResolvedVendor(vendor)
+		|| isLanguageModelVendorAbsenceConclusive(vendor, liveModels.some(model => model.metadata.vendor === vendor), true));
+}
+
 export function isNewConversation(sessionResource: URI, hasNoRequests: boolean): boolean {
 	return hasNoRequests
 		&& (getChatSessionType(sessionResource) === localChatSessionType || isUntitledChatSession(sessionResource));

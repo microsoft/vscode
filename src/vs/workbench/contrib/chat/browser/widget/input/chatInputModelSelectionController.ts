@@ -61,6 +61,19 @@ export interface IChatInputModelSelectionRuntime {
 	readonly restoreModelConfiguration?: (modelId: string, configuration: Record<string, unknown> | undefined, persist?: boolean) => void;
 }
 
+/** How a programmatic selection decides to stop waiting for a model that has not published. */
+export interface IProgrammaticSelectionOptions {
+	/** Whether a model that does not resolve now never will, so waiting for it would block sending. */
+	readonly isAbsenceConclusive?: () => boolean;
+	/**
+	 * Settles when {@link isAbsenceConclusive} may have changed without the model list changing,
+	 * such as once every vendor has been asked and some had no models to publish. Must not reject.
+	 */
+	readonly whenAbsenceMayBeConclusive?: Promise<void>;
+	/** Gives up after this many milliseconds. Without it the request waits for as long as it takes. */
+	readonly timeoutMs?: number;
+}
+
 /** One caller's request waiting for its model to publish. Not the conversation's intended model. */
 interface IPendingProgrammaticSelection {
 	readonly resolveModel: () => ILanguageModelChatMetadataAndIdentifier | undefined;
@@ -188,18 +201,13 @@ export class ChatInputModelSelectionController extends Disposable {
 	requestProgrammaticSelection(
 		resolveModel: () => ILanguageModelChatMetadataAndIdentifier | undefined,
 		conversationKey: string | undefined,
-		options?: {
-			/** Whether a model that does not resolve now never will, so waiting for it would block sending. */
-			readonly isAbsenceConclusive?: () => boolean;
-			/** Gives up after this many milliseconds. Without it the request waits for as long as it takes. */
-			readonly timeoutMs?: number;
-		},
+		options?: IProgrammaticSelectionOptions,
 	): Promise<boolean> {
 		this._clearPendingProgrammaticSelection();
 		this._selectionReason = ModelSelectionReason.ProgrammaticSelection;
 		return new Promise<boolean>(resolve => {
 			let complete = resolve;
-			this._pendingProgrammaticSelection = {
+			const pending: IPendingProgrammaticSelection = {
 				resolveModel,
 				conversationKey,
 				isAbsenceConclusive: options?.isAbsenceConclusive,
@@ -208,9 +216,15 @@ export class ChatInputModelSelectionController extends Disposable {
 					complete = () => { };
 				},
 			};
+			this._pendingProgrammaticSelection = pending;
 			if (options?.timeoutMs !== undefined) {
 				this._pendingProgrammaticSelectionTimeout.value = disposableTimeout(() => this._clearPendingProgrammaticSelection(), options.timeoutMs);
 			}
+			void options?.whenAbsenceMayBeConclusive?.then(() => {
+				if (this._pendingProgrammaticSelection === pending) {
+					this._reconcilePendingProgrammaticSelection();
+				}
+			});
 			this._reconcilePendingProgrammaticSelection();
 		});
 	}

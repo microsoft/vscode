@@ -2146,7 +2146,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			// Auto-submit if send flag is true
 			if (handoff.send) {
 				if (modelReady && !await modelReady) {
-					this.logService.warn(`[chat] The handoff model "${handoff.model}" is not available. Not sending the handoff.`);
+					this.logService.warn(`[Handoff] The handoff model "${handoff.model}" is not available. Not sending the handoff.`);
 					return;
 				}
 				this.acceptInput().catch(e => this.logService.error(`[Handoff] Failed to submit handoff to '${handoff.agent}'`, e));
@@ -5119,8 +5119,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	/**
 	 * @returns `false` when the agent switch was cancelled (e.g. user dismissed the
-	 * mode-switch confirmation dialog), signalling that the caller should abort the
-	 * current input submission.
+	 * mode-switch confirmation dialog) or the chat session changed while waiting for
+	 * the prompt file's model, signalling that the caller should abort the current
+	 * input submission.
 	 */
 	private async _applyPromptMetadata({ agent, tools, model }: PromptHeader, requestInput: IChatRequestInputOptions, sessionResource: URI): Promise<boolean> {
 

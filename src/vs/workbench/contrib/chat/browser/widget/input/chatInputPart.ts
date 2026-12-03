@@ -110,7 +110,7 @@ import { CHAT_ATTACH_CONTEXT_ACTION_ID, ChatAgentLocation, ChatConfiguration, Ch
 import { isAutoApprovePolicyRestricted, isAutoApproveValuePolicyRestricted } from '../../../common/agentHostConfigPolicy.js';
 import { IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isAutoLanguageModel } from '../../../common/languageModels.js';
-import { ChatInputModelSelectionController, IChatInputModelSelectionRuntime } from './chatInputModelSelectionController.js';
+import { ChatInputModelSelectionController, IChatInputModelSelectionRuntime, IProgrammaticSelectionOptions } from './chatInputModelSelectionController.js';
 import { ChatSessionWorkingSet, ChatSessionWorkingSetKeptChanges, IChatSessionWorkingSetKeep, IChatSessionWorkingSetUndo } from './chatSessionWorkingSet.js';
 import { ChatModelConfigurationStore } from './chatModelConfigurationStore.js';
 import { AgentHostAutoTierScope } from '../../agentSessions/agentHost/agentHostAutoTierScope.js';
@@ -118,7 +118,7 @@ import { ChatModelSelectionDiagnostics } from './chatModelSelectionDiagnostics.j
 import { deserializeUntitledInputAttachments, deserializeUntitledInputState, serializeUntitledInputAttachments, serializeUntitledInputState } from './chatInputStatePersistence.js';
 import { ChatInputStateOrigin, IChatModel, IChatModelInputState, IChatRequestModeInfo, IChatRequestModel, IInputModel, IIntendedModelHolder, IntendedModelSlot, logChangesToStateModel } from '../../../common/model/chatModel.js';
 import { getRegisteredLanguageModels, isInConversationModelChoice, ModelSelectionReason, resolveConfiguredModel, resolveModelIdentifierFromLanguageModels, RestoredModelReason } from '../../../common/modelSelection.js';
-import { filterModelsForSession, getNextModelInCycle, hasModelsTargetingSession, isModelHiddenInPicker, isModelSupportedForInlineChat, isModelSupportedForMode, isNewConversation, isSessionStarted, mergeModelsWithCache, shouldDropAgnosticDraftModel, shouldResetOnModelListChange, shouldRestorePerTypeModelOnSessionSwitch } from './chatInputModelUtils.js';
+import { filterModelsForSession, getNextModelInCycle, hasModelsTargetingSession, isModelCatalogComplete, isModelHiddenInPicker, isModelSupportedForInlineChat, isModelSupportedForMode, isNewConversation, isSessionStarted, mergeModelsWithCache, shouldDropAgnosticDraftModel, shouldResetOnModelListChange, shouldRestorePerTypeModelOnSessionSwitch } from './chatInputModelUtils.js';
 import { getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { IChatResponseViewModel, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { IChatAgentService } from '../../../common/participants/chatAgents.js';
@@ -1696,22 +1696,28 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	}
 
 	/**
-	 * Resolves to `false` when none of the names match once every vendor has
-	 * published its models, or after a bounded wait, so an unknown name does not stay pending and block sending.
+	 * Resolves to `false` when none of the names match once every vendor has been asked for its
+	 * models, or after a bounded wait, so an unknown name does not stay pending and block sending.
 	 */
 	public requestModelByQualifiedName(qualifiedModelNames: readonly string[]): Promise<boolean> {
-		return this._requestProgrammaticLanguageModel(
-			() => resolveAgentModelPreference(qualifiedModelNames, this.getModels()),
-			{ isAbsenceConclusive: () => this.haveAllVendorsPublishedModels(), timeoutMs: PROMPT_MODEL_WAIT_MS },
-		);
-	}
-
-	/** True once there are models and every contributed vendor has resolved its list at least once. */
-	private haveAllVendorsPublishedModels(): boolean {
-		const vendors = this.languageModelsService.getVendors();
-		return vendors.length > 0
-			&& vendors.every(vendor => this.languageModelsService.hasResolvedVendor(vendor.vendor))
-			&& this.getModels().length > 0;
+		const resolveModel = () => resolveAgentModelPreference(qualifiedModelNames, this.getModels());
+		// Models are resolved lazily, so a vendor nobody has asked yet would otherwise never count as
+		// loaded. Ask only those, and only when the name does not already match.
+		const unresolvedVendors = resolveModel() ? [] : this.languageModelsService.getVendors()
+			.map(({ vendor }) => vendor)
+			.filter(vendor => !this.languageModelsService.hasResolvedVendor(vendor));
+		let vendorsAsked = false;
+		const whenVendorsAsked = Promise.allSettled(unresolvedVendors.map(vendor => this.languageModelsService.selectLanguageModels({ vendor })))
+			.then(() => { vendorsAsked = true; });
+		return this._requestProgrammaticLanguageModel(resolveModel, {
+			isAbsenceConclusive: () => vendorsAsked && isModelCatalogComplete(
+				this.languageModelsService.getVendors().map(({ vendor }) => vendor),
+				vendor => this.languageModelsService.hasResolvedVendor(vendor),
+				getRegisteredLanguageModels(this.languageModelsService),
+			),
+			whenAbsenceMayBeConclusive: whenVendorsAsked,
+			timeoutMs: PROMPT_MODEL_WAIT_MS,
+		});
 	}
 
 	get hasPendingProgrammaticModelSelection(): boolean {
@@ -2392,7 +2398,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this._modelSelectionController.applyProgrammaticSelection(model);
 	}
 
-	private _requestProgrammaticLanguageModel(resolveModel: () => ILanguageModelChatMetadataAndIdentifier | undefined, options?: { readonly isAbsenceConclusive?: () => boolean; readonly timeoutMs?: number }): Promise<boolean> {
+	private _requestProgrammaticLanguageModel(resolveModel: () => ILanguageModelChatMetadataAndIdentifier | undefined, options?: IProgrammaticSelectionOptions): Promise<boolean> {
 		const result = this._modelSelectionController.requestProgrammaticSelection(
 			resolveModel,
 			this._inputModelSessionResource?.toString(),
