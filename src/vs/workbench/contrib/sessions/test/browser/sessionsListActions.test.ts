@@ -28,7 +28,7 @@ import { IPinnedCanvas, IPinnedCanvasService } from '../../browser/pinnedCanvase
 import { ISessionsListModelService } from '../../browser/sessionsListModelService.js';
 import { ISessionsListChange, ISessionsListUndoService } from '../../browser/sessionsListUndoService.js';
 import { buildTestSession } from '../common/testSessionBuilder.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from './testSessionWorkspacesService.js';
 
 suite('Sessions list actions', () => {

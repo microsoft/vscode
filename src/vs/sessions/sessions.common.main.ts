@@ -463,6 +463,9 @@ import '../workbench/contrib/dropOrPasteInto/browser/dropOrPasteInto.contributio
 // Edit Telemetry
 import '../workbench/contrib/editTelemetry/browser/editTelemetry.contribution.js';
 
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
+
 // Opener
 import '../workbench/contrib/opener/browser/opener.contribution.js';
 

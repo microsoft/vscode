@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IPendingSessionItem, isPendingSessionItem } from './pendingSessions.js';
-import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, OTHER_WORKSPACES_SHOW_MORE_ID, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
-import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
+import { CANVASES_SECTION_ID, ISessionGroupItem, ISessionSection, SessionChatItem, SessionGroupConnectorPosition, SessionListItem, SessionsGrouping, SessionsSorting, isSessionChatItem, isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore } from './sessionsListCommon.js';
+import { AUTOMATIONS_SECTION_ID, CUSTOMIZATIONS_SECTION_ID, DATE_SECTION_IDS, ENVIRONMENT_SECTION_PREFIX, EXTERNAL_SESSIONS_SECTION_ID, GROUPS_SECTION_ID, NEW_SESSION_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, REPOSITORY_SECTION_PREFIX, WORKSPACES_SECTION_ID, IInboxRowOrder, IListedSessionWorkspace, ISessionLabelWorkspaces, ISessionListWorkspaces, compareInboxRows, compareWorkspaceRows, createWorkspaceRow, getComparisonGroupSummary, getLabelSectionWorkspace, getRepositorySectionId, getSessionListChats, getSessionRepository, getSessionSectionType, getSessionWorkspaceUri, getSessionsRootFolder, getSessionsWorkspaceRoot, groupSessionsForList, groupingHasQuickChatsSection, isComparisonLaunchPending, isQuickChatSession, isSessionGroupingSection, isShortcutSection, keepDateSectionOrder, labelRepositorySections, limitSessionsForList, partitionByDate, sessionMatchesFolder, sessionWorkspaceLabel, sortComparisonGroupMembers, sortSessionListChats, sortSessions, IInboxPlacement } from './sessionsListHelpers.js';
 import { compareSessionEnvironments, getWorktreeFilterKeys } from './sessionsListFilters.js';
 import { IObjectTreeElement, ObjectTreeElementCollapseState } from '../../../../../base/browser/ui/tree/tree.js';
 import { distinct } from '../../../../../base/common/arrays.js';
@@ -229,7 +229,7 @@ export interface ISessionsListModelInput {
 	readonly sorting: SessionsSorting;
 	readonly separateGroupsAndWorkspaces: boolean;
 	readonly listWorkspaces: ISessionListWorkspaces | undefined;
-	readonly listedWorkspaceLabels: readonly string[];
+	readonly listedWorkspaces: readonly IListedSessionWorkspace[];
 	/** Workspaces of the sections that list by label while Group by Workspace does not separate groups and workspaces. */
 	readonly labelWorkspaces: ISessionLabelWorkspaces | undefined;
 	readonly scoped: boolean;
@@ -238,7 +238,8 @@ export interface ISessionsListModelInput {
 	readonly appliesScopeBarPick: boolean;
 	readonly ignoreEnvironmentExclusions: boolean;
 	readonly hasQuickChatsSection: boolean;
-	readonly otherWorkspaces?: { readonly showingAll: boolean; readonly count: number; readonly label: string };
+	/** While set, the list shows of the chats without a workspace only those the window started, outside Inbox. */
+	readonly windowChats?: { readonly isOwn: (session: ISession) => boolean };
 	readonly listsQuickChats: boolean;
 	readonly quickChatsInTimeGrouping: boolean;
 	readonly offersWorktreeFilter: boolean;
@@ -290,6 +291,7 @@ export interface ISessionsListModelInput {
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
+	readonly highPrioritySessionIds?: ReadonlySet<string>;
 	readonly savedSectionCollapseState: ReadonlyMap<string, boolean>;
 	readonly collapsedSessionResources: ReadonlySet<string>;
 	readonly sessionGroupExpansion: ReadonlyMap<string, boolean>;
@@ -347,6 +349,8 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		appliesScopeBarPick,
 		ignoreEnvironmentExclusions,
 		listsQuickChats,
+		windowChats,
+		grouping,
 		offersWorktreeFilter,
 		excludeArchived,
 		excludeArchivedIsDefault,
@@ -364,7 +368,11 @@ export function filterSessionsForList(input: ISessionsListModelInput): ISessions
 		extUri,
 	} = input;
 
-	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session));
+	// The active and onboarding sessions stay visible, also chats of other windows
+	const ownChatsOnly = !!windowChats && grouping !== SessionsGrouping.Inbox;
+	const isRevealed = (session: ISession) => session.sessionId === activeSession?.sessionId || session.sessionId === onboardingSession?.sessionId;
+	const isEligible = (session: ISession) => isSessionInScope(session) && (listsQuickChats || !isQuickChatSession(session))
+		&& !(ownChatsOnly && isQuickChatSession(session) && !windowChats.isOwn(session) && !isRevealed(session));
 	let filtered = sessions.filter(isEligible);
 	const availableWorktrees = offersWorktreeFilter ? getWorktreeFilterKeys(filtered, () => true, extUri) : new Set<string>();
 	if (scopedProviderIds) {
@@ -420,14 +428,13 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		sorting,
 		separateGroupsAndWorkspaces,
 		listWorkspaces,
-		listedWorkspaceLabels,
+		listedWorkspaces,
 		labelWorkspaces,
 		scoped,
 		hasSessionScope,
 		appliesScopeFilters,
 		appliesScopeBarPick,
 		hasQuickChatsSection,
-		otherWorkspaces,
 		excludeArchived,
 		archivedSessionsAvailable,
 		archivedSectionLabel,
@@ -572,7 +579,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		hasQuickChatsSection,
 		listWorkspaces,
 		inboxPriorityOrder,
-		listedWorkspaceLabels,
+		listedWorkspaces,
 		now,
 	);
 
@@ -1322,11 +1329,6 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		children.push({ element: { placeholder: true as const, sectionId: SCOPE_EMPTY_PLACEHOLDER_ID, label: localize('sessionsList.scopeEmpty', "No sessions to show in this folder.") } });
 	}
 
-	// Switches between the window's own workspace and all workspaces, at the end of the list.
-	if (!inbox && otherWorkspaces && (otherWorkspaces.showingAll || otherWorkspaces.count > 0)) {
-		children.push({ element: { showMore: true as const, kind: 'folders' as const, mode: otherWorkspaces.showingAll ? 'less' as const : 'more' as const, sectionId: OTHER_WORKSPACES_SHOW_MORE_ID, stateId: OTHER_WORKSPACES_SHOW_MORE_ID, sectionLabel: otherWorkspaces.label, remainingCount: otherWorkspaces.count } });
-	}
-
 	// Attach comparisons to their originating sessions when applicable.
 	const {
 		children: attachedChildren,
@@ -1362,7 +1364,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		: []);
 
 	return {
-		children: attachedChildren,
+		children: inbox && input.highPrioritySessionIds?.size ? prioritizeInboxSessions(attachedChildren, input.highPrioritySessionIds) : attachedChildren,
 		navigationSections,
 		filteredSessions: filtered,
 		snapshot: {
@@ -1443,6 +1445,24 @@ function partitionMoreFolders(
 		}
 	}
 	return moreFolderSectionIds;
+}
+
+/** Keeps the existing order within each priority tier, including when a section mixes sessions with comparisons or done chats. */
+function prioritizeInboxSessions(sections: IObjectTreeElement<SessionListItem>[], ids: ReadonlySet<string>): IObjectTreeElement<SessionListItem>[] {
+	return sections.map(section => {
+		if (!isSessionSection(section.element) || !section.children || !section.element.sessions.length) {
+			return section;
+		}
+		const high: IObjectTreeElement<SessionListItem>[] = [];
+		const other: IObjectTreeElement<SessionListItem>[] = [];
+		for (const row of section.children) {
+			const element = row.element;
+			const marked = isSessionItem(element) ? ids.has(element.sessionId)
+				: isSessionGroupItem(element) && element.sessions.some(session => ids.has(session.sessionId));
+			(marked ? high : other).push(row);
+		}
+		return { ...section, children: high.concat(other) };
+	});
 }
 
 /** The Done section's rows: its done sessions and standalone done chats, most recently updated first. */

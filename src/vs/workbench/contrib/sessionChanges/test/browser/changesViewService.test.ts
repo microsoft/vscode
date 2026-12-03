@@ -623,6 +623,35 @@ suite('ChangesViewService', () => {
 		]);
 	});
 
+	test('keeps the changes of a loaded changeset while it loads again and replaces them once loaded, but publishes none for a changeset loading for the first time', () => {
+		const change = (path: string) => upcastPartial<ISessionFileChange>({ modifiedUri: URI.file(path), insertions: 1, deletions: 0 });
+		const isLoadingChanges = observableValue('isLoadingChanges', false);
+		const changes = observableValue<readonly ISessionFileChange[]>('changes', [change('/repo/old-base.ts')]);
+		const branchChangeset = createChangeset([], { isLoadingChanges, changes });
+		const otherChangeset = { ...createChangeset([], { isLoadingChanges: constObservable(true), changes: constObservable([change('/repo/other.ts')]) }), id: 'other', isDefault: constObservable(false) };
+		const { service } = createHarness(createSession('reload', { changesets: [branchChangeset, otherChangeset] }));
+		const snapshot = () => ({ loading: service.activeSessionChangesetLoadingObs.get(), changes: service.activeSessionChangesObs.get().map(change => change.modifiedUri?.path) });
+
+		const loaded = snapshot();
+		// E.g. the base branch of Branch Changes changed: the changeset loads with the files it had.
+		isLoadingChanges.set(true, undefined);
+		const reloading = snapshot();
+		changes.set([change('/repo/new-base.ts')], undefined);
+		const changedWhileReloading = snapshot();
+		isLoadingChanges.set(false, undefined);
+		const reloaded = snapshot();
+		service.setChangesetId('other');
+		const otherLoading = snapshot();
+
+		assert.deepStrictEqual({ loaded, reloading, changedWhileReloading, reloaded, otherLoading }, {
+			loaded: { loading: false, changes: ['/repo/old-base.ts'] },
+			reloading: { loading: true, changes: ['/repo/old-base.ts'] },
+			changedWhileReloading: { loading: true, changes: ['/repo/old-base.ts'] },
+			reloaded: { loading: false, changes: ['/repo/new-base.ts'] },
+			otherLoading: { loading: true, changes: [] },
+		});
+	});
+
 	test('shows only the active chat catalogue including projected session changes', () => {
 		const branchChangeset = { ...createChangeset([]), id: 'branch' };
 		const uncommittedChangeset = { ...createChangeset([]), id: UNCOMMITTED_CHANGES_CHANGESET_ID };

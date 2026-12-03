@@ -19,7 +19,7 @@ import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../.
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ISessionsListingScope } from '../common/sessionsProvider.js';
 import { parseGitHubRepositoryFromGitConfig } from './gitHubRepositoryResolver.js';
-import { ISessionWorkspacesService } from '../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../services/sessions/common/sessionWorkspaces.js';
 
 /** The hosts of the GitHub repositories that Copilot Cloud sessions work in (`github-remote-file://github/...`). */
 const GITHUB_HOSTS = ['github.com'];

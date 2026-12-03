@@ -184,12 +184,12 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		this.pluginPathsProvider = new TypeScriptPluginPathsProvider(this._configuration);
 		this._versionManager = this._register(new TypeScriptVersionManager(this._configuration, this.versionProvider, context.workspaceState));
 		this._register(this._versionManager.onDidPickNewVersion(() => {
-			this.restartTsServer();
+			this.restartTsServerForChangedInputs();
 		}));
 
 		this._nodeVersionManager = this._register(new NodeVersionManager(this._configuration, context.workspaceState));
 		this._register(this._nodeVersionManager.onDidPickNewVersion(() => {
-			this.restartTsServer();
+			this.restartTsServerForChangedInputs();
 		}));
 
 		this.bufferSyncSupport = new BufferSyncSupport(this, allModeIds, onCaseInsensitiveFileSystem);
@@ -244,7 +244,7 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		}));
 
 		this._register(this.pluginManager.onDidChangePlugins(() => {
-			this.restartTsServer();
+			this.restartTsServerForChangedInputs();
 		}));
 	}
 
@@ -331,6 +331,14 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 		}
 
 		this.serverState = this.startService(true);
+	}
+
+	/**
+	 * Restarts TS Server because its TypeScript version, Node installation or plugins changed. A server that was stopped
+	 * after crashing too often is started again with a fresh crash count, since the change may fix what made it crash.
+	 */
+	private restartTsServerForChangedInputs(): void {
+		this.restartTsServer(this.hasServerFatallyCrashedTooManyTimes);
 	}
 
 	private readonly _onTsServerStarted = this._register(new vscode.EventEmitter<{ version: TypeScriptVersion; usedApiVersion: API }>());
@@ -718,12 +726,16 @@ export default class TypeScriptServiceClient extends Disposable implements IType
 				}
 			}
 
-			if (prompt) {
+			// Only crash warnings are deduplicated. The error shown when giving up must not clear their guard while one is open
+			const isCrashWarning = !!prompt && startService;
+			if (isCrashWarning) {
 				this._isPromptingAfterCrash = true;
 			}
 
 			prompt?.then(async item => {
-				this._isPromptingAfterCrash = false;
+				if (isCrashWarning) {
+					this._isPromptingAfterCrash = false;
+				}
 
 				if (item === configureMemoryItem) {
 					vscode.commands.executeCommand('workbench.action.openSettings', '@id:js/ts.tsserver.maxMemory');
