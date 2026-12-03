@@ -115,15 +115,15 @@ body.showEditorSelection .code-line {
 }
 
 .diff-overview-ruler-marker--added {
-	background-color: var(--vscode-diffEditorOverview-insertedForeground);
+	background-color: var(--vscode-diffEditorOverview-insertedForeground, var(--vscode-editorOverviewRuler-addedForeground));
 }
 
 .diff-overview-ruler-marker--removed {
-	background-color: var(--vscode-diffEditorOverview-removedForeground);
+	background-color: var(--vscode-diffEditorOverview-removedForeground, var(--vscode-editorOverviewRuler-deletedForeground));
 }
 
 .diff-overview-ruler-marker--modified {
-	background-color: var(--vscode-editorOverviewRuler-modifiedForeground);
+	background-color: var(--vscode-editorGutter-modifiedBackground, var(--vscode-editorOverviewRuler-modifiedForeground));
 }
 
 ::highlight(diff-inner-added) {
