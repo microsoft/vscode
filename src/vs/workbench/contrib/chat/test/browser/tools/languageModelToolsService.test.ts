@@ -32,7 +32,7 @@ import { IChatToolRiskAssessmentService, IToolRiskAssessment, ToolRiskLevel, Too
 import { ChatModel, IChatModel } from '../../../common/model/chatModel.js';
 import { IChatService, IChatProgress, IChatInfoMessage, IChatToolInputInvocationData, IChatToolInvocation, ToolConfirmKind } from '../../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatPermissionLevel } from '../../../common/constants.js';
-import { SpecedToolAliases, isToolResultInputOutputDetails, isToolSet, IToolData, IToolImpl, IToolInvocation, ToolDataSource, IToolResultTextPart, ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
+import { SpecedToolAliases, isToolResultInputOutputDetails, isToolSet, IToolData, IToolImpl, IToolInvocation, ToolDataSource, IToolResult, IToolResultTextPart, ToolAndToolSetEnablementMap } from '../../../common/tools/languageModelToolsService.js';
 import { MockChatService } from '../../common/chatService/mockChatService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
@@ -216,6 +216,7 @@ interface TestToolsServiceSetup {
 }
 
 interface TestToolsServiceOptions {
+	serviceCtor?: typeof LanguageModelToolsService;
 	accessibilityService?: IAccessibilityService;
 	accessibilitySignalService?: Partial<IAccessibilitySignalService>;
 	telemetryService?: Partial<ITelemetryService>;
@@ -270,7 +271,7 @@ function createTestToolsService(store: ReturnType<typeof ensureNoDisposablesAreL
 		instaService.stub(IDialogService, options.dialogService);
 	}
 
-	const service = store.add(instaService.createInstance(LanguageModelToolsService));
+	const service = store.add(instaService.createInstance(options?.serviceCtor ?? LanguageModelToolsService));
 	return { configurationService, chatService, service, contextKeyService, riskAssessmentService };
 }
 
@@ -2779,6 +2780,34 @@ suite('LanguageModelToolsService', () => {
 			.map(e => [e.eventName, e.data.toolId]), [
 			['chat.toolApproval', hashedId],
 			['languageModelToolInvoked', hashedId],
+		]);
+	});
+
+	test('a telemetry digest failure preserves the tool result and the original tool error', async () => {
+		const telemetryService = new TestTelemetryService();
+		const { service, chatService } = createTestToolsService(store, {
+			telemetryService,
+			serviceCtor: class extends LanguageModelToolsService {
+				protected override async hashToolId(): Promise<string> {
+					throw new Error('Digest unavailable');
+				}
+			},
+		});
+		const source: ToolDataSource = { type: 'extension', label: 'Fixture', extensionId: new ExtensionIdentifier('test.fixture') };
+		const result: IToolResult = { content: [{ kind: 'text', value: 'ok' }] };
+		const error = new Error('Tool failed');
+		const success = registerToolForTest(service, store, 'private_success', { invoke: async () => result }, { source });
+		const failure = registerToolForTest(service, store, 'private_failure', { invoke: async () => { throw error; } }, { source });
+		const sessionId = 'digest-failure';
+		stubGetSession(chatService, sessionId);
+
+		assert.strictEqual(await service.invokeTool(success.makeDto({}, { sessionId }), async () => 0, CancellationToken.None), result);
+		await assert.rejects(service.invokeTool(failure.makeDto({}, { sessionId }), async () => 0, CancellationToken.None), err => err === error);
+		assert.deepStrictEqual(telemetryService.events.map(e => [e.eventName, e.data.toolId, e.data.result]), [
+			['chat.toolApproval', 'redacted', undefined],
+			['languageModelToolInvoked', 'redacted', 'success'],
+			['chat.toolApproval', 'redacted', undefined],
+			['languageModelToolInvoked', 'redacted', 'error'],
 		]);
 	});
 

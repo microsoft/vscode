@@ -67,14 +67,6 @@ interface IToolEntry {
 	impl?: IToolImpl;
 }
 
-async function getTelemetryToolId({ id, source }: IToolData): Promise<string> {
-	if (source.type === 'internal') {
-		return id;
-	}
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
-	return `sha256:${encodeHex(VSBuffer.wrap(new Uint8Array(digest)))}`;
-}
-
 interface ITrackedCall {
 	store: IDisposable;
 }
@@ -828,7 +820,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				{
 					result: 'success',
 					chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-					toolId: await getTelemetryToolId(activeTool.data),
+					toolId: await this.getTelemetryToolId(activeTool.data),
 					toolExtensionId: activeTool.data.source.type === 'extension' ? activeTool.data.source.extensionId.value : undefined,
 					toolSourceKind: activeTool.data.source.type,
 					prepareTimeMs: prepareTimeWatch?.elapsed(),
@@ -842,7 +834,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				{
 					result,
 					chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-					toolId: await getTelemetryToolId(activeTool.data),
+					toolId: await this.getTelemetryToolId(activeTool.data),
 					toolExtensionId: activeTool.data.source.type === 'extension' ? activeTool.data.source.extensionId.value : undefined,
 					toolSourceKind: activeTool.data.source.type,
 					prepareTimeMs: prepareTimeWatch?.elapsed(),
@@ -878,6 +870,23 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return this.prepareToolInvocation(tool, dto, forceConfirmationReason, token);
 	}
 
+	protected async hashToolId(id: string): Promise<string> {
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+		return `sha256:${encodeHex(VSBuffer.wrap(new Uint8Array(digest)))}`;
+	}
+
+	private async getTelemetryToolId({ id, source }: IToolData): Promise<string> {
+		if (source.type === 'internal') {
+			return id;
+		}
+		try {
+			return await this.hashToolId(id);
+		} catch {
+			this._logService.warn('Unable to hash tool ID for telemetry; reporting a redacted ID.');
+			return 'redacted';
+		}
+	}
+
 	private async _logToolApprovalTelemetry(tool: IToolEntry, dto: IToolInvocation, reason: ConfirmedReason): Promise<void> {
 		const confirmKindNames: Record<ToolConfirmKind, string> = {
 			[ToolConfirmKind.Denied]: 'denied',
@@ -906,7 +915,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				sandboxWrapped: terminalData?.commandLine.isSandboxWrapped,
 				requestUnsandboxedExecution: terminalData?.requestUnsandboxedExecution,
 				chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-				toolId: await getTelemetryToolId(tool.data),
+				toolId: await this.getTelemetryToolId(tool.data),
 				toolExtensionId: tool.data.source.type === 'extension' ? tool.data.source.extensionId.value : undefined,
 				toolSourceKind: tool.data.source.type,
 			});
