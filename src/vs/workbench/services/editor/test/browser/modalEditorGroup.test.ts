@@ -1574,6 +1574,23 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
+		test('an editor that fits content taller than the window gets the height of a maximized modal, off the window\'s edges', async () => {
+			const { parts } = await createParts('some');
+			const modalPart = await parts.createModalEditorPart();
+
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 500, height: 1000 }), { pinned: true });
+			const fitted = getModalBounds(modalPart);
+			modalPart.toggleMaximized();
+			const { top, height } = getModalBounds(modalPart);
+
+			assert.deepStrictEqual({ fitted, maximized: { top, height } }, {
+				fitted: { left: '149px', top: '8px', width: '502px', height: '584px' },
+				maximized: { top: '8px', height: '584px' },
+			});
+
+			await modalPart.close();
+		});
+
 		test('an editor that fits its content centers the modal at the default size until its editor pane reports a size, then fits it', async () => {
 			const { parts } = await createParts('some');
 			const modalPart = await parts.createModalEditorPart({ position: { left: 10, top: 20 } });
