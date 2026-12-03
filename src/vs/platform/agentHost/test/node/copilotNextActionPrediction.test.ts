@@ -89,7 +89,7 @@ suite('CopilotNextActionPrediction', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), { applySteers: false });
-		// A removed setting is null, which clears it back to the runtime's experiment or default.
+		// A removed setting is null, which clears it so the runtime's rollout decides again.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: null });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: null, applySteers: null });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, answerQuestions: true }), { enabled: true, answerQuestions: true });

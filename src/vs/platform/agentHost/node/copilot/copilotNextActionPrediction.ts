@@ -103,7 +103,7 @@ export function nextActionPredictionOptions(configured: (key: NextActionPredicti
 /**
  * The `options.update` patch for a change of the user's settings: each option whose setting changed since the host
  * last applied them, with its value, false included, since the runtime merges the patch (an absent field keeps its
- * value). A removed setting is `null`, which clears it back to the runtime's experiment or default. Options that didn't
+ * value). A removed setting is `null`, which clears it so the runtime's rollout decides again. Options that didn't
  * change aren't written: another client of the session may have set them (CLIENTS.md 3.1).
  */
 export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionOptions | undefined, now: NextActionPredictionOptions): NextActionPredictionOptions | undefined {
