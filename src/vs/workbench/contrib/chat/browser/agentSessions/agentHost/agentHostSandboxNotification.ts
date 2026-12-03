@@ -25,7 +25,7 @@ import { IAgentConnection, IAgentHostService } from '../../../../../../platform/
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
-import { readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -601,9 +601,10 @@ export class AgentHostSandboxNotification extends Disposable {
 		const updatedAt = Date.now();
 		const library = readSandboxProfiles(this._storageService);
 		const saved = library.find(p => p.id === profileId);
+		const updated = saved && { ...saved, settings: { ...saved.settings, [key]: true }, updatedAt };
 		const connections = new Set([connection]);
-		if (saved) {
-			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true }, updatedAt } : p));
+		if (updated) {
+			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? updated : p));
 			for (const info of this._connectionsService.connections) {
 				if (info.connection) {
 					connections.add(info.connection);
@@ -613,7 +614,13 @@ export class AgentHostSandboxNotification extends Disposable {
 		for (const host of connections) {
 			const assigned = readHostSandboxProfile(host);
 			if (assigned && assigned.id === profileId) {
-				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt });
+				// Send the whole saved profile, so a host with an older copy catches up with this machine's other
+				// settings too. A profile that is only on the host has nothing else to send, so only its setting changes.
+				if (updated) {
+					assignHostSandboxProfile(host, updated);
+				} else {
+					setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt });
+				}
 			}
 		}
 	}
