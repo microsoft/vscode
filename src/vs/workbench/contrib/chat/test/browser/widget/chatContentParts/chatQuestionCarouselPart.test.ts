@@ -2370,6 +2370,21 @@ suite('ChatQuestionCarouselPart', () => {
 			assert.strictEqual(submittedAnswers?.get('q3'), 'Personal', 'a text question\'s suggested words are sent as is, as a suggested pick is');
 		});
 
+		test('suggested words that come after the carousel shows stay out of the answer box, and submitting as is still sends them', () => {
+			const s = stubSuggestions({});
+			createWidget(createMockCarousel([{ id: 'q1', type: 'text', title: 'Script name' }, { ...runner(), id: 'q2' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			const box = () => codeEditorService.listCodeEditors().map(e => e.getModel()).find(m => m?.uri.fragment.startsWith('q'))?.getValue();
+
+			s.suggest({ questions: [{ freeform: 'greet.rs' }, { freeform: 'jest' }] });
+			assert.strictEqual(box(), '', 'the words are the box\'s ghost text, not its value');
+			widget.navigateToNextQuestion();
+			s.suggest({ questions: [{ freeform: 'greet.rs' }, { freeform: 'jest, as the other repos use' }] });
+			assert.strictEqual(box(), '', 'nor a custom answer box\'s');
+			submit();
+			assert.strictEqual(submittedAnswers?.get('q1'), 'greet.rs');
+			assert.deepStrictEqual(submittedAnswers?.get('q2'), { selectedValue: undefined, freeformValue: 'jest, as the other repos use' });
+		});
+
 		test('a text question sends what the user typed, not the suggested words', () => {
 			const s = stubSuggestions({ freeform: 'greet.rs' });
 			createWidget(createMockCarousel([{ id: 'q1', type: 'text', title: 'Script name' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));

@@ -1428,6 +1428,11 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return this.suggestionFor(question)?.freeform?.trim() || undefined;
 	}
 
+	/** Words saved as the question's answer, unless they are the suggestion's, saved for a submit as is: those stay ghost text. */
+	private typedWords(question: IChatQuestion, words: string | undefined): string | undefined {
+		return words !== undefined && words === this.suggestedOwnWords(question) ? undefined : words;
+	}
+
 	/** Whether the suggestion picks this option of the question (by its label, or its title before " - "). */
 	private isSuggestedOption(question: IChatQuestion, label: string): boolean {
 		return !!this.suggestionFor(question)?.selectedOptions?.some(o => o === label || label.startsWith(`${o} - `));
@@ -1511,9 +1516,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		// Restore previous answer if exists
-		const previousAnswer = this._answers.get(question.id);
+		const savedAnswer = this._answers.get(question.id);
+		const previousAnswer = savedAnswer !== undefined ? this.typedWords(question, String(savedAnswer)) : undefined;
 		const initialValue = previousAnswer !== undefined
-			? String(previousAnswer)
+			? previousAnswer
 			: question.defaultValue !== undefined ? String(question.defaultValue) : undefined;
 
 		const editor = this.createAnswerEditor(container, localize('chat.questionCarousel.enterText', 'Enter your answer'), initialValue, question);
@@ -1571,7 +1577,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Restore previous answer if exists
 		const previousAnswer = this._answers.get(question.id);
 		const prevSingle = typeof previousAnswer === 'object' && previousAnswer !== null && hasKey(previousAnswer, { selectedValue: true }) ? previousAnswer as IChatSingleSelectAnswer : undefined;
-		const previousFreeform = prevSingle?.freeformValue;
+		const previousFreeform = this.typedWords(question, prevSingle?.freeformValue);
 		const previousSelectedValue = prevSingle?.selectedValue;
 
 		// Get default option id (for singleSelect, defaultValue is a single string)
@@ -1801,7 +1807,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		// Restore previous answer if exists
 		const previousAnswer = this._answers.get(question.id);
 		const prevMulti = typeof previousAnswer === 'object' && previousAnswer !== null && hasKey(previousAnswer, { selectedValues: true }) ? previousAnswer as IChatMultiSelectAnswer : undefined;
-		const previousFreeform = prevMulti?.freeformValue;
+		const previousFreeform = this.typedWords(question, prevMulti?.freeformValue);
 		const previousSelectedValues = prevMulti?.selectedValues ?? [];
 
 		// Get default option ids (for multiSelect, defaultValue can be string or string[])
