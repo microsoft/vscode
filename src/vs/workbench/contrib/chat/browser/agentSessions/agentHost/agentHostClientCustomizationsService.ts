@@ -160,12 +160,14 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 		const harnessSessionType = parseAgentHostHarness(sessionType) ?? sessionType;
 		// Of the profile-wide disabled states, agent hosts honor only those of built-in skills.
 		const disabledBuiltinSkills = this._agenticSkills.getDisabledSkills();
-		for (const type of SYNCABLE_PROMPT_TYPES) {
+		// Every type's locations are listed at once rather than one type after another; the files are then taken in
+		// type order, so the result is the same.
+		const listsByType = await Promise.all(SYNCABLE_PROMPT_TYPES.map(type => {
 			// Standalone files are forwarded from configured locations, and remote hosts also get all user files.
 			const standaloneStorages = type === PromptsType.prompt
 				? (options.includeUserStorage ? [PromptsStorage.user] : [])
 				: [PromptsStorage.local, PromptsStorage.user];
-			const lists = await Promise.all([
+			return Promise.all([
 				...standaloneStorages.map(async storage => (await this._promptsService.listPromptFilesForStorage(type, storage, token))
 					.filter(file => (storage === PromptsStorage.user && options.includeUserStorage)
 						|| file.source === PromptFileSource.ConfigWorkspace
@@ -173,7 +175,9 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 				this._extensionCustomizations.getExtensionPromptFiles(type, token),
 				type === PromptsType.skill ? this._agenticSkills.getSkills(token) : Promise.resolve([]),
 			]);
-			for (const file of lists.flat() as IPromptPath[]) {
+		}));
+		for (const [index, type] of SYNCABLE_PROMPT_TYPES.entries()) {
+			for (const file of listsByType[index].flat() as IPromptPath[]) {
 				if (!matchesSessionType(file.sessionTypes, harnessSessionType) || seenUris.has(file.uri)) {
 					continue;
 				}

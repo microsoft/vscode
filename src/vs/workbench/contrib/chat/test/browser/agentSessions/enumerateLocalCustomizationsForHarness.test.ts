@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
@@ -14,7 +15,9 @@ import { type ILocalCustomizationFile } from '../../../browser/agentSessions/age
 import { AICustomizationSources, BUILTIN_STORAGE } from '../../../common/aiCustomizationWorkspaceService.js';
 import { type ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
 import { PromptFileSource, PromptsType } from '../../../common/promptSyntax/promptTypes.js';
-import { type IPromptPath, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
+import { type IPromptPath, type IPromptsService, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
+import { type IAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
+import { type IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
 import { createClientCustomizationsService, type ILocalCustomizationSources, makeLocalCustomizationSources } from './localCustomizationSourcesTestUtils.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
@@ -268,6 +271,54 @@ suite('enumerateLocalCustomizationsForHarness', () => {
 			[{ uri: enabled, disabled: false }, { uri: disabled, disabled: true }],
 			[{ uri: enabled, disabled: false }, { uri: disabled, disabled: true }],
 		]);
+	});
+
+	test('lists the locations of every prompt type at once and keeps type order when later types finish first', async () => {
+		const sources = makeLocalCustomizationSources(new Map<string, readonly IPromptPath[]>([
+			[`${PromptsType.agent}/${PromptsStorage.local}`, [{ uri: URI.file('/workspace/configured/reviewer.agent.md'), type: PromptsType.agent, storage: PromptsStorage.local, source: PromptFileSource.ConfigWorkspace }]],
+			[`${PromptsType.skill}/${PromptsStorage.builtIn}`, [makePromptPath(URI.file('/builtin/merge/SKILL.md'), PromptsType.skill, PromptsStorage.builtIn)]],
+			[`${PromptsType.instructions}/${PromptsStorage.user}`, [{ uri: URI.file('/home/user/configured/style.instructions.md'), type: PromptsType.instructions, storage: PromptsStorage.user, source: PromptFileSource.ConfigPersonal }]],
+			[`${PromptsType.prompt}/${PromptsStorage.extension}`, [makePromptPath(URI.file('/extension/prompts/summarize.prompt.md'), PromptsType.prompt, PromptsStorage.extension)]],
+		]));
+		const requested: string[] = [];
+		const waiting: DeferredPromise<void>[] = [];
+		const gate = <T>(key: string, list: () => Promise<T>): Promise<T> => {
+			requested.push(key);
+			const release = new DeferredPromise<void>();
+			waiting.push(release);
+			return release.p.then(list);
+		};
+		const gated: ILocalCustomizationSources = {
+			promptsService: upcastPartial<IPromptsService>({ ...sources.promptsService, listPromptFilesForStorage: (type, storage, token) => gate(`${type}/${storage}`, () => sources.promptsService.listPromptFilesForStorage(type, storage, token)) }),
+			extensionCustomizations: upcastPartial<IChatExtensionCustomizationsService>({ ...sources.extensionCustomizations, getExtensionPromptFiles: (type, token) => gate(`${type}/${PromptsStorage.extension}`, () => sources.extensionCustomizations.getExtensionPromptFiles(type, token)) }),
+			agenticSkills: upcastPartial<IAgenticSkillsService>({ ...sources.agenticSkills, getSkills: token => gate(`${PromptsType.skill}/${PromptsStorage.builtIn}`, () => sources.agenticSkills.getSkills(token)) }),
+		};
+
+		const collected = enumerateLocalCustomizationsForHarness(gated, new FakeSyncProvider(), SessionType.CopilotCLI, CancellationToken.None, undefined);
+		const listedAtOnce = [...requested];
+		// Release the newest listings first, so later types finish before earlier ones.
+		while (waiting.length) {
+			for (const release of waiting.splice(0).reverse()) {
+				release.complete();
+			}
+			await timeout(0);
+		}
+		const result = await collected;
+
+		assert.deepStrictEqual({ listedAtOnce, files: result.map(file => `${file.type}: ${file.uri.path}`) }, {
+			listedAtOnce: [
+				`${PromptsType.agent}/${PromptsStorage.local}`, `${PromptsType.agent}/${PromptsStorage.user}`, `${PromptsType.agent}/${PromptsStorage.extension}`,
+				`${PromptsType.skill}/${PromptsStorage.local}`, `${PromptsType.skill}/${PromptsStorage.user}`, `${PromptsType.skill}/${PromptsStorage.extension}`, `${PromptsType.skill}/${PromptsStorage.builtIn}`,
+				`${PromptsType.instructions}/${PromptsStorage.local}`, `${PromptsType.instructions}/${PromptsStorage.user}`, `${PromptsType.instructions}/${PromptsStorage.extension}`,
+				`${PromptsType.prompt}/${PromptsStorage.extension}`,
+			],
+			files: [
+				`${PromptsType.agent}: /workspace/configured/reviewer.agent.md`,
+				`${PromptsType.skill}: /builtin/merge/SKILL.md`,
+				`${PromptsType.instructions}: /home/user/configured/style.instructions.md`,
+				`${PromptsType.prompt}: /extension/prompts/summarize.prompt.md`,
+			],
+		});
 	});
 
 	test('returns empty when the agentic skills service exposes no built-in skills (regular workbench)', async () => {
