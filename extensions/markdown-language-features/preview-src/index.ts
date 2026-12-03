@@ -6,7 +6,7 @@
 import { ActiveLineMarker } from './activeLineMarker';
 import { onceDocumentLoaded } from './events';
 import { createPosterForVsCode } from './messaging';
-import { getEditorLineNumberForPageOffset, getElementsForSourceLine, getElementsForSourceLineRange, getLineElementForFragment, scrollToRevealSourceLine } from './scroll-sync';
+import { getEditorLineNumberForPageOffset, getElementsForSourceLine, getElementsForSourceLineRange, getLineElementForFragment, revealSourceLine, scrollToRevealSourceLine } from './scroll-sync';
 import { SettingsManager, getData, getRawData } from './settings';
 import throttle = require('lodash.throttle');
 import morphdom from 'morphdom';
@@ -372,9 +372,9 @@ async function copyImage(image: HTMLImageElement, retries = 5) {
 window.addEventListener('message', async event => {
 	const data = event.data as ToWebviewMessage.Type;
 	switch (data.type) {
-		case 'highlightDiffChange':
+		case 'revealDiffChange':
 			if (data.source === documentResource) {
-				highlightDiffChange(data.line);
+				revealDiffChange(data.line, data.lineCount);
 			}
 			return;
 
@@ -562,8 +562,23 @@ function getDeletionChangeElements(modifiedLine: number): readonly HTMLElement[]
 	return targetElement ? [targetElement] : [];
 }
 
-/** Briefly outlines the rendered element at the given source line. */
-function highlightDiffChange(line: number): void {
+/** Scrolls to a diff change independently of automatic scroll-sync settings, then outlines it. */
+function revealDiffChange(line: number, lineCount: number): void {
+	state.line = line;
+	vscode.setState(state);
+	doAfterImagesLoaded(() => {
+		scrollDisabledCount = 1;
+		if (scrollDisabledTimer) {
+			clearTimeout(scrollDisabledTimer);
+		}
+		scrollDisabledTimer = window.setTimeout(() => { scrollDisabledCount = 0; }, 100);
+		revealSourceLine(line, documentVersion);
+		highlightDiffChange(line, lineCount);
+	});
+}
+
+/** Briefly outlines the rendered element for a changed source range. */
+function highlightDiffChange(line: number, lineCount: number): void {
 	if (currentDiffChangeTimer !== undefined) {
 		window.clearTimeout(currentDiffChangeTimer);
 		currentDiffChangeTimer = undefined;
@@ -571,7 +586,9 @@ function highlightDiffChange(line: number): void {
 	currentDiffChangeElement?.classList.remove('code-line-diff-current');
 	currentDiffChangeElement = undefined;
 
-	const [targetElement] = getDeletionChangeElements(line);
+	const [targetElement] = lineCount > 0
+		? getModificationChangeElements(line, lineCount)
+		: getDeletionChangeElements(line);
 	if (!targetElement) {
 		return;
 	}

@@ -150,7 +150,9 @@ async function computeLineChanges(originalDocument: vscode.TextDocument, modifie
 	fillMissingLineMappings(mappings);
 	const navigationStops = splitChangedLineRangesByMarkdownBlocks(changedLineRanges, originalDocument, modifiedDocument).map(range => ({
 		originalLine: range.originalRange.start.line,
+		originalLineCount: range.originalRange.end.line - range.originalRange.start.line,
 		modifiedLine: range.modifiedRange.start.line,
+		modifiedLineCount: range.modifiedRange.end.line - range.modifiedRange.start.line,
 	}));
 	const indicatorRanges = changedLineRanges.filter(range => range.originalRange.end.line > range.originalRange.start.line);
 	const splitChangedLineRanges = splitChangedLineRangesByMarkdownBlocks(indicatorRanges, originalDocument, modifiedDocument);

@@ -123,9 +123,10 @@ export namespace ToWebviewMessage {
 		readonly imageSource: string;
 	}
 
-	export interface HighlightDiffChange extends BaseMessage {
-		readonly type: 'highlightDiffChange';
+	export interface RevealDiffChange extends BaseMessage {
+		readonly type: 'revealDiffChange';
 		readonly line: number;
+		readonly lineCount: number;
 	}
 
 	export type Type =
@@ -134,6 +135,6 @@ export namespace ToWebviewMessage {
 		| UpdateContent
 		| CopyImageContent
 		| OpenImageContent
-		| HighlightDiffChange
+		| RevealDiffChange
 		;
 }

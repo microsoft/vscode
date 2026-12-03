@@ -50,8 +50,8 @@ export async function navigateDiffSession(
 	}
 
 	session.lastIndex = index;
-	session.modifiedPreview.revealDiffChange(stop.modifiedLine);
-	session.originalPreview.revealDiffChange(stop.originalLine);
+	session.modifiedPreview.revealDiffChange(stop.modifiedLine, stop.modifiedLineCount);
+	session.originalPreview.revealDiffChange(stop.originalLine, stop.originalLineCount);
 }
 
 

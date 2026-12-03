@@ -6,7 +6,9 @@
 /** A pair of source and rendered line starts for a navigable diff change. */
 export interface DiffNavigationStop {
 	readonly originalLine: number;
+	readonly originalLineCount: number;
 	readonly modifiedLine: number;
+	readonly modifiedLineCount: number;
 }
 
 /** Returns the index of the next or previous navigation stop, wrapping at either end. */

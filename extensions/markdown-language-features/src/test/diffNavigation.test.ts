@@ -21,9 +21,9 @@ suite('Markdown preview diff navigation', () => {
 
 	test('chooses next and previous stops with wraparound and rounded top lines', () => {
 		const stops = [
-			{ originalLine: 0, modifiedLine: 2 },
-			{ originalLine: 8, modifiedLine: 10 },
-			{ originalLine: 15, modifiedLine: 20 },
+			{ originalLine: 0, originalLineCount: 1, modifiedLine: 2, modifiedLineCount: 1 },
+			{ originalLine: 8, originalLineCount: 1, modifiedLine: 10, modifiedLineCount: 1 },
+			{ originalLine: 15, originalLineCount: 1, modifiedLine: 20, modifiedLineCount: 1 },
 		];
 
 		assert.deepStrictEqual([
@@ -38,9 +38,9 @@ suite('Markdown preview diff navigation', () => {
 
 	test('uses the last stop to navigate between changes on the same line', () => {
 		const stops = [
-			{ originalLine: 0, modifiedLine: 5 },
-			{ originalLine: 3, modifiedLine: 5 },
-			{ originalLine: 8, modifiedLine: 9 },
+			{ originalLine: 0, originalLineCount: 1, modifiedLine: 5, modifiedLineCount: 1 },
+			{ originalLine: 3, originalLineCount: 1, modifiedLine: 5, modifiedLineCount: 1 },
+			{ originalLine: 8, originalLineCount: 1, modifiedLine: 9, modifiedLineCount: 1 },
 		];
 
 		assert.deepStrictEqual([
@@ -51,20 +51,24 @@ suite('Markdown preview diff navigation', () => {
 	});
 
 	test('reveals the next change in both previews', async () => {
-		const revealedChanges: { side: 'original' | 'modified'; line: number }[] = [];
+		const revealedChanges: { side: 'original' | 'modified'; line: number; lineCount: number }[] = [];
 		const session: NonNullable<Parameters<typeof navigateDiffSession>[0]> = {
 			lineDiffProvider: {
 				getNavigationStops: async () => [
-					{ originalLine: 8, modifiedLine: 10 },
-					{ originalLine: 20, modifiedLine: 23 },
+					{ originalLine: 8, originalLineCount: 2, modifiedLine: 10, modifiedLineCount: 1 },
+					{ originalLine: 20, originalLineCount: 3, modifiedLine: 23, modifiedLineCount: 2 },
 				],
 			},
 			originalPreview: {
-				revealDiffChange: line => revealedChanges.push({ side: 'original', line }),
+				revealDiffChange: (line, lineCount) => {
+					revealedChanges.push({ side: 'original', line, lineCount });
+				},
 			},
 			modifiedPreview: {
 				topLine: 10,
-				revealDiffChange: line => revealedChanges.push({ side: 'modified', line }),
+				revealDiffChange: (line, lineCount) => {
+					revealedChanges.push({ side: 'modified', line, lineCount });
+				},
 			},
 			lastIndex: undefined,
 		};
@@ -76,8 +80,8 @@ suite('Markdown preview diff navigation', () => {
 		}
 
 		assert.deepStrictEqual(revealedChanges, [
-			{ side: 'modified', line: 23 },
-			{ side: 'original', line: 20 },
+			{ side: 'modified', line: 23, lineCount: 2 },
+			{ side: 'original', line: 20, lineCount: 3 },
 		]);
 		assert.strictEqual(session.lastIndex, 1);
 	});
@@ -101,7 +105,7 @@ suite('Markdown preview diff navigation', () => {
 
 	test('ignores a stale stop index and returns undefined when there are no stops', () => {
 		assert.deepStrictEqual([
-			findDiffNavigationTarget([{ originalLine: 0, modifiedLine: 2 }], 2, 'next', 7),
+			findDiffNavigationTarget([{ originalLine: 0, originalLineCount: 1, modifiedLine: 2, modifiedLineCount: 1 }], 2, 'next', 7),
 			findDiffNavigationTarget([], 2, 'next', undefined),
 		], [0, undefined]);
 	});
@@ -112,8 +116,18 @@ suite('Markdown preview diff navigation', () => {
 		const stops = await new MarkdownPreviewLineDiffProvider(original, modified).getNavigationStops();
 
 		assert.deepStrictEqual(stops, [
-			{ originalLine: 2, modifiedLine: 2 },
-			{ originalLine: 4, modifiedLine: 4 },
+			{ originalLine: 2, originalLineCount: 1, modifiedLine: 2, modifiedLineCount: 1 },
+			{ originalLine: 4, originalLineCount: 1, modifiedLine: 4, modifiedLineCount: 1 },
+		]);
+	});
+
+	test('includes line counts for a multiline paragraph change starting mid-paragraph', async () => {
+		const original = await vscode.workspace.openTextDocument({ language: 'markdown', content: 'before\n\nparagraph start\nold second\nold third\nparagraph end\n\nfollowing block' });
+		const modified = await vscode.workspace.openTextDocument({ language: 'markdown', content: 'before\n\nparagraph start\nnew second\nnew third\nparagraph end\n\nfollowing block' });
+		const stops = await new MarkdownPreviewLineDiffProvider(original, modified).getNavigationStops();
+
+		assert.deepStrictEqual(stops, [
+			{ originalLine: 3, originalLineCount: 2, modifiedLine: 3, modifiedLineCount: 2 },
 		]);
 	});
 
@@ -123,6 +137,16 @@ suite('Markdown preview diff navigation', () => {
 		const stops = await new MarkdownPreviewLineDiffProvider(original, modified).getNavigationStops();
 
 		assert.deepStrictEqual(stops.map(stop => stop.modifiedLine), [1]);
+		assert.strictEqual(stops[0]?.originalLineCount, 0);
+		assert.ok((stops[0]?.modifiedLineCount ?? 0) > 0);
+	});
+
+	test('returns a zero modified line count for a pure deletion', async () => {
+		const original = await vscode.workspace.openTextDocument({ language: 'markdown', content: 'a\nremoved\nb' });
+		const modified = await vscode.workspace.openTextDocument({ language: 'markdown', content: 'a\nb' });
+		const stops = await new MarkdownPreviewLineDiffProvider(original, modified).getNavigationStops();
+
+		assert.deepStrictEqual(stops, [{ originalLine: 1, originalLineCount: 1, modifiedLine: 1, modifiedLineCount: 0 }]);
 	});
 
 	test('returns no navigation stops for identical content', async () => {
