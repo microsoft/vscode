@@ -112,36 +112,12 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 	clientFocused: vBoolean(),
 	sessionVisible: vBoolean(),
 	inputFocused: vBoolean(),
-	windowKind: vOptionalProp(vEnum('editor', 'agents')),
-	/** Where the window shows the chat; the runtime words it for the prompt. */
-	surface: vOptionalProp(vEnum('chatView', 'chatEditor', 'quickChat', 'terminal', 'conversation')),
 	/** The window's unsent composer text, sent when it (re)connects: the host dropped its input when it disconnected. */
 	draft: vOptionalProp(vString()),
 });
 
-/** Where one window shows a chat. */
+/** Where one window shows a chat: the host picks the window that notifies from it, and reads the composer's focus. */
 export type IAgentHostNextActionPredictionPresence = ValidatorType<typeof agentHostNextActionPredictionPresenceValidator>;
-
-const activityEventValidator = vObj({
-	kind: vEnum('focus', 'click', 'select', 'type', 'copy', 'cut', 'paste', 'command', 'editor', 'session', 'browser', 'terminal', 'window', 'search', 'read'),
-	at: vNumber(),
-	area: vString(),
-	view: vOptionalProp(vString()),
-	label: vOptionalProp(vString()),
-	role: vOptionalProp(vString()),
-	uri: vOptionalProp(vString()),
-	title: vOptionalProp(vString()),
-	url: vOptionalProp(vString()),
-	line: vOptionalProp(vNumber()),
-	text: vOptionalProp(vString()),
-	context: vOptionalProp(vString()),
-	detail: vOptionalProp(vUnknown()),
-	window: vOptionalProp(vString()),
-	count: vOptionalProp(vNumber()),
-});
-
-/** One of the user's moves in a window, as the runtime's `reportActivity` takes it. */
-export type IAgentHostNextActionActivityEvent = ValidatorType<typeof activityEventValidator>;
 
 const transcriptValidator = vObj({
 	resource: vString(),
@@ -157,12 +133,7 @@ export const agentHostNextActionPredictionSuggestParamsValidator = vObj({ chat: 
 export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: vString(), report: agentHostNextActionPredictionReportValidator });
 /** Every chat a window shows that the host serves, replacing what the window reported before. */
 export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
-export const agentHostNextActionPredictionActivityParamsValidator = vObj({ events: vArray(activityEventValidator) });
 export const agentHostNextActionPredictionListParamsValidator = vObj({});
-/** The user kept, undid or modified the agent's edits of `uris` in the chat (an `editDecision` fact, CLIENTS.md 3.12). */
-export const agentHostNextActionPredictionEditDecisionParamsValidator = vObj({ chat: vString(), uris: vArray(vString()), decision: vEnum('kept', 'undone', 'modifiedByUser') });
-
-export type AgentHostNextActionPredictionEditDecision = ValidatorType<typeof agentHostNextActionPredictionEditDecisionParamsValidator>['decision'];
 export const agentHostNextActionPredictionSessionsParamsValidator = vObj({
 	chat: vString(),
 	/** N1's `ChatSessionInfo`s, as the runtime takes them. */

@@ -5,21 +5,20 @@
 
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { sendsNextActionPredictionClientData, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { sendsNextActionPredictionClientData, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { IUserActivityCaptureService, type IUserActivityEvent } from '../../../../../services/userActivity/common/userActivityCapture.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type ActiveChatSessionHost, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService, type IChatWidget } from '../../chat.js';
 import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
@@ -36,9 +35,6 @@ const DAY = 86_400_000;
 export const REPORT_SESSIONS_MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
-const ACTIVITY_FLUSH_MS = 1_000;
-const ACTIVITY_FLUSH_SIZE = 50;
-const ACTIVITY_MAX_QUEUE = 500;
 /** An editing steer's input must stay empty this long to count as cleared: a send empties it too, just before. */
 const CLEARED_SETTLE_MS = 300;
 /** How long a submission's suggestion waits for the message the session handler builds from it. */
@@ -123,16 +119,11 @@ export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 
 		: undefined;
 }
 
-/** The surface that shows a session, as the runtime takes it; the runtime words it for the prompt (CLIENTS.md 3.11). */
-export function surfaceFor(host: ActiveChatSessionHost): NonNullable<IAgentHostNextActionPredictionPresence['surface']> {
-	return host === 'chatEditor' || host === 'quickChat' ? host : 'chatView';
-}
-
 export function presenceFor(chat: string, active: IActiveChatSession | undefined, windowFocused: boolean): IAgentHostNextActionPredictionPresence {
 	if (!active) {
 		return { chat, clientFocused: windowFocused, sessionVisible: false, inputFocused: false };
 	}
-	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused, windowKind: active.windowKind, surface: surfaceFor(active.host) };
+	return { chat, clientFocused: active.windowFocused, sessionVisible: true, inputFocused: active.inputFocused };
 }
 
 // ---- sessions the runtime doesn't run (CLIENTS.md 3.19) --------------------------------------
@@ -273,23 +264,6 @@ export async function reportOutsideSessions(
 	}
 }
 
-/** A recorded move as the runtime's `reportActivity` takes it (0.6.7's `toActivityEvent`). */
-export function toActivityEvent(e: IUserActivityEvent, window?: string): IAgentHostNextActionActivityEvent {
-	const kind = e.kind === 'selection' ? 'select' : e.kind === 'openEditor' ? 'editor' : e.kind === 'sessionSwitch' ? 'session' : e.kind === 'windowFocus' ? 'window' : e.kind;
-	const t = e.target;
-	const str = (v: string | undefined) => v ? v : undefined;
-	const fields = { view: str(t.view), label: str(t.label), role: str(t.role), uri: t.uri?.toString(), title: str(t.title), url: str(t.url), text: str(e.text), context: str(e.context) };
-	return {
-		kind,
-		at: e.time,
-		area: t.area || 'other',
-		...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)),
-		...(typeof t.line === 'number' ? { line: t.line } : {}),
-		...(e.detail && Object.keys(e.detail).length ? { detail: { ...e.detail } } : {}),
-		...(window ? { window } : {}),
-	};
-}
-
 // ---- the feeder ---------------------------------------------------------------------------------
 
 /** Keeps the newer of two snapshots (CLIENTS.md 3.2), and the state the host last sent. */
@@ -372,9 +346,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._reportSessionsForAll(), REPORT_SESSIONS_DEBOUNCE_MS));
 	private readonly _clearedChecks = this._register(new DisposableMap<string>());
 	private readonly _widgetListeners = this._register(new DisposableMap<IChatWidget>());
-	private readonly _activity = this._register(new MutableDisposable<DisposableStore>());
-	private _activityQueue: IAgentHostNextActionActivityEvent[] = [];
-	private readonly _activityFlusher = this._register(new RunOnceScheduler(() => this._flushActivity(), ACTIVITY_FLUSH_MS));
 	/** Outside sessions whose transcript couldn't be read, at the info's `lastActivityAt`: skipped until it changes. */
 	private readonly _unreadable = new Map<string, number>();
 
@@ -385,20 +356,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IChatSessionObserverService private readonly _observer: IChatSessionObserverService,
 		@IChatWidgetService private readonly _widgets: IChatWidgetService,
 		@IHostService private readonly _hostService: IHostService,
-		@IUserActivityCaptureService private readonly _activityCapture: IUserActivityCaptureService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
 		this._register(registry.registerAttribution((resource, text, kind) => this.attributionFor(resource, text, kind)));
-		this._register(registry.registerEditDecisions((resource, uris, decision) => {
-			const entry = this._entryForResource(resource);
-			if (entry && this._takesClientData(entry)) {
-				entry.connection.nextActionPrediction!.reportEditDecision(URI.parse(entry.chat), uris.map(uri => entry.connection.resourceUris.toAgentHost(uri)), decision)
-					.catch(error => this._logService.trace('[NAP] editDecision dropped', error));
-			}
-		}));
 		this._register(registry.onDidBind(binding => {
 			this._watchConnection(binding.connection);
 			void this._fetch(binding.connection, binding.chat);
@@ -482,8 +445,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	/**
-	 * Whether this window sends its own data for the chat (the user's moves, other sessions, edit decisions): whenever
-	 * the runtime runs Next Action Prediction for it, which applies the user's settings to what it keeps (CLIENTS.md 3.12).
+	 * Whether this window sends its own data for the chat (the other sessions it lists): whenever the runtime runs Next
+	 * Action Prediction for it (CLIENTS.md 3.19).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
 		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state);
@@ -595,7 +558,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			agentHostNextActionPredictionRegistry.setServed(resource, false);
 		}
 		this._entries.delete(chat);
-		this._syncActivityCapture();
 	}
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
@@ -626,7 +588,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		this._render(entry, resource, snapshot.notification);
 		this._presenceScheduler.schedule();
-		this._syncActivityCapture();
 		if (this._takesClientData(entry) && !tookClientData) {
 			this._sessionsScheduler.schedule();
 		}
@@ -803,7 +764,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		for (const entry of this._entries.values()) {
 			const resource = agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource;
 			// Every chat the runtime runs Next Action Prediction for: the host picks the window that speaks for it from these
-			// (CLIENTS.md 3.17), and passes the runtime a viewer's presence and the applySteers guardrail's input focus (4.8).
+			// (CLIENTS.md 3.17), and reads the composer's focus for its input (3.10).
 			if (!this._takesClientData(entry) || !resource) {
 				continue;
 			}
@@ -831,53 +792,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private _draftOf(resource: URI): string | undefined {
 		const widget = this._widgets.getAllWidgets().find(w => w.viewModel && isEqual(w.viewModel.sessionResource, resource));
 		return widget?.inputEditor.getModel()?.getValue() || undefined;
-	}
-
-	// ---- activity (CLIENTS.md 3.12) ----
-
-	private _syncActivityCapture(): void {
-		if (![...this._entries.values()].some(e => this._takesClientData(e))) {
-			this._activity.clear();
-			this._activityQueue = [];
-			this._activityFlusher.cancel();
-			return;
-		}
-		if (this._activity.value) {
-			return;
-		}
-		const store = new DisposableStore();
-		store.add(this._activityCapture.onDidRecord(e => this._enqueueActivity(e)));
-		store.add(this._activityCapture.start());
-		store.add(toDisposable(() => this._activityFlusher.cancel()));
-		this._activity.value = store;
-	}
-
-	private _enqueueActivity(e: IUserActivityEvent): void {
-		this._activityQueue.push(toActivityEvent(e));
-		if (this._activityQueue.length > ACTIVITY_MAX_QUEUE) {
-			this._activityQueue.splice(0, this._activityQueue.length - ACTIVITY_MAX_QUEUE);
-		}
-		if (this._activityQueue.length >= ACTIVITY_FLUSH_SIZE) {
-			this._flushActivity();
-		} else if (!this._activityFlusher.isScheduled()) {
-			this._activityFlusher.schedule();
-		}
-	}
-
-	private _flushActivity(): void {
-		this._activityFlusher.cancel();
-		const events = this._activityQueue;
-		this._activityQueue = [];
-		if (!events.length) {
-			return;
-		}
-		// Once to each host: the host sends them once to each runtime, which fans them out to its sessions.
-		const connections = new Set([...this._entries.values()].filter(e => this._takesClientData(e)).map(e => e.connection));
-		for (const connection of connections) {
-			// The window, as the host knows it: its connection.
-			connection.nextActionPrediction!.reportActivity(events.map(e => ({ ...e, window: connection.clientId })))
-				.catch(error => this._logService.trace('[NAP] activity dropped', error));
-		}
 	}
 
 	// ---- other sessions (CLIENTS.md 3.19) ----

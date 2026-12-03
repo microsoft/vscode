@@ -12,6 +12,7 @@ import { isEqual } from '../../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -19,8 +20,7 @@ import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../.
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
-import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
-import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, surfaceFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { checkNextActionPredictionNow } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
@@ -100,10 +100,9 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 		});
 
-		test('presence names the surface, which the runtime words', () => {
-			assert.deepStrictEqual((['chatView', 'chatEditor', 'quickChat', 'agentsWindow', 'inbox'] as const).map(surfaceFor), ['chatView', 'chatEditor', 'quickChat', 'chatView', 'chatView']);
+		test('presence says whether the window shows the chat, and has it and its input focused', () => {
 			const active: IActiveChatSession = { resource: URI.parse('s:/'), host: 'chatEditor', windowKind: 'editor', windowFocused: true, inputFocused: true };
-			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'editor', surface: 'chatEditor' });
+			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true });
 			assert.deepStrictEqual(presenceFor('c', undefined, false), { chat: 'c', clientFocused: false, sessionVisible: false, inputFocused: false });
 		});
 	});
@@ -182,12 +181,6 @@ suite('AgentHostNextActionPrediction', () => {
 		});
 	});
 
-	test('activity kinds map as 0.6.7\'s', () => {
-		const e = (kind: IUserActivityEvent['kind']): IUserActivityEvent => ({ kind, time: 5, target: { area: 'editor', uri: URI.file('/a.ts'), line: 3, label: '' }, detail: {} });
-		assert.deepStrictEqual(toActivityEvent(e('selection'), 'w1'), { kind: 'select', at: 5, area: 'editor', uri: URI.file('/a.ts').toString(), line: 3, window: 'w1' });
-		assert.deepStrictEqual(['openEditor', 'sessionSwitch', 'windowFocus', 'paste'].map(k => toActivityEvent(e(k as IUserActivityEvent['kind']), 'w').kind), ['editor', 'session', 'window', 'paste']);
-	});
-
 	suite('the feeder', () => {
 		let resourceSeq = 0;
 
@@ -221,8 +214,8 @@ suite('AgentHostNextActionPrediction', () => {
 			const chat = `ahp-chat:/chat-${resourceSeq}`;
 			const reports: IAgentHostNextActionPredictionReport[] = [];
 			const presence: (readonly IAgentHostNextActionPredictionPresence[])[] = [];
-			// What the window sent of its own data: the user's moves (capture started), other sessions, edit decisions.
-			const ownData = { captures: 0, sessions: 0, editDecisions: 0 };
+			// What the window sent of its own data: the other sessions it lists.
+			const ownData = { sessions: 0 };
 			const changes = store.add(new Emitter<IAgentHostNextActionPredictionSnapshot>());
 			// What the host holds: the last snapshot it pushed, which a get or a list reads when it gets to it.
 			let last: IAgentHostNextActionPredictionSnapshot | undefined;
@@ -240,9 +233,7 @@ suite('AgentHostNextActionPrediction', () => {
 					suggest: async () => undefined,
 					report: async (_chat, r) => { reports.push(r); },
 					updatePresence: async p => { presence.push(p); },
-					reportActivity: async () => { },
 					reportSessions: async () => { ownData.sessions++; return { wanted: [] }; },
-					reportEditDecision: async () => { ownData.editDecisions++; },
 				},
 			});
 			const connections = { ambientConnection: connection, findSessionResource: () => resource };
@@ -267,7 +258,6 @@ suite('AgentHostNextActionPrediction', () => {
 				observer,
 				upcastPartial<IChatWidgetService>({ getAllWidgets: () => [], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
 				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
-				upcastPartial<IUserActivityCaptureService>({ onDidRecord: Event.None, start: () => { ownData.captures++; return toDisposable(() => { }); } }),
 				upcastPartial<IInstantiationService>({
 					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
 						if (!options.ambient) {
@@ -379,7 +369,7 @@ suite('AgentHostNextActionPrediction', () => {
 			activeSessions.push({ resource, host: 'agentsWindow', windowKind: 'agents', windowFocused: true, inputFocused: true });
 			activeChanged.fire(activeSessions);
 			await timeout(80);
-			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'agents', surface: 'chatView' });
+			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true });
 		});
 
 		test('a served session reads as served while it is inactive, from its first snapshot', () => {
@@ -445,16 +435,16 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
 		});
 
-		test('the window sends its own data whenever the runtime runs for the chat, and none while it doesn\'t', async () => {
-			const { resource, chat, ownData, pushSnapshot } = setup();
+		test('the window lists the other sessions whenever the runtime runs for the chat, and not while it doesn\'t', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { chat, ownData, pushSnapshot } = setup();
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'not_requested', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
-			agentHostNextActionPredictionRegistry.reportEditDecision(resource, [URI.file('/a.ts')], 'kept');
-			assert.deepStrictEqual(ownData, { captures: 0, sessions: 0, editDecisions: 0 });
+			await timeout(3_000);
+			assert.strictEqual(ownData.sessions, 0);
 			// Turned on by its experiment or another client: no setting of VS Code's needed.
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 1, suggestions: [], seq: 2, state: { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } } });
-			agentHostNextActionPredictionRegistry.reportEditDecision(resource, [URI.file('/a.ts')], 'kept');
-			assert.deepStrictEqual({ captures: ownData.captures, editDecisions: ownData.editDecisions }, { captures: 1, editDecisions: 1 });
-		});
+			await timeout(3_000);
+			assert.strictEqual(ownData.sessions, 1);
+		}));
 
 		test('a harness-only session renders nothing and reports nothing', () => {
 			const { reports, suggestions, drafts, resource, chat, pushSnapshot, fire } = setup();

@@ -39,7 +39,7 @@ export function answerText(answer: ChatInputAnswer | undefined): string {
 /**
  * Routes a client's Next Action Prediction signals that travel as AHP actions to the chat's provider (CLIENTS.md
  * section 6.7): its composer draft (`chat/draftChanged`) and answer-box drafts (`chat/inputAnswerChanged`) as unsent input,
- * keyed by the client, and its archive or unarchive of the chat (`chat/isArchivedChanged`) as a session fact.
+ * keyed by the client.
  */
 export class NextActionPredictionContribution extends Disposable implements IAgentHostChatContribution {
 
@@ -66,9 +66,6 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 			case ActionType.ChatInputAnswerChanged:
 				input = { kind: 'answer', requestId: action.requestId, questionId: action.questionId, text: answerText(action.answer) };
 				break;
-			case ActionType.ChatIsArchivedChanged:
-				this._nextActionPrediction(observed)?.reportArchived(URI.parse(observed.channel), action.isArchived);
-				return;
 			default:
 				return;
 		}

@@ -50,7 +50,6 @@ import { ChatEditingModifiedDocumentEntry } from '../../chatEditing/chatEditingM
 import { agentHostChangesetFileToEntryDiff, getAgentHostResourceAuthority } from './agentHostResponseFileChanges.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { AgentHostCheckpointReview, IAgentHostCheckpointReviewSource } from './agentHostCheckpointReview.js';
-import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 
 /** How long diffs between versions of a file may take before the file is compared as a whole. */
 const DIFF_TIMEOUT_MS = 1000;
@@ -90,8 +89,6 @@ interface IWorkingSet {
 interface IWorkingSetOperations {
 	keep(entry: AgentHostEditReviewEntry, change?: DetailedLineRangeMapping): Promise<boolean>;
 	undo(entry: AgentHostEditReviewEntry, change?: DetailedLineRangeMapping): Promise<boolean>;
-	/** The user edited the document while the agent's changes to it waited for a decision. */
-	userModified(entry: AgentHostEditReviewEntry): void;
 }
 
 /**
@@ -158,14 +155,6 @@ class AgentHostEditReviewEntry extends ChatEditingModifiedDocumentEntry {
 	protected override async _doReject(): Promise<void> {
 		if (!await this._operations?.undo(this)) {
 			throw new CancellationError();
-		}
-	}
-
-	/** Local chat's signal that the user changed the agent's pending changes (`userModified`) goes to the host's review too. */
-	protected override _notifySessionAction(outcome: 'accepted' | 'rejected' | 'userModified'): void {
-		super._notifySessionAction(outcome);
-		if (outcome === 'userModified' && this.state.get() === ModifiedFileEntryState.Modified) {
-			this._operations?.userModified(this);
 		}
 	}
 
@@ -420,25 +409,11 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 	}
 
 	keep(entry: AgentHostEditReviewEntry, change?: DetailedLineRangeMapping): Promise<boolean> {
-		return this._reportDecision(entry, 'kept', this._invoke(entry, AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID, change, AccessibilitySignal.editsKept, (fileName, message) => localize('agentHostEditReview.keepFailed', "Could not keep the changes to '{0}': {1}", fileName, message)));
+		return this._invoke(entry, AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID, change, AccessibilitySignal.editsKept, (fileName, message) => localize('agentHostEditReview.keepFailed', "Could not keep the changes to '{0}': {1}", fileName, message));
 	}
 
 	undo(entry: AgentHostEditReviewEntry, change?: DetailedLineRangeMapping): Promise<boolean> {
-		return this._reportDecision(entry, 'undone', this._invoke(entry, AGENT_HOST_DISCARD_CHANGES_OPERATION_ID, change, AccessibilitySignal.editsUndone, (fileName, message) => localize('agentHostEditReview.undoFailed', "Could not undo the changes to '{0}': {1}", fileName, message)));
-	}
-
-	/** Tells Next Action Prediction that the user edited the agent's changes themselves, before deciding on them. */
-	userModified(entry: AgentHostEditReviewEntry): void {
-		agentHostNextActionPredictionRegistry.reportEditDecision(this.chatSessionResource, [entry.modifiedURI], 'modifiedByUser');
-	}
-
-	/** Tells Next Action Prediction what the user decided of the agent's edits, once the host did it. */
-	private async _reportDecision(entry: AgentHostEditReviewEntry, decision: 'kept' | 'undone', done: Promise<boolean>): Promise<boolean> {
-		const decided = await done;
-		if (decided) {
-			agentHostNextActionPredictionRegistry.reportEditDecision(this.chatSessionResource, [entry.modifiedURI], decision);
-		}
-		return decided;
+		return this._invoke(entry, AGENT_HOST_DISCARD_CHANGES_OPERATION_ID, change, AccessibilitySignal.editsUndone, (fileName, message) => localize('agentHostEditReview.undoFailed', "Could not undo the changes to '{0}': {1}", fileName, message));
 	}
 
 	override dispose(): void {

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionActivityEvent, NextActionEditDecision, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionNotification, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionNotification, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
@@ -13,11 +13,9 @@ import { URI } from '../../../../base/common/uri.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer } from '../../common/meta/agentNextActionPredictionMeta.js';
-import type { ISessionDatabase } from '../../common/sessionDataService.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
-import { isFileEditPath } from '../fileEditPath.js';
-import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
+import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
@@ -26,12 +24,11 @@ import { sendsNextActionPredictionClientData, type AgentHostNextActionPrediction
 
 type NextActionPredictionRpc = CopilotSession['rpc']['nextActionPrediction'];
 type ReportSessionsRequest = Parameters<NextActionPredictionRpc['reportSessions']>[0];
-type ReportActivityRequest = Parameters<NextActionPredictionRpc['reportActivity']>[0];
 
 /** The parts of an SDK session the bridge uses. */
 export interface ICopilotNextActionPredictionSession {
 	readonly rpc: {
-		readonly nextActionPrediction: Pick<NextActionPredictionRpc, 'get' | 'suggest' | 'reportInteraction' | 'updateInput' | 'updatePresence' | 'reportActivity' | 'reportSessions'>;
+		readonly nextActionPrediction: Pick<NextActionPredictionRpc, 'get' | 'suggest' | 'reportInteraction' | 'updateInput' | 'reportSessions'>;
 		readonly options: Pick<CopilotSession['rpc']['options'], 'update'>;
 	};
 }
@@ -160,21 +157,6 @@ interface IPresenceEntry {
 }
 
 /**
- * One window's presence as the runtime takes it (CLIENTS.md 3.11, 3.17): as the window reports it, with the window's id,
- * since all the host's windows share one connection. The runtime combines a connection's windows for each session.
- */
-export function windowPresence(clientId: string, p: IAgentHostNextActionPredictionPresence): NextActionPredictionUpdatePresenceRequest {
-	return {
-		clientFocused: p.clientFocused,
-		sessionVisible: p.sessionVisible,
-		inputFocused: p.inputFocused,
-		...(p.windowKind ? { windowKind: p.windowKind } : {}),
-		...(p.surface ? { surface: p.surface } : {}),
-		windowId: clientId,
-	};
-}
-
-/**
  * The client whose window notifies of a new steer and lists the other sessions (CLIENTS.md 3.17): of the windows
  * that show the chat, the one that last had focus with it on screen, else the most recently focused of them, else the
  * one that reported last.
@@ -205,32 +187,6 @@ export function pickNextActionNotifier(entries: ReadonlyMap<string, IPresenceEnt
 		}
 	}
 	return best?.[0];
-}
-
-/**
- * The runtime's interaction id of the request whose edits of the file at `uri` an edit decision is about: the turn that
- * last edited it, or undefined when the host can't tell.
- */
-export type NextActionPredictionEditRequestResolver = (uri: string) => Promise<string | undefined>;
-
-/**
- * The runtime's interaction id of the turn whose edits of the file at `resource` an edit decision is about: the turn of
- * the file's last recorded edit (keeping or undoing its changes records them under the same turn). `interactionIdsByTurn`
- * knows each turn by the host's turn id and by its `user.message`'s event id, as history names turns; a turn from an
- * earlier host process is found by the event id its database recorded. Undefined when no edit of the file is recorded,
- * or the host doesn't know its turn's interaction.
- */
-export async function editDecisionRequestId(db: Pick<ISessionDatabase, 'getAllFileEdits' | 'getTurnEventId'>, interactionIdsByTurn: ReadonlyMap<string, string>, resource: URI): Promise<string | undefined> {
-	const last = (await db.getAllFileEdits()).findLast(record => isFileEditPath(record.filePath, resource));
-	if (!last) {
-		return undefined;
-	}
-	const known = interactionIdsByTurn.get(last.turnId);
-	if (known) {
-		return known;
-	}
-	const eventId = await db.getTurnEventId(last.turnId);
-	return eventId !== undefined ? interactionIdsByTurn.get(eventId) : undefined;
 }
 
 export function composerInputId(clientId: string): string {
@@ -270,8 +226,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _seq = 0;
 	private _lastSuggestionId: string | undefined;
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
-	/** Edit decisions reach the runtime in the order the user made them, though each first looks up its request. */
-	private _editDecisions: Promise<void> = Promise.resolve();
 
 	private readonly _used = new Map<string, Promise<unknown>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
@@ -279,8 +233,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _turnByInteraction = new Map<string, string>();
 
 	private readonly _presence = new Map<string, IPresenceEntry>();
-	/** What the runtime last got of each window's presence. */
-	private readonly _sentPresence = new Map<string, string>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
 	/** Inputs whose last update the runtime got carried text. */
 	private readonly _textHeld = new Set<string>();
@@ -291,13 +243,10 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	constructor(
 		readonly chat: URI,
-		/** Identifies the runtime connection, so activity reaches each runtime once. */
-		readonly runtime: object,
 		private readonly _session: ICopilotNextActionPredictionSession,
 		onChanged: Event<NextActionPredictionChangedData>,
 		state: NextActionPredictionEffectiveState | undefined,
 		private readonly _logService: ILogService,
-		private readonly _editRequestOf: NextActionPredictionEditRequestResolver = async () => undefined,
 	) {
 		super();
 		this._state = state;
@@ -336,7 +285,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		return this.owned && !!this._state?.active;
 	}
 
-	/** Whether VS Code sends its own data for the session: the user's moves, other sessions, edit decisions. */
+	/** Whether VS Code sends its own data for the session: the other sessions it lists. */
 	get takesClientData(): boolean {
 		return sendsNextActionPredictionClientData(this.state);
 	}
@@ -390,7 +339,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			this._publish(undefined);
 		}
 		if (stateChanged) {
-			this._resendPresenceAndInputs();
+			this._resendInputs();
 		}
 	}
 
@@ -536,7 +485,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else if (!this._presence.delete(clientId)) {
 			return;
 		}
-		this._sendPresence(false);
 		// The composer's focus is part of its input (CLIENTS.md 3.10): re-sent at once on a change.
 		const focused = (p: IAgentHostNextActionPredictionPresence | undefined) => !!p?.clientFocused && !!p.inputFocused;
 		if (focused(previous?.presence) !== focused(presence)) {
@@ -545,33 +493,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 				this._sendInput(clientId, tracked.request.target, tracked.request.text ?? '', focused(presence), tracked.request.length);
 			}
 		}
-	}
-
-	/**
-	 * Each window's presence, as it changed, while the runtime offers suggestions (CLIENTS.md 3.11, 3.17); a window
-	 * that no longer reports the chat, or no longer may, is closed for the runtime, once.
-	 */
-	private _sendPresence(force: boolean): void {
-		const windows = this.userFacing ? this._presence : new Map<string, IPresenceEntry>();
-		for (const [clientId, entry] of windows) {
-			const request = windowPresence(clientId, entry.presence);
-			const key = JSON.stringify(request);
-			if (force || this._sentPresence.get(clientId) !== key) {
-				this._sentPresence.set(clientId, key);
-				this._updatePresence(request);
-			}
-		}
-		for (const clientId of [...this._sentPresence.keys()]) {
-			if (!windows.has(clientId)) {
-				this._sentPresence.delete(clientId);
-				this._updatePresence({ clientFocused: false, sessionVisible: false, inputFocused: false, windowId: clientId, windowClosed: true });
-			}
-		}
-	}
-
-	private _updatePresence(request: NextActionPredictionUpdatePresenceRequest): void {
-		void this._session.rpc.nextActionPrediction.updatePresence(request)
-			.catch(error => this._logService.trace('[NAP] updatePresence dropped', error));
 	}
 
 	/** A client's unsent text in this chat's composer or one of its answer boxes, from its AHP actions. */
@@ -652,49 +573,11 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this.updatePresence(clientId, undefined);
 	}
 
-	/** After the state changed: presence and inputs as they now may be sent. */
-	private _resendPresenceAndInputs(): void {
-		this._sendPresence(true);
+	/** After the state changed: the inputs as they now may be sent. */
+	private _resendInputs(): void {
 		for (const tracked of [...this._inputs.values()]) {
 			this._sendInput(tracked.clientId, tracked.request.target, tracked.request.text ?? '', tracked.request.focused, tracked.request.length);
 		}
-	}
-
-	reportActivity(events: ReportActivityRequest['events']): void {
-		if (!this.takesClientData) {
-			return;
-		}
-		void this._session.rpc.nextActionPrediction.reportActivity({ events })
-			.catch(error => this._logService.trace('[NAP] reportActivity dropped', error));
-	}
-
-	/**
-	 * The user kept, undid or modified the agent's edits of `uris`. Each fact names the request whose edits it is about,
-	 * the turn that last edited the file, as 0.6.7's transcript put an edit's events in the turn that made the edit
-	 * (CLIENTS.md 3.12). Where the host can't tell which request it was, the fact goes without one, and the runtime
-	 * places it in the transcript at its time.
-	 */
-	reportEditDecision(uris: readonly string[], decision: NextActionEditDecision): Promise<void> {
-		if (!uris.length || !this.takesClientData) {
-			return this._editDecisions;
-		}
-		this._editDecisions = this._editDecisions.then(async () => {
-			const byRequest = new Map<string | undefined, string[]>();
-			for (const uri of uris) {
-				const requestId = await this._editRequestOf(uri).catch(error => {
-					this._logService.trace('[NAP] the request of an edit decision is unknown', error);
-					return undefined;
-				});
-				byRequest.set(requestId, [...byRequest.get(requestId) ?? [], uri]);
-			}
-			if (this._store.isDisposed) {
-				return;
-			}
-			this.reportActivity([...byRequest].map(([requestId, group]): Extract<NextActionActivityEvent, { kind: 'editDecision' }> => ({
-				kind: 'editDecision', uris: group, decision, ...(requestId ? { requestId } : {}),
-			})));
-		});
-		return this._editDecisions;
 	}
 
 	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
@@ -708,9 +591,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 }
 
 /**
- * The provider's Next Action Prediction: routes the host's calls to each chat's bridge, keeps what the clients
- * reported so a bridge created later (a relaunch, a resume) starts from it, and sends the user's moves once to each
- * runtime.
+ * The provider's Next Action Prediction: routes the host's calls to each chat's bridge, and keeps what the clients
+ * reported so a bridge created later (a relaunch, a resume) starts from it.
  */
 export class CopilotNextActionPredictionHub extends Disposable implements IAgentNextActionPrediction {
 	private readonly _bridges = new ResourceMap<CopilotNextActionPredictionBridge>();
@@ -770,10 +652,6 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		this._inputs.delete(chat);
 	}
 
-	reportEditDecision(chat: URI, uris: readonly string[], decision: NextActionEditDecision): void {
-		void this._bridges.get(chat)?.reportEditDecision(uris, decision);
-	}
-
 	async get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined> {
 		return this._bridges.get(chat)?.snapshot() ?? this._released.get(chat);
 	}
@@ -816,24 +694,6 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			}
 		}
 		this._bridges.get(chat)?.updateInput(clientId, input);
-	}
-
-	reportActivity(events: readonly IAgentHostNextActionActivityEvent[]): void {
-		if (!events.length) {
-			return;
-		}
-		// Once per runtime: the runtime records the moves once and fans them out to its sessions (CLIENTS.md 3.12).
-		const reached = new Set<object>();
-		for (const bridge of this._bridges.values()) {
-			if (bridge.takesClientData && !reached.has(bridge.runtime)) {
-				reached.add(bridge.runtime);
-				bridge.reportActivity(events as ReportActivityRequest['events']);
-			}
-		}
-	}
-
-	reportArchived(chat: URI, archived: boolean): void {
-		this._bridges.get(chat)?.reportActivity([{ kind: 'archived', archived }]);
 	}
 
 	async reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {

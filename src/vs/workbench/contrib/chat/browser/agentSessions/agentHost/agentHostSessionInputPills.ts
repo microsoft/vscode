@@ -91,7 +91,6 @@ import { AgentHostBackgroundShellOutputs } from './agentHostBackgroundShells.js'
 import { agentHostChangesetFileToEntryDiff, getAgentHostResourceAuthority } from './agentHostResponseFileChanges.js';
 import { getLocalAgentHostSessionProvider } from './agentHostSessionUri.js';
 import { AgentHostSnapshotController } from './agentHostSnapshotController.js';
-import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 
 
@@ -1603,10 +1602,9 @@ export class AgentHostSessionWorkingSet extends Disposable {
 			if (!currentResolution || !channel || !canDiscardWorkingSetChanges.read(reader)) {
 				return undefined;
 			}
-			const chatSession = sessionResource.read(reader);
 			return {
 				enabled: derived(enabledReader => !discardsInFlight.read(enabledReader).includes(channel.toString()) && isOperationAvailable(workingSetDiscard.read(enabledReader))),
-				undo: (diffs, all) => this._discardSessionChanges(currentResolution, channel, workingSetDiscard, discardsInFlight, diffs, all, chatSession),
+				undo: (diffs, all) => this._discardSessionChanges(currentResolution, channel, workingSetDiscard, discardsInFlight, diffs, all),
 			};
 		});
 		// Keep accepts a file's changes in the session's Working Set with the host's file-level Accept Changes operation.
@@ -1626,13 +1624,12 @@ export class AgentHostSessionWorkingSet extends Disposable {
 			if (!currentResolution || !channel || !isSessionWorkingSet.read(reader)) {
 				return undefined;
 			}
-			const chatSession = sessionResource.read(reader);
 			return {
 				enabled: derived(enabledReader => {
 					const accept = workingSetAccept.read(enabledReader);
 					return !!accept && !acceptsInFlight.read(enabledReader).includes(channel.toString()) && isOperationAvailable(accept);
 				}),
-				keep: (diffs, automatic) => this._keepWorkingSetChanges(currentResolution, channel, workingSetAccept, acceptsInFlight, diffs, automatic, chatSession),
+				keep: (diffs, automatic) => this._keepWorkingSetChanges(currentResolution, channel, workingSetAccept, acceptsInFlight, diffs, automatic),
 			};
 		});
 		// The session's Working Set tracks what was kept, so it also offers Undo; Session Changes only once Undo ships.
@@ -1662,7 +1659,7 @@ export class AgentHostSessionWorkingSet extends Disposable {
 	 * the editing session's working set. See {@link _invokeFileOperation} for how
 	 * each file is checked. Resolves to whether any file's changes were discarded.
 	 */
-	private async _discardSessionChanges(resolution: IAgentHostSessionResolution, channel: URI, operation: IObservable<ChangesetOperation | undefined>, inFlight: ISettableObservable<readonly string[]>, diffs: readonly IEditSessionEntryDiff[], all: boolean, chatSession: URI | undefined): Promise<boolean> {
+	private async _discardSessionChanges(resolution: IAgentHostSessionResolution, channel: URI, operation: IObservable<ChangesetOperation | undefined>, inFlight: ISettableObservable<readonly string[]>, diffs: readonly IEditSessionEntryDiff[], all: boolean): Promise<boolean> {
 		const discard = operation.get();
 		if (!discard || diffs.length === 0) {
 			return false;
@@ -1678,7 +1675,7 @@ export class AgentHostSessionWorkingSet extends Disposable {
 			unverified: localize('agentHostSessionPills.undoUnverified', "The session's changes couldn't be checked. Try again."),
 			changed: fileName => localize('agentHostSessionPills.undoChanged', "'{0}' changed after the undo was confirmed.", fileName),
 			failed: (fileNames, messages) => localize('agentHostSessionPills.undoFailed', "Could not undo changes to {0}: {1}", fileNames, messages),
-		}, chatSession);
+		});
 	}
 
 	/**
@@ -1691,7 +1688,7 @@ export class AgentHostSessionWorkingSet extends Disposable {
 	 * turn runs, or when it requires confirming. Resolves to whether any file's
 	 * changes were kept.
 	 */
-	private async _keepWorkingSetChanges(resolution: IAgentHostSessionResolution, channel: URI, operation: IObservable<ChangesetOperation | undefined>, inFlight: ISettableObservable<readonly string[]>, diffs: readonly IEditSessionEntryDiff[], automatic: boolean, chatSession: URI | undefined): Promise<boolean> {
+	private async _keepWorkingSetChanges(resolution: IAgentHostSessionResolution, channel: URI, operation: IObservable<ChangesetOperation | undefined>, inFlight: ISettableObservable<readonly string[]>, diffs: readonly IEditSessionEntryDiff[], automatic: boolean): Promise<boolean> {
 		const accept = operation.get();
 		if (!accept || diffs.length === 0) {
 			return false;
@@ -1707,7 +1704,7 @@ export class AgentHostSessionWorkingSet extends Disposable {
 			unverified: localize('agentHostSessionPills.keepUnverified', "The session's changes couldn't be checked. Try again."),
 			changed: fileName => localize('agentHostSessionPills.keepChanged', "'{0}' changed before its changes could be kept.", fileName),
 			failed: (fileNames, messages) => localize('agentHostSessionPills.keepFailed', "Could not keep changes to {0}: {1}", fileNames, messages),
-		}, chatSession);
+		});
 	}
 
 	/**
@@ -1737,15 +1734,13 @@ export class AgentHostSessionWorkingSet extends Disposable {
 	 * up-to-date files, and a file whose changes differ from its diff, as when a
 	 * turn changed it in the meantime, is left alone. Each file leaves the
 	 * working set once the host recomputes the channel. Failures are reported
-	 * together. Each file whose changes the host kept or undid is reported to
-	 * Next Action Prediction as the user's decision in `chatSession`. Resolves
-	 * to whether the operation succeeded for any file.
+	 * together. Resolves to whether the operation succeeded for any file.
 	 */
-	private async _invokeFileOperation(resolution: IAgentHostSessionResolution, channel: URI, operation: ChangesetOperation, inFlight: ISettableObservable<readonly string[]>, diffs: readonly IEditSessionEntryDiff[], messages: { readonly unverified: string; changed(fileName: string): string; failed(fileNames: string, messages: string): string }, chatSession: URI | undefined): Promise<boolean> {
+	private async _invokeFileOperation(resolution: IAgentHostSessionResolution, channel: URI, operation: ChangesetOperation, inFlight: ISettableObservable<readonly string[]>, diffs: readonly IEditSessionEntryDiff[], messages: { readonly unverified: string; changed(fileName: string): string; failed(fileNames: string, messages: string): string }): Promise<boolean> {
 		const channelKey = channel.toString();
 		inFlight.set([...inFlight.get(), channelKey], undefined);
 		try {
-			return await this._fileOperations.queue(channelKey, () => this._doInvokeFileOperation(resolution, channel, operation, diffs, messages, chatSession));
+			return await this._fileOperations.queue(channelKey, () => this._doInvokeFileOperation(resolution, channel, operation, diffs, messages));
 		} finally {
 			const channels = [...inFlight.get()];
 			channels.splice(channels.indexOf(channelKey), 1);
@@ -1753,8 +1748,7 @@ export class AgentHostSessionWorkingSet extends Disposable {
 		}
 	}
 
-	private async _doInvokeFileOperation(resolution: IAgentHostSessionResolution, channel: URI, operation: ChangesetOperation, diffs: readonly IEditSessionEntryDiff[], messages: { readonly unverified: string; changed(fileName: string): string; failed(fileNames: string, messages: string): string }, chatSession: URI | undefined): Promise<boolean> {
-		const decision = operation.id === AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID ? 'kept' : operation.id === AGENT_HOST_DISCARD_CHANGES_OPERATION_ID ? 'undone' : undefined;
+	private async _doInvokeFileOperation(resolution: IAgentHostSessionResolution, channel: URI, operation: ChangesetOperation, diffs: readonly IEditSessionEntryDiff[], messages: { readonly unverified: string; changed(fileName: string): string; failed(fileNames: string, messages: string): string }): Promise<boolean> {
 		const { connection } = resolution;
 		const authority = getAgentHostResourceAuthority(resolution);
 		const channelKey = channel.toString();
@@ -1799,9 +1793,6 @@ export class AgentHostSessionWorkingSet extends Disposable {
 						},
 					});
 					succeeded++;
-					if (chatSession && decision) {
-						agentHostNextActionPredictionRegistry.reportEditDecision(chatSession, [diff.modifiedURI], decision);
-					}
 				} catch (error) {
 					failures.push({ fileName, message: toErrorMessage(error) });
 				}

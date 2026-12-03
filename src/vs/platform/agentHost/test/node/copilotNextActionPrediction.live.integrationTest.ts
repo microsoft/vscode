@@ -76,7 +76,7 @@ const TOKEN_ENVIRONMENT_KEYS = ['VSCODE_NAP_LIVE_GITHUB_TOKEN', 'GITHUB_TOKEN', 
 const WINDOW = 'window-1';
 /** What a run observed beyond its assertions, written to `nap-live-notes.json` in a kept home (the runner allows no console output). */
 const notes: Record<string, unknown> = {};
-const AGENTS_WINDOW_PRESENCE = { clientFocused: true, sessionVisible: true, inputFocused: true, windowKind: 'agents' as const };
+const WINDOW_PRESENCE = { clientFocused: true, sessionVisible: true, inputFocused: true };
 
 // ---- what the runtime saw ------------------------------------------------------------------------
 
@@ -290,11 +290,6 @@ function telemetry(napHome: string, name: string, actionId: string): Record<stri
 		.map(r => r.properties as Record<string, string>);
 }
 
-/** The moves the runtime kept, in each account's activity store (`activity-<account>/raw`). */
-function activityRecords(napHome: string): Record<string, unknown>[] {
-	return existsSync(napHome) ? readdirSync(napHome).filter(name => name.startsWith('activity')).flatMap(name => readJsonl(join(napHome, name, 'raw'))) : [];
-}
-
 /** The decision prompts NAP logged for a session, as text: `logging.prompts` is on by default for staff accounts. */
 function decisionPrompts(napHome: string, sdkSessionId: string): string[] {
 	return readJsonl(join(napHome, 'decisions')).filter(r => String(r.session ?? '').includes(sdkSessionId)).map(r => JSON.stringify(r));
@@ -498,7 +493,6 @@ class LiveHost {
 		let a: { chat: URI; context: IAgentChatContext; sdkSessionId: string };
 		let reply: IAgentHostNextActionSuggestion;
 		let replyTurn: string;
-		const editedUri = 'file:///nap-live/edited-by-agent.ts';
 		const outside = {
 			resource: 'vscode-chat-session://local/nap-live-outside',
 			provider: 'chatModel', title: 'Rate limiter for the uploads API', status: 'finished',
@@ -527,12 +521,9 @@ class LiveHost {
 			assert.strictEqual(host.publishedFor(a.chat).at(-1)?.session, a.context.resource.toString(), 'The agent service names the chat\'s session');
 		});
 
-		test('presence, an edit decision without a request, activity and other sessions reach the runtime', async () => {
+		test('other sessions reach the runtime', async () => {
 			const since = host.agent.observer.calls.length;
-			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...AGENTS_WINDOW_PRESENCE }]);
-			// The host recorded no edit of the file, so it can't tell which request the edits belong to.
-			host.service.reportEditDecision(a.chat, [editedUri], 'kept');
-			host.service.reportActivity([{ kind: 'terminal', at: Date.now(), area: 'terminal', title: 'bash', text: 'npm run nap-live-activity-marker' }]);
+			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...WINDOW_PRESENCE }]);
 			const listed = await until('the runtime to want the listed session', async () => {
 				const result = await host.service.reportSessions(a.chat, { sessions: [outside] });
 				return result.wanted.length ? result.wanted : undefined;
@@ -549,18 +540,11 @@ class LiveHost {
 			});
 			assert.deepStrictEqual(after.wanted, [], 'The runtime keeps the transcript it was sent');
 
-			// The host looks up the request of an edit decision before it reports it.
-			await until('the edit decision', () => host.agent.observer.callsOf('reportActivity', since).some(c => (c.params.events as { kind: string }[]).some(f => f.kind === 'editDecision')), 30_000, () => host.agent.observer.summary());
 			await until('the calls to settle', () => host.agent.observer.calls.slice(since).every(c => c.outcome), 30_000);
 			const calls = host.agent.observer.calls.slice(since).filter(c => c.sessionId === a.sdkSessionId);
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
-			assert.deepStrictEqual(host.agent.observer.callsOf('updatePresence', since).map(c => c.params), [{ ...AGENTS_WINDOW_PRESENCE, windowId: WINDOW }], 'Each window reports its own presence');
-			const facts = host.agent.observer.callsOf('reportActivity', since).flatMap(c => c.params.events as Record<string, unknown>[]);
-			assert.deepStrictEqual(facts.filter(f => f.kind === 'editDecision'), [{ kind: 'editDecision', uris: [editedUri], decision: 'kept' }], 'An edit decision of a file no turn edited goes without a request id');
-			assert.ok(facts.some(f => f.kind === 'terminal'), 'Activity reaches the runtime once');
 
-			// Where the runtime keeps them: activity in its activity store, the listed session in its index.
-			await until('the activity in the runtime\'s store', () => activityRecords(host.napHome).some(r => JSON.stringify(r).includes('nap-live-activity-marker')), 30_000);
+			// Where the runtime keeps them: the listed session in its index.
 			await until('the listed session in the runtime\'s index', () => {
 				const index = join(host.napHome, 'state', 'session-index.json');
 				return existsSync(index) && readFileSync(index, 'utf8').includes(outside.resource);
@@ -636,10 +620,8 @@ class LiveHost {
 			assert.deepStrictEqual(inputs.map(c => ({ inputId: c.params.inputId, text: c.params.text, length: c.params.length, focused: c.params.focused, target: c.params.target, outcome: c.outcome })).slice(0, 1),
 				[{ inputId: composerInputId(WINDOW), text: typed, length: typed.length, focused: true, target: 'composer', outcome: 'ok' }]);
 
-			// The decision prompts show what VS Code reported: where the user is, the edit decision and the typed text.
+			// The decision prompts show what VS Code reported: the typed text.
 			const prompts = decisionPrompts(host.napHome, a.sdkSessionId).join('\n');
-			assert.ok(prompts.includes('the Agents Window'), 'The presence reaches the prompt');
-			assert.ok(prompts.includes(`you kept the agent's edits to ${editedUri}`), 'The edit decision reaches the prompt');
 			assert.ok(prompts.includes(typed), 'The typed text reaches the prompt');
 
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
@@ -671,15 +653,13 @@ class LiveHost {
 			notes.replyAfterOtherClient = { id: shownReply.id, text: shownReply.text };
 
 			host.service.report(a.chat, { suggestionId: shownReply.id, action: 'shown' });
-			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...AGENTS_WINDOW_PRESENCE }]);
+			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...WINDOW_PRESENCE }]);
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: 'please also write the tests' });
-			host.service.reportActivity([{ kind: 'terminal', at: Date.now(), area: 'terminal', title: 'bash', text: 'npm run nap-live-followed-marker' }]);
 			await until('the calls to settle', () => {
 				const calls = host.agent.observer.calls.slice(since);
-				return ['reportInteraction', 'updatePresence', 'updateInput', 'reportActivity'].every(m => host.agent.observer.callsOf(m, since).length) && calls.every(c => c.outcome);
+				return ['reportInteraction', 'updateInput'].every(m => host.agent.observer.callsOf(m, since).length) && calls.every(c => c.outcome);
 			}, 30_000, () => host.agent.observer.summary());
 			assert.strictEqual(host.agent.observer.callsOf('updateInput', since).at(-1)?.params.text, 'please also write the tests');
-			await until('the activity in the runtime\'s store', () => activityRecords(host.napHome).some(r => JSON.stringify(r).includes('nap-live-followed-marker')), 30_000);
 		});
 	});
 
@@ -704,7 +684,7 @@ class LiveHost {
 			await host?.dispose();
 		});
 
-		test('the runtime answers a marked question and applies a steer; VS Code labels both, never shows the note, and attributes the user\'s edit of the agent\'s file', async () => {
+		test('the runtime answers a marked question and applies a steer; VS Code labels both, and never shows the note', async () => {
 			const c = await host.createChat('c', model);
 			const created = host.agent.observer.latest(c.sdkSessionId)!;
 			assert.deepStrictEqual(created.option, { answerQuestions: true, applySteers: true });
@@ -777,19 +757,6 @@ class LiveHost {
 			const shown = JSON.stringify(turns.map(t => ({ message: t.message.text, parts: t.responseParts.filter(p => p.kind !== ResponsePartKind.Reasoning) })));
 			assert.ok(!shown.includes('</system_reminder>'), 'The note never reaches the transcript');
 			assert.ok(!JSON.stringify(actions.filter(a => a.type !== ActionType.ChatReasoning && !(a.type === ActionType.ChatResponsePart && a.part.kind === ResponsePartKind.Reasoning))).includes('</system_reminder>'), 'The note never reaches the live transcript');
-
-			// The user edits a file the agent wrote: the decision names the request whose turn wrote it.
-			const written = readdirSync(host.workspace.fsPath).filter(name => name !== 'README.md' && name !== '.git');
-			const file = URI.file(join(host.workspace.fsPath, written.includes('NOTES.md') ? 'NOTES.md' : written[0])).toString();
-			const since = host.agent.observer.calls.length;
-			host.service.reportEditDecision(c.chat, [file], 'modifiedByUser');
-			const call = await until('the edit decision', () => host.agent.observer.callsOf('reportActivity', since).find(r => r.outcome && (r.params.events as { kind: string }[]).some(f => f.kind === 'editDecision')), 30_000, () => host.agent.observer.summary());
-			const fact = (call.params.events as Record<string, unknown>[]).find(f => f.kind === 'editDecision');
-			const interactions = events.filter(e => e.type === 'user.message' && !e.agentId).map(e => (e.data as { interactionId?: string }).interactionId);
-			notes.editDecision = { written, fact, interactions };
-			assert.strictEqual(call.outcome, 'ok', call.error);
-			assert.deepStrictEqual({ uris: fact?.uris, decision: fact?.decision }, { uris: [file], decision: 'modifiedByUser' });
-			assert.ok(typeof fact?.requestId === 'string' && interactions.includes(fact.requestId), `The decision names the request that wrote ${file}: ${JSON.stringify(notes.editDecision)}`);
 		});
 	});
 });

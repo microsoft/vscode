@@ -7,14 +7,14 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction } from '../common/agent.js';
-import type { AgentHostNextActionPredictionEditDecision, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
 import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
 
 /**
  * Routes Next Action Prediction between the host's clients and its providers by chat, and adds each chat's owning
- * session to the providers' snapshots. Presence, activity and disconnects go to every provider that serves it.
+ * session to the providers' snapshots. Presence and disconnects go to every provider that serves it.
  */
 export class AgentServiceNextActionPrediction extends Disposable implements IAgentServiceNextActionPrediction {
 	private readonly _onDidChange = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
@@ -82,20 +82,6 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 
 	updateInput(chat: URI, clientId: string, input: Parameters<IAgentNextActionPrediction['updateInput']>[2]): void {
 		this._forChat(chat)?.nap.updateInput(chat, clientId, input);
-	}
-
-	reportEditDecision(chat: URI, uris: readonly string[], decision: AgentHostNextActionPredictionEditDecision): void {
-		this._forChat(chat)?.nap.reportEditDecision(chat, uris, decision);
-	}
-
-	reportArchived(chat: URI, archived: boolean): void {
-		this._forChat(chat)?.nap.reportArchived(chat, archived);
-	}
-
-	reportActivity(events: readonly IAgentHostNextActionActivityEvent[]): void {
-		for (const nap of this._all) {
-			nap.reportActivity(events);
-		}
 	}
 
 	async reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {

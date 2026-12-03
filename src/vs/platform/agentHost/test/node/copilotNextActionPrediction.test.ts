@@ -3,21 +3,20 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionPredictionUpdatePresenceRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { NextActionPredictionChangedData, NextActionPredictionEffectiveState, NextActionPredictionGetResult, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
-import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
-import type { IFileEditRecord } from '../../common/sessionDataService.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, FileEditKind } from '../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const ON: NextActionPredictionEffectiveState = { active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
@@ -29,8 +28,6 @@ function suggestion(id: string, overrides: Partial<NextActionSuggestion> = {}): 
 class FakeSession implements ICopilotNextActionPredictionSession {
 	readonly reports: NextActionPredictionReportInteractionRequest[] = [];
 	readonly inputs: NextActionPredictionUpdateInputRequest[] = [];
-	readonly presence: NextActionPredictionUpdatePresenceRequest[] = [];
-	readonly activity: { readonly events: readonly unknown[] }[] = [];
 	readonly sessions: unknown[] = [];
 	readonly optionUpdates: unknown[] = [];
 	getResult: NextActionPredictionGetResult = { epoch: 0, revision: 0, suggestions: [], active: true, state: ON };
@@ -42,8 +39,6 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 			suggest: async () => ({ epoch: 0, revision: 0, abstained: true }),
 			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
 			updateInput: async r => { this.inputs.push(r); },
-			updatePresence: async r => { this.presence.push(r); },
-			reportActivity: async r => { this.activity.push(r); },
 			reportSessions: async r => { this.sessions.push(r); return { wanted: [] }; },
 		},
 		options: { update: async params => { this.optionUpdates.push(params); return { success: true }; } },
@@ -53,9 +48,9 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 suite('CopilotNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; runtime?: object; chat?: URI; editRequestOf?: NextActionPredictionEditRequestResolver } = {}) {
+	function createBridge(session: FakeSession, options: { state?: NextActionPredictionEffectiveState; chat?: URI } = {}) {
 		const changed = disposables.add(new Emitter<NextActionPredictionChangedData>());
-		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, options.runtime ?? {}, session, changed.event, options.state ?? ON, new NullLogService(), options.editRequestOf));
+		const bridge = disposables.add(new CopilotNextActionPredictionBridge(options.chat ?? CHAT, session, changed.event, options.state ?? ON, new NullLogService()));
 		const published: IAgentNextActionPredictionChange[] = [];
 		disposables.add(bridge.onDidChange(c => published.push(c)));
 		return { bridge, changed, published };
@@ -164,18 +159,15 @@ suite('CopilotNextActionPrediction', () => {
 		await bridge.start();
 		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
 		bridge.report({ suggestionId: 'r', action: 'shown' });
-		hub.reportActivity([{ kind: 'copy', at: 1, area: 'editor', text: 'copied' }]);
-		hub.reportEditDecision(CHAT, ['file:///a.ts'], 'kept');
 		await hub.reportSessions(CHAT, { sessions: [] });
-		assert.deepStrictEqual({ reports: session.reports.length, activity: session.activity.length, sessions: session.sessions.length }, { reports: 1, activity: 2, sessions: 1 });
+		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions.length }, { reports: 1, sessions: 1 });
 		// Inactive (the experiment or the user turned it off): nothing of VS Code's own.
 		const off: NextActionPredictionEffectiveState = { active: false, reason: 'not_requested', userFacing: false, harness: { answerQuestions: false, applySteers: false } };
 		session.getResult = { epoch: 1, revision: 2, suggestions: [], active: false, state: off };
 		await bridge.start();
 		assert.strictEqual(bridge.takesClientData, false);
-		hub.reportActivity([{ kind: 'copy', at: 2, area: 'editor', text: 'copied' }]);
 		await hub.reportSessions(CHAT, { sessions: [] });
-		assert.deepStrictEqual({ activity: session.activity.length, sessions: session.sessions.length }, { activity: 2, sessions: 1 });
+		assert.deepStrictEqual({ sessions: session.sessions.length }, { sessions: 1 });
 	});
 
 	test('the unsent input goes with its text whenever the runtime runs for the session, and is emptied once when it stops', async () => {
@@ -192,40 +184,6 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updateInput('w', { kind: 'composer', text: 'typing more' });
 		bridge.clientDisconnected('w');
 		assert.strictEqual(session.inputs.length, count);
-	});
-
-	test('an edit decision names the request that last edited each file, not the latest one, and none where that is unknown', async () => {
-		const session = new FakeSession();
-		const slowA = new DeferredPromise<string | undefined>();
-		const requests: Record<string, Promise<string | undefined>> = { 'file:///a.ts': slowA.p, 'file:///b.ts': Promise.resolve('interaction-2'), 'file:///c.ts': Promise.resolve(undefined) };
-		const { bridge } = createBridge(session, { editRequestOf: uri => requests[uri] });
-		await bridge.start();
-		bridge.recordTurn('interaction-9', 'turn-9');
-		const first = bridge.reportEditDecision(['file:///a.ts', 'file:///b.ts', 'file:///c.ts'], 'modifiedByUser');
-		const second = bridge.reportEditDecision(['file:///b.ts'], 'kept');
-		await timeout(0);
-		assert.strictEqual(session.activity.length, 0, 'the decisions wait for the first one\'s request');
-		slowA.complete('interaction-1');
-		await Promise.all([first, second]);
-		assert.deepStrictEqual(session.activity.map(a => a.events), [
-			[
-				{ kind: 'editDecision', uris: ['file:///a.ts'], decision: 'modifiedByUser', requestId: 'interaction-1' },
-				{ kind: 'editDecision', uris: ['file:///b.ts'], decision: 'modifiedByUser', requestId: 'interaction-2' },
-				{ kind: 'editDecision', uris: ['file:///c.ts'], decision: 'modifiedByUser' },
-			],
-			[{ kind: 'editDecision', uris: ['file:///b.ts'], decision: 'kept', requestId: 'interaction-2' }],
-		]);
-	});
-
-	test('the request of an edit decision is the turn of the file\'s last recorded edit, found by its event id from an earlier host', async () => {
-		const record = (turnId: string, filePath: string): IFileEditRecord => ({ turnId, toolCallId: `call-${turnId}`, filePath, kind: FileEditKind.Edit, addedLines: 1, removedLines: 0 });
-		const db = {
-			getAllFileEdits: async () => [record('turn-1', '/repo/a.ts'), record('turn-old', '/repo/b.ts'), record('turn-2', '/repo/a.ts'), record('turn-lost', '/repo/d.ts')],
-			getTurnEventId: async (turnId: string) => turnId === 'turn-old' ? 'event-old' : undefined,
-		};
-		const interactions = new Map([['turn-1', 'interaction-1'], ['turn-2', 'interaction-2'], ['event-old', 'interaction-0']]);
-		const of = (path: string) => editDecisionRequestId(db, interactions, URI.file(path));
-		assert.deepStrictEqual(await Promise.all(['/repo/a.ts', '/repo/b.ts', '/repo/c.ts', '/repo/d.ts'].map(of)), ['interaction-2', 'interaction-0', undefined, undefined]);
 	});
 
 	test('a settled request\'s answer boxes are no longer unsent input; the composer stays', async () => {
@@ -421,7 +379,6 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.updateInput('client-a', { kind: 'composer', text: 'hello' });
 		assert.deepStrictEqual(published.at(-1)?.suggestions, []);
 		assert.deepStrictEqual(session.reports, []);
-		assert.deepStrictEqual(session.presence, []);
 		assert.deepStrictEqual(session.inputs.map(i => ({ inputId: i.inputId, length: i.length, text: i.text, focused: i.focused })), [{ inputId: 'ahp-draft:client-a', length: 5, text: 'hello', focused: true }]);
 	});
 
@@ -437,31 +394,16 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, target: 'composer', length: 0, focused: false });
 	});
 
-	test('reports each window\'s presence with its id and surface, and closes a window that goes', () => {
-		const session = new FakeSession();
-		const { bridge } = createBridge(session);
-		bridge.updatePresence('a', { chat: CHAT.toString(), clientFocused: false, sessionVisible: true, inputFocused: true, windowKind: 'editor', surface: 'chatEditor' });
-		bridge.updatePresence('b', { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false, windowKind: 'agents' });
-		bridge.updatePresence('b', undefined);
-		assert.deepStrictEqual(session.presence, [
-			{ clientFocused: false, sessionVisible: true, inputFocused: true, windowKind: 'editor', surface: 'chatEditor', windowId: 'a' },
-			{ clientFocused: true, sessionVisible: true, inputFocused: false, windowKind: 'agents', windowId: 'b' },
-			{ clientFocused: false, sessionVisible: false, inputFocused: false, windowId: 'b', windowClosed: true },
-		]);
-	});
-
-	test('sends presence once per change and re-sends the composer when its focus changes', () => {
+	test('re-sends the composer when its focus changes, and empties it when its window goes', () => {
 		const session = new FakeSession();
 		const { bridge } = createBridge(session);
 		const visible = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: false };
 		bridge.updateInput('a', { kind: 'composer', text: 'hi' });
 		bridge.updatePresence('a', visible);
 		bridge.updatePresence('a', visible);
-		assert.strictEqual(session.presence.length, 1);
 		bridge.updatePresence('a', { ...visible, inputFocused: true });
-		assert.deepStrictEqual(session.inputs.map(i => i.focused), [false, true]);
 		bridge.clientDisconnected('a');
-		assert.deepStrictEqual(session.presence.at(-1), { clientFocused: false, sessionVisible: false, inputFocused: false, windowId: 'a', windowClosed: true });
+		assert.deepStrictEqual(session.inputs.map(i => [i.focused, i.length]), [[false, 2], [true, 2], [false, 0]]);
 	});
 
 	test('a settings change updates the live session\'s options, then re-reads its state', async () => {
@@ -483,25 +425,14 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual(published.at(-1)?.state?.owned, false);
 	});
 
-	test('the hub sends the user\'s moves once to each runtime and replays presence to a new bridge', async () => {
+	test('the hub replays a window\'s presence and draft to a new bridge', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
-		const runtime = {};
-		const [s1, s2, s3] = [new FakeSession(), new FakeSession(), new FakeSession()];
-		const b1 = createBridge(s1, { runtime, chat: URI.parse('agent-host-chat:/1') }).bridge;
-		const b2 = createBridge(s2, { runtime, chat: URI.parse('agent-host-chat:/2') }).bridge;
-		const b3 = createBridge(s3, { runtime: {}, chat: URI.parse('agent-host-chat:/3') }).bridge;
-		for (const b of [b1, b2, b3]) {
-			store.add(hub.register(b));
-		}
-		hub.reportActivity([{ kind: 'click', at: 1, area: 'editor' }]);
-		assert.deepStrictEqual([s1.activity.length, s2.activity.length, s3.activity.length], [1, 0, 1]);
-
-		hub.updatePresence('w', [{ chat: 'agent-host-chat:/4', clientFocused: true, sessionVisible: true, inputFocused: false }]);
-		const s4 = new FakeSession();
-		const b4 = createBridge(s4, { chat: URI.parse('agent-host-chat:/4') }).bridge;
-		store.add(hub.register(b4));
-		assert.deepStrictEqual(s4.presence, [{ clientFocused: true, sessionVisible: true, inputFocused: false, windowId: 'w' }]);
-		await timeout(0);
+		const chat = URI.parse('agent-host-chat:/4');
+		hub.updatePresence('w', [{ chat: chat.toString(), clientFocused: true, sessionVisible: true, inputFocused: true }]);
+		hub.updateInput(chat, 'w', { kind: 'composer', text: 'half a thought' });
+		const session = new FakeSession();
+		store.add(hub.register(createBridge(session, { chat }).bridge));
+		assert.deepStrictEqual(session.inputs.map(i => ({ inputId: i.inputId, text: i.text, focused: i.focused })), [{ inputId: 'ahp-draft:w', text: 'half a thought', focused: true }]);
 	});
 });

@@ -42,7 +42,7 @@ import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCop
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
-import type { agentHostNextActionPredictionEditDecisionParamsValidator, agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionActivityParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, agentHostNextActionPredictionSuggestParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
+import type { agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, agentHostNextActionPredictionSuggestParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
@@ -171,16 +171,12 @@ export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPredicti
 export const NextActionPredictionSuggestExtensionMethod = 'vscode/nextActionPrediction/suggest';
 /** What the user did with a suggestion; `used` is registered before the host processes any later message of the client. */
 export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
-/** Where the client's window shows the chats the host serves; the host passes each window's on, and the runtime combines them. */
+/** Where the client's window shows the chats the host serves; the host picks the window that notifies from it. */
 export const NextActionPredictionPresenceExtensionMethod = 'vscode/nextActionPrediction/presence';
-/** The user's moves in the client's window; the host reports them once to each runtime. */
-export const NextActionPredictionActivityExtensionMethod = 'vscode/nextActionPrediction/activity';
 /** The sessions the client lists beside a chat that the runtime doesn't run, and their transcripts. */
 export const NextActionPredictionSessionsExtensionMethod = 'vscode/nextActionPrediction/sessions';
 /** Every chat the host serves that the client may see, with its snapshot: a window reads it on connect. */
 export const NextActionPredictionListExtensionMethod = 'vscode/nextActionPrediction/list';
-/** The user kept or undid the agent's edits of some files of a chat. */
-export const NextActionPredictionEditDecisionExtensionMethod = 'vscode/nextActionPrediction/editDecision';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
 /**
@@ -505,10 +501,8 @@ export interface IAgentHostExtensionCommandMap {
 	[NextActionPredictionSuggestExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSuggestParamsValidator>; result: IAgentHostNextActionPredictionSuggestResult | null };
 	[NextActionPredictionReportExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionReportParamsValidator>; result: void };
 	[NextActionPredictionPresenceExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionPresenceParamsValidator>; result: void };
-	[NextActionPredictionActivityExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionActivityParamsValidator>; result: void };
 	[NextActionPredictionSessionsExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>; result: IAgentHostNextActionPredictionSessionsResult };
 	[NextActionPredictionListExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionListParamsValidator>; result: { readonly snapshots: readonly IAgentHostNextActionPredictionSnapshot[] } };
-	[NextActionPredictionEditDecisionExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionEditDecisionParamsValidator>; result: void };
 	[AnswerShellAuthenticationExtensionMethod]: {
 		params: ValidatorType<typeof answerShellAuthenticationParamsValidator>;
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
