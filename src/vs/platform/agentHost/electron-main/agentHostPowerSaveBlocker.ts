@@ -32,7 +32,7 @@ interface IPowerMonitorProcess {
 }
 
 /**
- * Watches the native power notification stream; a separate probe confirms the power source.
+ * Watches the native power source stream; a separate probe confirms the initial source and each change.
  */
 export function watchMacPowerChanges(
 	onChange: () => void,
@@ -41,10 +41,21 @@ export function watchMacPowerChanges(
 ): IDisposable {
 	const child = spawnMonitor();
 	let disposed = false;
+	let stdout = '';
+	let lastPowerSource: string | undefined;
 	let stderr = '';
-	child.stdout.on('data', () => {
-		if (!disposed) {
-			onChange();
+	child.stdout.on('data', (data: Buffer) => {
+		if (disposed) {
+			return;
+		}
+		const lines = (stdout + data.toString()).split('\n');
+		stdout = lines.pop()!.slice(-4096);
+		for (const line of lines) {
+			const powerSource = /Now drawing from '(?<source>[^']+)'/.exec(line)?.groups?.source;
+			if (powerSource !== undefined && powerSource !== lastPowerSource) {
+				lastPowerSource = powerSource;
+				onChange();
+			}
 		}
 	});
 	child.stderr.on('data', (data: Buffer) => stderr = (stderr + data.toString()).slice(-4096));

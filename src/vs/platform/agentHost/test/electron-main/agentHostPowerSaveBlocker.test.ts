@@ -15,6 +15,16 @@ import { NullLogService } from '../../../log/common/log.js';
 import { toAgentHostPowerSaveBlockerMessage } from '../../common/agentHostPowerSaveBlocker.js';
 import { AgentHostElectronPowerSaveBlocker, watchMacPowerChanges } from '../../electron-main/agentHostPowerSaveBlocker.js';
 
+class FakeMonitorProcess extends EventEmitter {
+	readonly stdout = new Readable({ read() { } });
+	readonly stderr = new Readable({ read() { } });
+	kills = 0;
+	kill(): boolean {
+		this.kills++;
+		return true;
+	}
+}
+
 suite('AgentHostElectronPowerSaveBlocker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let onBattery: boolean;
@@ -146,6 +156,27 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 		});
 	});
 
+	test('ignores repeated native status updates while holding on AC', async () => {
+		const child = new FakeMonitorProcess();
+		const pending = new DeferredPromise<boolean>();
+		const blocker = createBlocker(true, () => probes <= 2 ? false : pending.p,
+			(change, error) => watchMacPowerChanges(change, error, () => child));
+		blocker.handleMessage(toAgentHostPowerSaveBlockerMessage({ kind: 'acquire', allowOnBattery: false }));
+		await Promise.resolve();
+		child.stdout.emit('data', Buffer.from('Now drawing from \'AC Power\'\n'));
+		await Promise.resolve();
+		child.stdout.emit('data', Buffer.from('timeremaining: 120\nNow drawing from \'AC Power\'\n -InternalBattery-0\t99%; charging\n'));
+		const afterStatus = { probes, starts, stops };
+		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery Power\'\n'));
+		const whileProbing = { probes, starts, stops };
+		await pending.complete(true);
+		assert.deepStrictEqual({ afterStatus, whileProbing, probes, starts, stops }, {
+			afterStatus: { probes: 2, starts: 2, stops: 1 },
+			whileProbing: { probes: 3, starts: 2, stops: 2 },
+			probes: 3, starts: 2, stops: 2
+		});
+	});
+
 	test('releases on every power notification and only reacquires after a fresh AC result', async () => {
 		const pending = [new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>(), new DeferredPromise<boolean>()];
 		let next = 0;
@@ -234,16 +265,6 @@ suite('AgentHostElectronPowerSaveBlocker', () => {
 suite('watchMacPowerChanges', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	class FakeMonitorProcess extends EventEmitter {
-		readonly stdout = new Readable({ read() { } });
-		readonly stderr = new Readable({ read() { } });
-		kills = 0;
-		kill(): boolean {
-			this.kills++;
-			return true;
-		}
-	}
-
 	function watch(child: FakeMonitorProcess) {
 		let changes = 0;
 		const errors: string[] = [];
@@ -251,19 +272,28 @@ suite('watchMacPowerChanges', () => {
 		return { get changes() { return changes; }, errors, watcher };
 	}
 
-	test('reports all stdout chunks including partial lines and stops on disposal', () => {
+	test('reports source changes, not unrelated output or repeated source status', () => {
 		const child = new FakeMonitorProcess();
 		const monitor = watch(child);
 		child.stdout.emit('data', Buffer.from('pmset is in logging mode now.\n'));
-		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery'));
-		child.stdout.emit('data', Buffer.from(' Power\'\n -InternalBattery-0\t99%; discharging\n'));
+		const afterUnrelated = monitor.changes;
 		child.stdout.emit('data', Buffer.from('Now drawing from \'AC Power\'\n'));
-		monitor.watcher.dispose();
-		monitor.watcher.dispose();
+		child.stdout.emit('data', Buffer.from('timeremaining: 120\nNow drawing from \'AC Power\'\n'));
+		const afterRepeatedAC = monitor.changes;
+		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery'));
+		const afterPartialLine = monitor.changes;
+		child.stdout.emit('data', Buffer.from(' Power\'\n -InternalBattery-0\t99%; discharging\n'));
 		child.stdout.emit('data', Buffer.from('Now drawing from \'Battery Power\'\n'));
+		const afterBattery = monitor.changes;
+		child.stdout.emit('data', Buffer.from('Now drawing from \'AC Power\'\nNow drawing from \'Battery Power\'\n'));
+		monitor.watcher.dispose();
+		monitor.watcher.dispose();
+		child.stdout.emit('data', Buffer.from('Now drawing from \'AC Power\'\n'));
 		child.emit('error', new Error('Late error'));
 		child.emit('close', null, 'SIGTERM');
-		assert.deepStrictEqual({ changes: monitor.changes, errors: monitor.errors, kills: child.kills }, { changes: 4, errors: [], kills: 1 });
+		assert.deepStrictEqual({ afterUnrelated, afterRepeatedAC, afterPartialLine, afterBattery, changes: monitor.changes, errors: monitor.errors, kills: child.kills }, {
+			afterUnrelated: 0, afterRepeatedAC: 1, afterPartialLine: 1, afterBattery: 2, changes: 4, errors: [], kills: 1
+		});
 	});
 
 	test('reports process errors and unexpected exits with stderr', () => {
