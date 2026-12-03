@@ -573,6 +573,28 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('preserves a failed protocol handshake as incompatible automation availability', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true });
+		const snapshot = () => ({
+			state: provider.automations!.catalogueState.get(),
+			reason: provider.automations!.unavailableReasonCode!.get(),
+			canCreate: provider.automations!.canCreateAutomation.get(),
+		});
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.incompatible('Protocol version mismatch', ['1']));
+		const failedHandshake = snapshot();
+		provider.clearConnection();
+		const cleared = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
+		const retrying = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		assert.deepStrictEqual({ failedHandshake, cleared, retrying, disconnected: snapshot() }, {
+			failedHandshake: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			cleared: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			retrying: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+			disconnected: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+		});
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
