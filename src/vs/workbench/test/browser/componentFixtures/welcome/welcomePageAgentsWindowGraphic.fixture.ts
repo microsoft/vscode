@@ -85,6 +85,26 @@ export default defineThemedFixtureGroup({ path: 'welcome/' }, {
 		additionalThemes: themes,
 		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.CompactCard }),
 	}),
+	SignInModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.ModelsCard }),
+	}),
+	SignInGitHubModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.GitHubModelsCard }),
+	}),
+	SignInCopilotModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.CopilotModelsCard }),
+	}),
+	SignInCompactModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.CompactModelsCard }),
+	}),
 	SignInGitHubCardTint: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: themes,
