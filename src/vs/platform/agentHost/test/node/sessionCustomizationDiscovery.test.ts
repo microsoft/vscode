@@ -300,11 +300,21 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
-	test('discover includes hooks from recursive and fixed hook locations', async () => {
-		await seed('/workspace/.github/hooks/pre-tool.json', '{"PreToolUse": []}');
-		await seed('/workspace/.github/copilot/settings.json', '{"hooks": {"PreToolUse": []}}');
+	test('discover lists SDK-discovered hooks grouped by file and logs what it cannot list', async () => {
+		const logged: string[] = [];
+		const logService = new class extends NullLogService {
+			override warn(message: string): void {
+				logged.push(message);
+			}
+			override info(message: string): void {
+				logged.push(message);
+			}
+		}();
+		instantiationService.stub(ILogService, logService);
 
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const projectPath = workspace.fsPath;
+		const requests: unknown[] = [];
 		const client = {
 			rpc: {
 				agents: {
@@ -319,6 +329,26 @@ suite('SessionCustomizationDiscovery', () => {
 					getDiscoveryPaths: async () => ({ paths: [] }),
 					discover: async () => ({ skills: [] }),
 				},
+				hooks: {
+					// Row shapes mirror what the runtime returns: one row per action, repository
+					// sources relative to the project, user files absolute, settings as labels.
+					discover: async (request: unknown) => {
+						requests.push(request);
+						return {
+							hooks: [
+								{ id: 'hook:1', hookType: 'preToolUse', origin: 'user', source: '/home/.copilot/hooks/user.json', projectPath, enabled: true },
+								{ id: 'hook:2', hookType: 'preToolUse', origin: 'repository', source: '.github\\hooks\\multi.json', projectPath, enabled: true },
+								{ id: 'hook:3', hookType: 'postToolUse', origin: 'repository', source: '.github\\hooks\\multi.json', projectPath, enabled: false },
+								{ id: 'hook:4', hookType: 'postToolUse', origin: 'repository', source: '.github/hooks/nested/deep.json', projectPath, enabled: true },
+								{ id: 'hook:5', hookType: 'preToolUse', origin: 'repository', source: 'repo settings', projectPath, enabled: true },
+								{ id: 'hook:6', hookType: 'preToolUse', origin: 'repository', source: 'repo settings', projectPath, enabled: true },
+								{ id: 'hook:7', hookType: 'sessionStart', origin: 'user', source: 'global settings', projectPath, enabled: true },
+							],
+							warnings: ['a warning'],
+							errors: ['Invalid hook configuration in /workspace/.github/hooks/bad.json: Invalid JSON'],
+						};
+					},
+				},
 			},
 		} as unknown as CopilotClient;
 
@@ -331,11 +361,18 @@ suite('SessionCustomizationDiscovery', () => {
 			}))
 			.sort((a, b) => a.uri.localeCompare(b.uri));
 
-		assert.deepStrictEqual(hookDirectories, [
-			{ uri: '/home/.copilot/hooks', children: [] },
-			{ uri: '/workspace/.github/copilot', children: ['/workspace/.github/copilot/settings.json'] },
-			{ uri: '/workspace/.github/hooks', children: ['/workspace/.github/hooks/pre-tool.json'] },
-		]);
+		assert.deepStrictEqual({ requests, hookDirectories, logged }, {
+			requests: [{ projectPaths: [projectPath] }],
+			hookDirectories: [
+				{ uri: '/home/.copilot/hooks', children: ['/home/.copilot/hooks/user.json'] },
+				{ uri: '/workspace/.github/hooks', children: ['/workspace/.github/hooks/multi.json', '/workspace/.github/hooks/nested/deep.json'] },
+			],
+			logged: [
+				'[SessionCustomizationDiscovery] hooks.discover warning: a warning',
+				'[SessionCustomizationDiscovery] hooks.discover error: Invalid hook configuration in /workspace/.github/hooks/bad.json: Invalid JSON',
+				'[SessionCustomizationDiscovery] hooks.discover returned hook actions that have no file to list: repository: repo settings (2), user: global settings (1)',
+			],
+		});
 	});
 
 	test('marks agent instruction rule sources as always apply', async () => {
@@ -435,8 +472,7 @@ suite('SessionCustomizationDiscovery', () => {
 		await seed('/workspace/.github/agents/foo.agent.md', 'agent body');
 		await seed('/workspace/.github/skills/bar/SKILL.md', 'skill body');
 		await seed('/workspace/.github/instructions/baz.instructions.md', 'instruction body');
-		await seed('/workspace/.github/hooks/pre-tool.json', '{"PreToolUse": []}');
-		await seed('/workspace/.github/copilot/settings.json', '{"hooks": {"PreToolUse": []}}');
+		await seed('/workspace/.github/hooks/pre-tool.json', '{"version": 1, "hooks": {"preToolUse": []}}');
 		await seed('/workspace/.github/copilot-instructions.md', 'workspace copilot instructions');
 		await seed('/workspace/AGENTS.md', 'workspace agents instructions');
 		await seed('/home/.copilot/copilot-instructions.md', 'user copilot instructions');
@@ -475,6 +511,15 @@ suite('SessionCustomizationDiscovery', () => {
 						],
 					}),
 				},
+				hooks: {
+					discover: async () => ({
+						hooks: [
+							{ id: 'hook:1', hookType: 'preToolUse', origin: 'repository', source: '.github/hooks/pre-tool.json', projectPath: workspace.fsPath, enabled: true },
+						],
+						warnings: [],
+						errors: [],
+					}),
+				},
 			},
 		} as unknown as CopilotClient;
 
@@ -493,7 +538,6 @@ suite('SessionCustomizationDiscovery', () => {
 			{ contents: 'hook', uri: '/home/.copilot/hooks', writable: true, children: [] },
 			{ contents: 'rule', uri: '/workspace', writable: false, children: ['/workspace/.github/copilot-instructions.md', '/workspace/AGENTS.md'] },
 			{ contents: 'agent', uri: '/workspace/.github/agents', writable: true, children: ['/workspace/.github/agents/foo.agent.md'] },
-			{ contents: 'hook', uri: '/workspace/.github/copilot', writable: true, children: ['/workspace/.github/copilot/settings.json'] },
 			{ contents: 'hook', uri: '/workspace/.github/hooks', writable: true, children: ['/workspace/.github/hooks/pre-tool.json'] },
 			{ contents: 'rule', uri: '/workspace/.github/instructions', writable: true, children: ['/workspace/.github/instructions/baz.instructions.md'] },
 			{ contents: 'skill', uri: '/workspace/.github/skills', writable: true, children: ['/workspace/.github/skills/bar/SKILL.md'] },
@@ -807,10 +851,8 @@ suite('SessionCustomizationDiscovery', () => {
 		assert.deepStrictEqual({ wasCancellationError, errors }, { wasCancellationError: true, errors: [] });
 	});
 
-	test('discover includes hooks from the primary working directory only', async () => {
+	test('discover asks the SDK for hooks from the primary working directory only', async () => {
 		const secondWorkspace = URI.from({ scheme: Schemas.inMemory, path: '/workspace2' });
-		await seed('/workspace/.github/hooks/pre-tool.json', '{"PreToolUse": []}');
-		await seed('/workspace2/.github/hooks/pre-tool.json', '{"PreToolUse": []}');
 
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace, secondWorkspace], userHome, inMemoryPathToUri));
 		const client = {
@@ -818,6 +860,14 @@ suite('SessionCustomizationDiscovery', () => {
 				agents: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ agents: [] }) },
 				instructions: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ sources: [] }) },
 				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+				hooks: {
+					// Like the runtime, return a repository hook for every project path that was asked for.
+					discover: async (request: { projectPaths?: string[] }) => ({
+						hooks: (request.projectPaths ?? []).map((projectPath, index) => ({ id: `hook:${index}`, hookType: 'preToolUse', origin: 'repository', source: '.github/hooks/pre-tool.json', projectPath, enabled: true })),
+						warnings: [],
+						errors: [],
+					}),
+				},
 			},
 		} as unknown as CopilotClient;
 

@@ -97,7 +97,8 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 		}
 		writeFileSync(instruction, '---\napplyTo:\n  - "**/*"\n---\nPrefer short answers.');
 		writeFileSync(skill, '---\nname: hello-skill\ndescription: Says hello\n---\nReturn a greeting.');
-		writeFileSync(hook, JSON.stringify({ PreToolUse: [] }));
+		// A hook file needs at least one valid action to be listed: Copilot lists hooks through the SDK, which reports actions, not files.
+		writeFileSync(hook, JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: 'command', bash: 'echo hook', powershell: 'echo hook' }] } }));
 		return [
 			{ type: CustomizationType.Agent, path: agent },
 			{ type: CustomizationType.Rule, path: instruction },

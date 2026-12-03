@@ -14,7 +14,7 @@ import { joinPath, dirname as uriDirname, extUriBiasedIgnorePathCase } from '../
 import { compare as compareStrings } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isAbsolute, dirname as nodeDirname } from '../../../../base/common/path.js';
-import { FileChangesEvent, FileChangeType, FileOperationResult, IFileService, IFileStat, IFileStatWithMetadata, toFileOperationResult } from '../../../files/common/files.js';
+import { FileChangesEvent, FileChangeType, FileOperationResult, IFileService, IFileStat, toFileOperationResult } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
 import { detectPluginFormat, hasPluginManifest, parsePlugin, parseSkillFile, readPluginManifest, toSkillInvocationFlags } from '../../../agentPlugins/common/pluginParsers.js';
 import { AgentCustomization, ChildCustomization, CustomizationLoadStatus, CustomizationType, DirectoryCustomization, HookCustomization, PluginCustomization, RuleCustomization, SkillCustomization, customizationId } from '../../common/state/sessionState.js';
@@ -26,6 +26,9 @@ import { toChildCustomizations } from './copilotPluginConverters.js';
 
 type AgentsDiscoverRequest = Parameters<CopilotClient['rpc']['agents']['discover']>[0];
 type InstructionSource = Awaited<ReturnType<CopilotClient['rpc']['instructions']['discover']>>['sources'][number];
+type HooksDiscoverRequest = Parameters<CopilotClient['rpc']['hooks']['discover']>[0];
+type HooksDiscoverResult = Awaited<ReturnType<CopilotClient['rpc']['hooks']['discover']>>;
+type DiscoveredHook = HooksDiscoverResult['hooks'][number];
 export type SessionDiscoveredCustomization = DirectoryCustomization | (PluginCustomization & {
 	readonly contents?: undefined;
 	readonly writable?: undefined;
@@ -63,10 +66,6 @@ function compareDiscoveredDirectory(a: IDiscoveredDirectory, b: IDiscoveredDirec
 	if (byType !== 0) {
 		return byType;
 	}
-	return compareStrings(a.uri.toString(), b.uri.toString());
-}
-
-function compareDiscoveredFile(a: IDiscoveredFile, b: IDiscoveredFile): number {
 	return compareStrings(a.uri.toString(), b.uri.toString());
 }
 
@@ -261,6 +260,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 	/**
 	 * The working-directory roots that hooks are discovered from.
+	 *
+	 * The hook list itself comes from the SDK (`hooks.discover`); these roots are
+	 * the project paths passed to it and the base of the hook source folders
+	 * (see {@link getHooksDiscoveryPaths}), which the SDK does not report.
 	 *
 	 * **Hooks are discovered from the PRIMARY working directory only** (index 0 of
 	 * {@link _workingDirectories}, which callers MUST order primary-first). Hooks
@@ -543,7 +546,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 				this.discoverAgents(p, client, pluginFiles, token),
 				this.discoverRules(p, client, pluginFiles, discoveredDirectories, token),
 				this.discoverSkills(p, client, pluginFiles, token),
-				this.discoverHooks(token),
+				this.discoverHooks(client, token),
 				this._updateWatchers(discoveredDirectories, token)
 			]);
 			throwIfCancelled(token);
@@ -786,79 +789,88 @@ export class SessionCustomizationDiscovery extends Disposable {
 		}
 	}
 
-	private async discoverHooks(token: CancellationToken): Promise<HookCustomization[]> {
-		const seen = new ResourceSet();
-		const discoveredDirectories: IDiscoveredDirectory[] = [];
+	/**
+	 * PROTOTYPE: lists hooks from the SDK (`hooks.discover`) instead of scanning
+	 * the hook folders.
+	 *
+	 * The SDK returns one row per hook action, while {@link HookCustomization}
+	 * models a hook file. Rows are grouped by the file their `source` names. Rows
+	 * whose `source` is a label rather than a path (settings, plugins, policy)
+	 * cannot be mapped to a file and are logged, not listed.
+	 *
+	 * Only the primary working directory is passed as a project path, so the list
+	 * keeps matching {@link _hookWorkingDirectories}.
+	 */
+	private async discoverHooks(client: CopilotClient, token: CancellationToken): Promise<HookCustomization[]> {
+		const request: HooksDiscoverRequest = { projectPaths: this._hookWorkingDirectories.map(uri => uri.fsPath) };
+		let discovery: HooksDiscoverResult;
+		try {
+			discovery = await raceCancellationError(client.rpc.hooks.discover(request), token);
+		} catch (err) {
+			if (err instanceof CancellationError) {
+				throw err;
+			}
+			// `hooks.discover` is experimental: do not let it fail the other customization types.
+			this._logService.warn(`[SessionCustomizationDiscovery] hooks.discover failed, no hooks are listed: ${err instanceof Error ? err.message : String(err)}`);
+			return [];
+		}
 
-		const hookRootsWorkspace = searchRoots.workspace.filter(root => root.type === DiscoveredType.Hook);
-		const hookRootsUser = searchRoots.user.filter(root => root.type === DiscoveredType.Hook);
-		const fixedHookFilesWorkspace = fixedDiscoveryFiles.workspace.filter(root => root.type === DiscoveredType.Hook);
-		const fixedHookFilesUser = fixedDiscoveryFiles.user.filter(root => root.type === DiscoveredType.Hook);
+		for (const warning of discovery.warnings) {
+			this._logService.warn(`[SessionCustomizationDiscovery] hooks.discover warning: ${warning}`);
+		}
+		for (const error of discovery.errors) {
+			this._logService.warn(`[SessionCustomizationDiscovery] hooks.discover error: ${error}`);
+		}
 
-		await Promise.all([
-			// Hooks: primary working directory only (Copilot limitation — see _hookWorkingDirectories).
-			...this._hookWorkingDirectories.flatMap(workingDirectory =>
-				hookRootsWorkspace.map(root => this._discoverHookRoot(workingDirectory, root, seen, discoveredDirectories, token))),
-			...hookRootsUser.map(root => this._discoverHookRoot(this._userHome, root, seen, discoveredDirectories, token)),
-			...this._hookWorkingDirectories.map(workingDirectory =>
-				this._discoverFixedHookFiles(workingDirectory, fixedHookFilesWorkspace, seen, discoveredDirectories, token)),
-			this._discoverFixedHookFiles(this._userHome, fixedHookFilesUser, seen, discoveredDirectories, token),
-		]);
-
-		const hooks: HookCustomization[] = [];
-		for (const directory of discoveredDirectories) {
-			for (const file of directory.files) {
-				const uri = file.uri.toString();
-				hooks.push({
+		const byUri = new ResourceMap<HookCustomization>();
+		const unmapped = new Map<string, number>();
+		for (const hook of discovery.hooks) {
+			const uri = this._hookSourceToUri(hook);
+			if (!uri) {
+				const label = `${hook.origin}: ${hook.source ?? '(no source)'}`;
+				unmapped.set(label, (unmapped.get(label) ?? 0) + 1);
+				continue;
+			}
+			if (!byUri.has(uri)) {
+				byUri.set(uri, {
 					type: CustomizationType.Hook,
-					id: customizationId(uri),
-					uri,
-					name: basename(file.uri.path),
+					id: customizationId(uri.toString()),
+					uri: uri.toString(),
+					name: basename(uri.path),
 				});
 			}
 		}
-		hooks.sort((a, b) => compareStrings(a.uri, b.uri));
-		return hooks;
+		if (unmapped.size > 0) {
+			this._logService.info(`[SessionCustomizationDiscovery] hooks.discover returned hook actions that have no file to list: ${[...unmapped].map(([label, count]) => `${label} (${count})`).join(', ')}`);
+		}
+
+		return [...byUri.values()].sort((a, b) => compareStrings(a.uri, b.uri));
 	}
 
-	private async _discoverHookRoot(base: URI, root: ISearchRoot, seen: ResourceSet, result: IDiscoveredDirectory[], token: CancellationToken): Promise<void> {
-		const rootUri = joinPath(base, ...root.path);
-		let stat: IFileStatWithMetadata | undefined = undefined;
-		try {
-			stat = await this._fileService.resolve(rootUri, { resolveMetadata: true });
-		} catch {
-			// Root does not exist (or is unreadable) — still discover as an empty source folder.
+	/**
+	 * Maps an SDK hook row to the file it was declared in, or `undefined` when its
+	 * `source` is not a hook file path. `source` is documented only as a
+	 * human-readable label, so this relies on observed behaviour: an absolute
+	 * path, or a path relative to the row's project (repository hooks) or to the
+	 * Copilot home (user hooks without a project).
+	 */
+	private _hookSourceToUri(hook: DiscoveredHook): URI | undefined {
+		const source = hook.source;
+		if (!source || !source.toLowerCase().endsWith(HOOK_FILE_SUFFIX)) {
+			return undefined;
 		}
-		await this._discoverHooksInRoot(root, rootUri, stat, seen, result, token);
-	}
-
-	private async _discoverFixedHookFiles(base: URI, roots: readonly IFixedDiscoveryFile[], seen: ResourceSet, result: IDiscoveredDirectory[], token: CancellationToken): Promise<void> {
-		for (const root of roots) {
-			throwIfCancelled(token);
-
-			const rootUri = joinPath(base, ...root.path);
-			const files: IDiscoveredFile[] = [];
-			let stat: IFileStatWithMetadata | undefined = undefined;
-			try {
-				stat = await this._fileService.resolve(rootUri, { resolveMetadata: true });
-			} catch {
-				// Root does not exist (or is unreadable) — still discover as an empty source folder.
-			}
-
-			for (const child of stat?.children ?? []) {
-				throwIfCancelled(token);
-
-				if (child.isFile && root.filenames.includes(child.name)) {
-					if (!seen.has(child.resource)) {
-						seen.add(child.resource);
-						files.push({ uri: child.resource, etag: child.etag });
-					}
-				}
-			}
-			if (files.length > 0) {
-				result.push({ uri: rootUri, type: DiscoveredType.Hook, files: files.sort(compareDiscoveredFile), name: basename(rootUri.path), writable: true });
-			}
+		if (isAbsolute(source)) {
+			return this._pathToUri(source);
 		}
+		const segments = source.split(/[\\/]/);
+		if (hook.origin === 'repository') {
+			const root = this._rootForProjectPath(hook.projectPath);
+			return root ? joinPath(root, ...segments) : undefined;
+		}
+		if (hook.origin === 'user') {
+			return joinPath(this._userHome, '.copilot', ...segments);
+		}
+		return undefined;
 	}
 
 	private async toDirectoryCustomizations(type: ChildCustomizationType, customizations: readonly ChildCustomization[], allDiscoveredDirectories: readonly IDiscoveredDirectory[], result: DirectoryCustomization[]): Promise<void> {
@@ -1023,40 +1035,6 @@ export class SessionCustomizationDiscovery extends Disposable {
 		this._watchers.clear();
 	}
 
-	private async _discoverHooksInRoot(root: ISearchRoot, rootUri: URI, stat: IFileStatWithMetadata | undefined, seen: ResourceSet, result: IDiscoveredDirectory[], token: CancellationToken): Promise<void> {
-		const files: IDiscoveredFile[] = [];
-		// hooks are recursively discovered as `*.json` under the root.
-		const findHooks = async (directoryStat: IFileStatWithMetadata, recursionLevel: number): Promise<void> => {
-			throwIfCancelled(token);
-
-			for (const child of directoryStat.children ?? []) {
-				throwIfCancelled(token);
-
-				if (child.isFile) {
-					const name = child.name.toLowerCase();
-					if (name.endsWith(HOOK_FILE_SUFFIX) && !seen.has(child.resource)) {
-						seen.add(child.resource);
-						files.push({ uri: child.resource, etag: child.etag });
-					}
-				} else if (child.isDirectory && recursionLevel < MAX_HOOKS_RECURSION_DEPTH) {
-					let childStat: IFileStatWithMetadata | undefined = undefined;
-					try {
-						childStat = await this._fileService.resolve(child.resource, { resolveMetadata: true });
-					} catch {
-						// Ignore unreadable subdirectories.
-					}
-					if (childStat) {
-						await findHooks(childStat, recursionLevel + 1);
-					}
-				}
-			}
-		};
-		if (stat) {
-			await findHooks(stat, 0);
-		}
-		result.push({ uri: rootUri, type: root.type, files: files.sort(compareDiscoveredFile), name: root.name, writable: true });
-
-	}
 }
 
 /**

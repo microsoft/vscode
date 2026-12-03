@@ -417,7 +417,7 @@ suite('Agent Host Provider Integration — Copilot Customizations', function () 
 				'---',
 				'Return a greeting.',
 			].join('\n')),
-			writeFile(join(hooksDir, 'pre-tool.json'), JSON.stringify({ PreToolUse: [] }, undefined, 2)),
+			writeFile(join(hooksDir, 'pre-tool.json'), JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: 'command', bash: 'echo workspace-hook', powershell: 'echo workspace-hook' }] } }, undefined, 2)),
 			writeFile(userAgentFile, [
 				'---',
 				'name: User Hello Agent',
@@ -446,7 +446,7 @@ suite('Agent Host Provider Integration — Copilot Customizations', function () 
 				'---',
 				'Return a user-level greeting.',
 			].join('\n')),
-			writeFile(userHookFile, JSON.stringify({ PreToolUse: [] }, undefined, 2)),
+			writeFile(userHookFile, JSON.stringify({ version: 1, hooks: { preToolUse: [{ type: 'command', bash: 'echo user-hook', powershell: 'echo user-hook' }] } }, undefined, 2)),
 		]);
 		const sessionUri = await createProviderSession(client, COPILOT_CONFIG, 'real-sdk-customizations-mock', createdSessions, URI.file(workspaceDir));
 		const session = await setupSession(sessionUri, 'real-sdk-customizations-client-mock', 'turn-customizations-mock');
