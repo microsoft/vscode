@@ -329,6 +329,11 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		return this._discoveryController.refreshFromFeed(refresh);
 	}
 
+	/** Discovers a task that inventory scans may not reach, such as an older one a link names. */
+	protected _discoverTask(taskId: string): Promise<void> {
+		return this._discoveryController.discoverTasks([taskId]);
+	}
+
 	protected _updateDiscoveryActivity(): void {
 		this._discoveryController.updateActivity();
 	}

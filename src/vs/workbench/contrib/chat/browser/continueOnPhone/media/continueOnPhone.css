@@ -1,0 +1,26 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.continue-on-phone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	max-width: 320px;
+	text-align: center;
+}
+
+.continue-on-phone-description,
+.continue-on-phone-hint {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.continue-on-phone-qr svg {
+	display: block;
+	width: 200px;
+	height: 200px;
+	border-radius: var(--vscode-cornerRadius-medium);
+}
