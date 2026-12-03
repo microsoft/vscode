@@ -53,9 +53,9 @@ export interface IAgentHostModelSourceStatusService {
 	readonly onDidChange: Event<void>;
 	/** The language model identifiers of the models the local agent host serves directly. */
 	readonly locallyServedModels: ReadonlySet<string>;
-	/** Whether the agent host with the connection authority serves this window's models directly, or is setting them up. */
-	isServing(authority: string): boolean;
-	setServedModels(locallyServedModels: ReadonlySet<string>, servingAuthorities: ReadonlySet<string>): void;
+	/** The identifiers the given agent host serves directly or is setting up. */
+	getServingModels(authority: string): ReadonlySet<string> | undefined;
+	setServedModels(locallyServedModels: ReadonlySet<string>, servingModels: ReadonlyMap<string, ReadonlySet<string>>): void;
 }
 
 export class AgentHostModelSourceStatusService extends Disposable implements IAgentHostModelSourceStatusService {
@@ -64,20 +64,24 @@ export class AgentHostModelSourceStatusService extends Disposable implements IAg
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange = this._onDidChange.event;
 	private _locallyServedModels: ReadonlySet<string> = new Set();
-	private _servingAuthorities: ReadonlySet<string> = new Set();
+	private _servingModels: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 
 	get locallyServedModels(): ReadonlySet<string> {
 		return this._locallyServedModels;
 	}
 
-	isServing(authority: string): boolean {
-		return this._servingAuthorities.has(authority);
+	getServingModels(authority: string): ReadonlySet<string> | undefined {
+		return this._servingModels.get(authority);
 	}
 
-	setServedModels(locallyServedModels: ReadonlySet<string>, servingAuthorities: ReadonlySet<string>): void {
-		if (!setEquals(locallyServedModels, this._locallyServedModels) || !setEquals(servingAuthorities, this._servingAuthorities)) {
+	setServedModels(locallyServedModels: ReadonlySet<string>, servingModels: ReadonlyMap<string, ReadonlySet<string>>): void {
+		const hasSameServingModels = servingModels.size === this._servingModels.size && [...servingModels].every(([authority, models]) => {
+			const previous = this._servingModels.get(authority);
+			return previous !== undefined && setEquals(models, previous);
+		});
+		if (!setEquals(locallyServedModels, this._locallyServedModels) || !hasSameServingModels) {
 			this._locallyServedModels = locallyServedModels;
-			this._servingAuthorities = servingAuthorities;
+			this._servingModels = servingModels;
 			this._onDidChange.fire();
 		}
 	}
@@ -604,14 +608,14 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 
 	private _publishServedModels(): void {
 		const locallyServed = new Set<string>();
-		const servingAuthorities = new Set<string>();
+		const servingModels = new Map<string, ReadonlySet<string>>();
 		for (const info of this._connectionsService.connections) {
 			const registrar = info.connection && this._connections.get(info.connection);
 			if (!registrar) {
 				continue;
 			}
-			if (registrar.serving) {
-				servingAuthorities.add(info.authority);
+			if (registrar.servingModels.size) {
+				servingModels.set(info.authority, registrar.servingModels);
 			}
 			if (info.connection?.clientConnectionKind === AgentHostClientConnectionKind.Local) {
 				for (const model of registrar.servedModels) {
@@ -619,7 +623,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				}
 			}
 		}
-		this._statusService.setServedModels(locallyServed, servingAuthorities);
+		this._statusService.setServedModels(locallyServed, servingModels);
 	}
 
 	/** Identifies the machine of a remote agent host, for the user's decision. */
@@ -743,7 +747,7 @@ class ConnectionModelSourceRegistrar extends Disposable {
 	private _sources: readonly IByokModelSource[] | undefined;
 	private _removeAll = false;
 	private _servedModels: ReadonlySet<string> = new Set();
-	private _serving = false;
+	private _servingModels: ReadonlySet<string> = new Set();
 
 	constructor(
 		private readonly _connection: IAgentConnection,
@@ -771,9 +775,9 @@ class ConnectionModelSourceRegistrar extends Disposable {
 		return this._servedModels;
 	}
 
-	/** Whether the host serves any of this window's sources, or is setting one up. */
-	get serving(): boolean {
-		return this._serving;
+	/** The identifiers the host has ready or is setting up from this window's sources. */
+	get servingModels(): ReadonlySet<string> {
+		return this._servingModels;
 	}
 
 	update({ sources, removeAll, removedGroups }: IConnectionModelSourceUpdate): void {
@@ -898,35 +902,44 @@ class ConnectionModelSourceRegistrar extends Disposable {
 
 	private _updateServedModels(desired: ReadonlyMap<string, IDesiredModelSource>, current: ReadonlyMap<string, ModelSource>): void {
 		const served = new Set<string>();
-		let serving = false;
+		const serving = new Set<string>();
 		for (const [id, entry] of desired) {
 			const { source } = entry;
 			const existing = current.get(id);
+			let isServing = false;
 			if (!existing) {
 				// This window registers it, unless the host declined it or another client removed it.
-				serving ||= this._rejected.get(id) !== source.definitionKey && !this._removedElsewhere.has(id);
+				isServing = this._rejected.get(id) !== source.definitionKey && !this._removedElsewhere.has(id);
 			} else if (isSameModelSource(existing, entry)) {
 				switch (existing.state.kind) {
 					case ModelSourceStatus.Ready:
-						for (const identifier of source.modelIdentifiers.values()) {
-							served.add(identifier);
-						}
-						serving = true;
+						isServing = true;
 						break;
 					case ModelSourceStatus.AuthRequired:
-						serving ||= needsCredential(existing, source.accountId, accountId => this._delegate.wasReplaced(source, accountId));
+						isServing = needsCredential(existing, source.accountId, accountId => this._delegate.wasReplaced(source, accountId));
 						break;
 					case ModelSourceStatus.Error:
 						break;
 					default:
 						// The host is still setting it up.
-						serving = true;
+						isServing = true;
+				}
+			}
+			if (isServing) {
+				for (const model of source.definition.models) {
+					const identifier = source.modelIdentifiers.get(model.id);
+					if (identifier !== undefined) {
+						serving.add(identifier);
+						if (existing?.state.kind === ModelSourceStatus.Ready) {
+							served.add(identifier);
+						}
+					}
 				}
 			}
 		}
-		if (serving !== this._serving || !setEquals(served, this._servedModels)) {
+		if (!setEquals(serving, this._servingModels) || !setEquals(served, this._servedModels)) {
 			this._servedModels = served;
-			this._serving = serving;
+			this._servingModels = serving;
 			this._delegate.onDidChangeServedModels();
 		}
 	}

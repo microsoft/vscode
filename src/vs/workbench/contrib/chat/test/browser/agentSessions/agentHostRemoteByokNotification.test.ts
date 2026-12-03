@@ -174,8 +174,8 @@ suite('AgentHostRemoteByokNotification', () => {
 				sentiment.hidden = hidden;
 				sentimentChanged.fire();
 			},
-			setServing(...authorities: string[]) {
-				modelSourceStatus.setServedModels(new Set(), new Set(authorities));
+			setServing(authority: string, ...identifiers: string[]) {
+				modelSourceStatus.setServedModels(new Set(), new Map([[authority, new Set(identifiers)]]));
 			},
 		};
 	}
@@ -307,11 +307,11 @@ suite('AgentHostRemoteByokNotification', () => {
 		const workspace = context({ sessionType: 'agent-host-copilotcli' });
 		const visibility = () => ({ remoteHost: fixture.isVisible(), workspace: fixture.isVisible(workspace) });
 		const states = [visibility()];
-		fixture.setServing('other-host');
+		fixture.setServing('other-host', 'test-model');
 		states.push(visibility());
-		fixture.setServing('host');
+		fixture.setServing('host', 'test-model');
 		states.push(visibility());
-		fixture.setServing(AMBIENT_AGENT_HOST_AUTHORITY);
+		fixture.setServing(AMBIENT_AGENT_HOST_AUTHORITY, 'test-model');
 		states.push(visibility());
 		assert.deepStrictEqual({ states, refreshes }, {
 			states: [
@@ -322,6 +322,17 @@ suite('AgentHostRemoteByokNotification', () => {
 			],
 			refreshes: 3,
 		});
+	});
+
+	test('warns when the remote Copilot host serves a direct endpoint but an extension model is unavailable', () => {
+		const direct = createModel({ id: 'customendpoint/Example/model', vendor: 'customendpoint' });
+		const extension = createModel({ id: 'test/extension-model' });
+		const fixture = createFixture({ models: [direct, extension], remoteAuthority: 'ssh-remote+host' });
+		const workspace = context({ sessionType: 'agent-host-copilotcli' });
+		fixture.setServing(AMBIENT_AGENT_HOST_AUTHORITY, direct.id);
+		assert.strictEqual(fixture.isVisible(workspace), true);
+		fixture.setModels([direct]);
+		assert.strictEqual(fixture.isVisible(workspace), false);
 	});
 
 	test('refreshes existing inputs when the first BYOK model is added', () => {

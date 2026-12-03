@@ -68,8 +68,8 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		this._notificationService.setNotification({
 			id: REMOTE_BYOK_NOTIFICATION_ID,
 			severity: ChatInputNotificationSeverity.Warning,
-			message: localize('agentHost.remoteByok.message', "Bring your own key (BYOK) models aren't supported in remote Copilot sessions."),
-			description: localize('agentHost.remoteByok.description', "Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models."),
+			message: localize('agentHost.remoteByok.unavailableModels', "Some of your language models are unavailable in this remote Copilot session."),
+			description: localize('agentHost.remoteByok.chooseAvailableModel', "Choose a model available in this session, or switch to the local agent harness to use your other models."),
 			actions: [],
 			when: context => this._isEligible(context),
 			onDidShow: context => {
@@ -110,24 +110,28 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		)) {
 			return false;
 		}
-		// Require actual resolved client-side BYOK models, excluding stale cache entries and host-specific copies.
-		const hasByokModels = this._languageModelsService.getLanguageModelIds().some(id => {
-			const model = this._languageModelsService.lookupLanguageModel(id);
-			return model?.isBYOK && !model.targetChatSessionType && this._languageModelsService.hasResolvedVendor(model.vendor);
-		});
-		if (!hasByokModels) {
-			return false;
-		}
+		let authority: string;
 		// A separately selected remote host must itself be connected; another host's connection is not enough.
 		if (isRemoteAgentHostSessionType(context.sessionType)) {
 			const provider = parseAgentHostHarness(context.sessionType);
-			const authority = provider && parseRemoteAgentHostSessionTypeAuthority(context.sessionType, provider);
-			return !!authority && !this._modelSourceStatusService.isServing(authority) && this._remoteAgentHostService.connections.some(connection =>
-				agentHostAuthority(connection.address) === authority && RemoteAgentHostConnectionStatus.isConnected(connection.status));
+			const remoteAuthority = provider && parseRemoteAgentHostSessionTypeAuthority(context.sessionType, provider);
+			if (!remoteAuthority || !this._remoteAgentHostService.connections.some(connection =>
+				agentHostAuthority(connection.address) === remoteAuthority && RemoteAgentHostConnectionStatus.isConnected(connection.status))) {
+				return false;
+			}
+			authority = remoteAuthority;
+		} else {
+			// The editor's Copilot harness runs remotely when the editor workspace has a live remote connection.
+			if (!this._environmentService.remoteAuthority || this._remoteAgentService.getConnection()?.isConnected !== true) {
+				return false;
+			}
+			authority = AMBIENT_AGENT_HOST_AUTHORITY;
 		}
-		// The otherwise-local Copilot harness runs remotely when the editor workspace has a live remote connection.
-		return !!this._environmentService.remoteAuthority && this._remoteAgentService.getConnection()?.isConnected === true
-			// A host that calls this window's BYOK models directly has them.
-			&& !this._modelSourceStatusService.isServing(AMBIENT_AGENT_HOST_AUTHORITY);
+		const servingModels = this._modelSourceStatusService.getServingModels(authority);
+		// Exclude stale models, host-specific copies and models already served by this host.
+		return this._languageModelsService.getLanguageModelIds().some(id => {
+			const model = this._languageModelsService.lookupLanguageModel(id);
+			return model?.isBYOK && !model.targetChatSessionType && this._languageModelsService.hasResolvedVendor(model.vendor) && !servingModels?.has(id);
+		});
 	}
 }

@@ -581,10 +581,10 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
 		await timeout(0);
 		const beforeConsent = remote.modelSources().length;
-		const servingBeforeConsent = remote.statusService.isServing('host');
+		const servingBeforeConsent = [...remote.statusService.getServingModels('host') ?? []];
 		remote.notificationService.prompts[0].choices[0].run();
 		await timeout(0);
-		const servingWhileStarting = remote.statusService.isServing('host');
+		const servingWhileStarting = [...remote.statusService.getServingModels('host') ?? []];
 		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
 
 		assert.deepStrictEqual({
@@ -593,8 +593,8 @@ suite('AgentHostModelSourceRegistrar', () => {
 			definitions: remote.connection.definitions,
 			retention: remote.connection.retentions,
 			// The editor warns that BYOK models are missing unless the host serves them, or is setting them up.
-			serving: [servingBeforeConsent, servingWhileStarting, remote.statusService.isServing('host')],
-			relayed: { prompts: relayed.notificationService.prompts.length, actions: relayed.connection.actions.length, serving: relayed.statusService.isServing('host') },
+			serving: [servingBeforeConsent, servingWhileStarting, [...remote.statusService.getServingModels('host') ?? []]],
+			relayed: { prompts: relayed.notificationService.prompts.length, actions: relayed.connection.actions.length, serving: relayed.statusService.getServingModels('host') },
 		}, {
 			beforeConsent: 0,
 			prompts: 1,
@@ -604,9 +604,9 @@ suite('AgentHostModelSourceRegistrar', () => {
 			}],
 			// A remote host's sources leave with this window.
 			retention: [ModelSourceRetentionPolicy.ContributingClient],
-			serving: [false, true, false],
+			serving: [[], ['customendpoint/Example/public'], []],
 			// A relay could read the keys.
-			relayed: { prompts: 0, actions: 0, serving: false },
+			relayed: { prompts: 0, actions: 0, serving: undefined },
 		});
 	});
 });

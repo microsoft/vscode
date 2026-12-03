@@ -192,7 +192,7 @@ suite('AgentHostByokLmHandler', () => {
 		const listed = async () => (await handler.listModels(CancellationToken.None)).map(model => model.modelIdentifier);
 
 		const before = await listed();
-		status.setServedModels(new Set(['customendpoint/Example/gpt-x']), new Set());
+		status.setServedModels(new Set(['customendpoint/Example/gpt-x']), new Map());
 		assert.deepStrictEqual({ before, served: await listed(), modelChangeCount }, {
 			before: ['customendpoint/Example/gpt-x', 'acme/claude'],
 			served: ['acme/claude'],
