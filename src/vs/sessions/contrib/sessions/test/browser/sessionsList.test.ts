@@ -394,6 +394,39 @@ suite('Sessions - SessionsList', () => {
 		});
 	});
 
+	test('under a label filter, a workspace of the user lists without sessions only when it has a selected label itself, in both layouts of Group by Workspace', () => {
+		const privateLabel = { id: 'private', name: 'Private' };
+		const labelled: IRecentSessionWorkspace = { uri: URI.file('/user/agentsworkspaces/labelled.code-workspace'), name: 'Labelled', folders: [URI.file('/work/labelled')], owned: true };
+		const unlabelled: IRecentSessionWorkspace = { uri: URI.file('/user/agentsworkspaces/unlabelled.code-workspace'), name: 'Unlabelled', folders: [URI.file('/work/unlabelled')], owned: true };
+		const session = createFolderSession('private session', 'chat', 'file:///work/chat');
+		const render = (separate: boolean, filter: boolean) => {
+			const harness = createListHarness(disposables, [session], { workspaces: [labelled, unlabelled] });
+			harness.instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+				override readonly onDidChange = Event.None;
+				override getLabels() { return [privateLabel]; }
+				override getSessionLabels(sessionId: string) { return sessionId === session.sessionId ? [privateLabel] : []; }
+				override getWorkspaceLabels(workspaceKey: string) { return URI.parse(workspaceKey).path === labelled.uri.path ? [privateLabel] : []; }
+			});
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(400, 700), {
+				grouping: () => SessionsGrouping.Workspace, separateGroupsAndWorkspaces: () => separate, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+			}));
+			list.layout(700, 400);
+			if (filter) {
+				list.filters.setLabelSelected(privateLabel.id, true);
+			}
+			const describe = (node: SessionsListSnapshotNode): string => node.type === 'session' ? node.session.title.get() : `${node.label} (${node.children.map(describe).join(', ')})`;
+			return list.getTreeSnapshot().map(describe);
+		};
+
+		assert.deepStrictEqual({
+			combined: { all: render(false, false), filtered: render(false, true) },
+			separate: { all: render(true, false), filtered: render(true, true) },
+		}, {
+			combined: { all: ['chat (private session)', 'labelled ()', 'unlabelled ()'], filtered: ['chat (private session)', 'labelled ()'] },
+			separate: { all: ['Workspaces (chat (private session), Labelled (), Unlabelled ())'], filtered: ['Workspaces (chat (private session), Labelled ())'] },
+		});
+	});
+
 	/** A session of the folder `root`, labelled `label`. */
 	function createFolderSession(id: string, label: string, root: string, createdAt?: Date, options?: ITestSessionOptions): ISession {
 		const { session } = createTestSession(id, { ...options, workspaceLabel: label, createdAt });

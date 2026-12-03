@@ -1864,15 +1864,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
 		// The user's workspaces list without sessions unless a scope narrows the list, not merely as its scope filters show
 		const narrowed = this.isListNarrowedByScope();
-		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed) : undefined;
+		const availableLabels = new Set(this._sessionLabelsService.getLabels().map(label => label.id));
+		// Under a label filter, a workspace without the sessions it shows lists only when it has a selected label itself
+		const isListedByLabels = (uri: URI) => this.filters.matchesLabels(this._sessionLabelsService.getWorkspaceLabels(this.getWorkspaceLabelKey(uri)).map(label => label.id), availableLabels);
+		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed, isListedByLabels) : undefined;
 		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
 		const listedWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
-			? this.workspacesService.managedWorkspaces.get().map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri }))
+			? this.workspacesService.managedWorkspaces.get().filter(workspace => isListedByLabels(workspace.uri)).map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri }))
 			: [];
 		const labelWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() ? this.createLabelWorkspaces() : undefined;
 		const scopedProviderIds = this._agentHostFilterService.selectedHost?.providerIds;
 		const scheduledOnly = !!(this.options.schedulingEnabled?.get() && this.filters.isScheduledOnly());
-		const availableLabels = new Set(this._sessionLabelsService.getLabels().map(label => label.id));
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
 		const pendingFilters = {
 			applyScope: appliesScopeBarPick,
@@ -4130,9 +4132,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/**
 	 * The workspaces that the separate Workspaces header lists sessions under, for one rebuild: each workspace is looked up once.
-	 * The Agents window's own workspaces list even without sessions, unless a search or scope narrows the list.
+	 * The Agents window's own workspaces list even without sessions, unless a search or scope narrows the list, or a label
+	 * filter that `isListed` applies leaves them out.
 	 */
-	private createListWorkspaces(scoped: boolean): ISessionListWorkspaces {
+	private createListWorkspaces(scoped: boolean, isListed: (uri: URI) => boolean = () => true): ISessionListWorkspaces {
 		const workspaces = new ResourceMap<IRecentSessionWorkspace | undefined>(uri => this.uriIdentityService.extUri.getComparisonKey(uri));
 		return {
 			getWorkspace: uri => {
@@ -4142,7 +4145,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				return workspaces.get(uri);
 			},
 			getKey: uri => this.uriIdentityService.extUri.getComparisonKey(uri),
-			listed: this.hasFindPattern || scoped ? [] : this.workspacesService.managedWorkspaces.get(),
+			listed: this.hasFindPattern || scoped ? [] : this.workspacesService.managedWorkspaces.get().filter(workspace => isListed(workspace.uri)),
 		};
 	}
 
