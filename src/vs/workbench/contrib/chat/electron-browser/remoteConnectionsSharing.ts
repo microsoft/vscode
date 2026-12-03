@@ -139,7 +139,7 @@ export interface IRemoteConnectionsSelectionFeedback {
 export interface IRemoteConnectionsFailure {
 	/** The method that was chosen. */
 	readonly method: RemoteConnectionsMethod;
-	/** The connection method whose step failed. Its log explains the failure, and a failed stop is retried with it. */
+	/** The connection method whose step failed, so its log explains the failure. */
 	readonly backend: Exclude<RemoteConnectionsMethod, 'off'>;
 	readonly message: string;
 	/** The method that was active when the failure was reported. */
@@ -162,7 +162,7 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 	method: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chosen connection method: off, devTunnel, or githubEnvironment.' };
 	previousMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer before the choice, or off.' };
 	activeMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer after the choice was applied, or off, e.g. when sign-in was canceled or failed.' };
-	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, unavailable, disabled by settings or policy, or failed with an error.' };
+	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, unavailable, disabled by settings or policy, or failed, including a start that completed without sharing.' };
 	gitHubEnvironments: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether GitHub Environments could be chosen when the method was chosen: enabled, policyDisabled, or unavailable.' };
 	failureReason?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted reason when the choice failed, e.g. signInRequired, fileSystemRoot, connection, settingsUpdate, or unknown; canceled when sign-in was canceled. Never error text.' };
 	fileErrorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted file system error code, e.g. NoPermissions or Unknown, when a file system root or project folder to share could not be read.' };
@@ -276,12 +276,14 @@ class RemoteConnectionsSelections {
 	private readonly _failure = observableValue<IRemoteConnectionsFailure | undefined>(this, undefined);
 	/** How the last applied choice failed, otherwise `undefined`. */
 	readonly failure: IObservable<IRemoteConnectionsFailure | undefined> = this._failure;
-
 	/**
-	 * @param apply Applies the choice, given the failure of the choice before it, and resolves to the choice's own failure,
-	 * or to `canceled` when sign-in was canceled.
+	 * Whether withdrawing a GitHub Environment failed, which can leave it shared while it reads as off. Kept until a
+	 * withdrawal succeeds, also when a later choice reports its own outcome.
 	 */
-	async select(method: RemoteConnectionsMethod, apply: (previousFailure: IRemoteConnectionsFailure | undefined) => Promise<IRemoteConnectionsFailure | 'canceled' | undefined>): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
+	failedWithdrawal = false;
+
+	/** @param apply Applies the choice and resolves to its failure, or to `canceled` when sign-in was canceled. */
+	async select(method: RemoteConnectionsMethod, apply: () => Promise<IRemoteConnectionsFailure | 'canceled' | undefined>): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
 		const selection = ++this._latest;
 		this._unresolved++;
 		this._pendingMethod.set(method, undefined);
@@ -290,9 +292,8 @@ class RemoteConnectionsSelections {
 				if (selection !== this._latest) {
 					return undefined;
 				}
-				const previousFailure = this._failure.get();
 				this._failure.set(undefined, undefined);
-				const result = await apply(previousFailure);
+				const result = await apply();
 				// A later choice reports its own outcome.
 				if (selection === this._latest) {
 					this._failure.set(typeof result === 'object' ? result : undefined, undefined);
@@ -439,13 +440,13 @@ export class RemoteConnectionsSharing extends Disposable {
 	 * failed stop, even when sharing already reads as off.
 	 */
 	selectMethod(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
-		return this._selections.select(method, previousFailure => this._applySelection(method, previousFailure));
+		return this._selections.select(method, () => this._applySelection(method));
 	}
 
-	private async _applySelection(method: RemoteConnectionsMethod, previousFailure: IRemoteConnectionsFailure | undefined): Promise<IRemoteConnectionsFailure | 'canceled' | undefined> {
+	private async _applySelection(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsFailure | 'canceled' | undefined> {
 		const previousMethod = await this._readActiveMethod();
-		// A GitHub Environment reads as off before it is withdrawn, so a failed withdrawal is retried with the connection method that failed.
-		const withdraw = method === 'off' && previousFailure?.method === 'off' && previousFailure.backend === 'githubEnvironment';
+		// A GitHub Environment reads as off before it is withdrawn, so choosing Off retries a failed withdrawal.
+		const withdraw = method === 'off' && this._selections.failedWithdrawal;
 		// Read once the choice is applied, because an earlier choice can change the connection method while this one waits.
 		const backend = method !== 'off' ? method : withdraw || this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		const gitHubEnvironments = this.gitHubEnvironmentsAvailability;
@@ -459,6 +460,17 @@ export class RemoteConnectionsSharing extends Disposable {
 			errorMessage = toErrorMessage(error);
 		}
 		const activeMethod = await this._readActiveMethod();
+		// Starting can complete without sharing, e.g. when Dev Tunnel startup fails after reporting its own error.
+		if (outcome.result === 'applied' && !outcome.failure && method !== 'off' && activeMethod !== method) {
+			outcome = {
+				result: 'failed',
+				failure: { failureReason: method === 'devTunnel' ? 'devTunnel' : 'unknown' },
+				errorMessage: localize('remoteConnections.notStarted', "See the sharing log for details."),
+			};
+		}
+		if (method === 'off' && backend === 'githubEnvironment' && outcome.result !== 'unchanged') {
+			this._selections.failedWithdrawal = outcome.result === 'failed';
+		}
 		// Logged in every arm of the This Computer experiment, so sharing changes can be compared across them.
 		this._telemetryService.publicLog2<RemoteConnectionsSelectMethodEvent, RemoteConnectionsSelectMethodClassification>('remoteConnections.selectMethod', {
 			source: this._source,
@@ -473,11 +485,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			return 'canceled';
 		}
 		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled' || outcome.result === 'unavailable'
-			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.")
-			// Starting can complete without sharing, e.g. when Dev Tunnel startup fails after reporting its own error.
-			: outcome.result === 'applied' && method !== 'off' && activeMethod !== method
-				? localize('remoteConnections.notStarted', "See the sharing log for details.")
-				: undefined);
+			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.") : undefined);
 		// Switching to a GitHub Environment first stops the Dev Tunnel, whose log explains why that failed.
 		return error ? { method, backend: outcome.failure?.failureReason === 'stopDevTunnel' ? 'devTunnel' : backend, message: error, activeMethod } : undefined;
 	}
@@ -515,15 +523,16 @@ export class RemoteConnectionsSharing extends Disposable {
 			return withdraw ? this._withdrawGitHubEnvironment() : { result: 'unchanged' };
 		}
 		if (this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method)) {
-			try {
-				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
-			} catch (error) {
-				return this._fail(error, 'settingsUpdate');
-			}
+			// Stops the Dev Tunnel before switching the connection method, so a choice tried again after a failed stop repeats it.
 			try {
 				await this._remoteTunnelService.stopTunnel();
 			} catch (error) {
 				return this._fail(error, 'stopDevTunnel');
+			}
+			try {
+				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
+			} catch (error) {
+				return this._fail(error, 'settingsUpdate');
 			}
 		} else if (enabled) {
 			return { result: 'unchanged' };

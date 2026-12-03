@@ -423,12 +423,25 @@ suite('RemotesEditor', () => {
 			});
 		});
 
-		test('a Dev Tunnel that doesn\'t stop while switching to GitHub Environment opens the Dev Tunnel log', async () => {
-			const { editor, container, input, instantiation, tunnel } = createDescribedEditor();
+		test('a Dev Tunnel that doesn\'t stop while switching to GitHub Environment opens the Dev Tunnel log and is stopped again by Try Again', async () => {
+			const { editor, container, input, instantiation, tunnel, sharing } = createDescribedEditor();
 			const commands: string[] = [];
+			let stops = 0;
 			instantiation.stub(INotificationService, 'error', () => { });
-			instantiation.stub(ICommandService, { executeCommand: async (id: string) => { commands.push(id); return undefined; } });
-			tunnel.stopTunnel = async () => { throw new Error('The tunnel did not stop'); };
+			instantiation.stub(ICommandService, {
+				executeCommand: async (id: string) => {
+					commands.push(id);
+					if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+						sharing.state.set('enabled', undefined);
+					}
+					return undefined;
+				},
+			});
+			tunnel.stopTunnel = async () => {
+				if (++stops === 1) {
+					throw new Error('The tunnel did not stop');
+				}
+			};
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			option(container, 'githubEnvironment').click();
@@ -436,10 +449,42 @@ suite('RemotesEditor', () => {
 			const failed = read(container);
 			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
 			await timeout(0);
-			assert.deepStrictEqual({ failed, commands }, {
+			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-button')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ failed, retried: read(container), stops, commands }, {
 				failed: { selected: 'off', status: '', failure: ['Sharing via GitHub Environment didn\'t start.', 'The tunnel did not stop'] },
-				commands: ['workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog],
+				retried: { selected: 'githubEnvironment', status: 'Sharing as My Workstation (Code - OSS). On another device, sign in with the same GitHub account and choose My Workstation (Code - OSS).', failure: undefined },
+				stops: 2,
+				commands: ['workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 			});
+		});
+
+		test('choosing Off retries a failed withdrawal even when newer choices were queued meanwhile', async () => {
+			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
+			const release = new DeferredPromise<void>();
+			instantiation.stub(INotificationService, 'error', () => { });
+			instantiation.stub(ICommandService, {
+				executeCommand: async (id: string) => {
+					if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+						// Withdrawing reports the environment as stopped before it fails.
+						sharing.state.set('disabled', undefined);
+						await release.p;
+						throw new Error('Withdrawal failed');
+					}
+					return undefined;
+				},
+			});
+			sharing.state.set('enabled', undefined);
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			option(container, 'off').click();
+			await timeout(0);
+			// Dev Tunnel is skipped, because Off is chosen again before it is applied.
+			option(container, 'devTunnel').click();
+			option(container, 'off').click();
+			await release.complete();
+			await timeout(0);
+			assert.deepStrictEqual({ ...read(container), withdrawals: sharing.enabledCalls }, { selected: 'off', status: invitation, failure: undefined, withdrawals: [false] });
 		});
 
 		test('a canceled sign-in keeps sharing off without a failure', async () => {
