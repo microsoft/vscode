@@ -106,13 +106,18 @@ export class AgentHostClientConnectionService extends Disposable implements IAge
 	}
 
 	getRemoteDeviceCount(): number {
-		const devices = new Set<string>();
+		// A client can report its machine on only some of its transports, e.g. after turning telemetry off.
+		const machineByClient = new Map<string, string | undefined>();
 		for (const source of this._sources) {
 			for (const client of source.getConnectedClients?.() ?? []) {
 				if (remoteDeviceConnectionKinds.has(client.connectionKind)) {
-					devices.add(client.machineId ? `machine:${client.machineId}` : `client:${client.clientId}`);
+					machineByClient.set(client.clientId, machineByClient.get(client.clientId) ?? client.machineId);
 				}
 			}
+		}
+		const devices = new Set<string>();
+		for (const [clientId, machineId] of machineByClient) {
+			devices.add(machineId ? `machine:${machineId}` : `client:${clientId}`);
 		}
 		return devices.size;
 	}
