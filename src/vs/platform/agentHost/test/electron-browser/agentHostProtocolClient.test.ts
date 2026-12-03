@@ -59,7 +59,7 @@ import { hasKey } from '../../../../base/common/types.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, parseProtocolMessage, type IClientTransport, type IProtocolTransport, type ITransportCloseDetails } from '../../common/state/sessionTransport.js';
-import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { LegacyDynamicAutoTiersConfigKey } from '../../common/copilotCliConfig.js';
 import { ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_SETTING_ID } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
@@ -4038,6 +4038,22 @@ suite('AgentHostProtocolClient', () => {
 				{ [AgentHostArtifactIntegrationsConfigKey]: false, [AgentMergeConfigKey.Enabled]: true },
 			],
 			preference: true,
+		});
+	});
+
+	test('mirrors the artifact integrations value that an experiment assigns, also when it is assigned after connecting', async () => {
+		const configurationService = new TestExperimentConfigurationService({ [ArtifactIntegrationsSettingId]: false, [AgentMergeSettingId.Enabled]: true });
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		await connectClient(client, transport);
+		const onConnect = findRootConfigValue(transport.sentMessages, AgentHostArtifactIntegrationsConfigKey);
+
+		transport.sentMessages.length = 0;
+		await configurationService.setUserConfiguration(ArtifactIntegrationsSettingId, true);
+		fireConfigurationChange(configurationService, ArtifactIntegrationsSettingId, ConfigurationTarget.DEFAULT);
+
+		assert.deepStrictEqual({ onConnect, afterAssignment: getRootConfig(findLastRootConfigNotification(transport.sentMessages, AgentHostArtifactIntegrationsConfigKey)) }, {
+			onConnect: false,
+			afterAssignment: { [AgentHostArtifactIntegrationsConfigKey]: true, [AgentMergeConfigKey.Enabled]: false },
 		});
 	});
 
