@@ -388,12 +388,15 @@ export class RemoteConnectionsSharing extends Disposable {
 		return this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true ? 'enabled' : 'unavailable';
 	}
 
-	/** Applies choices in order, skipping superseded choices that haven't started. */
-	selectMethod(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
-		return this._selections.select(method, () => this._applySelection(method));
+	/**
+	 * Applies choices in order, skipping superseded choices that haven't started.
+	 * @param retry Retries a failed stop, even when sharing already reads as off.
+	 */
+	selectMethod(method: RemoteConnectionsMethod, retry = false): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
+		return this._selections.select(method, () => this._applySelection(method, retry));
 	}
 
-	private async _applySelection(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
+	private async _applySelection(method: RemoteConnectionsMethod, retry: boolean): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
 		const previousMethod = await this._readActiveMethod();
 		// Read once the choice is applied, because an earlier choice can change the connection method while this one waits.
 		const backend = method !== 'off' ? method : this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
@@ -401,7 +404,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		let outcome: IRemoteConnectionsSelectionOutcome;
 		let errorMessage: string | undefined;
 		try {
-			outcome = await this._applyMethod(method, previousMethod !== 'off');
+			outcome = await this._applyMethod(method, previousMethod !== 'off', retry);
 		} catch (error) {
 			outcome = { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, 'unknown') };
 			this._notificationService.error(error);
@@ -447,7 +450,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 	}
 
-	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
+	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean, retry: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
 		if (method === 'githubEnvironment' && !this._availabilityService.available.get()) {
 			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.unavailable', "GitHub Environments are currently unavailable.")));
 			return { result: 'unavailable' };
@@ -457,7 +460,11 @@ export class RemoteConnectionsSharing extends Disposable {
 			return { result: 'disabled' };
 		}
 		if (method === 'off') {
-			return enabled ? this._toggleSharing() : { result: 'unchanged' };
+			if (enabled) {
+				return this._toggleSharing();
+			}
+			// A GitHub Environment reads as off before withdrawing it, so a failed withdrawal is retried without toggling sharing on.
+			return retry && this.usesGitHubEnvironment ? this._withdrawGitHubEnvironment() : { result: 'unchanged' };
 		}
 		if (this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method)) {
 			try {
@@ -489,6 +496,15 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 		const failure = toRemoteConnectionsToggleFailure(toggleResult);
 		return failure ? { result: 'failed', failure } : { result: 'applied' };
+	}
+
+	private async _withdrawGitHubEnvironment(): Promise<IRemoteConnectionsSelectionOutcome> {
+		try {
+			await this._missionControlSharingService.setEnabled(false);
+		} catch (error) {
+			return this._fail(error, 'unknown');
+		}
+		return { result: 'applied' };
 	}
 
 	private _fail(error: NotificationMessage, reason: RemoteConnectionsFailureReason): IRemoteConnectionsSelectionOutcome {

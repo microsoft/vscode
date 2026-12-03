@@ -152,7 +152,7 @@ export class ThisComputerSection extends Disposable {
 		retry.label = localize('thisComputer.tryAgain', "Try Again");
 		this._register(retry.onDidClick(() => {
 			if (this.lastFailure) {
-				void this.selectMethod(this.lastFailure.method);
+				void this.selectMethod(this.lastFailure.method, true);
 				// The failure and its actions hide while the choice is applied again.
 				this.radio.focusActiveItem();
 			}
@@ -192,11 +192,11 @@ export class ThisComputerSection extends Disposable {
 		].join('\n');
 	}
 
-	private async selectMethod(method: RemoteConnectionsMethod): Promise<void> {
+	private async selectMethod(method: RemoteConnectionsMethod, retry = false): Promise<void> {
 		const selection = ++this.selections;
 		this.lastFailure = undefined;
 		this.update();
-		const feedback = await this.sharing.selectMethod(method);
+		const feedback = await this.sharing.selectMethod(method, retry);
 		if (this._store.isDisposed || selection !== this.selections) {
 			return;
 		}

@@ -125,6 +125,11 @@ suite('RemotesEditor', () => {
 		const sharing = new class extends mock<IMissionControlSharingService>() {
 			override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
 			override readonly environmentName = observableValue<string | undefined>(this, undefined);
+			readonly enabledCalls: boolean[] = [];
+			override async setEnabled(enabled: boolean): Promise<void> {
+				this.enabledCalls.push(enabled);
+				this.state.set(enabled ? 'enabled' : 'disabled', undefined);
+			}
 		}();
 		instantiation.stub(IMissionControlSharingService, sharing);
 		instantiation.stub(IMissionControlAvailabilityService, { available: observableValue('available', true) });
@@ -367,7 +372,7 @@ suite('RemotesEditor', () => {
 			});
 		}
 
-		test('a failed stop keeps its failure and opens the log of the connection method it stopped', async () => {
+		test('a failed stop keeps its failure, opens the log of the connection method it stopped and retries the withdrawal', async () => {
 			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
 			const commands: string[] = [];
 			instantiation.stub(INotificationService, 'error', () => { });
@@ -388,11 +393,16 @@ suite('RemotesEditor', () => {
 			option(container, 'off').click();
 			await timeout(0);
 			const failed = read(container);
-			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
+			const failure = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
+			failure.querySelector<HTMLElement>('.monaco-link')!.click();
 			await timeout(0);
-			assert.deepStrictEqual({ failed, commands }, {
+			failure.querySelector<HTMLElement>('.monaco-button')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ failed, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
 				failed: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
+				retried: { selected: 'off', status: '', failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', showWindowLogActionId],
+				withdrawals: [false],
 			});
 		});
 
