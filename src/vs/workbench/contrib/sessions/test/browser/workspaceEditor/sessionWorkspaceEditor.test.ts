@@ -90,7 +90,11 @@ suite('SessionWorkspaceEditor', () => {
 		return () => Array.from(host.querySelectorAll('.monaco-status'), status => status.textContent).join('');
 	}
 
-	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error) {
+	/**
+	 * @param whenUpdated Holds each update until it resolves, as the workspaces service writes the file: the workspace is
+	 * listed as saved after, and the update resolves after that.
+	 */
+	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
 		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({ setupDelayedHover: () => Disposable.None }));
@@ -126,6 +130,7 @@ suite('SessionWorkspaceEditor', () => {
 			},
 			updateWorkspace: async (uri, update) => {
 				calls.push(`update ${uri.path} ${describe(update)}`);
+				await whenUpdated;
 				if (updateError) {
 					throw updateError;
 				}
@@ -304,6 +309,53 @@ suite('SessionWorkspaceEditor', () => {
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode","/work/extra"]}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}',
+			],
+		});
+	});
+
+	test('a change the user makes while a save is in progress stays, and saves, when the save lists the workspace as it saved it', async () => {
+		const saved = new DeferredPromise<void>();
+		const { container, widget, calls } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
+		const swatch = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(candidate => candidate.getAttribute('aria-label') === label)!;
+		swatch('Blue').click();
+		await timeout(0);
+		// Back to Green while Blue is still being saved
+		swatch('Green').click();
+		saved.complete();
+		await widget.flush();
+
+		assert.deepStrictEqual({ color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'), calls }, {
+			color: 'Green',
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiGreen"}',
+			],
+		});
+	});
+
+	test('a folder added elsewhere while a save is in progress, and removed elsewhere after it, stays removed', async () => {
+		const saved = new DeferredPromise<void>();
+		const extra = URI.file('/work/extra');
+		const { container, widget, calls, state, setWorkspace } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
+		const swatch = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(candidate => candidate.getAttribute('aria-label') === label)!;
+		swatch('Blue').click();
+		await timeout(0);
+		// Another window adds a folder while Blue is being saved, which the save keeps
+		setWorkspace({ ...agents, folders: [vscode, docs, extra] });
+		saved.complete();
+		await widget.flush();
+		const added = state().folders;
+		// Another window removes it again
+		setWorkspace({ ...agents, folders: [vscode, docs], color: 'terminal.ansiBlue' });
+		swatch('Red').click();
+		await widget.flush();
+
+		assert.deepStrictEqual({ added, removed: state().folders, calls }, {
+			added: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`],
+			removed: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`],
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiRed"}',
 			],
 		});
 	});
