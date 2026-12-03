@@ -679,6 +679,10 @@ class TestRemoteAgentHostLocationPreferenceService implements IRemoteAgentHostLo
 		this._onDidChangePreference.fire(hostKey);
 	}
 
+	readonly onDidChangeEditorBound = Event.None;
+	isEditorBound(): boolean { return false; }
+	setEditorBound(): void { }
+
 	dispose(): void {
 		this._onDidChangePreference.dispose();
 	}

@@ -3141,7 +3141,9 @@ suite('RemotesWidget', () => {
 				saveLabel: id === 'ssh:build' ? 'Save and Reconnect' : 'Save',
 				actionFlow: ['hint', 'buttons', 'feedback'],
 				saveDescribedByHintAndFeedback: true,
-				saveEffects: 'Your choice applies on the next connection. Existing sessions are not moved.',
+				saveEffects: id === 'ssh:build'
+					? 'Saving reconnects this environment so your choice applies right away. Existing sessions are not moved.'
+					: 'Your choice applies the next time you connect. Existing sessions are not moved.',
 				computerRequirements: 'Choose how agents run on this remote computer. Keep it awake and online while they work.',
 				tunnelLimits: id === 'tunnel:laptop' ? 'If this Dev Tunnel is shared by VS Code, keep that remote window open to stay connected.' : null,
 				explanationsAccessible: true,
@@ -4394,6 +4396,13 @@ suite('RemotesWidget', () => {
 			group: ['Open SSH Configuration', '---', 'Open Setup Guide'],
 			changes: [{ id: 'ssh:build', action: 'rename' }],
 		});
+	});
+
+	test('an editor-bound Dev Tunnel does not offer its run behavior', () => {
+		const { parent, model } = createWidget();
+		model.remotes.set(model.remotes.get().map(item => item.id === 'tunnel:laptop' ? { ...item, editorBound: true } : item), undefined);
+		assert.deepStrictEqual(menuLabels(getMenuActions(parent, 'tunnel:laptop')),
+			['Connect', '---', 'Hide from Environment Picker', '---', 'Rename...', 'Troubleshoot Connection...', 'Delete Dev Tunnel...']);
 	});
 
 	test('Shift+F10 on a focused row scrolled out of view reveals the row and anchors its context menu there', () => {
