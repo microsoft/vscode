@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Codicon } from '../../../../../base/common/codicons.js';
 import { createCommandUri, IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -33,7 +32,7 @@ import { ISessionsService } from '../sessionsService.js';
 
 export const OPEN_SESSION_ON_WEB_COMMAND_ID = 'sessions.openOnWeb';
 export const OPEN_SESSION_ON_MOBILE_COMMAND_ID = 'sessions.openOnMobile';
-const CLOUD_SESSION_READY_NOTIFICATION_ID = 'cloudSession.openOnWebAndMobile';
+const OPEN_ON_NOTIFICATION_ID = 'cloudSession.openOnWebAndMobile';
 
 const OpenOnEnabledContext = ContextKeyExpr.and(ChatContextKeys.enabled, ContextKeyExpr.has(`config.${AgentHostOpenOnWebAndMobileSettingId}`));
 
@@ -167,45 +166,47 @@ MenuRegistry.appendMenuItems([
 ]);
 
 /**
- * The note in the transcript of a cloud session, under its first request, with links that continue the session on the
+ * The line in the transcript of a cloud session, under its first request, with links that continue the session on the
  * web and in GitHub Mobile.
  */
-export function createCloudSessionReadyNotification(isEnabled: () => boolean, offerWeb = !isWeb): IChatInputNotification {
+export function createOpenOnNotification(isEnabled: () => boolean, offerWeb = !isWeb): IChatInputNotification {
 	return {
-		id: CLOUD_SESSION_READY_NOTIFICATION_ID,
+		id: OPEN_ON_NOTIFICATION_ID,
 		placement: 'transcript',
-		telemetryId: CLOUD_SESSION_READY_NOTIFICATION_ID,
+		telemetryId: OPEN_ON_NOTIFICATION_ID,
 		severity: ChatInputNotificationSeverity.Info,
-		icon: Codicon.pass,
-		message: localize('cloudSessionReady', "Cloud session is ready."),
+		plain: true,
+		message: offerWeb
+			? localize('openOnNotification.webAndMobile', "Also available on web and mobile.")
+			: localize('openOnNotification.mobile', "Also available on mobile."),
 		description: undefined,
 		actions: [],
 		when: context => isEnabled() && getCloudSandboxTaskId(context.sessionResource) !== undefined,
-		resolveBody: context => ({ description: getCloudSessionReadyDescription(context.sessionResource!, offerWeb), actions: [] }),
+		resolveBody: context => ({ description: getOpenOnDescription(context.sessionResource!, offerWeb), actions: [] }),
 		dismissible: false,
 		autoDismissOnMessage: false,
 	};
 }
 
-function getCloudSessionReadyDescription(sessionResource: URI, offerWeb: boolean): IMarkdownString {
+function getOpenOnDescription(sessionResource: URI, offerWeb: boolean): IMarkdownString {
 	const mobile = createCommandUri(OPEN_SESSION_ON_MOBILE_COMMAND_ID, sessionResource.toString()).toString();
 	const value = offerWeb
-		? localize({ key: 'cloudSessionReady.webAndMobile', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "Also available on [web]({0}) and [mobile]({1}).", createCommandUri(OPEN_SESSION_ON_WEB_COMMAND_ID, sessionResource.toString()).toString(), mobile)
-		: localize({ key: 'cloudSessionReady.mobile', comment: ['{Locked="]({0})"}'] }, "Also available on [mobile]({0}).", mobile);
+		? localize({ key: 'openOnNotification.webAndMobileLinks', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "Also available on [web]({0}) and [mobile]({1}).", createCommandUri(OPEN_SESSION_ON_WEB_COMMAND_ID, sessionResource.toString()).toString(), mobile)
+		: localize({ key: 'openOnNotification.mobileLink', comment: ['{Locked="]({0})"}'] }, "Also available on [mobile]({0}).", mobile);
 	return new MarkdownString(value, { isTrusted: { enabledCommands: [OPEN_SESSION_ON_WEB_COMMAND_ID, OPEN_SESSION_ON_MOBILE_COMMAND_ID] } });
 }
 
-class CloudSessionReadyNotificationContribution extends Disposable implements IWorkbenchContribution {
+class OpenOnNotificationContribution extends Disposable implements IWorkbenchContribution {
 
-	static readonly ID = 'workbench.contrib.cloudSessionReadyNotification';
+	static readonly ID = 'workbench.contrib.openOnNotification';
 
 	constructor(
 		@IChatInputNotificationService notificationService: IChatInputNotificationService,
 		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
-		notificationService.setNotification(createCloudSessionReadyNotification(() => configurationService.getValue<boolean>(AgentHostOpenOnWebAndMobileSettingId) === true));
-		this._register(toDisposable(() => notificationService.deleteNotification(CLOUD_SESSION_READY_NOTIFICATION_ID)));
+		notificationService.setNotification(createOpenOnNotification(() => configurationService.getValue<boolean>(AgentHostOpenOnWebAndMobileSettingId) === true));
+		this._register(toDisposable(() => notificationService.deleteNotification(OPEN_ON_NOTIFICATION_ID)));
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AgentHostOpenOnWebAndMobileSettingId)) {
 				notificationService.refresh();
@@ -214,4 +215,4 @@ class CloudSessionReadyNotificationContribution extends Disposable implements IW
 	}
 }
 
-registerWorkbenchContribution2(CloudSessionReadyNotificationContribution.ID, CloudSessionReadyNotificationContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(OpenOnNotificationContribution.ID, OpenOnNotificationContribution, WorkbenchPhase.AfterRestored);

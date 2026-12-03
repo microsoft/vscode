@@ -15,7 +15,7 @@ import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../.
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IAgentSession, IMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { IChatInputNotificationContext, resolveChatInputNotificationBody } from '../../../chat/browser/widget/input/chatInputNotificationService.js';
-import { createCloudSessionReadyNotification, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
+import { createOpenOnNotification, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
 import { Menus, SessionHeaderMenus } from '../../browser/menus.js';
 import { getAgentsWebSessionLink, parseAgentsWebSessionLink } from '../../common/agentsWebLink.js';
 
@@ -110,10 +110,10 @@ suite('Open on', () => {
 		});
 	});
 
-	test('notes in the transcript of a cloud session that it is also available on the web and mobile, while the setting is on', () => {
+	test('notes in the transcript of a cloud session, as a plain line, that it is also available on the web and mobile, while the setting is on', () => {
 		let enabled = false;
 		const resolve = (sessionResource: URI | undefined, offerWeb = true) => {
-			const notification = createCloudSessionReadyNotification(() => enabled, offerWeb);
+			const notification = createOpenOnNotification(() => enabled, offerWeb);
 			const context: IChatInputNotificationContext = {
 				sessionType: undefined,
 				sessionResource,
@@ -129,28 +129,30 @@ suite('Open on', () => {
 				const command = URI.parse(groups!.href);
 				return `${groups!.label} ${command.scheme}:${command.path} ${JSON.parse(decodeURIComponent(command.query)).join()}`;
 			});
-			return body && { placement: notification.placement, message: notification.message, links, trusted: description?.isTrusted };
+			return body && { placement: notification.placement, plain: notification.plain, message: notification.message, links, trusted: description?.isTrusted };
 		};
 
 		const disabled = resolve(taskResource);
 		enabled = true;
+		const onWeb = resolve(taskResource, false);
 		assert.deepStrictEqual({
 			disabled,
 			cloudSession: resolve(taskResource),
-			cloudSessionOnWeb: resolve(taskResource, false)?.links,
+			cloudSessionOnWeb: onWeb && { message: onWeb.message, links: onWeb.links },
 			otherSession: resolve(URI.parse('agent-host-copilotcli:/local')),
 		}, {
 			disabled: undefined,
 			cloudSession: {
 				placement: 'transcript',
-				message: 'Cloud session is ready.',
+				plain: true,
+				message: 'Also available on web and mobile.',
 				links: [
 					'web command:sessions.openOnWeb cloud-sandbox-task:/task-1',
 					'mobile command:sessions.openOnMobile cloud-sandbox-task:/task-1',
 				],
 				trusted: { enabledCommands: ['sessions.openOnWeb', 'sessions.openOnMobile'] },
 			},
-			cloudSessionOnWeb: ['mobile command:sessions.openOnMobile cloud-sandbox-task:/task-1'],
+			cloudSessionOnWeb: { message: 'Also available on mobile.', links: ['mobile command:sessions.openOnMobile cloud-sandbox-task:/task-1'] },
 			otherSession: undefined,
 		});
 	});
