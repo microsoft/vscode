@@ -384,7 +384,7 @@ suite('RemotesEditor', () => {
 			});
 		}
 
-		test('a failed stop keeps its failure after reopening, opens the log of the connection method it stopped and retries the withdrawal', async () => {
+		test('a failed stop keeps its failure after reopening, opens the log of the connection method it stopped, and choosing Off again retries the withdrawal', async () => {
 			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
 			const commands: string[] = [];
 			instantiation.stub(INotificationService, 'error', () => { });
@@ -412,7 +412,7 @@ suite('RemotesEditor', () => {
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			const reopened = read(container);
-			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-button')!.click();
+			option(container, 'off').click();
 			await timeout(0);
 			assert.deepStrictEqual({ failed, reopened, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
 				failed: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },

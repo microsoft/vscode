@@ -116,7 +116,8 @@ export class ThisComputerSection extends Disposable {
 		this.radio.domNode.classList.add('remotes-this-computer-options');
 		this.radio.domNode.setAttribute('aria-labelledby', labelId);
 		this.domNode.appendChild(this.radio.domNode);
-		this._register(this.radio.onDidSelect(index => { void this.sharing.selectMethod(this.methods[index]); }));
+		// Activating the selected option applies it again, so choosing Off again retries a failed stop.
+		this._register(this.radio.onDidActivate(index => { void this.sharing.selectMethod(this.methods[index]); }));
 
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-this-computer-policy', { id: generateUuid() }));
