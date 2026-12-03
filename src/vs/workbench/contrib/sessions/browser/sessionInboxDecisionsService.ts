@@ -46,12 +46,17 @@ const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritie
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
 
 interface IStoredAnswer extends ISessionInboxDecision {
-	/** The session's Inbox activity when it was asked about; a different activity needs a new answer. */
+	/** The session's Inbox activity when it was last asked whether it needs the user; a different activity needs a new answer. */
 	readonly activity: string;
-	/** Whether it was asked if the session needs the user. */
+	/** Whether it was asked if the session needs the user at {@link activity}. */
 	readonly askedNeedsYou: boolean;
 	/** Identifies the `inbox.md` priorities it was asked about; empty when it wasn't. */
 	readonly areas: string;
+	/**
+	 * The session's title when it was asked about priorities. A session's topic rarely changes as it works, so a match
+	 * holds until its title or the priorities change, rather than on every activity of a working session.
+	 */
+	readonly focusTitle?: string;
 }
 
 interface IFocusAreas {
@@ -61,16 +66,16 @@ interface IFocusAreas {
 
 interface ICandidate {
 	readonly session: ISession;
-	/** Finished without a notification, so only its last message can tell whether it needs the user. */
+	/** Finished and untriaged without a notification, so only its last message can tell whether it needs the user. */
 	readonly canNeedYou: boolean;
 }
 
 /**
- * Asks the local Agent Host's decision model about sessions, one at a time, and remembers each answer until the session's
- * activity or the questions change. Each question has its own experiment-controlled setting: whether a finished session
- * without a notification needs the user, in any grouping of the sessions list, and, with Inbox, which of the user's
- * `inbox.md` priorities any session that isn't working matches. A failure pauses asking for as long as the service asks, so a user without decisions
- * doesn't send a request per session.
+ * Asks the local Agent Host's decision model about sessions, one at a time, and remembers each answer. Each question has
+ * its own experiment-controlled setting: whether a finished session without a notification needs the user, in any
+ * grouping of the sessions list, until its activity changes; and, with Inbox, which of the user's `inbox.md` priorities a
+ * session in any Inbox section matches, until its title or the priorities change. A failure pauses asking for as long as
+ * the service asks, so a user without decisions doesn't send a request per session.
  */
 export class SessionInboxDecisionsService extends Disposable implements ISessionInboxDecisionsService {
 	declare readonly _serviceBrand: undefined;
@@ -150,12 +155,13 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			for (const { session, canNeedYou } of candidates.read(reader)) {
 				// A changed question keeps the previous answer until the new one arrives, so rows don't jump twice.
 				const answer = answers.get(session.sessionId);
-				if (answer && isSameSessionInboxActivity(answer.activity, getSessionInboxActivity(session, reader))) {
-					result.set(session.sessionId, {
-						needsYou: needsYou && canNeedYou && answer.needsYou,
-						...(answer.focusArea !== undefined && listed.has(answer.focusArea) ? { focusArea: answer.focusArea } : {}),
-					});
+				if (!answer) {
+					continue;
 				}
+				result.set(session.sessionId, {
+					needsYou: needsYou && canNeedYou && answer.needsYou && isSameSessionInboxActivity(answer.activity, getSessionInboxActivity(session, reader)),
+					...(answer.focusArea !== undefined && listed.has(answer.focusArea) ? { focusArea: answer.focusArea } : {}),
+				});
 			}
 			return result;
 		});
@@ -205,37 +211,51 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const historyRetries = this._historyRetries.read(reader);
 			const now = Date.now();
 			for (const { session, canNeedYou } of candidates.read(reader)) {
-				const questions: IInboxDecisionQuestions = { needsYou: askNeedsYou && canNeedYou, areas };
-				if ((!questions.needsYou && !areas.length) || (historyRetries.get(session.sessionId) ?? 0) > now) {
+				if ((historyRetries.get(session.sessionId) ?? 0) > now) {
 					continue;
 				}
 				const activity = getSessionInboxActivity(session, reader);
+				const title = session.title.read(reader);
 				const answer = answers.get(session.sessionId);
-				if (!answer || !isSameSessionInboxActivity(answer.activity, activity) || (questions.needsYou && !answer.askedNeedsYou) || (areas.length && answer.areas !== focus.key)) {
-					void this.ask(session, activity, questions, areas.length ? focus.key : '');
+				// Ask only what the stored answer doesn't cover yet.
+				const questions: IInboxDecisionQuestions = {
+					needsYou: askNeedsYou && canNeedYou && !(answer?.askedNeedsYou && isSameSessionInboxActivity(answer.activity, activity)),
+					areas: areas.length && !(answer && answer.areas === focus.key && answer.focusTitle === title) ? areas : [],
+				};
+				if (questions.needsYou || questions.areas.length) {
+					void this.ask(session, activity, title, questions, focus.key);
 					return;
 				}
 			}
 		}));
 	}
 
-	/** An untriaged session that isn't working, whose last message is settled enough to ask about. */
+	/**
+	 * A session that any Inbox section lists, so its priorities can order it there, working and triaged ones included. Only a
+	 * finished, untriaged one can need the user.
+	 */
 	private getCandidate(session: ISession, reader: IReader): ICandidate | undefined {
 		const status = session.status.read(reader);
-		if (session.isArchived.read(reader) || (status !== SessionStatus.Completed && status !== SessionStatus.NeedsInput && status !== SessionStatus.Error)
-			|| this.sessionsListModelService.getInboxState(session, reader)) {
+		if (session.isArchived.read(reader) || status === SessionStatus.Untitled) {
 			return undefined;
 		}
 		const attention = this.sessionAttentionService.sessionAttention.read(reader).get(session.sessionId);
-		if (attention?.isHistoricalCompletion) {
+		const state = this.sessionsListModelService.getInboxState(session, reader);
+		if (attention?.isHistoricalCompletion || (state?.kind === 'done' && state.isHistoricalCompletion)) {
 			return undefined;
 		}
-		return { session, canNeedYou: status === SessionStatus.Completed && getSessionInboxPriority(session, attention, reader) === InboxNotificationPriority.Later };
+		return { session, canNeedYou: !state && status === SessionStatus.Completed && getSessionInboxPriority(session, attention, reader) === InboxNotificationPriority.Later };
 	}
 
-	private async ask(session: ISession, activity: string, questions: IInboxDecisionQuestions, areas: string): Promise<void> {
+	private async ask(session: ISession, activity: string, title: string, questions: IInboxDecisionQuestions, areasKey: string): Promise<void> {
 		this._asking.set(session.sessionId, undefined);
-		const asked = { activity, askedNeedsYou: questions.needsYou, areas };
+		// Keeps what the stored answer has for the question that isn't asked.
+		const previous = this._answers.get().get(session.sessionId);
+		const record = (needsYou: boolean, focusArea: string | undefined) => this.setAnswer(session.sessionId, {
+			...(questions.needsYou ? { activity, askedNeedsYou: true, needsYou } : { activity: previous?.activity ?? '', askedNeedsYou: previous?.askedNeedsYou ?? false, needsYou: previous?.needsYou ?? false }),
+			...(questions.areas.length ? { areas: areasKey, focusTitle: title, ...(focusArea !== undefined ? { focusArea } : {}) }
+				: { areas: previous?.areas ?? '', ...(previous?.focusTitle !== undefined ? { focusTitle: previous.focusTitle } : {}), ...(previous?.focusArea !== undefined ? { focusArea: previous.focusArea } : {}) }),
+		});
 		try {
 			let lastMessage: string | undefined;
 			try {
@@ -247,13 +267,14 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				return;
 			}
 			this.clearHistoryRetry(session.sessionId);
-			const request = lastMessage ? buildInboxDecisionsRequest({ title: session.title.get(), lastMessage }, questions) : undefined;
+			// Without a last message, such as a working session's first turn, its title can still match a priority.
+			const request = buildInboxDecisionsRequest({ title, lastMessage: lastMessage ?? '' }, { needsYou: questions.needsYou && !!lastMessage, areas: questions.areas });
 			if (!request) {
-				this.setAnswer(session.sessionId, { ...asked, needsYou: false });
+				record(false, undefined);
 				return;
 			}
-			const result = await this.agentHostService.askDecisions!(request, this._token);
-			this.setAnswer(session.sessionId, { ...asked, ...readInboxDecision(result, questions.areas) });
+			const result = readInboxDecision(await this.agentHostService.askDecisions!(request, this._token), questions.areas);
+			record(result.needsYou, result.focusArea);
 		} catch (error) {
 			if (this._store.isDisposed || isCancellationError(error)) {
 				return;
@@ -261,7 +282,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const data = agentDecisionErrorData(error);
 			if (data?.kind === 'invalidRequest' || data?.kind === 'tooLarge') {
 				// Asking again about the same session would fail the same way.
-				this.setAnswer(session.sessionId, { ...asked, needsYou: false });
+				record(false, undefined);
 				return;
 			}
 			const retryMs = Math.max(MIN_RETRY_MS, data?.retryAfterMs ?? DEFAULT_RETRY_MS);
@@ -379,7 +400,8 @@ function isStoredAnswerEntry(entry: unknown): entry is [string, IStoredAnswer] {
 	}
 	const answer = entry[1] as Partial<IStoredAnswer> | null;
 	return typeof answer === 'object' && answer !== null && typeof answer.activity === 'string' && typeof answer.askedNeedsYou === 'boolean' && typeof answer.areas === 'string'
-		&& typeof answer.needsYou === 'boolean' && (answer.focusArea === undefined || typeof answer.focusArea === 'string');
+		&& typeof answer.needsYou === 'boolean' && (answer.focusArea === undefined || typeof answer.focusArea === 'string')
+		&& (answer.focusTitle === undefined || typeof answer.focusTitle === 'string');
 }
 
 registerSingleton(ISessionInboxDecisionsService, SessionInboxDecisionsService, InstantiationType.Delayed);

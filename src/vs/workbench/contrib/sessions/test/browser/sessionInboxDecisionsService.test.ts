@@ -37,6 +37,7 @@ suite('SessionInboxDecisionsService', () => {
 
 	interface ITestSession {
 		readonly session: ISession;
+		readonly title: ISettableObservable<string>;
 		readonly updatedAt: ISettableObservable<Date>;
 		readonly lastTurnEnd: ISettableObservable<Date | undefined>;
 		/** Undefined while the session's chat history cannot load. */
@@ -44,12 +45,13 @@ suite('SessionInboxDecisionsService', () => {
 	}
 
 	function createSession(id: string, lastMessage: string | undefined, status = SessionStatus.Completed): ITestSession {
+		const title = observableValue('title', `Session ${id}`);
 		const updatedAt = observableValue('updatedAt', new Date(100));
 		const lastTurnEnd = observableValue<Date | undefined>('lastTurnEnd', undefined);
 		const chat = upcastPartial<IChat>({ resource: URI.parse(`test:///chat/${id}`) });
 		const session = upcastPartial<ISession>({
 			sessionId: id,
-			title: observableValue('title', `Session ${id}`),
+			title,
 			status: observableValue('status', status),
 			loading: observableValue('loading', false),
 			updatedAt,
@@ -57,10 +59,10 @@ suite('SessionInboxDecisionsService', () => {
 			isArchived: observableValue('isArchived', false),
 			mainChat: observableValue('mainChat', chat),
 		});
-		return { session, updatedAt, lastTurnEnd, lastMessage };
+		return { session, title, updatedAt, lastTurnEnd, lastMessage };
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean } = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[] } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -84,7 +86,7 @@ suite('SessionInboxDecisionsService', () => {
 			upcastPartial<IAgentHostService>({ askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); } }),
 			upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event, getSessions: () => sessions.map(({ session }) => session) }),
 			upcastPartial<ISessionAttentionService>({ sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map()) }),
-			upcastPartial<ISessionsListModelService>({ getInboxState: () => undefined }),
+			upcastPartial<ISessionsListModelService>({ getInboxState: (session: ISession) => settings.onHold?.includes(session.sessionId) ? { kind: 'hold' } : undefined }),
 			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: async () => undefined }),
 			upcastPartial<IFileService>({
 				readFile: async () => {
@@ -133,7 +135,7 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.requests, requests => requests.length === 4);
 		await timeout(1_000);
 
-		assert.deepStrictEqual({ first, askedAfterActivity: fixture.requests.get().length }, {
+		assert.deepStrictEqual({ first, askedAfterActivity: fixture.requests.get().slice(3).map(request => request.questions.map(q => q.name)) }, {
 			first: {
 				// A session waiting for input already has a notification, so it is only asked about priorities.
 				asked: [['needsYou', 'focusArea'], ['needsYou', 'focusArea'], ['focusArea']],
@@ -143,7 +145,8 @@ suite('SessionInboxDecisionsService', () => {
 					['input', { needsYou: false }],
 				],
 			},
-			askedAfterActivity: 4,
+			// Only whether it needs the user depends on activity; its title, and so its priority, is unchanged.
+			askedAfterActivity: [['needsYou']],
 		});
 	}));
 
@@ -264,6 +267,40 @@ suite('SessionInboxDecisionsService', () => {
 			asked: [['needsYou']],
 			decisions: [['a', { needsYou: true }]],
 			triggers: [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`],
+		});
+	}));
+
+	test('asks working and triaged sessions about priorities, again only when the title or priorities change', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const working = createSession('working', undefined, SessionStatus.InProgress);
+		working.lastMessage = '';
+		const held = createSession('held', 'Waiting on a review.');
+		const fixture = createFixture([working, held], '## Keyboard navigation', async () => ({
+			model: 'm',
+			answers: [{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] }],
+		}), { needsYou: true, priorities: true, onHold: ['held'] });
+		await waitForState(fixture.service.decisions, decisions => decisions.size === 2);
+		const first = { asked: fixture.requests.get().map(request => request.questions.map(q => q.name)), decisions: [...fixture.service.decisions.get()] };
+
+		working.updatedAt.set(new Date(300), undefined);
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [working.session] });
+		await timeout(1_000);
+		const afterActivity = fixture.requests.get().length;
+
+		working.title.set('Tree keyboard navigation', undefined);
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [working.session] });
+		await waitForState(fixture.requests, requests => requests.length === 3);
+
+		assert.deepStrictEqual({ first, afterActivity, afterTitle: fixture.requests.get().length }, {
+			first: {
+				// Neither can need the user: one is working, the other is on hold.
+				asked: [['focusArea'], ['focusArea']],
+				decisions: [
+					['working', { needsYou: false, focusArea: 'Keyboard navigation' }],
+					['held', { needsYou: false, focusArea: 'Keyboard navigation' }],
+				],
+			},
+			afterActivity: 2,
+			afterTitle: 3,
 		});
 	}));
 });
