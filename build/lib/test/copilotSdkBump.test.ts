@@ -298,7 +298,7 @@ suite('Copilot SDK bump', () => {
 		test.after(() => rmSync(workspace, { recursive: true, force: true }));
 	});
 
-	test('publish refuses other refs and deletes the branch when the pull request can\'t be opened', async () => {
+	test('publish refuses other refs, deletes the branch when the pull request can\'t be opened and outputs the commit it opened', async () => {
 		const workspace = mkdtempSync(path.join(tmpdir(), 'copilot-sdk-bump-'));
 		try {
 			mkdirSync(path.join(workspace, 'remote'));
@@ -330,16 +330,34 @@ suite('Copilot SDK bump', () => {
 				'DELETE /repos/microsoft/vscode/git/refs/heads/copilot-sdk-bump/2.0.7',
 			]);
 			assert.deepEqual(github.calls.find(call => call.route.endsWith('/git/trees'))!.parameters.tree, ['package.json', 'remote/package.json', 'pnpm-lock.yaml', 'remote/pnpm-lock.yaml'].map(file => ({ path: file, mode: '100644', type: 'blob', sha: 'blob' })));
+
+			// The agent job runs its host steps only when the branch is still at head_sha.
+			const opened = fakeCore();
+			await publish(fakeGitHub({
+				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
+				'POST /repos/{owner}/{repo}/git/blobs': { sha: 'blob' },
+				'POST /repos/{owner}/{repo}/git/trees': { sha: 'tree1' },
+				'POST /repos/{owner}/{repo}/git/commits': { sha: 'commit1' },
+				'POST /repos/{owner}/{repo}/git/refs': {},
+				'POST /repos/{owner}/{repo}/pulls': { number: 7, html_url: 'https://github.com/microsoft/vscode/pull/7' },
+				'POST /repos/{owner}/{repo}/issues/{issue_number}/labels': {},
+			}), { ref: 'refs/heads/main', repo }, opened.core, env);
+			assert.deepEqual(opened.outputs, { pr_number: '7', branch: 'copilot-sdk-bump/2.0.7', head_sha: 'commit1' });
 		} finally {
 			rmSync(workspace, { recursive: true, force: true });
 		}
 	});
 
 	test('the compiled workflow keeps the agent away from the manifests, the token and other pull requests', () => {
-		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { jobs: Record<string, { permissions?: Record<string, string>; steps?: { name?: string; env?: Record<string, string> }[] }> };
+		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { jobs: Record<string, { permissions?: Record<string, string>; steps?: { name?: string; uses?: string; env?: Record<string, string> }[] }> };
 		for (const [name, write] of Object.entries(lock.jobs).map(([name, job]) => [name, Object.entries(job.permissions ?? {}).filter(([, access]) => access === 'write').map(([scope]) => scope)] as const)) {
-			assert.ok(write.every(scope => scope === 'copilot-requests') || ['prepare', 'safe_outputs', 'conclusion'].includes(name), `${name} has ${write.join(', ')} write`);
+			// gh-aw's activation job, which runs no repository or agent code, mints OIDC tokens for its own checks.
+			assert.ok(write.every(scope => scope === 'copilot-requests' || (scope === 'id-token' && name === 'activation')) || ['prepare', 'safe_outputs', 'conclusion'].includes(name), `${name} has ${write.join(', ')} write`);
 		}
+		const agentSteps = lock.jobs.agent.steps!;
+		const guard = agentSteps.findIndex(step => step.name === 'Check that the bump branch is the verified commit');
+		assert.ok(guard !== -1 && guard < agentSteps.findIndex(step => step.uses?.startsWith('./')));
+		assert.equal(agentSteps[guard].env!.EXPECTED_SHA, '${{ needs.prepare.outputs.head_sha }}');
 		const config = JSON.parse(lock.jobs.safe_outputs.steps!.find(step => step.name === 'Process Safe Outputs')!.env!.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
 		const push = config.push_to_pull_request_branch;
 		assert.equal(push.protected_files_policy, 'blocked');
