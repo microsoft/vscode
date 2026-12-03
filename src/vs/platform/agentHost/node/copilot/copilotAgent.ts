@@ -133,7 +133,7 @@ import { IByokLmBridgeRegistry } from '../byokLmBridgeRegistry.js';
 import { IByokLmProxyService } from './byokLmProxyService.js';
 import { detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IAgentHostWorktreeResumeService, SessionWorkingDirectoryMissingError } from '../shared/worktreeIsolation.js';
 import { buildSessionEventLogFromTurns, IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, serializeImportedToolCalls, serializeImportedTurnDurations } from './buildSessionEvents.js';
-import { asksForNextActionPrediction, CopilotNextActionPredictionHub, nextActionPredictionOptions } from './copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionHub, nextActionPredictionOptions } from './copilotNextActionPrediction.js';
 import { CopilotAgentSession, CopilotProjectExtensionRevocationError, createCanvasConsentExpiredError, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
 import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
@@ -1829,7 +1829,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		this._register(this._configurationService.onDidRootConfigChange(() => this._updateModelRouterCatalog()));
 		// A released chat asks for Next Action Prediction as its resume will, from the user's settings of now.
 		this._register(this._configurationService.onDidRootConfigChange(() => {
-			if (!asksForNextActionPrediction(nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key)))) {
+			if (nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key)).enabled !== true) {
 				this.nextActionPrediction.stopServingReleased();
 			}
 		}));

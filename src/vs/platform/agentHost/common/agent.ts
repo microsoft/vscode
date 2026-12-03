@@ -2163,7 +2163,7 @@ export interface IAgentNextActionPrediction {
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
 	/** A client's unsent text of one of a chat's input boxes. */
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
-	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
+	reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
 	/** Drops a disconnected client's presence and input. */
 	clientDisconnected(clientId: string): void;
 }

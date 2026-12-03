@@ -3994,7 +3994,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					return invalid(error?.message ?? 'chat must be a visible Agent Host chat URI');
 				}
 				const { chat: _chat, ...request } = content;
-				return nap.reportSessions(chat, request);
+				return nap.reportSessions(chat, client.clientId, request);
 			}
 		}
 		return undefined;

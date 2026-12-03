@@ -8558,7 +8558,7 @@ export class CopilotAgentSession extends Disposable {
 			this._chatChannelUri,
 			wrapper.session,
 			wrapper.onNextActionPredictionChanged,
-			wrapper.launchNextActionPrediction,
+			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,
 		));
 		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
@@ -8606,6 +8606,8 @@ export class CopilotAgentSession extends Disposable {
 	 * Changes apply in order; one that fails stays unapplied, so the next change retries it.
 	 */
 	private _syncNextActionPredictionOptions(): Promise<void> {
+		// Revocation must not wait for a queued SDK update or depend on its success.
+		this._nextActionPrediction?.setShareClientData(this._nextActionPredictionOptionsNow().enabled === true);
 		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
 		return this._nextActionPredictionSync;
 	}

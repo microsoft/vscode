@@ -1039,7 +1039,7 @@ export const platformRootSchema = createSchema({
 	}),
 	[AgentHostNextActionPredictionEnabledConfigKey]: configuredValueProperty<boolean>(
 		localize('agentHost.config.nextActionPredictionEnabled.title', "Next Action Prediction"),
-		localize('agentHost.config.nextActionPredictionEnabled.description', "VS Code's `chat.nextActionPrediction.enabled` setting, when the user set it. When `true`, Copilot sessions ask the runtime for suggestions of the user's next message and for steers while they run."),
+		localize('agentHost.config.nextActionPredictionEnabled.description', "When explicitly enabled, Copilot sessions request suggestions and may share drafts and other chat sessions from opted-in clients. When unset, suggestions follow the runtime rollout without sharing this additional data."),
 		{ type: 'boolean' }),
 	[AgentHostNextActionPredictionWorkIqConfigKey]: configuredValueProperty<boolean>(
 		localize('agentHost.config.nextActionPredictionWorkIq.title', "Next Action Prediction: Work IQ"),

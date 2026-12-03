@@ -1046,7 +1046,7 @@ export interface IAgentServiceNextActionPrediction {
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
 	/** A client's unsent text in one of a chat's inputs, from its AHP actions. */
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
-	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
+	reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
 	clientDisconnected(clientId: string): void;
 }
 

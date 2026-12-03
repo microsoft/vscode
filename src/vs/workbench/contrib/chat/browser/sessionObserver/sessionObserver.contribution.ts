@@ -39,7 +39,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	properties: {
 		[NextActionPredictionEnabledSettingId]: {
 			type: 'boolean',
-			markdownDescription: localize('chat.nextActionPrediction.enabled', "Enable Next Action Prediction, which drafts the next message to your agent sessions and suggests a correction while they run. Copilot sessions in the agent host take it up at once. Unset, Next Action Prediction follows its rollout (on for staff)."),
+			markdownDescription: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. When you explicitly enable this setting, VS Code also shares unsent drafts and other chat sessions with the Copilot runtime for these suggestions. When unset, suggestions follow the runtime rollout without sharing this additional data."),
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
