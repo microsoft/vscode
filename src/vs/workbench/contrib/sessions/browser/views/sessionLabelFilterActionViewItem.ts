@@ -9,6 +9,7 @@ import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../../b
 import { IAction, Separator, toAction } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
+import { DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
@@ -24,13 +25,12 @@ const $ = DOM.$;
 
 /**
  * The dropdown of the Sessions view's header that filters its list by label and names the labels it shows. Picking a
- * label shows its sessions alone; Ctrl+picking it (Cmd on macOS) adds it to the labels shown, or removes it.
+ * label shows its sessions alone; picking it with Ctrl (Cmd on macOS) or Shift adds it to the labels shown, or removes it.
  */
 export class SessionLabelFilterActionViewItem extends BaseActionViewItem {
 
 	private readonly showMenuAction: IAction;
-	// Listens to the keys before the menu opens, as an HTML menu does not pass the modifiers of its click
-	private readonly modifierKeys = DOM.ModifierKeyEmitter.getInstance();
+	private readonly menuListeners = this._register(new MutableDisposable<DisposableStore>());
 	private labelElement: HTMLElement | undefined;
 
 	constructor(
@@ -86,8 +86,8 @@ export class SessionLabelFilterActionViewItem extends BaseActionViewItem {
 		const names = this.getSelectedNames(labels, selected);
 		const modifier = isMacintosh ? localize('cmdKey', "Cmd") : localize('ctrlKey', "Ctrl");
 		return names.length === 0
-			? localize('labelFilterAll', "Filter by Label: all labels. {0}+Click a label to show it with others.", modifier)
-			: localize('labelFilterSome', "Filter by Label: {0}. {1}+Click a label to add or remove it.", names.join(', '), modifier);
+			? localize('labelFilterAll', "Filter by Label: all labels. {0}+Click or Shift+Click a label to show it with others.", modifier)
+			: localize('labelFilterSome', "Filter by Label: {0}. {1}+Click or Shift+Click a label to add or remove it.", names.join(', '), modifier);
 	}
 
 	private getSelection(): { readonly labels: readonly ISessionLabel[]; readonly selected: ReadonlySet<string> } {
@@ -106,13 +106,23 @@ export class SessionLabelFilterActionViewItem extends BaseActionViewItem {
 			return;
 		}
 		const { labels, selected } = this.getSelection();
-		// A native menu passes the modifiers of the click that picks an item, before it runs the item; an HTML menu does not
-		let nativeEvent: IContextMenuEvent | undefined;
+		// The modifiers of the click or key that picks an item: a native menu passes those of its click before it runs the
+		// item, but an HTML menu passes none, so the window's events tell them while it shows
+		let modifiers: IContextMenuEvent | undefined;
+		const record = (event: MouseEvent | KeyboardEvent) => modifiers = { ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey };
+		const targetWindow = DOM.getWindow(element);
+		const listeners = this.menuListeners.value = new DisposableStore();
+		listeners.add(DOM.addDisposableListener(targetWindow, DOM.EventType.MOUSE_UP, record, true));
+		listeners.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_DOWN, event => {
+			if (event.key === 'Enter' || event.key === ' ') {
+				record(event);
+			}
+		}, true));
 		const pick = (id: string, label: string, labelId: string) => toAction({
 			id,
 			label,
 			checked: selected.has(labelId),
-			run: () => this.pick(labelId, nativeEvent),
+			run: () => this.pick(labelId, modifiers),
 		});
 		const actions: IAction[] = [
 			toAction({ id: 'sessions.labelFilter.all', label: localize('allLabels', "All Labels"), checked: selected.size === 0, run: () => this.filters.clearSelectedLabels() }),
@@ -127,20 +137,22 @@ export class SessionLabelFilterActionViewItem extends BaseActionViewItem {
 			getAnchor: () => element,
 			getActions: () => actions,
 			getActionsContext: event => {
-				nativeEvent = event;
+				if (event) {
+					modifiers = event;
+				}
 				return undefined;
 			},
-			onHide: () => element.setAttribute('aria-expanded', 'false'),
+			// Both menus hide before they run the picked item, which keeps the modifiers it picked with
+			onHide: () => {
+				element.setAttribute('aria-expanded', 'false');
+				this.menuListeners.clear();
+			},
 		});
 	}
 
-	/**
-	 * Shows the sessions of `labelId` alone, or with Ctrl held (Cmd on macOS), adds it to the labels shown or removes it: as the
-	 * click of a native menu has it, else as the window's key state has it.
-	 */
-	private pick(labelId: string, nativeEvent: IContextMenuEvent | undefined): void {
-		const modifiers = nativeEvent ?? this.modifierKeys.keyStatus;
-		const additive = isMacintosh ? !!modifiers.metaKey : !!modifiers.ctrlKey;
+	/** Shows the sessions of `labelId` alone, or with Ctrl (Cmd on macOS) or Shift held, adds it to the labels shown or removes it. */
+	private pick(labelId: string, modifiers: IContextMenuEvent | undefined): void {
+		const additive = !!modifiers?.shiftKey || (isMacintosh ? !!modifiers?.metaKey : !!modifiers?.ctrlKey);
 		if (additive) {
 			this.filters.setLabelSelected(labelId, !this.getSelection().selected.has(labelId));
 		} else {
