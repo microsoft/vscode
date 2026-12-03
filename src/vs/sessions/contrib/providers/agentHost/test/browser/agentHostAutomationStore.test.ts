@@ -416,6 +416,42 @@ class TestActiveClientService extends mock<IAgentHostActiveClientService>() {
 	}
 }
 
+/** Shares one scope per session type and roots while any reference is held, like the real service, and counts cold resolutions. */
+class SharedScopeActiveClientService extends TestActiveClientService {
+	resolutions = 0;
+	private readonly references = new Map<string, number>();
+
+	get liveScopes(): number {
+		return this.references.size;
+	}
+
+	override acquireScope(sessionType: string, roots: readonly URI[]): IAgentCustomizationScope {
+		const key = JSON.stringify([sessionType, roots.map(root => root.toString())]);
+		const count = this.references.get(key) ?? 0;
+		if (count === 0) {
+			this.resolutions++;
+		}
+		this.references.set(key, count + 1);
+		const scope = super.acquireScope(sessionType, roots);
+		let released = false;
+		return {
+			...scope,
+			dispose: () => {
+				if (!released) {
+					released = true;
+					scope.dispose();
+					const remaining = this.references.get(key)! - 1;
+					if (remaining) {
+						this.references.set(key, remaining);
+					} else {
+						this.references.delete(key);
+					}
+				}
+			},
+		};
+	}
+}
+
 suite('AgentHostAutomationStore', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -682,9 +718,34 @@ suite('AgentHostAutomationStore', () => {
 				{ id: unnamed.id, label: 'unnamed', description: undefined, selected: true, outdated: false },
 				{ id: bundle.id, label: 'VS Code Customizations', description: 'Customizations synced from VS Code.', selected: true, outdated: false },
 			],
-			scopes: [{ sessionType: 'copilotcli', roots: [], disposed: true }],
+			// The request's own reference is released; a second one keeps the resolved scope warm for a save.
+			scopes: [{ sessionType: 'copilotcli', roots: [], disposed: true }, { sessionType: 'copilotcli', roots: [], disposed: false }],
 		});
 	});
+
+	test('a save and a reopen reuse the scope the dialog resolved, which is released after a minute idle', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const activeClient = new SharedScopeActiveClientService();
+		const first = plugin('virtual://client/plugins/first');
+		activeClient.customizations.set([first, plugin('virtual://client/plugins/second')], undefined);
+		const { store } = reconnectable(true, activeClient);
+		store.setConnection(customizationConnection());
+		const automation = await store.createAutomation(createOptions());
+		const resolutions: number[] = [activeClient.resolutions];
+		await store.getCustomizationChoices(automation.target, automation.id, CancellationToken.None);
+		resolutions.push(activeClient.resolutions);
+		await store.updateAutomation(automation.id, { customizationIds: [first.id] });
+		await store.getCustomizationChoices(automation.target, automation.id, CancellationToken.None);
+		resolutions.push(activeClient.resolutions);
+		await timeout(60_000);
+		const liveAfterIdle = activeClient.liveScopes;
+		await store.getCustomizationChoices(automation.target, automation.id, CancellationToken.None);
+		resolutions.push(activeClient.resolutions);
+		assert.deepStrictEqual({ resolutions, liveAfterIdle }, {
+			// Creating, opening the dialog, saving with a selection and reopening it resolves once after creation, not three times.
+			resolutions: [1, 2, 2, 3],
+			liveAfterIdle: 0,
+		});
+	}));
 
 	test('editing customization choices reflects saved selection, changed refs and saved-only plugins', async () => {
 		const activeClient = new TestActiveClientService();

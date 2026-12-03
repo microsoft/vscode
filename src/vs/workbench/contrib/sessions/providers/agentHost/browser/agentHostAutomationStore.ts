@@ -36,6 +36,11 @@ import { AutomationUnavailableError, type AutomationCatalogueState, type Automat
 import type { ISessionsProviderAutomations } from '../../../common/sessionsProvider.js';
 
 const MUTATION_TIMEOUT_MS = 30_000;
+/**
+ * How long a customization scope stays resolved after the dialog reads its choices. Resolving one collects
+ * and bundles every customization file, so saving or reopening the dialog meanwhile reuses it.
+ */
+const CUSTOMIZATION_SCOPE_RETENTION_MS = 60_000;
 const LEGACY_RUN_ARCHIVE_VERSION = 1;
 const ARCHIVE_CLEANUP_VERSION = 1;
 const HISTORY_DELETION_REQUEST_VERSION = 1;
@@ -97,6 +102,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	private readonly _catalogError;
 	private readonly _runsForCache = new Map<string, IObservable<readonly IAutomationRun[]>>();
 	private readonly _pendingWaits = this._register(new DisposableMap<number, DisposableStore>());
+	private readonly _retainedCustomizationScopes = this._register(new DisposableMap<string, DisposableStore>());
 	private _pendingWaitIds = 0;
 	private readonly _archiveKey: string;
 	private readonly _archivedRuns;
@@ -306,7 +312,8 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			throw new CancellationError();
 		}
 		const existing = existingId ? this._findAutomationEntry(existingId)?.definition : undefined;
-		const scope = this._acquireCustomizationScope(target, target.sessionTypeId ?? existing?.session.provider);
+		const provider = target.sessionTypeId ?? existing?.session.provider;
+		const scope = this._acquireCustomizationScope(target, provider);
 		if (!scope) {
 			return undefined;
 		}
@@ -315,6 +322,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			if (token.isCancellationRequested) {
 				throw new CancellationError();
 			}
+			this._retainCustomizationScope(target, provider);
 			const current = scope.customizations.get().filter(isCustomizationEnabled);
 			const saved = new Map(existing?.session.customizations?.map(plugin => [plugin.id, plugin]));
 			const sameTarget = existing !== undefined && this._isCustomizationTargetUnchanged(target, existing, target.sessionTypeId ?? existing.session.provider, true);
@@ -821,6 +829,19 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 		}
 		const sessionType = this._boundaryMapper?.resourceSchemeForProvider(provider) ?? provider;
 		return this._activeClientService.acquireScope(sessionType, target.kind === 'workspace' ? [target.folderUri] : []);
+	}
+
+	/** Holds another reference to a resolved scope for a while, taken before the previous one is released. */
+	private _retainCustomizationScope(target: AutomationTarget, provider: string | undefined): void {
+		const scope = this._acquireCustomizationScope(target, provider);
+		if (!scope) {
+			return;
+		}
+		const key = JSON.stringify([provider, target.kind === 'workspace' ? target.folderUri.toString() : undefined]);
+		const retention = new DisposableStore();
+		retention.add(scope);
+		retention.add(disposableTimeout(() => this._retainedCustomizationScopes.deleteAndDispose(key), CUSTOMIZATION_SCOPE_RETENTION_MS));
+		this._retainedCustomizationScopes.set(key, retention);
 	}
 
 	private async _captureCustomizations(definition: AutomationDefinition, scope: IAgentCustomizationScope, previous?: AutomationDefinition, customizationIds?: readonly string[]): Promise<void> {

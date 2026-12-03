@@ -9,7 +9,7 @@ import { getFlatActionBarActions } from '../../../../../platform/actions/browser
 import { IMenuService, isIMenuItem, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { Event as BaseEvent } from '../../../../../base/common/event.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { useFakeTimers } from 'sinon';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -152,6 +152,16 @@ suite('Automations modal table', () => {
 			item.click();
 		};
 		const names = () => [...container.querySelectorAll('.automations-modal-table .monaco-list-row')].map(row => row.querySelector('.automations-modal-cell')?.textContent);
+		const filter = (state: 'enabled' | 'disabled' | 'all') => {
+			const segment = container.querySelector<HTMLElement>(`.automations-modal-segment[data-filter="${state}"]`);
+			assert.ok(segment, state);
+			segment.click();
+		};
+		const sortBy = (label: string) => {
+			const header = [...container.querySelectorAll<HTMLElement>('.automations-modal-sort-header')].find(header => header.textContent === label);
+			assert.ok(header, label);
+			header.click();
+		};
 		const openContextMenu = (index: number) => {
 			const row = container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-list-row')[index];
 			assert.ok(row);
@@ -165,7 +175,7 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, contextMenus, editDialogs, updates, errors, runs, click, clickCategory, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, contextMenus, editDialogs, updates, errors, runs, click, clickCategory, names, filter, sortBy, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
 	}
 
 	test('row context menu deletes the clicked automation through the existing guarded command', async () => {
@@ -209,9 +219,10 @@ suite('Automations modal table', () => {
 	});
 
 	test('row context menu reflects provider mutation capabilities', async () => {
-		const { automations, openContextMenu } = setup();
+		const { automations, openContextMenu, filter } = setup();
 		automations.mutable = false;
 		automations.runnable = false;
+		filter('all');
 		const actions = await openContextMenu(2).getActions();
 		assert.deepStrictEqual(actions.filter(action => action.id !== 'vs.actions.separator').map(action => ({ id: action.id, enabled: action.enabled })), [
 			{ id: AutomationsModalCommands.run.id, enabled: false },
@@ -441,7 +452,7 @@ suite('Automations modal table', () => {
 		automations.runs.set([], undefined);
 		historyServices.sessionsChanged.fire({ added: [], removed: [session], changed: [] });
 		assert.deepStrictEqual({ before, hydrated, historyAfterClose: container.querySelector('.automations-modal-history') }, {
-			before: 'Run sessions are not available yet.', hydrated: 'Hydrated run', historyAfterClose: null,
+			before: 'These sessions aren\'t available yet.', hydrated: 'Hydrated run', historyAfterClose: null,
 		});
 	});
 
@@ -450,7 +461,7 @@ suite('Automations modal table', () => {
 		automations.runs.set([], undefined);
 		automations.catalogueState.set('unavailable', undefined);
 		container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!.click();
-		assert.deepStrictEqual(container.querySelector('.automations-modal-history-message')?.textContent, 'Some run history may be unavailable.');
+		assert.deepStrictEqual(container.querySelector('.automations-modal-history-message')?.textContent, 'Some sessions may be unavailable.');
 	});
 
 	test('Edit opens the latest clicked definition and cancellation makes no update', async () => {
@@ -548,7 +559,7 @@ suite('Automations modal table', () => {
 			row: row.getAttribute('aria-label')!.includes('Last run: Needs input'),
 			status: container.querySelector('.automations-modal-status-text')?.textContent,
 			detail: container.querySelector('.automations-modal-status-detail')?.textContent,
-		}, { row: true, status: 'Started just now', detail: 'Waiting for your answer. Open the run to reply.' });
+		}, { row: true, status: 'Started just now', detail: 'Waiting for your answer. Open the session to reply.' });
 	});
 
 	test('the details keep focus on the same control when they re-render', () => {
@@ -597,17 +608,16 @@ suite('Automations modal table', () => {
 	});
 
 	test('enabled ordering uses state rather than translated labels', () => {
-		const { container, widget, names } = setup();
+		const { widget, names, filter, sortBy } = setup();
+		filter('all');
 		widget.localizeEnabledLabels();
-		const sort = container.querySelector<HTMLSelectElement>('select[aria-label="Sort automations"]')!;
-		sort.selectedIndex = [...sort.options].findIndex(option => option.text === 'On First');
-		sort.dispatchEvent(new Event('change', { bubbles: true }));
+		sortBy('On');
 		const enabledFirst = names();
-		sort.selectedIndex = [...sort.options].findIndex(option => option.text === 'Off First');
-		sort.dispatchEvent(new Event('change', { bubbles: true }));
+		sortBy('On');
+		// Within each group the most recently run automation comes first, in both directions.
 		assert.deepStrictEqual({ enabledFirst, disabledFirst: names() }, {
 			enabledFirst: ['Bravo daily', 'Alpha manual', 'Charlie shared'],
-			disabledFirst: ['Charlie shared', 'Alpha manual', 'Bravo daily'],
+			disabledFirst: ['Charlie shared', 'Bravo daily', 'Alpha manual'],
 		});
 	});
 
@@ -721,12 +731,10 @@ suite('Automations modal table', () => {
 	});
 
 	test('three definitions share real metadata, stable sorting and text/category filters', () => {
-		const { container, widget, clickCategory, names } = setup();
+		const { container, widget, clickCategory, names, filter, sortBy } = setup();
+		filter('all');
 		const initial = names();
-		const sort = container.querySelector<HTMLSelectElement>('select[aria-label="Sort automations"]');
-		assert.ok(sort);
-		sort.selectedIndex = 1;
-		sort.dispatchEvent(new Event('change', { bubbles: true }));
+		sortBy('Name');
 		const reversed = names();
 		clickCategory('repository');
 		const repository = names();
@@ -760,7 +768,8 @@ suite('Automations modal table', () => {
 	});
 
 	test('provider loss disables mutations but retains readable catalogue and reasons', () => {
-		const { container, automations, widget } = setup();
+		const { container, automations, widget, filter } = setup();
+		filter('all');
 		automations.mutable = false;
 		automations.unavailableProviders.set([{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' }], undefined);
 		automations.catalogueState.set('unavailable', undefined);
@@ -772,7 +781,8 @@ suite('Automations modal table', () => {
 	});
 
 	test('follows main visibility for shared automations created by others', async () => {
-		const { automations, names, openContextMenu, menuService } = setup();
+		const { automations, names, openContextMenu, menuService, filter } = setup();
+		filter('all');
 		automations.automations.set([
 			...automations.automations.get(),
 			tableAutomation('other', 'Other shared', { ownership: 'repository', isCreatedByCurrentUser: false }),
@@ -811,7 +821,8 @@ suite('Automations modal table', () => {
 	});
 
 	test('authoritative updates preserve filtered state and disposal removes the presentation', () => {
-		const { container, automations, widget, clickCategory, names } = setup();
+		const { container, automations, widget, clickCategory, names, filter } = setup();
+		filter('all');
 		clickCategory('personal');
 		automations.automations.set([tableAutomation('new', 'New definition', { enabled: false })], undefined);
 		const updated = names();
@@ -843,5 +854,217 @@ suite('Automations modal table', () => {
 		container.style.width = '1100px';
 		widget.layout();
 		assert.deepStrictEqual({ narrow, wideScroll: viewport.scrollLeft }, { narrow: { scrolled: true, aligned: true }, wideScroll: 0 });
+	});
+
+	const ranOnce = { interval: 'once' as const, runAt: '2026-01-01T09:00:00Z', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 };
+	const remoteTarget = { kind: 'workspace' as const, folderUri: URI.file('C:\\workspaces\\sample'), providerId: 'remote', isolation: { kind: 'default' as const } };
+
+	function setupStates() {
+		const fixture = setup(false, [
+			tableAutomation('on', 'On daily'),
+			tableAutomation('off', 'Off daily', { enabled: false }),
+			tableAutomation('once', 'Ran once', { schedule: ranOnce, oneTimeRunId: 'once-run' }),
+			tableAutomation('remote', 'Remote daily', { target: remoteTarget }),
+		]);
+		fixture.automations.locked.add('once').add('remote');
+		fixture.automations.unavailableProviders.set([{ id: 'remote', label: 'Dev Box', unavailableReasonCode: 'disconnected' }], undefined);
+		const row = (name: string) => [...fixture.container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-list-row')].find(row => row.querySelector('.automations-modal-cell')?.textContent === name);
+		return { ...fixture, row };
+	}
+
+	test('an automation whose details are open stays listed when its state changes, until the filter changes', async () => {
+		const { container, names, openContextMenu, filter } = setup(true);
+		container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!.click();
+		await openContextMenu(0).getActions().find(action => action.id === AutomationCommands.disable.id)!.run();
+		const detail = container.querySelector<HTMLElement>('.automations-modal-detail')!;
+		const turnedOff = { names: names(), open: !detail.hidden, title: detail.querySelector('h3')?.textContent };
+		filter('enabled');
+		assert.deepStrictEqual({ turnedOff, refiltered: { names: names(), open: !detail.hidden } }, {
+			turnedOff: { names: ['Alpha manual', 'Bravo daily'], open: true, title: 'Alpha manual' },
+			refiltered: { names: ['Bravo daily'], open: false },
+		});
+	});
+
+	test('state filter starts on Enabled, counts what can still run and never changes an automation', () => {
+		const { container, names, filter, commands, updates } = setupStates();
+		const segments = () => [...container.querySelectorAll('.automations-modal-segment')].map(segment => `${segment.textContent} ${segment.getAttribute('aria-checked')}`);
+		const initial = { segments: segments(), names: names() };
+		filter('disabled');
+		const disabled = names();
+		filter('all');
+		assert.deepStrictEqual({ initial, disabled, all: names(), segments: segments(), mutations: [...commands.map(command => command.id), ...updates.map(update => update.id)] }, {
+			initial: { segments: ['Enabled2 true', 'Disabled2 false', 'All4 false'], names: ['On daily', 'Remote daily'] },
+			disabled: ['Off daily', 'Ran once'],
+			all: ['Off daily', 'On daily', 'Ran once', 'Remote daily'],
+			segments: ['Enabled2 false', 'Disabled2 false', 'All4 true'],
+			mutations: [],
+		});
+	});
+
+	test('the On column keeps the real state of locked automations and shows one-time automations that ran as ran', () => {
+		const { container, filter, row } = setupStates();
+		filter('all');
+		const remoteSwitch = row('Remote daily')!.querySelector<HTMLElement>('[role="switch"]')!;
+		const once = row('Ran once')!;
+		once.click();
+		assert.deepStrictEqual({
+			remote: { checked: remoteSwitch.getAttribute('aria-checked'), disabled: remoteSwitch.hasAttribute('disabled'), label: remoteSwitch.getAttribute('aria-label') },
+			once: {
+				switches: once.querySelectorAll('[role="switch"]').length,
+				shown: once.querySelector('.automations-modal-cell-none')?.textContent,
+				schedule: once.querySelectorAll('.automations-modal-cell')[1]?.textContent?.startsWith('Ran once on '),
+				summary: once.getAttribute('aria-label')?.includes('Ran once. This one-time automation already ran on '),
+				panelSwitchHidden: container.querySelector<HTMLElement>('.automations-modal-panel-enablement .monaco-switch')?.hidden,
+				runNow: container.querySelector<HTMLElement>('.automations-modal-detail-actions .monaco-button')?.classList.contains('disabled'),
+			},
+		}, {
+			remote: { checked: 'true', disabled: true, label: 'Automation Remote daily. On. It keeps running on Dev Box. You can change it when Dev Box reconnects.' },
+			once: { switches: 0, shown: '\u2014', schedule: true, summary: true, panelSwitchHidden: true, runNow: true },
+		});
+	});
+
+	test('column headers sort with a visible direction, aria-sort and arrow keys', () => {
+		const { container, automations, names, filter, sortBy } = setup();
+		automations.runs.set([
+			{ id: 'bravo-run', automationId: 'bravo', status: 'completed', trigger: 'manual', startedAt: '2026-01-02T09:00:00Z' },
+			{ id: 'alpha-run', automationId: 'alpha', status: 'completed', trigger: 'manual', startedAt: '2026-01-01T09:00:00Z' },
+		], undefined);
+		filter('all');
+		const headers = () => [...container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-table-th')]
+			.map(header => `${header.textContent}:${header.getAttribute('aria-sort') ?? '-'}:${header.querySelector('button')!.tabIndex}`);
+		const initial = headers();
+		sortBy('Last run');
+		const newest = { names: names(), headers: headers() };
+		sortBy('Last run');
+		const oldest = names();
+		const lastRun = [...container.querySelectorAll<HTMLElement>('.automations-modal-sort-header')].find(header => header.textContent === 'Last run')!;
+		const press = (element: Element, keyCode: number) => {
+			const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true });
+			Object.defineProperty(event, 'keyCode', { get: () => keyCode });
+			element.dispatchEvent(event);
+			return event;
+		};
+		lastRun.focus();
+		press(lastRun, 39);
+		const focused = dom.getActiveElement();
+		const enter = press(focused!, 13);
+		const header = container.querySelector('.automations-modal-table .monaco-table-th')!;
+		assert.deepStrictEqual({
+			initial, newest, oldest, focused: focused?.textContent,
+			enter: { names: names(), sorted: headers().at(-1), handled: enter.defaultPrevented },
+			structure: { row: header.parentElement?.closest('[role]')?.getAttribute('role'), table: header.closest('[role="table"]')?.getAttribute('aria-label') },
+		}, {
+			initial: ['Name:ascending:0', 'Schedule:-:-1', 'Runs on:-:-1', 'Last run:-:-1', 'On:-:-1'],
+			newest: { names: ['Bravo daily', 'Alpha manual', 'Charlie shared'], headers: ['Name:-:-1', 'Schedule:-:-1', 'Runs on:-:-1', 'Last run:descending:0', 'On:-:-1'] },
+			oldest: ['Alpha manual', 'Bravo daily', 'Charlie shared'],
+			focused: 'On',
+			enter: { names: ['Bravo daily', 'Alpha manual', 'Charlie shared'], sorted: 'On:descending:0', handled: true },
+			structure: { row: 'row', table: 'Automation columns' },
+		});
+	});
+
+	test('the top bar shows each problem with a way to recover and refreshes one request at a time', async () => {
+		const { container, automations, click } = setup();
+		const requests: DeferredPromise<void>[] = [];
+		automations.foregroundRefresh = () => {
+			const request = new DeferredPromise<void>();
+			requests.push(request);
+			return request.p;
+		};
+		automations.unavailableProviders.set([{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' }], undefined);
+		const items = () => [...container.querySelectorAll('.automations-modal-topbar-status-item')].map(item => `${item.classList.contains('error') ? 'error' : 'warning'}: ${item.textContent}`);
+		const refresh = container.querySelector<HTMLElement>('.automations-modal-refresh')!;
+		const disconnected = items();
+		click('Refresh Automations');
+		click('Refreshing Automations');
+		const busy = { requests: requests.length, busy: refresh.getAttribute('aria-busy'), disabled: refresh.classList.contains('disabled') };
+		await requests[0].error(new Error('Network unreachable'));
+		await timeout(0);
+		const failed = items();
+		click('Refresh Automations');
+		await requests[1].complete();
+		await timeout(0);
+		assert.deepStrictEqual({ disconnected, busy, failed, recovered: items(), oldWarnings: container.querySelector('.automations-modal-warnings') }, {
+			disconnected: ['warning: This Computer is disconnected'],
+			busy: { requests: 1, busy: 'true', disabled: true },
+			failed: ['error: Couldn\'t refresh automations', 'warning: This Computer is disconnected'],
+			recovered: ['warning: This Computer is disconnected'],
+			oldWarnings: null,
+		});
+	});
+
+	test('a failed session offers Run Again once, and one-time automations say why they cannot run again', async () => {
+		const { container, automations, historyServices, runs, dispatch, filter, row, widget } = setupStates();
+		const failed = createTestSession('On failed', { resourceId: 'local/on-failed', status: SessionStatus.Error }).session;
+		const onceFailed = createTestSession('Once failed', { resourceId: 'local/once-failed', status: SessionStatus.Error }).session;
+		historyServices.sessions.sessions = [failed, onceFailed];
+		automations.runs.set([
+			{ id: 'on-failed', automationId: 'on', sessionResource: failed.resource, status: 'failed', trigger: 'manual', startedAt: '2026-02-01T10:00:00Z' },
+			{ id: 'once-run', automationId: 'once', sessionResource: onceFailed.resource, status: 'failed', trigger: 'manual', startedAt: '2026-01-01T09:00:00Z' },
+		], undefined);
+		const pending = new DeferredPromise<IAutomationRunDispatch>();
+		dispatch.result = pending.p;
+		filter('all');
+		const runAgain = () => container.querySelector<HTMLElement>('.automations-modal-history .action-label.codicon-refresh');
+		row('On daily')!.click();
+		await timeout(100);
+		runAgain()!.click();
+		await Promise.resolve();
+		runAgain()!.click();
+		await timeout(100);
+		const whileStarting = { dispatched: runs.map(run => run.id), disabled: runAgain()!.classList.contains('disabled') };
+		row('Ran once')!.click();
+		await timeout(100);
+		const oneTime = { disabled: runAgain()?.classList.contains('disabled'), reason: widget.getAccessibilityContent().includes('One-time automations run only once, so this one can\'t run again.') };
+		runAgain()?.click();
+		await pending.complete({ kind: 'accepted' });
+		assert.deepStrictEqual({ whileStarting, oneTime, dispatched: runs.map(run => run.id) }, {
+			whileStarting: { dispatched: ['on'], disabled: true },
+			oneTime: { disabled: true, reason: true },
+			dispatched: ['on'],
+		});
+	});
+
+	test('Show more sits at the end of a clamped prompt and Show less follows the full text', () => {
+		const prompt = Array.from({ length: 12 }, (_, index) => `Step ${index + 1}: check the release notes, open issues and failing builds, then summarize what changed.`).join(' ');
+		const { container } = setup(false, [tableAutomation('long', 'Long prompt', { prompt })]);
+		container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!.click();
+		const paragraph = () => container.querySelector<HTMLElement>('.automations-modal-detail-prompt p')!;
+		const toggle = () => paragraph().querySelector<HTMLElement>('.automations-modal-prompt-toggle')!;
+		const state = () => ({ clamped: paragraph().classList.contains('clamped'), text: toggle().textContent, expanded: toggle().getAttribute('aria-expanded'), first: paragraph().firstChild === toggle(), last: paragraph().lastChild === toggle() });
+		const collapsed = state();
+		toggle().focus();
+		toggle().click();
+		assert.deepStrictEqual({ collapsed, expanded: state(), focused: dom.getActiveElement() === toggle() }, {
+			collapsed: { clamped: true, text: 'Show more', expanded: 'false', first: true, last: false },
+			expanded: { clamped: false, text: 'Show less', expanded: 'true', first: false, last: true },
+			focused: true,
+		});
+	});
+
+	test('details hide Latest result and the sessions list until there is something to show, but not while loading', () => {
+		const { container, automations, historyServices } = setup(false, [tableAutomation('alpha', 'Alpha')]);
+		automations.runs.set([], undefined);
+		container.querySelector<HTMLElement>('.automations-modal-table .monaco-list-row')!.click();
+		const sections = () => {
+			const history = container.querySelector<HTMLElement>('.automations-modal-history')!;
+			return {
+				results: [...container.querySelectorAll<HTMLElement>('.automations-modal-detail-content > section')].filter(section => section.textContent?.startsWith('Latest result')).map(section => section.hidden),
+				history: history.hidden,
+				message: container.querySelector('.automations-modal-history-message')?.textContent,
+			};
+		};
+		const empty = sections();
+		automations.historyState.set('loading', undefined);
+		const loading = sections();
+		automations.historyState.set('ready', undefined);
+		const session = createTestSession('Alpha run', { resourceId: 'local/alpha-run', status: SessionStatus.Completed }).session;
+		historyServices.sessions.sessions = [session];
+		automations.runs.set([{ id: 'run', automationId: 'alpha', sessionResource: session.resource, status: 'completed', trigger: 'manual', startedAt: '2026-02-01T10:00:00Z' }], undefined);
+		assert.deepStrictEqual({ empty, loading, ran: sections() }, {
+			empty: { results: [true], history: true, message: 'No sessions yet.' },
+			loading: { results: [true], history: false, message: 'Loading sessions...' },
+			ran: { results: [true], history: false, message: '' },
+		});
 	});
 });

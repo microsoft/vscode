@@ -44,6 +44,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { HoverStyle } from '../../../../base/browser/ui/hover/hover.js';
 import { createInstantHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -325,7 +326,7 @@ interface IRenderFormHandle {
 	readonly refreshDisableConditionsWarning: () => void;
 }
 
-export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'operationError' | 'saveError';
+export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'customizationsError' | 'operationError' | 'saveError';
 
 export interface IAutomationDialogMessage {
 	readonly severity: 'info' | 'warning' | 'error';
@@ -1264,7 +1265,7 @@ export function renderForm(
 	DOM.hide(scheduleError);
 	const durationContent = $('.automation-duration-settings');
 	const customizationSelection = disposables.add(new AutomationCustomizationSelection(
-		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields, durationContent,
+		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields, durationContent, setDialogMessage,
 	));
 
 	const cronGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-cron-group'));
@@ -2428,7 +2429,10 @@ export class AutomationCustomizationSelection extends Disposable {
 	private readonly toggles = new Map<string, boolean>();
 	private choices: readonly IAutomationCustomizationChoice[] | undefined;
 	private loading: Promise<void> = Promise.resolve();
+	private target: AutomationTarget | undefined;
 	private targetKey: string | undefined;
+	/** The target an edited automation was saved with, whose selection a save keeps when choices can't load. */
+	private savedTargetKey: string | undefined;
 	private expanded = false;
 
 	constructor(
@@ -2439,6 +2443,7 @@ export class AutomationCustomizationSelection extends Disposable {
 		private readonly existingId?: string,
 		private readonly additionalContent?: HTMLElement,
 		private readonly endDateContent?: HTMLElement,
+		private readonly setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
 	) {
 		super();
 		this._register(toDisposable(() => this.request.value?.cancel()));
@@ -2517,12 +2522,17 @@ export class AutomationCustomizationSelection extends Disposable {
 		if (key === this.targetKey) {
 			return;
 		}
+		if (this.existingId !== undefined && this.savedTargetKey === undefined) {
+			this.savedTargetKey = key;
+		}
 		this.targetKey = key;
+		this.target = target;
 		this.request.value?.cancel();
 		this.request.clear();
 		this.choices = undefined;
 		this.rows.clear();
 		DOM.clearNode(this.content);
+		this.setDialogMessage('customizationsError', undefined);
 		this.customizationsVisible = false;
 		if (!target || !target.providerId || !target.sessionTypeId || !this.service?.getCustomizationChoices) {
 			this.updateVisibility();
@@ -2542,11 +2552,13 @@ export class AutomationCustomizationSelection extends Disposable {
 	}
 
 	private async load(target: AutomationTarget, request: CancellationTokenSource): Promise<void> {
+		const stopWatch = StopWatch.create();
 		try {
 			const choices = await this.service?.getCustomizationChoices?.(target, this.existingId, request.token);
 			if (request.token.isCancellationRequested || this._store.isDisposed) {
 				return;
 			}
+			this.logService.trace(`[AutomationDialog] Loaded ${choices?.length ?? 0} customization choices in ${Math.round(stopWatch.elapsed())}ms.`);
 			this.choices = choices;
 			if (choices === undefined) {
 				this.customizationsVisible = false;
@@ -2556,11 +2568,38 @@ export class AutomationCustomizationSelection extends Disposable {
 			this.renderChoices(choices);
 		} catch (error) {
 			if (!request.token.isCancellationRequested && !this._store.isDisposed) {
-				this.logService.error('[AutomationDialog] Failed to load customization choices.', error);
-				this.customizationsVisible = false;
-				this.updateVisibility();
+				this.logService.error(`[AutomationDialog] Failed to load customization choices after ${Math.round(stopWatch.elapsed())}ms.`, error);
+				this.renderLoadError();
 			}
 		}
+	}
+
+	/**
+	 * A failure is not an empty list: the section says the choices aren't loaded, the dialog's notification
+	 * explains what saving does without them, and Retry loads them again. Saving without them sends no
+	 * selection, so the provider keeps a saved one.
+	 */
+	private renderLoadError(): void {
+		DOM.clearNode(this.content);
+		const heading = DOM.append(this.content, $('.automation-customizations-message'));
+		DOM.append(heading, $('span.automation-form-label', undefined, localize('automation.customizations.heading', "Customizations")));
+		const notLoaded = localize('automation.customizations.notLoaded', "Not loaded");
+		DOM.append(heading, $('span', undefined, notLoaded));
+		this.summary.textContent = notLoaded;
+		const keepsSaved = this.existingId !== undefined && this.targetKey === this.savedTargetKey;
+		this.setDialogMessage('customizationsError', {
+			severity: 'error',
+			text: keepsSaved
+				? localize('automation.customizations.errorKeepsSaved', "Customizations couldn't be loaded. Saving keeps the customizations this automation already uses.")
+				: localize('automation.customizations.errorUsesAll', "Customizations couldn't be loaded. Saving includes every enabled customization."),
+			action: { label: localize('automation.customizations.retry', "Retry"), run: () => this.retry() },
+		});
+	}
+
+	private retry(): void {
+		const target = this.target;
+		this.targetKey = undefined;
+		this.updateTarget(target);
 	}
 
 	private updateSummary(): void {

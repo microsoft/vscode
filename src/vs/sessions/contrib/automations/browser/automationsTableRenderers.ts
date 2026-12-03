@@ -14,22 +14,42 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
+import { AutomationActivity, AutomationSortColumn } from './automationsModalPresentation.js';
 
 export type AutomationCategory = 'all' | 'personal' | 'cloud' | 'repository';
-export type AutomationColumn = 'name' | 'schedule' | 'target' | 'lastRun' | 'enabled';
+export type AutomationColumn = AutomationSortColumn;
+
+/** Rows are a little taller than list rows so the catalogue scans comfortably. */
+export const AUTOMATION_TABLE_ROW_HEIGHT = 32;
 
 export interface AutomationRow {
 	readonly automation: IAutomationDescriptor;
 	readonly category: Exclude<AutomationCategory, 'all'>;
 	readonly name: string;
+	/** The cadence in words. */
 	readonly schedule: string;
+	/** The cadence, next run, raw expression and time zone, for the Schedule hover. */
+	readonly scheduleDetails: string;
+	/** When it next runs on its own, for sorting by Schedule. */
+	readonly nextRunTime: number | undefined;
 	readonly target: string;
 	readonly lastRun: string;
 	readonly lastRunTime: string;
+	/** On, Off or Ran once. */
 	readonly enabled: string;
+	readonly activity: AutomationActivity;
+	/** The On control shows the real state but cannot be changed right now. */
+	readonly locked: boolean;
+	/** Why the On control looks as it does. */
+	readonly enablementReason: string | undefined;
 	readonly canUpdate: boolean;
 	/** The latest run's state, as the row's status icon shows it. */
 	readonly runState?: AutomationRunState;
+}
+
+/** The On column's hover and the state part of accessible summaries. */
+export function getAutomationEnablementText(row: AutomationRow): string {
+	return row.enablementReason ? localize('automations.modal.enablementText', "{0}. {1}", row.enabled, row.enablementReason) : row.enabled;
 }
 
 /**
@@ -102,16 +122,25 @@ export class AutomationCellRenderer implements ITableRenderer<AutomationRow, Cel
 	renderElement(row: AutomationRow, _index: number, template: CellTemplate): void {
 		template.disposables.clear();
 		dom.clearNode(template.label);
+		template.label.classList.remove('muted');
 		if (this.column === 'enabled') {
-			const label = row.canUpdate
-				? localize('automations.modal.toggle', "Turn on automation {0}", row.name)
-				: localize('automations.modal.readOnly', "Automation {0} cannot be changed. {1}", row.name, row.automation.readOnlyReason ?? localize('automations.modal.providerUnavailable', "Its provider is unavailable."));
-			const toggle = template.disposables.add(new Switch({ ariaLabel: label, checked: row.automation.enabled, disabled: !row.canUpdate, title: false }));
+			// The hover sits on the cell, which still receives the pointer when the switch is disabled.
+			template.disposables.add(this.hoverService.setupDelayedHover(template.label, { content: getAutomationEnablementText(row) }));
+			if (row.activity === 'completed') {
+				// A one-time automation that already ran has no state to switch, so it shows no control.
+				const none = dom.append(template.label, dom.$('span.automations-modal-cell-none'));
+				none.textContent = '\u2014';
+				none.setAttribute('aria-hidden', 'true');
+				return;
+			}
+			const label = row.locked
+				? localize('automations.modal.locked', "Automation {0}. {1}", row.name, getAutomationEnablementText(row))
+				: localize('automations.modal.toggle', "Turn on automation {0}", row.name);
+			const toggle = template.disposables.add(new Switch({ ariaLabel: label, checked: row.automation.enabled, disabled: row.locked, title: false }));
 			template.label.appendChild(toggle.domNode);
 			toggle.domNode.dataset.automationId = row.automation.id;
 			this.toggles.set(row.automation.id, toggle);
 			template.disposables.add(toDisposable(() => this.toggles.delete(row.automation.id)));
-			template.disposables.add(this.hoverService.setupDelayedHover(toggle.domNode, { content: row.automation.enabled ? localize('automations.modal.isOn', "On") : localize('automations.modal.isOff', "Off") }));
 			template.disposables.add(toggle.onChange(() => {
 				toggle.checked = row.automation.enabled;
 				this.toggle(row.automation);
@@ -126,6 +155,10 @@ export class AutomationCellRenderer implements ITableRenderer<AutomationRow, Cel
 			template.label.classList.toggle('muted', state === 'none' || state === 'unknown' && !time);
 			const hover = presentation.icon && row.lastRunTime ? `${presentation.label} \u00b7 ${new Date(row.lastRunTime).toLocaleString()}` : row.lastRun;
 			template.disposables.add(this.hoverService.setupDelayedHover(template.label, { content: hover }));
+		} else if (this.column === 'schedule') {
+			template.label.textContent = row.schedule;
+			template.label.classList.toggle('muted', row.activity !== 'active');
+			template.disposables.add(this.hoverService.setupDelayedHover(template.label, { content: row.scheduleDetails }));
 		} else {
 			template.label.textContent = row[this.column];
 			template.disposables.add(this.hoverService.setupDelayedHover(template.label, { content: row[this.column] }));
@@ -150,45 +183,35 @@ interface AutomationColumnDefinition {
 	readonly label: string;
 	readonly weight: number;
 	readonly minimumWidth: number;
-	readonly sortOptions: readonly { descending: boolean; text: string }[];
+	/** How the column reads when sorted ascending and descending, for its header and announcements. */
+	readonly ascendingLabel: string;
+	readonly descendingLabel: string;
 }
 
 export const automationTableColumns: readonly AutomationColumnDefinition[] = [
 	{
 		id: 'name', label: localize('automations.modal.name', "Name"), weight: 0.3, minimumWidth: 180,
-		sortOptions: [
-			{ descending: false, text: localize('automations.modal.sort.nameAscending', "Name (A-Z)") },
-			{ descending: true, text: localize('automations.modal.sort.nameDescending', "Name (Z-A)") },
-		],
+		ascendingLabel: localize('automations.modal.sort.nameAscending', "A to Z"),
+		descendingLabel: localize('automations.modal.sort.nameDescending', "Z to A"),
 	},
 	{
 		id: 'schedule', label: localize('automations.modal.schedule', "Schedule"), weight: 0.25, minimumWidth: 160,
-		sortOptions: [
-			{ descending: false, text: localize('automations.modal.sort.scheduleAscending', "Schedule (A-Z)") },
-			{ descending: true, text: localize('automations.modal.sort.scheduleDescending', "Schedule (Z-A)") },
-		],
+		ascendingLabel: localize('automations.modal.sort.scheduleAscending', "next run soonest first"),
+		descendingLabel: localize('automations.modal.sort.scheduleDescending', "next run latest first"),
 	},
 	{
 		id: 'target', label: localize('automations.modal.target', "Runs on"), weight: 0.2, minimumWidth: 140,
-		sortOptions: [
-			{ descending: false, text: localize('automations.modal.sort.targetAscending', "Runs on (A-Z)") },
-			{ descending: true, text: localize('automations.modal.sort.targetDescending', "Runs on (Z-A)") },
-		],
+		ascendingLabel: localize('automations.modal.sort.targetAscending', "A to Z"),
+		descendingLabel: localize('automations.modal.sort.targetDescending', "Z to A"),
 	},
 	{
 		id: 'lastRun', label: localize('automations.modal.lastRun', "Last run"), weight: 0.2, minimumWidth: 160,
-		sortOptions: [
-			{ descending: true, text: localize('automations.modal.sort.newest', "Last Run (Newest First)") },
-			{ descending: false, text: localize('automations.modal.sort.oldest', "Last Run (Oldest First)") },
-		],
+		ascendingLabel: localize('automations.modal.sort.oldest', "oldest first"),
+		descendingLabel: localize('automations.modal.sort.newest', "newest first"),
 	},
 	{
-		id: 'enabled', label: localize('automations.modal.on', "On"), weight: 0.05, minimumWidth: 48,
-		sortOptions: [
-			{ descending: true, text: localize('automations.modal.sort.enabled', "On First") },
-			{ descending: false, text: localize('automations.modal.sort.disabled', "Off First") },
-		],
+		id: 'enabled', label: localize('automations.modal.on', "On"), weight: 0.05, minimumWidth: 56,
+		ascendingLabel: localize('automations.modal.sort.offFirst', "off first"),
+		descendingLabel: localize('automations.modal.sort.onFirst', "on first"),
 	},
 ];
-
-export const automationTableSortOptions = automationTableColumns.flatMap(column => column.sortOptions.map(option => ({ column: column.id, ...option })));

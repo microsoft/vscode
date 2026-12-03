@@ -22,7 +22,7 @@ import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.j
 import { MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionPresentation, getChatSessionArchiveActionWording } from '../../../../platform/chat/common/sessionArchiveActions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, ContextKeyValue, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -63,6 +63,10 @@ export interface IAutomationRunHistoryOptions {
 	readonly toolbarTelemetrySource?: string;
 	readonly showHeader?: boolean;
 	readonly openSession?: (resource: URI) => Promise<void>;
+	/** Context keys the owning surface adds to a row's menus for the run it shows. */
+	readonly getRunContextKeys?: (run: IAutomationRun, reader: IReader | undefined) => [string, ContextKeyValue][];
+	/** Runs an action the owning surface contributes for the exact run of a row; returns whether it handled it. */
+	readonly handleRunAction?: (action: IAction, run: IAutomationRun) => boolean | Promise<boolean>;
 }
 
 export function resolveAutomationRunSessions(runs: readonly IAutomationRun[], sessions: readonly ISession[], uriIdentityService: IUriIdentityService): ReadonlyMap<string, ISession> {
@@ -618,6 +622,7 @@ export class AutomationHistorySection extends Disposable {
 					[AutomationRunCanArchiveContext.key, !run?.externalResource || canArchiveAutomationSession(session, reader)],
 					[AutomationRunHistoryStateContext.key, run ? this.automationService.getAutomationHistoryState?.(run.automationId) ?? '' : ''],
 					[AutomationRunCanDeleteHistoryContext.key, run ? this.automationService.canDeleteAutomationHistory?.(run.automationId) === true : false],
+					...(run && this.options.getRunContextKeys ? this.options.getRunContextKeys(run, reader) : []),
 				];
 			},
 		}));
@@ -893,6 +898,9 @@ export class AutomationHistorySection extends Disposable {
 		const run = runsBySession.get(session.resource.toString());
 		if (!run) {
 			return false;
+		}
+		if (this.options.handleRunAction && await this.options.handleRunAction(action, run)) {
+			return true;
 		}
 		switch (action.id) {
 			case OPEN_AUTOMATION_RUN_ON_GITHUB_COMMAND_ID:

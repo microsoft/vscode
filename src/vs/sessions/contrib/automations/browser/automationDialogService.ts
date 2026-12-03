@@ -224,7 +224,7 @@ export class AutomationDialogService implements IAutomationDialogService {
 		let notificationAction: Button | undefined;
 		let activeNotificationAction: IAutomationDialogMessage['action'];
 		let renderedNotification: { readonly source: AutomationDialogMessageSource; readonly severity: IAutomationDialogMessage['severity']; readonly text: string; readonly actionLabel: string | undefined } | undefined;
-		const messagePriority: readonly AutomationDialogMessageSource[] = ['operationError', 'saveError', 'targetValidation', 'scheduleValidation', 'toolCatalogError', 'immutableSettings', 'repositoryWarning'];
+		const messagePriority: readonly AutomationDialogMessageSource[] = ['operationError', 'saveError', 'targetValidation', 'scheduleValidation', 'toolCatalogError', 'customizationsError', 'immutableSettings', 'repositoryWarning'];
 		const updateNotificationCenter = () => {
 			const candidate = messagePriority
 				.map(source => ({ source, message: dialogMessages.get(source) }))

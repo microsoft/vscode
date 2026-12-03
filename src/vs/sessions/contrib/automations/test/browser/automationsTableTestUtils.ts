@@ -19,7 +19,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationRefreshOptions, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
@@ -107,11 +107,22 @@ export class TableAutomationService extends mock<IAutomationService>() {
 	refreshCalls = 0;
 	mutable = true;
 	runnable = true;
-	override async refresh(): Promise<void> { this.refreshCalls++; }
+	/** Automations whose provider refuses updates while others accept them. */
+	readonly locked = new Set<string>();
+	/** Automations whose provider cannot start a run, such as one on a disconnected host. */
+	readonly unrunnable = new Set<string>();
+	/** Answers the refreshes a person asks for; background refreshes only count. */
+	foregroundRefresh: (() => Promise<void>) | undefined;
+	override async refresh(options?: IAutomationRefreshOptions): Promise<void> {
+		this.refreshCalls++;
+		if (!options?.background && this.foregroundRefresh) {
+			await this.foregroundRefresh();
+		}
+	}
 	override getAutomation(id: string): IAutomationDescriptor | undefined { return this.automations.get().find(automation => automation.id === id); }
-	override canUpdateAutomation(): boolean { return this.mutable; }
+	override canUpdateAutomation(id: string): boolean { return this.mutable && !this.locked.has(id); }
 	override canDeleteAutomation(): boolean { return this.mutable; }
-	override canRunAutomation(): boolean { return this.runnable; }
+	override canRunAutomation(id: string): boolean { return this.runnable && !this.unrunnable.has(id); }
 	override getProviderConfiguration(): undefined { return undefined; }
 }
 

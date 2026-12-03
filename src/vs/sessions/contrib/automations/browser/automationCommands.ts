@@ -7,6 +7,8 @@ import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { isWeb } from '../../../../base/common/platform.js';
 import { basename, dirname, isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
@@ -765,7 +767,11 @@ registerAction2(class ExportAutomationAction extends Action2 {
 			return;
 		}
 
-		let defaultUri = joinPath(await fileDialogService.defaultFilePath(), createAutomationBlueprintFileName(automation.name));
+		// The window's files can live on a remote or virtual file system, such as a GitHub repository, whose
+		// dialog only appears after the network answers. A blueprint is a portable file, so the desktop saves it
+		// locally with the native dialog, which opens at once.
+		const local = !isWeb;
+		let defaultUri = joinPath(await fileDialogService.defaultFilePath(local ? Schemas.file : undefined), createAutomationBlueprintFileName(automation.name));
 		let resource: URI;
 		while (true) {
 			const selectedResource = await fileDialogService.showSaveDialog({
@@ -773,6 +779,7 @@ registerAction2(class ExportAutomationAction extends Action2 {
 				saveLabel: localize('exportAutomationDialogSave', "Export"),
 				defaultUri,
 				filters: [{ name: localize('automationBlueprintFileFilter', "Automation Blueprint"), extensions: ['md'] }],
+				...(local ? { availableFileSystems: [Schemas.file] } : {}),
 			});
 			if (!selectedResource) {
 				return;

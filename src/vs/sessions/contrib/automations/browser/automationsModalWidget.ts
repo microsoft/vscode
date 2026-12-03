@@ -9,7 +9,6 @@ import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
-import { SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { ITableContextMenuEvent } from '../../../../base/browser/ui/table/table.js';
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { IVerticalSashLayoutProvider, Orientation, Sash, SashState } from '../../../../base/browser/ui/sash/sash.js';
@@ -18,11 +17,12 @@ import { ActionRunner } from '../../../../base/common/actions.js';
 import { disposableTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
-import { autorun, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IReader, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { basename } from '../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -31,7 +31,8 @@ import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.j
 import { MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IMissionControlEnvironmentService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
+import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -47,17 +48,18 @@ import { RawWorkbenchListFocusContextKey, WorkbenchTable, WorkbenchTreeFindOpen,
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { defaultButtonStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationDialogService } from '../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
-import { IAutomationService } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { IAutomationService, IAutomationProviderDescriptor } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { observableShowSharedAutomationsByOthers } from '../../../../workbench/contrib/chat/common/automations/automationViewState.js';
 import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { automationTriggerSummary, hasAutomationEventTrigger } from '../../../../workbench/contrib/chat/common/automations/automationTriggers.js';
+import { hasAutomationEventTrigger } from '../../../../workbench/contrib/chat/common/automations/automationTriggers.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING, CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAgentPluginService } from '../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { OPEN_REMOTES_EDITOR_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { ShowSharedAutomationsByOthersContext } from '../../../common/agentsWindowContextKeys.js';
@@ -74,12 +76,23 @@ import { getAutomationAfterDate } from '../../../../platform/agentHost/common/au
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { SessionArtifactKind, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { AutomationModalRowCloudContext, AutomationModalRowEventContext, AutomationModalRowExternalContext, AutomationModalRowHasLimitsContext, AutomationModalRowCanDeleteContext, AutomationModalRowCanRunContext, AutomationModalRowCanUpdateContext, AutomationModalRowEnabledContext, AutomationModalMenuInPanelContext, AutomationsModalContext, AutomationsModalHasOthersContext, AutomationsModalPanelOpenContext, createAutomationsModalActionViewItem, IAutomationsModalActionContext } from './automationsModalActions.js';
-import { AutomationCategory, AutomationCellRenderer, AutomationColumn, AutomationRow, AutomationRunState, automationTableColumns, automationTableSortOptions, formatAutomationRunTime, getAutomationRunStatePresentation, renderAutomationRunStateIcon } from './automationsTableRenderers.js';
-import { AutomationsModalHistory } from './automationsModalHistory.js';
+import { AUTOMATION_TABLE_ROW_HEIGHT, AutomationCategory, AutomationCellRenderer, AutomationColumn, AutomationRow, AutomationRunState, automationTableColumns, formatAutomationRunTime, getAutomationEnablementText, getAutomationRunStatePresentation, renderAutomationRunStateIcon } from './automationsTableRenderers.js';
+import { AutomationsModalHistory, IAutomationsModalRerun } from './automationsModalHistory.js';
 import { IAutomationSampleResult, readAutomationSampleResults } from './automationsModalSampleResults.js';
+import { compareAutomationSortItems, formatAutomationFullDateTime, getAutomationActivity, getAutomationDefaultSortDescending, getAutomationEnablement, getAutomationRerunState, getAutomationScheduleSummary } from './automationsModalPresentation.js';
 import './media/automationsModal.css';
 
 type AutomationsModalPage = 'automations' | 'runs' | 'templates';
+
+/** Enabled shows automations that can still run, Disabled those that are off, ended or already ran once. */
+type AutomationStateFilter = 'enabled' | 'disabled' | 'all';
+
+interface IAutomationsModalStatusItem {
+	readonly severity: 'progress' | 'info' | 'warning' | 'error';
+	readonly text: string;
+	/** What happened and what to do about it, for the hover and accessible text. */
+	readonly details: string;
+}
 
 const PANEL_WIDTH_STORAGE_KEY = 'sessions.automations.modal.panelWidth';
 /** The narrowest the details panel can be dragged. */
@@ -155,7 +168,26 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private readonly tableMinWidth: number;
 	private readonly toggleRenderer: AutomationCellRenderer;
 	private readonly message: HTMLElement;
-	private readonly warnings: HTMLElement;
+	private readonly statusContainer: HTMLElement;
+	private readonly statusItems: HTMLElement;
+	private readonly manageRemotesButton: Button;
+	private readonly refreshButton: Button;
+	private statusText = '';
+	private renderedStatus = '';
+	/** A refresh the person asked for, so a second request waits for it instead of repeating it. */
+	private userRefresh: Promise<void> | undefined;
+	private readonly refreshing = observableValue(this, false);
+	private readonly refreshError = observableValue<string | undefined>(this, undefined);
+	/** Recomputes times that depend on the clock, such as computed next runs. */
+	private readonly clock = observableSignal(this);
+	private remoteStatus: {
+		readonly managementEnabled: boolean;
+		readonly tunnels: number;
+		readonly connected: number;
+		readonly unavailable: readonly IAutomationProviderDescriptor[];
+		readonly remoteUnavailable: boolean;
+		readonly cloudDisabled: boolean;
+	} = { managementEnabled: false, tunnels: 0, connected: 0, unavailable: [], remoteUnavailable: false, cloudDisabled: false };
 	private readonly description: HTMLElement;
 	private readonly runsPage: HTMLElement;
 	private readonly templatesPage: HTMLElement;
@@ -168,6 +200,9 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private readonly detailTitle: HTMLElement;
 	private readonly detailState: HTMLElement;
 	private readonly detailSwitch: Switch;
+	/** The state and switch in the panel header, which explain themselves on hover. */
+	private readonly detailEnablement: HTMLElement;
+	private detailEnablementText = '';
 	private readonly detailContent: HTMLElement;
 	private readonly detailPrompt: HTMLElement;
 	private readonly detailActions: HTMLElement;
@@ -176,6 +211,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private readonly historyHost: HTMLElement;
 	private readonly detailFacts: HTMLElement;
 	private readonly detailRender = this._register(new DisposableStore());
+	private readonly promptRender = this._register(new DisposableStore());
 	private readonly closeDetailButton: Button;
 	private readonly formLayer: HTMLElement;
 	private readonly formTitle: HTMLElement;
@@ -193,8 +229,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private readonly heading: HTMLElement;
 	private readonly categories = new Map<AutomationCategory, { readonly element: HTMLButtonElement; readonly count: HTMLElement }>();
 	private readonly pageButtons = new Map<Exclude<AutomationsModalPage, 'automations'>, HTMLButtonElement>();
-	private readonly stateSegments: { readonly element: HTMLButtonElement; readonly count: HTMLElement }[] = [];
-	private readonly sortContainer: HTMLElement;
+	private readonly stateSegments: { readonly filter: AutomationStateFilter; readonly element: HTMLButtonElement; readonly count: HTMLElement }[] = [];
+	private readonly sortHeaders: { readonly column: AutomationColumn; readonly header: HTMLElement; readonly button: HTMLButtonElement; readonly icon: HTMLElement }[] = [];
 	private readonly segmentsContainer: HTMLElement;
 	private readonly searchContainer: HTMLElement;
 	private rows: AutomationRow[] = [];
@@ -207,7 +243,9 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private sampleResults: ReadonlyMap<string, IAutomationSampleResult> = new Map();
 	private category: AutomationCategory = 'all';
 	private page: AutomationsModalPage = 'automations';
-	private enabledFilter = 0;
+	private stateFilter: AutomationStateFilter = 'enabled';
+	/** Automations the person opened or acted on stay in view until the filter or category changes, so a row or its open details don't disappear when its state changes. */
+	private readonly keptRows = new Set<string>();
 	private sort: AutomationColumn = 'name';
 	private descending = false;
 	private selectedId: string | undefined;
@@ -273,7 +311,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			}
 		}));
 
-		// Sidebar: the catalogue's filters, then pages for every run and for templates.
+		// Sidebar: the catalogue's filters, then pages for the sessions automations started and for templates.
 		const navigation = dom.append(this.domNode, dom.$('nav.automations-modal-categories', { 'aria-label': localize('automations.modal.categories', "Automation categories") }));
 		const categoryIcons: Record<AutomationCategory, ThemeIcon> = { all: Codicon.calendar, personal: Codicon.account, cloud: Codicon.cloud, repository: Codicon.repo };
 		for (const category of ['all', 'personal', 'cloud', 'repository'] as const) {
@@ -283,12 +321,13 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			this.categories.set(category, { element, count });
 			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => {
 				this.category = category;
+				this.keptRows.clear();
 				this.showPage('automations');
 			}));
 		}
 		dom.append(navigation, dom.$('.automations-modal-nav-separator', { role: 'separator' }));
 		for (const [page, icon, label] of [
-			['runs', Codicon.history, localize('automations.modal.runsPage', "Runs")],
+			['runs', Codicon.history, localize('automations.modal.sessionsPage', "Sessions")],
 			['templates', Codicon.library, localize('automations.modal.templatesPage', "Templates")],
 		] as const) {
 			const element = this.createNavItem(navigation, icon, label);
@@ -297,44 +336,48 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.showPage(page)));
 		}
 
-		// Main column: a bar of filters and search, the page, and the details panel over it.
+		// Main column: state filters, connection status, refresh and search, the page, and the details panel over it.
 		this.main = dom.append(this.domNode, dom.$('.automations-modal-main'));
 		this.topbar = dom.append(this.main, dom.$('.automations-modal-topbar', { role: 'toolbar', 'aria-label': localize('automations.modal.filters', "Automation filters") }));
 		this.segmentsContainer = dom.append(this.topbar, dom.$('.automations-modal-segments', { role: 'radiogroup', 'aria-label': localize('automations.modal.filter', "Filter automations by state") }));
-		for (const [index, label] of [
-			localize('automations.modal.anyState', "All"),
-			localize('automations.modal.onlyOn', "On"),
-			localize('automations.modal.onlyOff', "Off"),
-		].entries()) {
+		const segments: readonly [AutomationStateFilter, string, string][] = [
+			['enabled', localize('automations.modal.onlyEnabled', "Enabled"), localize('automations.modal.onlyEnabledDescription', "Automations that are on and can still run, including ones on a host that is offline right now")],
+			['disabled', localize('automations.modal.onlyDisabled', "Disabled"), localize('automations.modal.onlyDisabledDescription', "Automations that are off, have ended, or ran once and won't run again")],
+			['all', localize('automations.modal.anyState', "All"), localize('automations.modal.anyStateDescription', "Every automation")],
+		];
+		for (const [index, [filter, label, description]] of segments.entries()) {
 			const element = dom.append(this.segmentsContainer, dom.$<HTMLButtonElement>('button.automations-modal-segment', { type: 'button', role: 'radio' }));
+			element.dataset.filter = filter;
+			element.setAttribute('aria-description', description);
 			dom.append(element, dom.$('span.automations-modal-segment-label')).textContent = label;
 			const count = dom.append(element, dom.$('span.automations-modal-segment-count'));
-			this.stateSegments.push({ element, count });
-			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.setEnabledFilter(index)));
+			this.stateSegments.push({ filter, element, count });
+			this._register(this.hoverService.setupDelayedHover(element, { content: description }));
+			this._register(dom.addDisposableListener(element, dom.EventType.CLICK, () => this.setStateFilter(filter)));
 			this._register(dom.addDisposableListener(element, dom.EventType.KEY_DOWN, event => {
 				const keyboardEvent = new StandardKeyboardEvent(event);
 				const step = keyboardEvent.keyCode === KeyCode.RightArrow ? 1 : keyboardEvent.keyCode === KeyCode.LeftArrow ? -1 : 0;
 				if (step) {
 					dom.EventHelper.stop(event, true);
-					const next = (index + step + this.stateSegments.length) % this.stateSegments.length;
-					this.setEnabledFilter(next);
-					this.stateSegments[next].element.focus();
+					const next = this.stateSegments[(index + step + this.stateSegments.length) % this.stateSegments.length];
+					this.setStateFilter(next.filter);
+					next.element.focus();
 				}
 			}));
 		}
-		this.sortContainer = dom.append(this.topbar, dom.$('.automations-modal-sort'));
-		dom.append(this.sortContainer, dom.$('span')).textContent = localize('automations.modal.sortBy', "Sort");
-		const sort = this._register(new SelectBox(automationTableSortOptions, 0, contextViewService, defaultSelectBoxStyles, {
-			ariaLabel: localize('automations.modal.sortLabel', "Sort automations"),
-		}));
-		sort.render(this.sortContainer);
-		this._register(sort.onDidSelect(event => {
-			const option = automationTableSortOptions[event.index];
-			this.sort = option.column;
-			this.descending = option.descending;
-			this.renderRows();
-			status(localize('automations.modal.sortChanged', "Sorted by {0}.", option.text));
-		}));
+		// Connection and catalogue problems, each with the way to recover, in the space the Sort control used.
+		this.statusContainer = dom.append(this.topbar, dom.$('.automations-modal-topbar-status'));
+		this.statusItems = dom.append(this.statusContainer, dom.$('.automations-modal-topbar-status-items', { role: 'status', 'aria-live': 'polite' }));
+		this._register(this.hoverService.setupDelayedHover(this.statusItems, () => ({ content: this.statusText })));
+		this.manageRemotesButton = this._register(new Button(this.statusContainer, { ...iconButtonStyles, ariaLabel: localize('automations.modal.manageRemotes', "Manage Remotes") }));
+		this.manageRemotesButton.element.classList.add('automations-modal-topbar-status-link');
+		this.manageRemotesButton.label = localize('automations.modal.manageRemotes', "Manage Remotes");
+		this._register(this.manageRemotesButton.onDidClick(() => void this.openRemotes()));
+		this.refreshButton = this._register(new Button(this.topbar, { ...iconButtonStyles, supportIcons: true, ariaLabel: localize('automations.modal.refresh', "Refresh Automations") }));
+		this.refreshButton.element.classList.add('automations-modal-icon-button', 'automations-modal-refresh');
+		this.refreshButton.label = `$(${Codicon.refresh.id})`;
+		this._register(this.hoverService.setupDelayedHover(this.refreshButton.element, { content: localize('automations.modal.refresh', "Refresh Automations") }));
+		this._register(this.refreshButton.onDidClick(() => void this.refreshNow()));
 		this.searchContainer = dom.append(this.topbar, dom.$('.automations-modal-search'));
 		this.search = this._register(new InputBox(this.searchContainer, contextViewService, {
 			placeholder: localize('automations.modal.search', "Search automations"),
@@ -354,11 +397,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			menuOptions: { arg: actionContext },
 			actionViewItemProvider: (action, options) => createAutomationsModalActionViewItem(action, options, scopedInstantiationService, actionRunner),
 		}));
-		this.warnings = dom.append(this.content, dom.$('.automations-modal-warnings', { role: 'status' }));
-		const warningIcon = dom.append(this.warnings, renderIcon(Codicon.warning));
-		warningIcon.setAttribute('aria-hidden', 'true');
-		const warningText = dom.append(this.warnings, dom.$('span'));
-		this.message = dom.append(this.content, dom.$('.automations-modal-message', { role: 'status' }));
+		// The visible status lives in the top bar; this announces the count and catalogue state to screen readers.
+		this.message = dom.append(this.content, dom.$('.automations-modal-message.count-only', { role: 'status' }));
 		this.tableContainer = dom.append(this.content, dom.$('.automations-modal-table'));
 		const viewport = dom.$('.automations-modal-table-viewport');
 		this.tableInner = dom.append(viewport, dom.$('.automations-modal-table-inner'));
@@ -388,7 +428,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		}));
 		this.tableMinWidth = columns.reduce((width, column) => width + column.minimumWidth, 0);
 		this.table = this._register(scopedInstantiationService.createInstance(WorkbenchTable<AutomationRow>, 'AutomationsTable', this.tableInner, {
-			headerRowHeight: 28, getHeight: () => 28,
+			headerRowHeight: 28, getHeight: () => AUTOMATION_TABLE_ROW_HEIGHT,
 		}, columns, renderers, {
 			identityProvider: { getId: row => row.automation.id },
 			accessibilityProvider: { getWidgetAriaLabel: () => ariaLabel, getAriaLabel: row => this.rowSummary(row) },
@@ -398,6 +438,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			horizontalScrolling: false,
 			alwaysConsumeMouseWheel: false,
 		}));
+		this.createSortHeaders();
 
 		// Details panel: lies over the table instead of narrowing it, with forms stacked on top.
 		this.detail = dom.append(this.main, dom.$('section.automations-modal-detail', { 'aria-label': localize('automations.modal.details', "Automation details") }));
@@ -406,10 +447,12 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		const detailHeader = dom.append(this.detailLayer, dom.$('.automations-modal-panel-header'));
 		this.detailIcon = dom.append(detailHeader, dom.$('span.automations-modal-panel-icon'));
 		this.detailTitle = dom.append(detailHeader, dom.$('h3.automations-modal-panel-title'));
-		this.detailState = dom.append(detailHeader, dom.$('span.automations-modal-panel-state'));
+		this.detailEnablement = dom.append(detailHeader, dom.$('.automations-modal-panel-enablement'));
+		this._register(this.hoverService.setupDelayedHover(this.detailEnablement, () => ({ content: this.detailEnablementText })));
+		this.detailState = dom.append(this.detailEnablement, dom.$('span.automations-modal-panel-state'));
 		this.detailState.setAttribute('aria-hidden', 'true');
 		this.detailSwitch = this._register(new Switch({ ariaLabel: localize('automations.modal.panelSwitch', "On"), title: false }));
-		detailHeader.appendChild(this.detailSwitch.domNode);
+		this.detailEnablement.appendChild(this.detailSwitch.domNode);
 		this._register(this.detailSwitch.onChange(() => {
 			const automation = this.selectedId ? this.automationService.getAutomation(this.selectedId) : undefined;
 			if (automation) {
@@ -498,8 +541,11 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				configurationService.getValue<boolean>(SESSIONS_SEND_LATER_ENABLED_SETTING) === true,
 			);
 			const providers = [...automationService.availableProviders.read(reader), ...automationService.unavailableProviders.read(reader)];
+			const unavailableProviders = automationService.unavailableProviders.read(reader);
 			const catalogueState = automationService.catalogueState.read(reader);
 			const historyState = automationService.historyState?.read(reader) ?? catalogueState;
+			this.clock.read(reader);
+			const now = Date.now();
 			const starting = this.startingRuns.read(reader);
 			for (const [id, previousRuns] of starting) {
 				if (!automations.some(automation => automation.id === id)
@@ -544,17 +590,29 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 					runState = sample.outcome;
 				}
 				const label = progressed ? (sample?.outcome && runState === sample.outcome ? undefined : progressed.statusDescription) ?? getAutomationRunStatePresentation(runState).label : '';
+				const canUpdate = automationService.canUpdateAutomation(automation.id);
+				const oneTimeRun = automation.oneTimeRunId !== undefined ? runs.find(run => run.id === automation.oneTimeRunId) : undefined;
+				const schedule = getAutomationScheduleSummary(automation, oneTimeRun, now);
+				const enablement = getAutomationEnablement(automation, {
+					canUpdate, catalogueState, oneTimeRun, now,
+					unavailableProvider: unavailableProviders.find(candidate => candidate.id === automation.target.providerId),
+				});
 				return {
 					automation,
 					category: automation.ownership === 'repository' ? 'repository' : automationService.getProviderConfiguration?.(automation.target.providerId) ? 'cloud' : 'personal',
 					name: automation.name,
-					schedule: automationTriggerSummary(automation.cloudTrigger?.triggers ?? {}, true) ?? formatSchedule(automation.schedule),
+					schedule: schedule.label,
+					scheduleDetails: schedule.details,
+					nextRunTime: schedule.nextRun,
 					target: automation.targetDisplay?.label ?? provider?.label ?? (automation.target.kind === 'workspace' ? basename(automation.target.folderUri) : localize('automations.modal.chat', "Chat")),
 					lastRun: requesting ? localize('automations.modal.starting', "Starting run...") : time ? localize('automations.modal.runAt', "{0} {1}", label, new Date(time).toLocaleString()).trim()
 						: settled ? localize('automations.modal.never', "Never") : localize('automations.modal.unknownRun', "Unknown"),
 					lastRunTime: time,
-					enabled: automation.enabled ? localize('automations.modal.enabled', "On") : localize('automations.modal.disabled', "Off"),
-					canUpdate: automationService.canUpdateAutomation(automation.id),
+					enabled: enablement.state,
+					activity: enablement.activity,
+					locked: enablement.locked,
+					enablementReason: enablement.reason,
+					canUpdate,
 					runState,
 				} satisfies AutomationRow;
 			});
@@ -562,21 +620,22 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			const managementEnabled = !!configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
-			const remoteStatus = getAutomationRemoteStatusPresentation(automationService.unavailableProviders.read(reader), remoteAgentHostService.configuredEntries, missionControlEnvironmentService.hosts.read(reader).map(host => host.id), managementEnabled);
-			const connected = getConnectedAutomationRemoteCount(remoteStatus.tunnelEntries, remoteAgentHostService.connections);
-			const reasons = getUnavailableAutomationsReasons(remoteStatus.visibleUnavailableProviders);
-			if (managementEnabled && remoteStatus.tunnelEntries.length > 0) {
-				reasons.unshift(localize('automations.modal.remotes', "{0}/{1} remotes connected", connected, remoteStatus.tunnelEntries.length));
-			}
-			if (configurationService.getValue<boolean>(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING) === false) {
-				reasons.push(localize('automations.modal.cloudDisabled', "Cloud automations are disabled."));
-			}
-			warningText.textContent = reasons.join(' ');
-			this.warnings.hidden = reasons.length === 0 || this.page !== 'automations';
-			const hasWarning = remoteStatus.visibleUnavailableProviders.length > 0 || managementEnabled && connected < remoteStatus.tunnelEntries.length;
-			warningIcon.hidden = !hasWarning;
-			this.warnings.classList.toggle('has-warning', hasWarning);
+			const remoteStatus = getAutomationRemoteStatusPresentation(unavailableProviders, remoteAgentHostService.configuredEntries, missionControlEnvironmentService.hosts.read(reader).map(host => host.id), managementEnabled);
+			const remoteProviderIds = new Set(remoteAgentHostService.configuredEntries.map(entry => `agenthost-${agentHostAuthority(getEntryAddress(entry))}`));
+			this.remoteStatus = {
+				managementEnabled,
+				tunnels: remoteStatus.tunnelEntries.length,
+				connected: getConnectedAutomationRemoteCount(remoteStatus.tunnelEntries, remoteAgentHostService.connections),
+				unavailable: remoteStatus.visibleUnavailableProviders,
+				remoteUnavailable: remoteStatus.visibleUnavailableProviders.some(provider => remoteProviderIds.has(provider.id)),
+				cloudDisabled: configurationService.getValue<boolean>(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING) === false,
+			};
 			this.renderRows();
+		}));
+		this._register(autorun(reader => {
+			this.refreshError.read(reader);
+			this.refreshing.read(reader);
+			this.renderTopbarStatus();
 		}));
 		this._register(autorun(reader => {
 			const plugins = this.readPluginTemplates(reader);
@@ -585,6 +644,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			}
 		}));
 		const refreshScheduler = this._register(new RunOnceScheduler(() => {
+			this.clock.trigger(undefined);
 			void refresh();
 		}, 60_000));
 		const refresh = async (): Promise<void> => {
@@ -623,15 +683,19 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 
 	private pageDescription(): string {
 		switch (this.page) {
-			case 'runs': return localize('automations.modal.runsDescription', "Every run of your automations, newest first.");
+			case 'runs': return localize('automations.modal.sessionsDescription', "Sessions your automations started, newest first.");
 			case 'templates': return localize('automations.modal.templatesDescription', "Start from a template. You can change anything before you save it.");
 		}
 		switch (this.category) {
-			case 'all': return localize('automations.modal.description', "Agent sessions that run on a schedule or when something happens.");
+			case 'all': return localize('automations.modal.description', "Automations start agent sessions on a schedule or when something happens.");
 			case 'personal': return localize('automations.modal.personalDescription', "Automations that run on this computer or on your remote hosts.");
 			case 'cloud': return localize('automations.modal.cloudDescription', "Your automations that run on GitHub, even when VS Code is closed.");
 			case 'repository': return localize('automations.modal.repositoryDescription', "Automations shared with everyone who can see the repository.");
 		}
+	}
+
+	private pageHeading(): string {
+		return this.page === 'runs' ? localize('automations.modal.sessionsPage', "Sessions") : this.page === 'templates' ? localize('automations.modal.templatesPage', "Templates") : this.categoryLabel(this.category);
 	}
 
 	private showPage(page: AutomationsModalPage): void {
@@ -642,12 +706,11 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			this.history.clear();
 		}
 		this.form?.cancellation.cancel();
-		this.heading.textContent = page === 'runs' ? localize('automations.modal.runsPage', "Runs") : page === 'templates' ? localize('automations.modal.templatesPage', "Templates") : this.categoryLabel(this.category);
+		this.heading.textContent = this.pageHeading();
 		this.description.textContent = this.pageDescription();
 		this.domNode.dataset.page = page;
 		this.tableContainer.hidden = page !== 'automations';
 		this.message.hidden = page !== 'automations';
-		this.warnings.hidden = page !== 'automations' || !this.warnings.textContent;
 		this.topbar.hidden = page !== 'automations';
 		this.runsPage.hidden = page !== 'runs';
 		this.templatesPage.hidden = page !== 'templates';
@@ -656,7 +719,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		}
 		if (page === 'runs') {
 			if (!this.runsHistory.value) {
-				this.runsHistory.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.runsPage, this.search.inputElement, this.openRunSession);
+				this.runsHistory.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.runsPage, this.search.inputElement, this.openRunSession, this.rerun);
 			}
 			this.runsHistory.value.showAllAutomations();
 		} else {
@@ -754,9 +817,13 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	}
 
 	private revealCreated(automation: IAutomationDescriptor): void {
-		if (this.page !== 'automations' || this.category !== 'all' || this.enabledFilter !== 0 || this.search.value) {
+		const created = this.allRows.find(row => row.automation.id === automation.id);
+		const filtered = !!created && !this.matchesStateFilter(created);
+		if (this.page !== 'automations' || this.category !== 'all' || filtered || this.search.value) {
 			this.category = 'all';
-			this.enabledFilter = 0;
+			if (filtered) {
+				this.stateFilter = 'all';
+			}
 			this.search.value = '';
 			this.showPage('automations');
 		}
@@ -774,21 +841,253 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		}
 	}
 
-	private setEnabledFilter(index: number): void {
-		this.enabledFilter = index;
+	private matchesStateFilter(row: AutomationRow): boolean {
+		return this.stateFilter === 'all' || this.keptRows.has(row.automation.id) || (row.activity === 'active') === (this.stateFilter === 'enabled');
+	}
+
+	private setStateFilter(filter: AutomationStateFilter): void {
+		this.stateFilter = filter;
+		this.keptRows.clear();
 		this.renderRows();
 	}
 
+	/** Turns the base table's column headers into buttons that sort by that column. */
+	private createSortHeaders(): void {
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- The base table renders its header cells and exposes no API for them.
+		const headers = this.table.getHTMLElement().querySelectorAll<HTMLElement>('.monaco-table-th');
+		// The rows are a list, so the header row gets its own table semantics for the column headers' sort state.
+		const headerRow = headers[0]?.closest<HTMLElement>('.split-view-container');
+		const headerTable = headers[0]?.closest<HTMLElement>('.monaco-split-view2');
+		if (headerRow && headerTable) {
+			headerTable.setAttribute('role', 'table');
+			headerTable.setAttribute('aria-label', localize('automations.modal.columnHeaders', "Automation columns"));
+			headerRow.setAttribute('role', 'row');
+		}
+		for (const [index, header] of [...headers].entries()) {
+			const column = automationTableColumns[index];
+			if (!column) {
+				continue;
+			}
+			dom.clearNode(header);
+			header.setAttribute('role', 'columnheader');
+			const button = dom.append(header, dom.$<HTMLButtonElement>('button.automations-modal-sort-header', { type: 'button' }));
+			dom.append(button, dom.$('span.automations-modal-sort-label')).textContent = column.label;
+			const icon = dom.append(button, dom.$('span.automations-modal-sort-icon'));
+			icon.setAttribute('aria-hidden', 'true');
+			const entry = { column: column.id, header, button, icon };
+			this.sortHeaders.push(entry);
+			this._register(this.hoverService.setupDelayedHover(button, () => ({ content: this.sortHeaderDescription(column.id) })));
+			this._register(dom.addDisposableListener(button, dom.EventType.CLICK, () => this.sortBy(column.id)));
+			this._register(dom.addDisposableListener(button, dom.EventType.KEY_DOWN, event => {
+				const keyboardEvent = new StandardKeyboardEvent(event);
+				const position = this.sortHeaders.indexOf(entry);
+				const target = keyboardEvent.keyCode === KeyCode.RightArrow ? position + 1
+					: keyboardEvent.keyCode === KeyCode.LeftArrow ? position - 1
+						: keyboardEvent.keyCode === KeyCode.Home ? 0
+							: keyboardEvent.keyCode === KeyCode.End ? this.sortHeaders.length - 1 : undefined;
+				if (target !== undefined) {
+					dom.EventHelper.stop(event, true);
+					this.sortHeaders[(target + this.sortHeaders.length) % this.sortHeaders.length].button.focus();
+				} else if (keyboardEvent.keyCode === KeyCode.Enter || keyboardEvent.keyCode === KeyCode.Space) {
+					// The table's list keybindings would otherwise take Enter and Space from its header.
+					dom.EventHelper.stop(event, true);
+					this.sortBy(column.id);
+				} else if (keyboardEvent.keyCode === KeyCode.DownArrow) {
+					dom.EventHelper.stop(event, true);
+					this.table.domFocus();
+					if (!this.table.getFocus().length) {
+						this.table.focusFirst();
+					}
+				}
+			}));
+		}
+		this.updateSortHeaders();
+	}
+
+	private sortDirectionLabel(column: AutomationColumn, descending: boolean): string {
+		const definition = automationTableColumns.find(candidate => candidate.id === column)!;
+		return descending ? definition.descendingLabel : definition.ascendingLabel;
+	}
+
+	private sortHeaderDescription(column: AutomationColumn): string {
+		const label = automationTableColumns.find(candidate => candidate.id === column)!.label;
+		return column === this.sort
+			? localize('automations.modal.sortedBy', "Sorted by {0}, {1}. Select to sort {2}.", label, this.sortDirectionLabel(column, this.descending), this.sortDirectionLabel(column, !this.descending))
+			: localize('automations.modal.sortBy', "Sort by {0}, {1}", label, this.sortDirectionLabel(column, getAutomationDefaultSortDescending(column)));
+	}
+
+	/** Sorts by a column in its natural direction first; choosing the same column again reverses it. */
+	private sortBy(column: AutomationColumn): void {
+		this.descending = this.sort === column ? !this.descending : getAutomationDefaultSortDescending(column);
+		this.sort = column;
+		this.renderRows();
+		const label = automationTableColumns.find(candidate => candidate.id === column)!.label;
+		status(localize('automations.modal.sortChanged', "Sorted by {0}, {1}.", label, this.sortDirectionLabel(column, this.descending)));
+	}
+
+	private updateSortHeaders(): void {
+		for (const { column, header, button, icon } of this.sortHeaders) {
+			const active = column === this.sort;
+			header.classList.toggle('sorted', active);
+			if (active) {
+				header.setAttribute('aria-sort', this.descending ? 'descending' : 'ascending');
+			} else {
+				header.removeAttribute('aria-sort');
+			}
+			button.tabIndex = active ? 0 : -1;
+			button.setAttribute('aria-description', this.sortHeaderDescription(column));
+			icon.className = `automations-modal-sort-icon ${ThemeIcon.asClassName(active && this.descending ? Codicon.arrowDown : Codicon.arrowUp)}`;
+		}
+	}
+
+	private shortProviderStatus(provider: IAutomationProviderDescriptor): string {
+		switch (provider.unavailableReasonCode) {
+			case 'disconnected': return localize('automations.modal.status.disconnected', "{0} is disconnected", provider.label);
+			case 'initializing': return localize('automations.modal.status.connecting', "{0} is connecting", provider.label);
+			case 'disabled': return localize('automations.modal.status.disabled', "Automations are off on {0}", provider.label);
+			case 'unsupported': return localize('automations.modal.status.unsupported', "{0} doesn't support automations", provider.label);
+			case 'incompatible': return localize('automations.modal.status.incompatible', "{0} needs an update", provider.label);
+			default: return localize('automations.modal.status.unavailable', "{0} is unavailable", provider.label);
+		}
+	}
+
+	/** Shows each catalogue or connection problem as its own item in the top bar, with how to recover. */
+	private renderTopbarStatus(): void {
+		const items: IAutomationsModalStatusItem[] = [];
+		const state = this.automationService.catalogueState.get();
+		const refreshError = this.refreshError.get();
+		const { managementEnabled, tunnels, connected, unavailable, remoteUnavailable, cloudDisabled } = this.remoteStatus;
+		const recover = managementEnabled && remoteUnavailable
+			? localize('automations.modal.status.recoverRemote', "Reconnect it in Manage Remotes, or select Refresh to check again.")
+			: localize('automations.modal.status.recover', "Select Refresh to check again.");
+		if (state === 'loading') {
+			items.push({ severity: 'progress', text: localize('automations.modal.status.loading', "Loading automations..."), details: localize('automations.modal.status.loadingDetails', "Loading automations from your agent hosts and GitHub.") });
+		}
+		if (refreshError !== undefined) {
+			items.push({ severity: 'error', text: localize('automations.modal.status.refreshFailed', "Couldn't refresh automations"), details: localize('automations.modal.status.refreshFailedDetails', "{0}\nCheck your connection, then select Refresh to try again.", refreshError) });
+		} else if (state === 'error') {
+			items.push({ severity: 'error', text: localize('automations.modal.status.error', "Some automations couldn't be loaded"), details: localize('automations.modal.status.errorDetails', "The automations catalogue could not be read completely. Select Refresh to try again.") });
+		}
+		if (unavailable.length) {
+			const unreachable = unavailable.some(provider => provider.unavailableReasonCode === 'disconnected' || provider.unavailableReasonCode === 'initializing');
+			items.push({
+				severity: 'warning',
+				text: unavailable.length === 1 ? this.shortProviderStatus(unavailable[0]) : localize('automations.modal.status.hosts', "{0} hosts are unavailable", unavailable.length),
+				details: [
+					...getUnavailableAutomationsReasons(unavailable),
+					...(unreachable ? [localize('automations.modal.status.keepRunning', "Automations that are on keep running on a host while VS Code can't reach it.")] : []),
+					recover,
+				].join('\n'),
+			});
+		}
+		if (managementEnabled && tunnels > 0 && connected < tunnels) {
+			items.push({
+				severity: 'warning',
+				text: localize('automations.modal.status.remotes', "{0}/{1} remotes connected", connected, tunnels),
+				details: localize('automations.modal.status.remotesDetails', "Automations on remotes that aren't connected keep running there. Reconnect them in Manage Remotes to see their latest state and change them."),
+			});
+		}
+		if (cloudDisabled && this.category === 'cloud') {
+			items.push({ severity: 'info', text: localize('automations.modal.status.cloudOff', "Cloud automations are turned off"), details: localize('automations.modal.status.cloudOffDetails', "Turn on the {0} setting to see and manage cloud automations.", CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING) });
+		}
+		const manageRemotes = managementEnabled && (connected < tunnels || remoteUnavailable);
+		const busy = this.refreshing.get();
+		this.refreshButton.enabled = !busy;
+		this.refreshButton.label = busy ? `$(${ThemeIcon.modify(Codicon.loading, 'spin').id})` : `$(${Codicon.refresh.id})`;
+		this.refreshButton.element.setAttribute('aria-busy', String(busy));
+		this.refreshButton.element.setAttribute('aria-label', busy ? localize('automations.modal.refreshing', "Refreshing Automations") : localize('automations.modal.refresh', "Refresh Automations"));
+		this.statusText = items.map(item => item.details).join('\n\n');
+		const rendered = JSON.stringify([items.map(item => [item.severity, item.text]), manageRemotes]);
+		if (rendered === this.renderedStatus) {
+			return;
+		}
+		this.renderedStatus = rendered;
+		dom.clearNode(this.statusItems);
+		for (const item of items) {
+			const element = dom.append(this.statusItems, dom.$(`span.automations-modal-topbar-status-item.${item.severity}`));
+			const icon = item.severity === 'progress' ? ThemeIcon.modify(Codicon.loading, 'spin') : item.severity === 'error' ? Codicon.error : item.severity === 'warning' ? Codicon.warning : Codicon.info;
+			dom.append(element, renderIcon(icon)).setAttribute('aria-hidden', 'true');
+			dom.append(element, dom.$('span.automations-modal-topbar-status-text')).textContent = item.text;
+		}
+		this.manageRemotesButton.element.hidden = !manageRemotes;
+		this.statusContainer.classList.toggle('empty', !items.length && !manageRemotes);
+	}
+
+	private async openRemotes(): Promise<void> {
+		try {
+			await this.commandService.executeCommand(CLOSE_MODAL_EDITOR_COMMAND_ID);
+			await this.commandService.executeCommand(OPEN_REMOTES_EDITOR_COMMAND_ID);
+		} catch (error) {
+			this.reportError(error);
+		}
+	}
+
 	private async refresh(): Promise<void> {
+		if (this.userRefresh) {
+			return;
+		}
 		try {
 			await this.automationService.refresh?.({ background: true });
+			this.refreshError.set(undefined, undefined);
 		} catch (error) {
 			this.logService.warn('[AutomationsTable] Failed to refresh automations', error);
-			if (!this._store.isDisposed) {
-				this.message.textContent = localize('automations.modal.refreshError', "Could not refresh automations. Use Refresh to try again.");
+			if (!this._store.isDisposed && !isCancellationError(error)) {
+				this.refreshError.set(getErrorMessage(error), undefined);
 			}
 		}
 	}
+
+	/** A refresh the person asked for: one at a time, with progress, keeping a failure in view until one succeeds. */
+	private refreshNow(): Promise<void> {
+		if (!this.userRefresh) {
+			this.refreshing.set(true, undefined);
+			status(localize('automations.modal.refreshingStatus', "Refreshing automations..."));
+			this.userRefresh = (async () => {
+				try {
+					await this.automationService.refresh?.();
+					this.refreshError.set(undefined, undefined);
+					status(localize('automations.modal.refreshedStatus', "Automations refreshed."));
+				} catch (error) {
+					if (!isCancellationError(error)) {
+						this.logService.warn('[AutomationsTable] Failed to refresh automations', error);
+						this.refreshError.set(getErrorMessage(error), undefined);
+					}
+				} finally {
+					this.userRefresh = undefined;
+					this.refreshing.set(false, undefined);
+				}
+			})();
+		}
+		return this.userRefresh;
+	}
+
+	/** Runs a failed session's automation again through the same guarded request as Run now. */
+	private readonly rerun: IAutomationsModalRerun = {
+		getState: (run, reader) => {
+			if (run.status !== 'failed') {
+				return undefined;
+			}
+			this.automationService.catalogueState.read(reader);
+			const unavailable = this.automationService.unavailableProviders.read(reader);
+			const automation = this.automationService.automations.read(reader).find(candidate => candidate.id === run.automationId);
+			if (!automation) {
+				return undefined;
+			}
+			return getAutomationRerunState(automation, {
+				starting: this.startingRuns.read(reader).has(automation.id),
+				canRun: this.automationService.canRunAutomation(automation.id),
+				canUpdate: this.automationService.canUpdateAutomation(automation.id),
+				hostUnavailable: unavailable.some(provider => provider.id === automation.target.providerId),
+			});
+		},
+		rerun: async run => {
+			const automation = this.automationService.getAutomation(run.automationId);
+			// The menu reflects this, but a stale row must not ask a one-time automation to run again.
+			if (automation && automation.schedule.interval !== 'once') {
+				await this.runAutomation(automation);
+			}
+		},
+	};
 
 	private async execute(command: string, ...args: readonly unknown[]): Promise<void> {
 		try {
@@ -804,11 +1103,23 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		this.startingRuns.set(pending, undefined);
 	}
 
+	/** Run now waits for a request already sent, and a one-time automation that already ran never runs again. */
+	private canRun(automation: IAutomationDescriptor): boolean {
+		return getAutomationActivity(automation) !== 'completed' && !this.startingRuns.get().has(automation.id) && this.automationService.canRunAutomation(automation.id);
+	}
+
 	private async runAutomation(automation: IAutomationDescriptor): Promise<void> {
 		if (this.startingRuns.get().has(automation.id)) {
 			return;
 		}
+		if (getAutomationActivity(automation) === 'completed') {
+			// The host would only return the run it already admitted, so nothing would start.
+			this.notificationService.info(localize('automations.modal.ranOnceNotice', "{0} already ran. One-time automations run only once.", automation.name));
+			return;
+		}
 		this.startingRuns.set(new Map(this.startingRuns.get()).set(automation.id, new Set(this.automationService.runs.get().map(run => run.id))), undefined);
+		// A one-time automation leaves the Enabled filter once its run is admitted; keep it in view to follow the run.
+		this.keptRows.add(automation.id);
 		let accepted = false;
 		try {
 			const result = await this.commandService.executeCommand<IAutomationRunDispatch | undefined>(AutomationCommands.run.id, automation);
@@ -830,6 +1141,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			return;
 		}
 		this.pending.add(automation.id);
+		this.keptRows.add(automation.id);
 		try {
 			await this.execute(automation.enabled ? AutomationCommands.disable.id : AutomationCommands.enable.id, automation);
 		} finally {
@@ -841,12 +1153,14 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	}
 
 	private showRowMenu(automation: IAutomationDescriptor, anchor: ITableContextMenuEvent<AutomationRow>['anchor'], onHide: () => void, inPanel = false): void {
+		// Turn On, Turn Off and Run now from this menu can move the row out of the current filter.
+		this.keptRows.add(automation.id);
 		const rowContext = this.scopedContext.createOverlay([
 			[AutomationModalMenuInPanelContext.key, inPanel],
 			[AutomationModalRowEnabledContext.key, automation.enabled],
 			[AutomationModalRowCanUpdateContext.key, this.automationService.canUpdateAutomation(automation.id)],
 			[AutomationModalRowCanDeleteContext.key, this.automationService.canDeleteAutomation(automation.id)],
-			[AutomationModalRowCanRunContext.key, !this.startingRuns.get().has(automation.id) && this.automationService.canRunAutomation(automation.id)],
+			[AutomationModalRowCanRunContext.key, this.canRun(automation)],
 			[AutomationModalRowExternalContext.key, automation.externalResource !== undefined],
 			[AutomationModalRowHasLimitsContext.key, getAutomationAfterDate(automation.disableConditions) !== undefined],
 			[AutomationModalRowCloudContext.key, automation.cloudTrigger !== undefined || automation.ownership !== undefined],
@@ -870,19 +1184,17 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private renderRows(): void {
 		const query = this.search.value.trim().toLocaleLowerCase();
 		const activeElement = dom.getActiveElement();
-		const hadFocus = !!activeElement && this.table.getHTMLElement().contains(activeElement);
+		const inHeader = this.sortHeaders.some(header => header.button === activeElement);
+		const hadFocus = !!activeElement && !inHeader && this.table.getHTMLElement().contains(activeElement);
 		const toggleId = dom.isHTMLElement(activeElement) ? activeElement.dataset.automationId : undefined;
 		const focusedId = toggleId ?? this.table.getFocusedElements()[0]?.automation.id;
 		const inCategory = this.allRows.filter(row => this.category === 'all' || row.category === this.category);
-		this.rows = inCategory.filter(row => (this.enabledFilter === 0 || row.automation.enabled === (this.enabledFilter === 1))
+		this.rows = inCategory.filter(row => this.matchesStateFilter(row)
 			&& [row.name, row.automation.prompt, row.schedule, row.target].some(value => value.toLocaleLowerCase().includes(query)));
-		this.rows.sort((first, second) => {
-			const a = this.sort === 'lastRun' ? first.lastRunTime : first[this.sort];
-			const b = this.sort === 'lastRun' ? second.lastRunTime : second[this.sort];
-			const order = this.sort === 'enabled' ? Number(first.automation.enabled) - Number(second.automation.enabled) : a.localeCompare(b);
-			return (this.descending ? -1 : 1) * (order || first.automation.id.localeCompare(second.automation.id));
-		});
+		const sortItem = (row: AutomationRow) => ({ id: row.automation.id, name: row.name, target: row.target, activity: row.activity, lastRunTime: row.lastRunTime, nextRunTime: row.nextRunTime });
+		this.rows.sort((first, second) => compareAutomationSortItems(sortItem(first), sortItem(second), this.sort, this.descending));
 		this.table.splice(0, this.table.length, this.rows);
+		this.updateSortHeaders();
 		const focus = this.rows.findIndex(row => row.automation.id === focusedId);
 		if (focus >= 0) {
 			this.table.setFocus([focus]);
@@ -910,21 +1222,19 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				? localize('automations.modal.categoryOne', "{0}, 1 automation", this.categoryLabel(category))
 				: localize('automations.modal.categoryMany', "{0}, {1} automations", this.categoryLabel(category), total));
 		}
-		const stateCounts = [inCategory.length, inCategory.filter(row => row.automation.enabled).length, inCategory.filter(row => !row.automation.enabled).length];
-		for (const [index, { element, count }] of this.stateSegments.entries()) {
-			count.textContent = String(stateCounts[index]);
-			element.setAttribute('aria-checked', String(index === this.enabledFilter));
-			element.tabIndex = index === this.enabledFilter ? 0 : -1;
+		const enabledCount = inCategory.filter(row => row.activity === 'active').length;
+		const stateCounts: Record<AutomationStateFilter, number> = { enabled: enabledCount, disabled: inCategory.length - enabledCount, all: inCategory.length };
+		for (const { filter, element, count } of this.stateSegments) {
+			count.textContent = String(stateCounts[filter]);
+			element.setAttribute('aria-checked', String(filter === this.stateFilter));
+			element.tabIndex = filter === this.stateFilter ? 0 : -1;
 		}
-		this.heading.textContent = this.page === 'runs' ? localize('automations.modal.runsPage', "Runs") : this.page === 'templates' ? localize('automations.modal.templatesPage', "Templates") : this.categoryLabel(this.category);
+		this.heading.textContent = this.pageHeading();
 		this.description.textContent = this.pageDescription();
 		const state = this.automationService.catalogueState.get();
-		const countOnly = state !== 'loading' && state !== 'error' && state !== 'unavailable';
-		this.message.textContent = state === 'loading' ? localize('automations.modal.loading', "Loading automations...")
-			: state === 'error' ? localize('automations.modal.error', "The catalogue could not be read completely. Use Refresh to try again.")
-				: state === 'unavailable' ? localize('automations.modal.unavailable', "Some providers are unavailable. Showing available automations.")
-					: localize('automations.modal.count', "{0} automations found", this.rows.length);
-		this.message.classList.toggle('count-only', countOnly);
+		// The top bar announces loading and catalogue problems; this adds the count once there is one.
+		this.message.textContent = state === 'loading' ? '' : localize('automations.modal.count', "{0} automations found", this.rows.length);
+		this.renderTopbarStatus();
 		this.renderDetail();
 	}
 
@@ -934,6 +1244,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			this.expandedPrompt = undefined;
 		}
 		this.selectedId = automation.id;
+		this.keptRows.add(automation.id);
 		this.renderDetail();
 	}
 
@@ -1068,33 +1379,23 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		dom.clearNode(this.detailIcon);
 		dom.append(this.detailIcon, renderIcon(row.category === 'repository' ? Codicon.repo : row.category === 'cloud' ? Codicon.cloud : Codicon.calendar));
 		this.detailTitle.textContent = row.name;
-		this.detailState.textContent = automation.enabled ? localize('automations.modal.isOn', "On") : localize('automations.modal.isOff', "Off");
+		this.detailState.textContent = row.enabled;
+		this.detailEnablementText = getAutomationEnablementText(row);
+		// A one-time automation that already ran has no state to switch.
+		this.detailSwitch.domNode.hidden = row.activity === 'completed';
 		this.detailSwitch.checked = automation.enabled;
-		this.detailSwitch.disabled = !row.canUpdate || this.pending.has(automation.id);
-		this.detailSwitch.setAriaLabel(localize('automations.modal.panelSwitchNamed', "Turn on automation {0}", row.name));
+		this.detailSwitch.disabled = row.locked || this.pending.has(automation.id);
+		this.detailSwitch.setAriaLabel(row.locked
+			? localize('automations.modal.panelSwitchLocked', "Automation {0}. {1}", row.name, this.detailEnablementText)
+			: localize('automations.modal.panelSwitchNamed', "Turn on automation {0}", row.name));
 
-		dom.clearNode(this.detailPrompt);
-		const prompt = dom.append(this.detailPrompt, dom.$('p'));
-		prompt.textContent = automation.prompt;
-		const long = automation.prompt.length > 240 || automation.prompt.split('\n').length > 4;
-		const expanded = this.expandedPrompt === automation.id;
-		prompt.classList.toggle('clamped', long && !expanded);
-		if (long) {
-			const more = this.detailRender.add(new Button(this.detailPrompt, iconButtonStyles));
-			more.element.classList.add('automations-modal-link-button');
-			this.trackDetailFocus('prompt', more.element);
-			more.label = expanded ? localize('automations.modal.showLess', "Show less") : localize('automations.modal.showMore', "Show more");
-			this.detailRender.add(more.onDidClick(() => {
-				this.expandedPrompt = expanded ? undefined : automation.id;
-				this.renderDetail();
-			}));
-		}
+		this.renderPrompt(automation);
 
 		dom.clearNode(this.detailActions);
 		const run = this.detailRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel: localize('automations.modal.runNamed', "Run {0} now", row.name) }));
 		this.trackDetailFocus('run', run.element);
 		run.label = `$(${Codicon.play.id}) ${localize('automations.modal.runNow', "Run now")}`;
-		run.enabled = !this.startingRuns.get().has(automation.id) && this.automationService.canRunAutomation(automation.id);
+		run.enabled = this.canRun(automation);
 		this.detailRender.add(run.onDidClick(() => void this.runAutomation(automation)));
 		const edit = this.detailRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel: localize('automations.modal.editNamed', "Edit {0}", row.name) }));
 		this.trackDetailFocus('edit', edit.element);
@@ -1114,16 +1415,60 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		this.renderStatus(row, latest, sample);
 		this.detailRender.add(autorun(reader => this.renderResults(finished, finished && sample, reader)));
 		this.renderFacts(row);
-		if (automation.readOnlyReason) {
-			dom.append(this.detailFacts, dom.$('p.automations-modal-detail-note')).textContent = automation.readOnlyReason;
+		// The header and Next run already say a one-time automation ran; the note explains the other locks.
+		const note = automation.readOnlyReason ?? (row.locked && row.activity !== 'completed' ? row.enablementReason : undefined);
+		if (note) {
+			dom.append(this.detailFacts, dom.$('p.automations-modal-detail-note')).textContent = note;
 		}
 		if (!this.history.value) {
-			this.history.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.historyHost, this.search.inputElement, this.openRunSession);
+			this.history.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.historyHost, this.search.inputElement, this.openRunSession, this.rerun);
 		}
 		this.history.value.setAutomation(automation.id);
 		this.updatePanel();
 		this.layout();
 		this.restoreDetailFocus(focusKey);
+	}
+
+	/**
+	 * Shows the prompt, clamped to a few lines with Show more at the end of the last visible line, and
+	 * Show less inline after the full text.
+	 */
+	private renderPrompt(automation: IAutomationDescriptor): void {
+		const hadFocus = dom.isAncestorOfActiveElement(this.detailPrompt);
+		this.promptRender.clear();
+		dom.clearNode(this.detailPrompt);
+		const prompt = dom.append(this.detailPrompt, dom.$('p', { id: 'automations-modal-detail-prompt-text' }));
+		const long = automation.prompt.length > 240 || automation.prompt.split('\n').length > 4;
+		if (!long) {
+			prompt.textContent = automation.prompt;
+			return;
+		}
+		const expanded = this.expandedPrompt === automation.id;
+		const toggle = dom.$<HTMLButtonElement>('button.automations-modal-prompt-toggle', {
+			type: 'button', 'aria-expanded': String(expanded), 'aria-controls': prompt.id,
+		});
+		toggle.textContent = expanded ? localize('automations.modal.showLess', "Show less") : localize('automations.modal.showMore', "Show more");
+		this.trackDetailFocus('prompt', toggle);
+		this.promptRender.add(dom.addDisposableListener(toggle, dom.EventType.CLICK, () => {
+			this.expandedPrompt = expanded ? undefined : automation.id;
+			this.renderDetail();
+		}));
+		if (expanded) {
+			prompt.append(automation.prompt, ' ', toggle);
+		} else {
+			// The toggle comes first so CSS can float it to the end of the last visible line.
+			prompt.classList.add('clamped');
+			prompt.append(toggle, automation.prompt);
+			// A prompt that fits in the clamped lines at this width needs no toggle.
+			if (prompt.clientHeight > 0 && prompt.scrollHeight <= prompt.clientHeight + 1) {
+				toggle.remove();
+				prompt.classList.remove('clamped');
+				this.detailFocusTargets.delete('prompt');
+			}
+		}
+		if (hadFocus && toggle.isConnected) {
+			toggle.focus();
+		}
 	}
 
 	private appendSectionHead(section: HTMLElement, title: string): void {
@@ -1148,7 +1493,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			: inProgress && row.lastRunTime ? (justNow ? localize('automations.modal.startedJustNow', "Started just now") : localize('automations.modal.startedAt', "Started {0}", time))
 				: duration !== undefined ? (justNow ? localize('automations.modal.statusJustNowDuration', "Just now, took {0}", formatDuration(duration)) : localize('automations.modal.statusTimeDuration', "{0}, took {1}", time, formatDuration(duration)))
 					: time || presentation.label;
-		const detail = inProgress ? run?.statusDescription ?? (state === 'needsInput' ? localize('automations.modal.needsInputDetail', "Waiting for your answer. Open the run to reply.") : undefined)
+		const detail = inProgress ? run?.statusDescription ?? (state === 'needsInput' ? localize('automations.modal.needsInputDetail', "Waiting for your answer. Open the session to reply.") : undefined)
 			: sample?.summary ?? run?.errorMessage ?? run?.statusDescription;
 		if (detail) {
 			dom.append(this.detailStatus, dom.$('p.automations-modal-status-detail')).textContent = detail;
@@ -1229,11 +1574,11 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			links.push({ icon: Codicon.fileMedia, label: sample.media.title, description: localize('automations.modal.video', "Video"), open: () => openBeside(() => this.commandService.executeCommand('vscode.open', media)) });
 		}
 		if (!links.length) {
-			dom.append(this.detailResults, dom.$('p.automations-modal-empty')).textContent = run
-				? localize('automations.modal.noResult', "This run didn't leave a result to open.")
-				: localize('automations.modal.noResultYet', "Results show here after it runs.");
+			// Nothing to open: the section stays out of the way until a result arrives.
+			this.detailResults.hidden = true;
 			return;
 		}
+		this.detailResults.hidden = false;
 		const list = dom.append(this.detailResults, dom.$('.automations-modal-result-list'));
 		for (const link of links) {
 			const item = dom.append(list, dom.$<HTMLButtonElement>('button.automations-modal-result', { type: 'button' }));
@@ -1255,23 +1600,32 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		const list = dom.append(this.detailFacts, dom.$('dl.automations-modal-facts'));
 		const automation = row.automation;
 		const endDate = getAutomationAfterDate(automation.disableConditions);
+		const nextRun = row.activity === 'completed' ? localize('automations.modal.factRanOnce', "Already ran, so it won't run again")
+			: row.activity === 'inactive' ? localize('automations.modal.factOff', "Off, so it won't run")
+				: row.nextRunTime !== undefined ? formatAutomationFullDateTime(row.nextRunTime)
+					: automation.schedule.interval === 'manual' ? localize('automations.modal.factManual', "Only when you run it") : undefined;
 		const facts: [string, string | undefined][] = [
 			[localize('automations.modal.factSchedule', "Schedule"), row.schedule],
 			[localize('automations.modal.factRunsOn', "Runs on"), row.target],
-			[localize('automations.modal.factNextRun', "Next run"), !automation.enabled ? localize('automations.modal.factOff', "Off, so it won't run") : automation.nextRunAt ? new Date(automation.nextRunAt).toLocaleString() : undefined],
+			[localize('automations.modal.factNextRun', "Next run"), nextRun],
 			[endDate && Date.parse(endDate) < Date.now() ? localize('automations.modal.factEnded', "Turned off") : localize('automations.modal.factEnds', "Turns off"), endDate ? new Date(endDate).toLocaleDateString() : undefined],
 			[localize('automations.modal.factCreated', "Created"), automation.createdAt ? new Date(automation.createdAt).toLocaleDateString() : undefined],
 		];
-		for (const [label, value] of facts) {
+		for (const [index, [label, value]] of facts.entries()) {
 			if (value) {
 				dom.append(list, dom.$('dt')).textContent = label;
-				dom.append(list, dom.$('dd')).textContent = value;
+				const description = dom.append(list, dom.$('dd'));
+				description.textContent = value;
+				if (index === 0) {
+					this.detailRender.add(this.hoverService.setupDelayedHover(description, { content: row.scheduleDetails }));
+				}
 			}
 		}
 	}
 
 	private rowSummary(row: AutomationRow): string {
-		return localize('automations.modal.rowSummary', "{0}. {1}. Runs on {2}. Last run: {3}. {4}.", row.name, row.schedule, row.target, row.lastRun, row.enabled);
+		const state = getAutomationEnablementText(row);
+		return localize('automations.modal.rowSummary', "{0}. {1}. Runs on {2}. Last run: {3}. {4}", row.name, row.schedule, row.target, row.lastRun, /[.!?]$/.test(state) ? state : `${state}.`);
 	}
 
 	getAccessibilityContent(): string {
@@ -1282,8 +1636,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			return [this.heading.textContent, this.description.textContent, ...this.templateRows.map(row => row.getAttribute('aria-label'))].filter(Boolean).join('\n');
 		}
 		const selected = this.rows.find(row => row.automation.id === this.selectedId);
-		return [this.heading.textContent, this.warnings.textContent, this.message.textContent, ...this.rows.map(row => this.rowSummary(row)),
-		...(!this.detail.hidden && selected ? [selected.automation.prompt, selected.automation.readOnlyReason] : []),
+		return [this.heading.textContent, this.statusText, this.message.textContent, ...this.rows.map(row => this.rowSummary(row)),
+		...(!this.detail.hidden && selected ? [selected.automation.prompt, selected.scheduleDetails, selected.automation.readOnlyReason] : []),
 		this.history.value?.getAccessibilityContent()].filter(Boolean).join('\n');
 	}
 
@@ -1311,10 +1665,18 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 
 	private layoutPanel(): void {
 		const narrow = this.domNode.classList.contains('narrow');
-		this.detail.style.width = narrow || this.detail.hidden ? '' : `${this.currentPanelWidth()}px`;
+		const width = narrow || this.detail.hidden ? '' : `${this.currentPanelWidth()}px`;
+		const resized = this.detail.style.width !== width;
+		this.detail.style.width = width;
 		this.sash.state = narrow || this.detail.hidden ? SashState.Disabled : SashState.Enabled;
 		this.sash.layout();
 		this.history.value?.layout();
+		// Whether a long prompt overflows its clamped lines depends on the panel's width.
+		const automation = this.detailLayer.classList.contains('visible') && this.expandedPrompt !== this.selectedId && this.selectedId
+			? this.automationService.getAutomation(this.selectedId) : undefined;
+		if (resized && automation) {
+			this.renderPrompt(automation);
+		}
 	}
 
 	layout(): void {

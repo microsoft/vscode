@@ -17,6 +17,7 @@ import { CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext }
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { AutomationHeaderButtonActionViewItem, AutomationHeaderSplitButtonActionViewItem } from './automationActionViewItems.js';
 import { AutomationCommands } from './automationCommands.js';
+import { AutomationRerunBlockedState, getAutomationRerunBlockedReason } from './automationsModalPresentation.js';
 import { IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -36,6 +37,8 @@ export const AutomationModalRowCloudContext = new RawContextKey<boolean>('automa
 export const AutomationModalRowEventContext = new RawContextKey<boolean>('automationModalRowEvent', false);
 /** The row menu opened from the details panel, which already shows Run now and Edit as buttons. */
 export const AutomationModalMenuInPanelContext = new RawContextKey<boolean>('automationModalMenuInPanel', false);
+/** Whether a session row's failed run can run again (an `AutomationRerunState`), or empty. */
+export const AutomationModalRunRerunContext = new RawContextKey<string>('automationModalRunRerun', '');
 
 /** Presentation operations supplied by the owning modal, never by the active global view. */
 export interface IAutomationsModalActionContext {
@@ -68,7 +71,40 @@ export const AutomationsModalCommands = {
 		title: AutomationCommands.createWithAgent.title,
 		precondition: modalEnabled,
 	},
+	rerun: {
+		id: 'sessions.automations.modal.runAgain',
+		title: localize2('automations.modal.runAgain', "Run Again"),
+		icon: Codicon.refresh,
+	},
 };
+
+/*
+ * A failed session's row offers Run Again, inline and in its context menu, which the modal history handles for
+ * the exact run through the same guarded request as Run now. It stays visible but disabled while that request
+ * is pending, and with the reason when the automation cannot run again.
+ */
+const rerunBlockedStates: readonly AutomationRerunBlockedState[] = ['oneTime', 'eventTriggered', 'hostUnavailable', 'turnedOff', 'noPermission', 'unavailable'];
+for (const menu of [AgentsWindowMenus.AutomationsModalHistoryItem, AgentsWindowMenus.AutomationsModalHistoryContext]) {
+	MenuRegistry.appendMenuItem(menu, {
+		command: { ...AutomationsModalCommands.rerun, precondition: AutomationModalRunRerunContext.isEqualTo('available') },
+		group: 'navigation', order: 0.5,
+		when: ContextKeyExpr.and(modalEnabled, ContextKeyExpr.or(AutomationModalRunRerunContext.isEqualTo('available'), AutomationModalRunRerunContext.isEqualTo('starting'))),
+	});
+	for (const state of rerunBlockedStates) {
+		MenuRegistry.appendMenuItem(menu, {
+			command: { ...AutomationsModalCommands.rerun, precondition: ContextKeyExpr.false(), tooltip: getAutomationRerunBlockedReason(state) },
+			group: 'navigation', order: 0.5,
+			when: ContextKeyExpr.and(modalEnabled, AutomationModalRunRerunContext.isEqualTo(state)),
+		});
+	}
+}
+
+registerAction2(class extends Action2 {
+	constructor() { super({ ...AutomationsModalCommands.rerun, precondition: modalEnabled }); }
+	override run(): void {
+		// The modal history runs this for the row's exact run; without a row there is nothing to run again.
+	}
+});
 
 registerAction2(class extends Action2 {
 	constructor() {

@@ -174,22 +174,82 @@
 	font-size: var(--vscode-fontSize-label2, 11px);
 }
 
-.automations-modal-sort {
+/* Connection and catalogue problems, each with how to recover, in the space between the filters and search. */
+.automations-modal-topbar-status {
 	display: flex;
+	flex: 1 1 auto;
 	align-items: center;
-	gap: var(--vscode-spacing-size60);
+	gap: var(--vscode-spacing-size80);
 	min-width: 0;
 }
 
-.automations-modal-sort > span {
+.automations-modal-topbar-status-items {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	min-width: 0;
+	overflow: hidden;
+}
+
+.automations-modal-topbar-status-item {
+	display: inline-flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	min-width: 0;
 	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
 	white-space: nowrap;
 }
 
-.automations-modal-sort .monaco-select-box {
-	height: 24px;
-	padding: 0 var(--vscode-spacing-size60);
-	border-radius: var(--vscode-cornerRadius-medium);
+.automations-modal-topbar-status-item > .codicon {
+	flex: 0 0 auto;
+}
+
+.automations-modal-topbar-status-item.warning > .codicon {
+	color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-editorWarning-foreground));
+}
+
+.automations-modal-topbar-status-item.error > .codicon {
+	color: var(--vscode-problemsErrorIcon-foreground, var(--vscode-errorForeground));
+}
+
+.automations-modal-topbar-status-item.info > .codicon {
+	color: var(--vscode-problemsInfoIcon-foreground, var(--vscode-editorInfo-foreground));
+}
+
+.automations-modal-topbar-status-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.automations-modal-widget .monaco-button.automations-modal-topbar-status-link {
+	flex: 0 0 auto;
+	width: auto;
+	height: 22px;
+	padding: 0 var(--vscode-spacing-size40);
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	font-size: var(--vscode-fontSize-label1);
+	white-space: nowrap;
+}
+
+.automations-modal-widget .monaco-button.automations-modal-topbar-status-link:hover {
+	background: transparent;
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.automations-modal-widget .monaco-button.automations-modal-topbar-status-link[hidden] {
+	display: none;
+}
+
+/* Refresh, loading and starting spinners stand still while motion is reduced. */
+.monaco-reduce-motion .automations-modal-widget .codicon-loading {
+	animation: none;
 }
 
 .automations-modal-search {
@@ -291,14 +351,12 @@
 	outline-offset: -1px;
 }
 
-.automations-modal-message,
-.automations-modal-warnings {
+.automations-modal-message {
 	font-size: var(--vscode-fontSize-label1);
 	color: var(--vscode-descriptionForeground);
 }
 
-.automations-modal-message[hidden],
-.automations-modal-warnings[hidden] {
+.automations-modal-message[hidden] {
 	display: none;
 }
 
@@ -312,26 +370,13 @@
 	white-space: nowrap;
 }
 
-.automations-modal-warnings {
-	display: flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size80);
-}
-
-.automations-modal-warnings > .codicon[hidden] {
-	display: none;
-}
-
-.automations-modal-warnings.has-warning {
-	color: var(--vscode-editorWarning-foreground);
-}
-
-/* Table */
+/* Table: rows inset from the page edge with the sessions list's rounded corners, text aligned with the title. */
 
 .automations-modal-table {
 	flex: 1;
 	min-height: 100px;
 	min-width: 0;
+	margin: 0 calc(-1 * var(--vscode-spacing-size60));
 	overflow: hidden;
 }
 
@@ -359,6 +404,66 @@
 	font-weight: var(--vscode-fontWeight-semiBold);
 }
 
+.automations-modal-table .monaco-table-th,
+.automations-modal-table .monaco-table-td {
+	padding-left: var(--vscode-spacing-size60);
+}
+
+.automations-modal-table .monaco-table-td:last-child {
+	padding-right: var(--vscode-spacing-size60);
+}
+
+.automations-modal-table .monaco-list-row,
+.automations-modal-table .monaco-table-tr {
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+/* Column headers sort the table. The arrow shows on the sorted column, and on another while it is pointed at or focused. */
+.automations-modal-sort-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	box-sizing: border-box;
+	max-width: 100%;
+	height: 100%;
+	padding: 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.automations-modal-sort-header:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.automations-modal-sort-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.automations-modal-table .automations-modal-sort-header > .automations-modal-sort-icon.codicon {
+	flex: 0 0 auto;
+	font-size: var(--vscode-codiconFontSize-compact);
+	color: var(--vscode-descriptionForeground);
+	visibility: hidden;
+}
+
+.automations-modal-table .sorted .automations-modal-sort-header > .automations-modal-sort-icon.codicon {
+	color: var(--vscode-foreground);
+	visibility: visible;
+}
+
+.automations-modal-table .automations-modal-sort-header:is(:hover, :focus-visible) > .automations-modal-sort-icon.codicon {
+	visibility: visible;
+}
+
 /* Column separators in the header only, like the Customizations tables. */
 .automations-modal-table .monaco-table > .monaco-split-view2 > .sash-container > .monaco-sash.vertical::before {
 	height: 28px;
@@ -367,7 +472,7 @@
 .automations-modal-cell {
 	display: block;
 	height: 100%;
-	line-height: 28px;
+	line-height: 32px;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
@@ -382,6 +487,11 @@
 }
 
 .automations-modal-cell.muted {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* A one-time automation that already ran has no On state to switch. */
+.automations-modal-cell-none {
 	color: var(--vscode-descriptionForeground);
 }
 
@@ -422,7 +532,7 @@
 	color: var(--vscode-problemsWarningIcon-foreground, var(--vscode-editorWarning-foreground, var(--vscode-charts-orange)));
 }
 
-/* Runs and Templates pages */
+/* Sessions and Templates pages */
 
 .automations-modal-runs-page,
 .automations-modal-templates-page {
@@ -441,7 +551,7 @@
 	margin-top: 0;
 }
 
-/* The page title already says Runs. */
+/* The page title already says Sessions. */
 .automations-modal-runs-page .automations-modal-section-head {
 	display: none;
 }
@@ -587,6 +697,14 @@
 	font-size: var(--vscode-fontSize-label1);
 }
 
+/* State and switch share one hover, which explains a switch that can't be changed. */
+.automations-modal-panel-enablement {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
 .automations-modal-widget .monaco-button.automations-modal-icon-button {
 	flex: 0 0 auto;
 	box-sizing: border-box;
@@ -618,7 +736,14 @@
 	overflow-wrap: anywhere;
 }
 
+/* A flex item has a definite height, so the clamped paragraph's spacer can push Show more to its last line. */
+.automations-modal-detail-prompt {
+	display: flex;
+}
+
 .automations-modal-detail-prompt p {
+	flex: 1 1 auto;
+	min-width: 0;
 	margin: 0;
 	line-height: 19.5px;
 	white-space: pre-wrap;
@@ -631,19 +756,37 @@
 	overflow: hidden;
 }
 
-.automations-modal-widget .monaco-button.automations-modal-link-button {
-	width: auto;
-	margin-top: var(--vscode-spacing-size40);
-	padding: 0;
-	border: none;
-	background: transparent;
-	color: var(--vscode-textLink-foreground);
+.automations-modal-detail-prompt p.clamped::before {
+	content: "";
+	float: right;
+	height: calc(100% - 19.5px);
 }
 
-.automations-modal-widget .monaco-button.automations-modal-link-button:hover {
-	color: var(--vscode-textLink-activeForeground);
+.automations-modal-prompt-toggle {
+	padding: 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
 	background: transparent;
+	color: var(--vscode-textLink-foreground);
+	font: inherit;
+	line-height: inherit;
+	cursor: pointer;
+}
+
+.automations-modal-detail-prompt p.clamped > .automations-modal-prompt-toggle {
+	float: right;
+	clear: both;
+	margin-left: var(--vscode-spacing-size60);
+}
+
+.automations-modal-prompt-toggle:hover {
+	color: var(--vscode-textLink-activeForeground);
 	text-decoration: underline;
+}
+
+.automations-modal-prompt-toggle:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
 }
 
 .automations-modal-detail-actions {
@@ -791,7 +934,7 @@
 	min-height: 0;
 }
 
-/* Run history, in the panel and on the Runs page */
+/* Sessions started by an automation, in the panel and on the Sessions page */
 
 .automations-modal-history {
 	min-width: 0;
@@ -889,6 +1032,12 @@
 .automations-modal-widget.narrow .automations-modal-search {
 	flex: 1 1 140px;
 	margin-left: 0;
+}
+
+/* Status gets its own line below the filters and search, so neither is squeezed. */
+.automations-modal-widget.narrow .automations-modal-topbar-status:not(.empty) {
+	flex-basis: 100%;
+	order: 1;
 }
 
 .automations-modal-widget.narrow .automations-modal-page-header {

@@ -6,11 +6,12 @@
 import * as dom from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IAutomationRun } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationService } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -18,10 +19,19 @@ import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { formatAutomationRunStatus } from '../../sessions/browser/views/automationCataloguePresentation.js';
 import { AutomationHistorySection, resolveAutomationRunSessions } from './automationRunHistory.js';
 import { automationRunWithLocalProgress } from '../../sessions/browser/views/automationRunProgress.js';
+import { AutomationModalRunRerunContext, AutomationsModalCommands } from './automationsModalActions.js';
+import { AutomationRerunState, getAutomationRerunBlockedReason } from './automationsModalPresentation.js';
+
+/** The modal's guarded Run now, offered on the rows of sessions that failed. */
+export interface IAutomationsModalRerun {
+	/** Undefined when the session's run did not fail or its automation no longer exists. */
+	getState(run: IAutomationRun, reader: IReader | undefined): AutomationRerunState | undefined;
+	rerun(run: IAutomationRun): Promise<void>;
+}
 
 export class AutomationsModalHistory extends Disposable {
 	private readonly automationId = observableValue<string | undefined>(this, undefined);
-	/** Shows every automation's runs, for the Runs page, instead of one automation's. */
+	/** Shows every automation's sessions, for the Sessions page, instead of one automation's. */
 	private readonly allAutomations = observableValue(this, false);
 	private readonly history: AutomationHistorySection;
 	private accessibleContent = '';
@@ -30,6 +40,7 @@ export class AutomationsModalHistory extends Disposable {
 		container: HTMLElement,
 		focusFallback: HTMLElement,
 		openSession: (resource: URI) => Promise<void>,
+		rerun: IAutomationsModalRerun | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IAutomationService automationService: IAutomationService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
@@ -37,10 +48,10 @@ export class AutomationsModalHistory extends Disposable {
 		@IChatService chatService: IChatService,
 	) {
 		super();
-		const root = dom.append(container, dom.$('section.automations-modal-history.automations-modal-section', { 'aria-label': localize('automations.modal.history', "Run history") }));
+		const root = dom.append(container, dom.$('section.automations-modal-history.automations-modal-section', { 'aria-label': localize('automations.modal.history', "Sessions started by this automation") }));
 		this._register(toDisposable(() => root.remove()));
 		const head = dom.append(root, dom.$('.automations-modal-section-head'));
-		dom.append(head, dom.$('h3')).textContent = localize('automations.modal.runs', "Runs");
+		dom.append(head, dom.$('h3')).textContent = localize('automations.modal.sessions', "Sessions");
 		const count = dom.append(head, dom.$('span.automations-modal-section-count'));
 		const message = dom.append(root, dom.$('.automations-modal-history-message', { role: 'status' }));
 		this.history = this._register(instantiationService.createInstance(AutomationHistorySection, root, focusFallback, observableValue(this, false), {
@@ -49,6 +60,14 @@ export class AutomationsModalHistory extends Disposable {
 			toolbarTelemetrySource: 'automationsModal.historyRow',
 			showHeader: false,
 			openSession,
+			getRunContextKeys: rerun ? (run, reader) => [[AutomationModalRunRerunContext.key, rerun.getState(run, reader) ?? '']] : undefined,
+			handleRunAction: rerun ? async (action, run) => {
+				if (action.id !== AutomationsModalCommands.rerun.id) {
+					return false;
+				}
+				await rerun.rerun(run);
+				return true;
+			} : undefined,
 		}));
 		const sessionsChanged = observableSignalFromEvent(this, Event.any(sessionsManagementService.onDidChangeSessions, sessionsManagementService.onDidDeleteSession));
 		this._register(autorun(reader => {
@@ -64,26 +83,34 @@ export class AutomationsModalHistory extends Disposable {
 			automationService.availableProviders.read(reader);
 			const sessions = resolveAutomationRunSessions(runs, sessionsManagementService.getSessions(), uriIdentityService);
 			this.history.render(runs, sessions, reader);
+			const settled = catalogueState === 'ready' && historyState !== 'loading' && historyState !== 'error' && historyState !== 'unavailable';
 			message.textContent = historyState === 'error'
-				? localize('automations.modal.historyError', "Run history could not be refreshed. Showing available runs.")
+				? localize('automations.modal.historyError', "Sessions couldn't be refreshed. Showing the sessions available.")
 				: historyState === 'loading' || catalogueState === 'loading'
-					? localize('automations.modal.historyLoading', "Loading run history...")
-					: catalogueState !== 'ready' || historyState === 'unavailable'
-						? localize('automations.modal.historyUnavailable', "Some run history may be unavailable.")
+					? localize('automations.modal.historyLoading', "Loading sessions...")
+					: !settled
+						? localize('automations.modal.historyUnavailable', "Some sessions may be unavailable.")
 						: runs.length === 0
-							? localize('automations.modal.historyEmpty', "No runs yet.")
+							? localize('automations.modal.historyEmpty', "No sessions yet.")
 							: runs.every(run => !sessions.has(run.id) && !run.externalResource)
-								? localize('automations.modal.historySessionsUnavailable', "Run sessions are not available yet.")
+								? localize('automations.modal.historySessionsUnavailable', "These sessions aren't available yet.")
 								: '';
 			message.hidden = !message.textContent;
+			// An automation that hasn't started a session yet has no history to show; loading and errors still show.
+			root.hidden = !all && settled && runs.length === 0;
 			const chatModels = [...chatService.chatModels.read(reader)];
 			this.accessibleContent = [
-				all ? localize('automations.modal.historyForAll', "Run history for all automations") : localize('automations.modal.historyFor', "Run history for {0}", automation?.name ?? ''),
+				all ? localize('automations.modal.historyForAll', "Sessions started by automations") : localize('automations.modal.historyFor', "Sessions started by {0}", automation?.name ?? ''),
 				message.textContent,
-				...runs.map(run => localize('automations.modal.historyRun', "{0}. {1}. {2}.",
-					sessions.get(run.id)?.title.read(reader) ?? automations.find(candidate => candidate.id === run.automationId)?.name ?? '',
-					formatAutomationRunStatus(automationRunWithLocalProgress(run, chatModels, reader)),
-					new Date(run.startedAt).toLocaleString())),
+				...runs.map(run => {
+					const title = sessions.get(run.id)?.title.read(reader) ?? automations.find(candidate => candidate.id === run.automationId)?.name ?? '';
+					const status = formatAutomationRunStatus(automationRunWithLocalProgress(run, chatModels, reader));
+					const started = new Date(run.startedAt).toLocaleString();
+					const rerunState = rerun?.getState(run, reader);
+					return rerunState && rerunState !== 'available' && rerunState !== 'starting'
+						? localize('automations.modal.historyRunNoRerun', "{0}. {1}. {2}. {3}", title, status, started, getAutomationRerunBlockedReason(rerunState))
+						: localize('automations.modal.historyRun', "{0}. {1}. {2}.", title, status, started);
+				}),
 			].filter(Boolean).join('\n');
 			this.history.layout();
 		}));

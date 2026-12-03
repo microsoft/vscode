@@ -27,6 +27,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -59,6 +60,7 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IAutomationDescriptor, IAutomationRun, IAutomationSchedule, AutomationTarget } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { IAutomationDialogResult, IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
+import { parseAutomationBlueprint } from '../../../../../workbench/contrib/chat/common/automations/automationBlueprint.js';
 import { automationScheduleToLocal, DAYS_OF_WEEK } from '../../../../../workbench/contrib/chat/common/automations/schedule.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING, CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { IAutomationRunDispatch, IAutomationRunner, IAutomationRunOperation } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
@@ -4185,6 +4187,50 @@ suite('AutomationsCardsWidget', () => {
 				hasCron: false,
 				hasTarget: false,
 			}],
+		});
+	});
+
+	test('exports to a local file without waiting on a remote window default, and cancelling writes nothing', async () => {
+		const writes: { path: string; content: string }[] = [];
+		const defaultPathSchemes: (string | undefined)[] = [];
+		const dialogs: { defaultUri: string | undefined; availableFileSystems: readonly string[] | undefined }[] = [];
+		const choices: (URI | undefined)[] = [undefined, URI.file('/home/me/daily-review.automation.md')];
+		const fileService = new class extends mock<IFileService>() {
+			override async writeFile(resource: URI, buffer: VSBuffer): Promise<IFileStatWithMetadata> {
+				writes.push({ path: resource.path, content: buffer.toString() });
+				return upcastPartial<IFileStatWithMetadata>({ resource });
+			}
+		}();
+		const { dialogService, instantiationService } = setup('archive', NullHoverService, fileService);
+		instantiationService.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
+			override defaultFilePath(scheme?: string): Promise<URI> {
+				defaultPathSchemes.push(scheme);
+				// The window's GitHub repository resolves its default folder over the network, which can take a minute.
+				return scheme === Schemas.file ? Promise.resolve(URI.file('/home/me')) : new Promise<URI>(() => { });
+			}
+
+			override async showSaveDialog(options: ISaveDialogOptions): Promise<URI | undefined> {
+				dialogs.push({ defaultUri: options.defaultUri?.toString(), availableFileSystems: options.availableFileSystems });
+				return choices.shift();
+			}
+		}());
+		const command = CommandsRegistry.getCommand('sessions.automations.export');
+		assert.ok(command);
+		await instantiationService.invokeFunction(accessor => command.handler(accessor, automation()));
+		const writesAfterCancel = writes.length;
+		await instantiationService.invokeFunction(accessor => command.handler(accessor, automation()));
+
+		const exported = writes.map(write => {
+			const blueprint = parseAutomationBlueprint(write.content);
+			return { path: write.path, name: blueprint.name, prompt: blueprint.prompt, schedule: blueprint.schedule.interval };
+		});
+		const localDialog = { defaultUri: 'file:///home/me/daily-review.automation.md', availableFileSystems: [Schemas.file] };
+		assert.deepStrictEqual({ defaultPathSchemes, dialogs, writesAfterCancel, exported, errors: dialogService.errors }, {
+			defaultPathSchemes: [Schemas.file, Schemas.file],
+			dialogs: [localDialog, localDialog],
+			writesAfterCancel: 0,
+			exported: [{ path: '/home/me/daily-review.automation.md', name: 'Daily review', prompt: 'Review the workspace', schedule: 'hourly' }],
+			errors: [],
 		});
 	});
 

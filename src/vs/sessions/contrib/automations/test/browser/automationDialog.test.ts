@@ -76,7 +76,7 @@ import { IAutomationSessionConfiguration, ISessionsProvider } from '../../../../
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { AutomationDialogService } from '../../browser/automationDialogService.js';
-import { AutomationCustomizationSelection, AutomationIsolationGroupActionViewItem, AutomationSessionDraftSynchronizer, buildAutomationDisableConditions, canSelectAutomationWorkspace, getAutomationDialogProviders, getAutomationEndDateError, IFormState, IValidationState, isAutomationDialogPopupTarget, MobileAutomationsWorkspacePicker, registerAutomationDialogKeyboardNavigation, renderForm, shouldPassThroughAutomationDialogCommand, updateSaveButtonState } from '../../browser/automationDialog.js';
+import { AutomationCustomizationSelection, AutomationIsolationGroupActionViewItem, AutomationSessionDraftSynchronizer, buildAutomationDisableConditions, canSelectAutomationWorkspace, getAutomationDialogProviders, getAutomationEndDateError, IAutomationDialogMessage, IFormState, IValidationState, isAutomationDialogPopupTarget, MobileAutomationsWorkspacePicker, registerAutomationDialogKeyboardNavigation, renderForm, shouldPassThroughAutomationDialogCommand, updateSaveButtonState } from '../../browser/automationDialog.js';
 import { AutomationInputCompletions } from '../../browser/automationInputCompletions.js';
 import { AutomationIsolationModel } from '../../common/isolationGroupModel.js';
 import { SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
@@ -3133,6 +3133,58 @@ suite('Automation dialog creation', () => {
 			void requests[1].complete([{ id: 'plugin', label: 'Plugin', selected: true, outdated: false }]);
 			assert.deepStrictEqual({ requests: requests.length, beforeLoad, afterLoad: await waited }, {
 				requests: 2, beforeLoad: undefined, afterLoad: ['plugin'],
+			});
+		});
+
+		test('reports a failed load in the dialog notification with Retry, without showing an empty list or a selection', async () => {
+			const requests: DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>[] = [];
+			const messages: (IAutomationDialogMessage | undefined)[] = [];
+			const container = DOM.$('div');
+			const selection = disposables.add(new AutomationCustomizationSelection(
+				container,
+				upcastPartial<IAutomationService>({
+					getCustomizationChoices: async () => {
+						const result = new DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>();
+						requests.push(result);
+						return result.p;
+					},
+				}),
+				NullHoverService,
+				new NullLogService(),
+				'existing',
+				undefined,
+				undefined,
+				(source, message) => {
+					if (source === 'customizationsError') {
+						messages.push(message);
+					}
+				},
+			));
+			selection.updateTarget({ kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' });
+			void requests[0].error(new Error('Bundling failed'));
+			await timeout(0);
+			const failed = {
+				notification: messages.at(-1) && { severity: messages.at(-1)!.severity, text: messages.at(-1)!.text, action: messages.at(-1)!.action?.label },
+				summary: container.querySelector('.automation-advanced-summary')?.textContent,
+				section: container.querySelector('.automation-customizations')?.textContent,
+				rows: container.querySelectorAll('.automation-customization-row').length,
+				selected: selection.getSelectedIds(),
+			};
+			messages.at(-1)!.action!.run();
+			void requests[1].complete([{ id: 'plugin', label: 'Plugin', selected: true, outdated: false }]);
+			await timeout(0);
+			assert.deepStrictEqual({
+				failed,
+				retried: { notification: messages.at(-1), rows: container.querySelectorAll('.automation-customization-row').length, selected: selection.getSelectedIds() },
+			}, {
+				failed: {
+					notification: { severity: 'error', text: 'Customizations couldn\'t be loaded. Saving keeps the customizations this automation already uses.', action: 'Retry' },
+					summary: 'Not loaded',
+					section: 'CustomizationsNot loaded',
+					rows: 0,
+					selected: undefined,
+				},
+				retried: { notification: undefined, rows: 1, selected: ['plugin'] },
 			});
 		});
 	});
