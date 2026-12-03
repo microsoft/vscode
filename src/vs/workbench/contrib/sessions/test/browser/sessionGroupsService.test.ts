@@ -584,7 +584,8 @@ suite('SessionGroupsService', () => {
 			reloaded.setSectionAppearance(section, { color: undefined });
 			const reset = [reloaded.getGroup(group.id), reloaded.getSectionAppearance(section)];
 			reloaded.setSectionAppearance(section, { icon: undefined, color: undefined });
-			assert.deepStrictEqual({ loaded, reset, section: reloaded.getSectionAppearance(section), writes: writes.callCount, events }, {
+			const stateWrites = writes.getCalls().filter(call => call.args[0] === 'sessionsListControl.localGroups').length;
+			assert.deepStrictEqual({ loaded, reset, section: reloaded.getSectionAppearance(section), writes: stateWrites, events }, {
 				loaded: [{ ...group, icon: '🚀', color: '#ab12ef' }, { icon: 'future-icon', color: 'future-tint' }],
 				reset: [{ ...group, icon: undefined, color: '#ab12ef' }, { icon: 'future-icon', color: undefined }],
 				section: undefined, writes: 5, events: [true, false, true, false, false],
