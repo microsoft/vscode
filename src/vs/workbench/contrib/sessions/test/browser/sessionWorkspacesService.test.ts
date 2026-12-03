@@ -12,7 +12,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { autorun, observableValue } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
-import { extUri, joinPath } from '../../../../../base/common/resources.js';
+import { extUri, extUriIgnorePathCase, IExtUri, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { StorageValue } from '../../../../../base/parts/storage/common/storage.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -90,9 +90,14 @@ suite('SessionWorkspacesService', () => {
 		override get capabilities(): FileSystemProviderCapabilities { return super.capabilities | FileSystemProviderCapabilities.Trash; }
 	}
 
-	async function createFileService(options?: { readonly trash?: boolean }): Promise<DelayedMoveFileService> {
+	/** An in-memory file system with a trash whose paths ignore case, like the local disk on macOS and Windows. */
+	class CaseInsensitiveInMemoryFileSystemProvider extends TrashInMemoryFileSystemProvider {
+		override get capabilities(): FileSystemProviderCapabilities { return super.capabilities & ~FileSystemProviderCapabilities.PathCaseSensitive; }
+	}
+
+	async function createFileService(options?: { readonly trash?: boolean; readonly ignorePathCase?: boolean }): Promise<DelayedMoveFileService> {
 		const fileService = disposables.add(new DelayedMoveFileService(new NullLogService()));
-		const provider = disposables.add(options?.trash === false ? new InMemoryFileSystemProvider() : new TrashInMemoryFileSystemProvider());
+		const provider = disposables.add(options?.ignorePathCase ? new CaseInsensitiveInMemoryFileSystemProvider() : options?.trash === false ? new InMemoryFileSystemProvider() : new TrashInMemoryFileSystemProvider());
 		disposables.add(fileService.registerProvider(Schemas.file, provider));
 		if (isWindows) {
 			// The file service assumes the drive root exists; seed it with the provider's own path
@@ -109,6 +114,8 @@ suite('SessionWorkspacesService', () => {
 	interface ITestOptions {
 		readonly storage?: TestStorageService;
 		readonly fileService?: FileService;
+		/** How the URI identity service compares files, with their case unless given. */
+		readonly extUri?: IExtUri;
 		/** The `.code-workspace` files VS Code opened recently, as the recent workspaces service reads them. */
 		readonly recentWorkspaceFiles?: ReturnType<typeof observableValue<readonly IVSCodeRecentWorkspaceFile[]>>;
 		/** The workspaces in VS Code's recently opened list, or the error reading it fails with. */
@@ -128,7 +135,7 @@ suite('SessionWorkspacesService', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(IStorageService, storage);
-		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: options.extUri ?? extUri }));
 		instantiationService.stub(IEnvironmentService, upcastPartial<IEnvironmentService>({ untitledWorkspacesHome: localFile('/user/Workspaces') }));
 		instantiationService.stub(IConfigurationService, options.configuration ?? new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }));
 		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options.quality ?? 'insider' }));
@@ -228,6 +235,26 @@ suite('SessionWorkspacesService', () => {
 			byOldFile: 'Platform',
 			previousUrisAfterRestart: [pathOf(owned.uri)],
 			externalKeepsItsFile: '/work/external.code-workspace',
+		});
+	});
+
+	test('renaming only the case of a workspace\'s name renames its owned file too, where paths ignore case', async () => {
+		const fileService = await createFileService({ ignorePathCase: true });
+		const { service } = await createService({ fileService, extUri: extUriIgnorePathCase });
+		const owned = await service.createWorkspace('Agents', [vscode, chat]);
+		const renamed = await service.updateWorkspace(owned.uri, { name: 'agents' });
+		const folder = await fileService.resolve(extUri.dirname(owned.uri));
+
+		assert.deepStrictEqual({
+			files: folder.children?.map(child => child.name),
+			file: extUri.basename(renamed.uri),
+			name: JSON.parse(await readFile(fileService, renamed.uri)).name,
+			byOldFile: service.getWorkspace(owned.uri)?.name,
+		}, {
+			files: ['agents.code-workspace'],
+			file: 'agents.code-workspace',
+			name: 'agents',
+			byOldFile: 'agents',
 		});
 	});
 
