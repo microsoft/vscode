@@ -147,6 +147,9 @@ export class ChatHtmlPreviewPart extends Disposable {
 		this.cutOffNotice.textContent = localize('chat.htmlPreview.cutOff', "This preview is cut off. Use Open Preview from its context menu to see the whole document.");
 		this.cutOffNotice.hidden = true;
 		this.previewFrame.append(this.previewContainer, this.cutOffNotice);
+		// The chat list reveals the top of whatever takes focus, and a preview can be much taller than the viewport.
+		// A press on the frame must therefore not move focus to the preview: the transcript would scroll away from that place, for example from the cut-off note.
+		this._register(dom.addDisposableListener(this.previewFrame, dom.EventType.MOUSE_DOWN, event => event.preventDefault()));
 		this.element.append(this.previewFrame, this.sourceContainer);
 		this.sourceContainer.appendChild(this.source.object.element);
 		const showingSource = this.updateViewState();
@@ -278,7 +281,8 @@ export class ChatHtmlPreviewPart extends Disposable {
 			contextKeyService: editor?.contextKeyService,
 			menuActionOptions: { arg: editor?.getModel()?.uri },
 			onHide: cancelled => {
-				if (cancelled) {
+				// A menu that the mouse opened on the frame did not move focus to the preview, so there is no focus to return to it.
+				if (cancelled && (!anchor || !this.sourceContainer.hidden)) {
 					this.focus();
 				}
 			},

@@ -1508,6 +1508,32 @@ suite('ChatMarkdownContentPart', () => {
 			});
 		});
 
+		test('leaves focus where it is when the frame is pressed or a context menu that the mouse opened there is cancelled', () => {
+			const part = createMarkdownPart(fenced(), undefined, false, false, options);
+			mainWindow.document.body.appendChild(part.domNode);
+			disposables.add(toDisposable(() => part.domNode.remove()));
+			const preview = part.domNode.querySelector<HTMLElement>('.chat-html-preview')!;
+			const isFocused = () => mainWindow.document.activeElement === preview;
+			// By default, a press on the frame focuses the preview, which is the closest element that takes focus.
+			const pressMovesFocus = ['.chat-html-preview-frame', '.chat-html-preview-label', '.chat-html-preview-cut-off'].map(selector => {
+				const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+				preview.querySelector(selector)!.dispatchEvent(press);
+				return !press.defaultPrevented;
+			});
+
+			preview.querySelector('.chat-html-preview-label')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			contextMenu!.onHide!(true);
+			const afterMouseMenu = isFocused();
+
+			part.codeblocks[0].focus();
+			preview.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', keyCode: 121, shiftKey: true, bubbles: true, cancelable: true }));
+			preview.blur();
+			contextMenu!.onHide!(true);
+			assert.deepStrictEqual({ pressMovesFocus, afterMouseMenu, afterKeyboardMenu: isFocused() }, {
+				pressMovesFocus: [false, false, false], afterMouseMenu: false, afterKeyboardMenu: true,
+			});
+		});
+
 		test('preserves the source toggle and webview while the rest of the response streams', async () => {
 			const part = createMarkdownPart(fenced(), createRenderContext(false), true, false, options);
 			const sourceAction = action(part, 'Show Source');
