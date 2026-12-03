@@ -1659,6 +1659,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			MCP_SKILLS: this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsEnabledConfigKey) !== false,
 			TGREP: plan.workspace?.kind !== 'virtual',
 			CONTENT_EXCLUSION: true,
+			// The runtime defaults this on, enrolling each session's repository in Blackbird's semantic index.
+			// Keep it off until Blackbird is ready for that load.
+			BLACKBIRD_AUTO_INDEX: false,
 			// Attached long-lived services prevent the runtime from reaching session idle.
 			DETACH_LONG_LIVED_SERVICES: true,
 			// When on, the runtime uses the in-repo memory store instead of cloud memory.
