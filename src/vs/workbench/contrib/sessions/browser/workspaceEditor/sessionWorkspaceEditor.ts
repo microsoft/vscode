@@ -909,12 +909,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			return;
 		}
 		const added = this.model.addFolders(folders);
+		const had = folders.filter(folder => !added.some(candidate => this.uriIdentityService.extUri.isEqual(candidate, folder))).map(folder => basename(folder)).join(', ');
 		if (!added.length) {
+			status(localize('workspaceEditor.alreadyAdded', "Already in the workspace: {0}", had));
 			return;
 		}
 		this.renderFolders();
 		this.syncName();
-		status(localize('workspaceEditor.added', "Added {0}", added.map(folder => basename(folder)).join(', ')));
+		const addedNames = added.map(folder => basename(folder)).join(', ');
+		status(had
+			? localize('workspaceEditor.addedAndAlreadyAdded', "Added {0}. Already in the workspace: {1}", addedNames, had)
+			: localize('workspaceEditor.added', "Added {0}", addedNames));
 		void this.apply();
 	}
 
