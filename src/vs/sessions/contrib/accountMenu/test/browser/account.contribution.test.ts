@@ -413,6 +413,45 @@ suite('Sessions - Account Menu', () => {
 		});
 	});
 
+	test('names both accounts in the Sign Out confirmation of a Microsoft account with a linked GitHub account, and signs it out when confirmed', async () => {
+		const command = CommandsRegistry.getCommand('workbench.action.agenticSignOut');
+		assert.ok(command);
+		const microsoftAccount: IDefaultAccount = { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, accountName: 'alex@contoso.com', sessionId: 'microsoft-session', enterprise: false };
+		const gitHubAccount: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'alex_contoso', sessionId: 'github-session', enterprise: false };
+		const accounts: Record<string, IDefaultAccount> = {
+			linked: { ...microsoftAccount, linkedGitHubAccount: gitHubAccount },
+			unlinked: microsoftAccount,
+			gitHub: gitHubAccount,
+		};
+
+		const outcomes: Record<string, { detail: string | undefined; signOuts: number }> = {};
+		for (const [name, account] of Object.entries(accounts)) {
+			outcomes[name] = { detail: undefined, signOuts: 0 };
+			const defaultAccountService = {
+				getDefaultAccount: async () => account,
+				currentDefaultAccount: account,
+				signOut: async () => { outcomes[name].signOuts++; },
+			};
+			const dialogService = {
+				confirm: async (confirmation: { readonly detail?: string }) => {
+					outcomes[name].detail = confirmation.detail;
+					return { confirmed: true };
+				},
+			};
+			const accessor = {
+				get: (id: unknown) => id === IDefaultAccountService ? defaultAccountService : dialogService,
+			} as ServicesAccessor;
+
+			await command.handler(accessor);
+		}
+
+		assert.deepStrictEqual(outcomes, {
+			linked: { detail: `This will sign out 'alex@contoso.com' and the linked GitHub account 'alex_contoso' from the Agents window.`, signOuts: 1 },
+			unlinked: { detail: `This will sign out 'alex@contoso.com' from the Agents window.`, signOuts: 1 },
+			gitHub: { detail: `This will sign out 'alex_contoso' from the Agents window.`, signOuts: 1 },
+		});
+	});
+
 	test('omits the redundant signed-out summary', () => {
 		assert.deepStrictEqual({
 			signedOut: shouldShowAccountPanelSummary({ source: 'copilot', kind: 'prominent' }, false, false),
