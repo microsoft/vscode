@@ -180,19 +180,41 @@ suite('ChatListWidget', () => {
 		});
 	});
 
-	test('tracks the last response apart from the scheduled messages that follow it', () => {
+	test('names the last complete response that shows its toolbar, also when other messages follow it', () => {
 		const { model, viewModel, widget, contextKeyService } = createWidget();
-		model.addRequest({ text: 'Hello', parts: [] }, { variables: [] }, 0).response!.complete();
+		const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+		const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;
+		const lastCompleteResponse = () => {
+			const [id] = contextKeyService.getContextKeyValue<string[]>(ChatContextKeys.lastCompleteResponseId.key) ?? [];
+			const response = viewModel.getItems().filter(isResponseVM).find(response => response.id === id);
+			return model.getRequests().find(request => request.id === response?.requestId)?.message.text;
+		};
+		const states: (string | undefined)[] = [];
+
+		const answer = addRequest('Answer');
+		model.acceptResponseProgress(answer, { kind: 'markdownContent', content: new MarkdownString('Done') });
+		answer.response!.complete();
+		widget.refresh();
+		states.push(lastCompleteResponse());
+
+		const running = addRequest('Running');
+		model.acceptResponseProgress(running, { kind: 'markdownContent', content: new MarkdownString('Working') });
+		widget.refresh();
+		states.push(lastCompleteResponse());
+
+		// Completing a response changes only that response.
+		running.response!.complete();
+		widget.refresh([{ kind: 'changeResponse', response: responseOf(running) }]);
+		states.push(lastCompleteResponse());
+
+		const notification = addRequest('Notification');
+		model.acceptResponseProgress(notification, { kind: 'systemNotification', content: new MarkdownString('Agent Merge started'), icon: Codicon.gitMerge, renderInlineTiming: true });
+		notification.response!.complete();
 		viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [] }]);
 		widget.refresh();
+		states.push(lastCompleteResponse());
 
-		assert.deepStrictEqual({
-			lastItemId: contextKeyService.getContextKeyValue(ChatContextKeys.lastItemId.key),
-			lastResponseId: contextKeyService.getContextKeyValue(ChatContextKeys.lastResponseId.key),
-		}, {
-			lastItemId: ['scheduled:later'],
-			lastResponseId: [viewModel.getItems().find(isResponseVM)?.id],
-		});
+		assert.deepStrictEqual(states, ['Answer', 'Answer', 'Running', 'Running']);
 	});
 
 	test('scheduled messages expose their inline actions in the context menu', async () => {

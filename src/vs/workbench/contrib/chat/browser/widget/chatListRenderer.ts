@@ -776,6 +776,16 @@ export interface IChatRendererDelegate {
 const mostRecentResponseClassName = 'chat-most-recent-response';
 const progressScrollTargetClassName = 'chat-progress-scroll-target';
 
+/** Whether a response shows only system notifications that render their timing inline, which hide the response's toolbar. */
+export function isInlineTimingNotificationResponse(element: IChatResponseViewModel): boolean {
+	return element.response.value.length > 0 && element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+}
+
+/** Whether a response shows its toolbar: it is complete, and not only system notifications with inline timing. */
+export function showsResponseToolbar(element: IChatResponseViewModel): boolean {
+	return element.isComplete && !isInlineTimingNotificationResponse(element);
+}
+
 export function shouldHideChatUserIdentity(username: string, sessionResource: URI, isResponse: boolean, isSessionsWindow: boolean, isSystemInitiatedRequest: boolean): boolean {
 	const sessionType = getChatSessionType(sessionResource);
 	return username === COPILOT_USERNAME ||
@@ -2146,9 +2156,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		templateData.footerToolbar.context = element;
 
-		const rendersInlineSystemNotificationTiming = isResponseVM(element)
-			&& element.response.value.length > 0
-			&& element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+		const rendersInlineSystemNotificationTiming = isResponseVM(element) && isInlineTimingNotificationResponse(element);
 		const responseTimingListeners = templateData.elementDisposables.add(new MutableDisposable());
 		const updateResponseDetails = () => {
 			const inlineTimingContainer = rendersInlineSystemNotificationTiming
