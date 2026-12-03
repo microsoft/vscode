@@ -662,32 +662,57 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('while its Name is empty, a group is titled by the name it saved last', async () => {
+	test('the editor is titled by what it does, New or Edit Workspace or Group, whatever the name typed, and Edit once it created one', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
-		const target: SessionWorkspaceEditorTarget = { kind: 'group', group: release };
-		const { instantiationService } = createWidget(target);
-		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
-		disposables.add(toDisposable(() => container.remove()));
-		const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
-		editor.create(container);
-		const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
-		await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
-		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-		const typeName = (value: string) => {
-			input.value = value;
-			input.dispatchEvent(new Event('input'));
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { instantiationService } = createWidget(target, [vscode]);
+			const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			disposables.add(toDisposable(() => container.remove()));
+			const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({ closeEditor: async () => true })));
+			editor.create(container);
+			const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+			let labelChanges = 0;
+			disposables.add(editorInput.onDidChangeLabel(() => labelChanges++));
+			await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const typeName = (value: string) => {
+				input.value = value;
+				input.dispatchEvent(new Event('input'));
+			};
+			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+			const opened = editorInput.getName();
+			typeName('Platform');
+			const typed = editorInput.getName();
+			typeName('');
+			const cleared = editorInput.getName();
+			let created: string | undefined;
+			if (target.kind === 'new' || target.kind === 'newGroup') {
+				if (target.kind === 'new') {
+					button('Add Folder...').click();
+					await timeout(0);
+				}
+				typeName('Platform');
+				button('Create').click();
+				await timeout(0);
+				created = editorInput.getName();
+			}
+			editor.clearInput();
+			editorInput.dispose();
+			await editorInput.whenClosed();
+			return { opened, typed, cleared, ...(created === undefined ? {} : { created }), labelChanges };
 		};
-		typeName('Release work');
-		// Leaving Name saves the name
-		input.dispatchEvent(new Event('blur'));
-		await timeout(0);
-		typeName('');
-		const title = editorInput.getName();
-		editor.clearInput();
-		editorInput.dispose();
-		await editorInput.whenClosed();
 
-		assert.strictEqual(title, 'Release work');
+		assert.deepStrictEqual({
+			new: await run({ kind: 'new' }),
+			edit: await run({ kind: 'edit', workspace: agents }),
+			newGroup: await run({ kind: 'newGroup' }),
+			group: await run({ kind: 'group', group: release }),
+		}, {
+			new: { opened: 'New Workspace', typed: 'New Workspace', cleared: 'New Workspace', created: 'Edit Workspace', labelChanges: 1 },
+			edit: { opened: 'Edit Workspace', typed: 'Edit Workspace', cleared: 'Edit Workspace', labelChanges: 0 },
+			newGroup: { opened: 'New Group', typed: 'New Group', cleared: 'New Group', created: 'Edit Group', labelChanges: 1 },
+			group: { opened: 'Edit Group', typed: 'Edit Group', cleared: 'Edit Group', labelChanges: 0 },
+		});
 	});
 
 	test('a new group is created only on Create, with its name and color, and has no folders', async () => {
@@ -755,20 +780,6 @@ suite('SessionWorkspaceEditor', () => {
 			options: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true },
 			matchesRenamed: true, matchesOther: false, matchesOtherCase: true, newMatchesNew: false,
 		});
-	});
-
-	test('while its Name is empty, an existing workspace or group keeps its saved name as the title', () => {
-		const workspace = disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: agents }, extUriIgnorePathCase));
-		const group = disposables.add(new SessionWorkspaceEditorInput({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }, extUriIgnorePathCase));
-		const created = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
-		created.didApply(agents);
-		const fresh = disposables.add(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, extUriIgnorePathCase));
-		for (const input of [workspace, group, created, fresh]) {
-			input.setName('x');
-			input.setName('');
-		}
-
-		assert.deepStrictEqual([workspace, group, created, fresh].map(input => input.getName()), ['Agents', 'Release', 'Agents', 'New Group']);
 	});
 
 	test('Remove Workspace removes it as chosen, then moves its sessions to their folders; failures show no raw error', async () => {
