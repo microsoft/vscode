@@ -574,8 +574,14 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				const remoteFromRecents = this._workspaceFile.hasAmbiguousFolderPaths(updated, uri) && (!authorities || authorities.has(extUri.getComparisonKey(uri)));
 				return { parsed: foldersUnknown && options?.knownFolders ? { ...parsed, folders: [...options.knownFolders] } : parsed, remoteFromRecents };
 			} catch (error) {
-				if (attempt === 0 && (error as FileOperationError).fileOperationResult === FileOperationResult.FILE_MODIFIED_SINCE) {
+				const result = (error as FileOperationError).fileOperationResult;
+				if (attempt === 0 && result === FileOperationResult.FILE_MODIFIED_SINCE) {
 					continue;
+				}
+				// A file without write permission is write locked on disk; a read-only file system denies permission
+				if (result === FileOperationResult.FILE_WRITE_LOCKED || result === FileOperationResult.FILE_PERMISSION_DENIED) {
+					this.logService.warn('[SessionWorkspaces] Could not write a read-only workspace file', error);
+					throw new SessionWorkspaceError(localize('workspaceFileReadOnly', "The workspace file '{0}' is read-only.", extUri.basename(uri)), 'readOnly');
 				}
 				throw error;
 			}

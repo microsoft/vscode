@@ -13,9 +13,10 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
  * - `foldersUnknown`: a workspace file has folder paths that may be on a remote, and VS Code's recently opened list, which tells, cannot be read.
  * - `noTrash`: a user's workspace file cannot be moved to the trash, and is never deleted permanently.
  * - `folderNotWorkspaceFile`: what is to be deleted as a workspace file is a folder.
+ * - `readOnly`: a workspace file cannot be written, as it or its file system is read-only.
  */
 export class SessionWorkspaceError extends ErrorNoTelemetry {
-	constructor(message: string, readonly code: 'foldersUnknown' | 'noTrash' | 'folderNotWorkspaceFile') {
+	constructor(message: string, readonly code: 'foldersUnknown' | 'noTrash' | 'folderNotWorkspaceFile' | 'readOnly') {
 		super(message);
 	}
 }

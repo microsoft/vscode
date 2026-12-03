@@ -673,11 +673,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.applied = current;
 		// An empty name says which name the workspace keeps
 		this.validateName();
-		if (!changed) {
-			return;
+		if (changed) {
+			this.renderDraft();
 		}
+	}
+
+	/** Shows each field as the draft has it, after a change that the user did not make in the editor. */
+	private renderDraft(): void {
 		this.nameInput.value = this.model.name;
 		this.fireName();
+		this.validateName();
 		this.renderIconButton();
 		this.updateColors();
 		this.renderFolders();
@@ -1004,6 +1009,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			if (!draft.folders.length || (!applied && !draft.name)) {
 				return;
 			}
+			const saving = draft.name || !applied ? draft : { ...draft, name: applied.name };
 			try {
 				let workspace: IRecentSessionWorkspace;
 				if (!this.workspace || !applied) {
@@ -1016,7 +1022,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 					workspace = await this.workspacesService.updateWorkspace(this.workspace.uri, update);
 				}
 				this.workspace = workspace;
-				this.applied = draft.name || !applied ? draft : { ...draft, name: applied.name };
+				this.applied = saving;
 				this._onDidApply.fire(workspace);
 			} catch (error) {
 				// The workspace was removed while this change waited its turn: there is nothing left to save
@@ -1026,8 +1032,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				this.logService.error(error);
 				// A refusal of the workspaces service explains itself; any other error stays in the log
 				this.notificationService.error(error instanceof SessionWorkspaceError ? error.message : this.workspace
-					? localize('workspaceEditor.saveFailed', "Could not save the workspace '{0}'. See the log for details.", draft.name)
+					? localize('workspaceEditor.saveFailed', "Could not save the workspace '{0}'. See the log for details.", this.workspace.name)
 					: localize('workspaceEditor.createFailed', "Could not create the workspace '{0}'. See the log for details.", draft.name));
+				// An existing workspace shows what it has saved again, in each field that the user did not change since
+				if (this.workspace && this.applied && !this._store.isDisposed && this.model.rebase(saving, this.applied)) {
+					this.renderDraft();
+				}
 			}
 		});
 	}
