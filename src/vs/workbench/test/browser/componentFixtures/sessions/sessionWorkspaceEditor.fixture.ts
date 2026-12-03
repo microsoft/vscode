@@ -50,7 +50,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'focusFolderRow' | 'remotePathHover' | 'newTried' | 'newReady' | 'clearName';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -63,11 +63,6 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'new' }),
-	}),
-	// Enter in the empty name tries Create: what the workspace still needs
-	NewTried: defineComponentFixture({
-		labels: { kind: 'screenshot' },
-		render: context => renderWorkspaceEditor(context, { kind: 'new' }, 'newTried'),
 	}),
 	// Two folders added, which name the workspace: Create is enabled
 	NewReady: defineComponentFixture({
@@ -270,10 +265,6 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));
 		await widget.flush();
-	} else if (interaction === 'newTried') {
-		const enter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
-		Object.defineProperty(enter, 'keyCode', { get: () => 13 });
-		editorHost.querySelector('.monaco-inputbox input')?.dispatchEvent(enter);
 	} else if (interaction === 'clearName') {
 		const name = editorHost.querySelector<HTMLInputElement>('.monaco-inputbox input');
 		if (name) {

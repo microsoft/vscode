@@ -292,8 +292,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private createRequested = false;
 	/** Whether the workspace is being created, which disables Create and Cancel. Closing the editor still creates it. */
 	private creating = false;
-	/** Whether a new workspace shows what it still needs: once the user tried to create it, or left its name. */
-	private validationShown: boolean;
 	private readonly createButton: Button | undefined;
 	private readonly cancelButton: Button | undefined;
 	/** Why Create is disabled, for screen readers: what the workspace still needs. */
@@ -359,7 +357,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.newGroup = target.kind === 'newGroup' ? target : undefined;
 		this.isNew = target.kind === 'new' || target.kind === 'newGroup';
 		this.isGroup = target.kind === 'group' || target.kind === 'newGroup';
-		this.validationShown = !this.isNew;
 		this.iconPicker = this._register(instantiationService.createInstance(IconPicker));
 
 		const body = this.body = DOM.$('.session-workspace-editor-body');
@@ -410,16 +407,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (this.isNew) {
 			this.nameInput.inputElement.setAttribute('aria-required', 'true');
 		}
-		this._register(DOM.addDisposableListener(this.nameInput.inputElement, DOM.EventType.BLUR, () => {
-			if (this.isNew) {
-				this.showValidation();
-			}
-			this.flushName();
-		}));
+		this._register(DOM.addDisposableListener(this.nameInput.inputElement, DOM.EventType.BLUR, () => this.flushName()));
 		this._register(DOM.addStandardDisposableListener(this.nameInput.inputElement, DOM.EventType.KEY_DOWN, event => {
 			if (event.equals(KeyCode.Enter)) {
 				if (this.isNew && !this.created) {
-					// Enter tries Create, which shows what the workspace or group still needs
+					// Enter creates it, as Create does, once it has what it needs
 					void this.create();
 				} else {
 					this.flushName();
@@ -511,16 +503,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			const create = this.createButton = this._register(new Button(footer, defaultButtonStyles));
 			create.label = localize('workspaceEditor.create', "Create");
 			this._register(create.onDidClick(() => void this.create()));
-			// A disabled Create keeps its Tab stop and says why when the keyboard or pointer reaches it
+			// Create stays disabled, and a Tab stop, until the workspace or group has what it needs, which it says only to screen readers
 			this.createReason = DOM.append(footer, DOM.$('span.session-workspace-editor-create-reason', { id: 'session-workspace-editor-create-reason' }));
 			create.element.setAttribute('aria-describedby', this.createReason.id);
-			for (const type of [DOM.EventType.FOCUS, DOM.EventType.MOUSE_ENTER]) {
-				this._register(DOM.addDisposableListener(create.element, type, () => {
-					if (!create.enabled) {
-						this.showValidation();
-					}
-				}));
-			}
 			if (isWindows) {
 				footer.insertBefore(create.element, cancel.element);
 			}
@@ -625,26 +610,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		return this.isGroup ? this.groupId !== undefined : this.workspace !== undefined;
 	}
 
-	/** Shows what a new workspace or group still needs: a name, and for a workspace a folder. */
-	private showValidation(): void {
-		if (!this.validationShown) {
-			this.validationShown = true;
-			this.validateName();
-			this.renderFolders();
-		}
-	}
-
-	/** What the name needs, once shown: an existing workspace or group keeps its saved name until it has one. */
+	/**
+	 * What an existing workspace's or group's name needs: it keeps its saved name until it has one. A new one shows no
+	 * error: Create stays disabled until it has a name.
+	 */
 	private get nameError(): string | undefined {
-		if (this.model.name.trim() || !this.validationShown) {
+		if (this.isNew || this.model.name.trim() || !this.applied) {
 			return undefined;
 		}
-		if (this.applied) {
-			return this.isGroup
-				? localize('workspaceEditor.groupNameRequiredKept', "A group needs a name. It keeps the name '{0}' until you give it one.", this.applied.name)
-				: localize('workspaceEditor.nameRequiredKept', "A workspace needs a name. It keeps the name '{0}' until you give it one.", this.applied.name);
-		}
-		return this.isGroup ? localize('workspaceEditor.groupNameRequired', "A group needs a name.") : localize('workspaceEditor.nameRequired', "A workspace needs a name.");
+		return this.isGroup
+			? localize('workspaceEditor.groupNameRequiredKept', "A group needs a name. It keeps the name '{0}' until you give it one.", this.applied.name)
+			: localize('workspaceEditor.nameRequiredKept', "A workspace needs a name. It keeps the name '{0}' until you give it one.", this.applied.name);
 	}
 
 	/** Shows the name's error under the Name field, which marks it invalid to screen readers. */
@@ -658,13 +634,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 	}
 
-	/** Creates the new workspace or group, once it is valid, and closes the editor; else shows what it needs. */
+	/** Creates the new workspace or group, once it has what it needs, and closes the editor. */
 	private async create(): Promise<void> {
-		if (this.creating) {
-			return;
-		}
-		this.showValidation();
-		if (!this.isValid) {
+		if (this.creating || !this.isValid) {
 			return;
 		}
 		this.createRequested = true;
@@ -975,7 +947,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			canRemove: this.isNew || folders.length > 1,
 		})));
 		this.tableContainer.classList.toggle('empty', folders.length === 0);
-		this.foldersMessage.textContent = folders.length || !this.validationShown ? '' : localize('workspaceEditor.foldersRequired', "Add a folder: a workspace needs at least one.");
+		// A new workspace shows no error: Create stays disabled until it has a folder
+		this.foldersMessage.textContent = folders.length || this.isNew ? '' : localize('workspaceEditor.foldersRequired', "Add a folder: a workspace needs at least one.");
 		this.updateCreateButton();
 		this.layoutFolders();
 		this.scrollable.scanDomNode();
