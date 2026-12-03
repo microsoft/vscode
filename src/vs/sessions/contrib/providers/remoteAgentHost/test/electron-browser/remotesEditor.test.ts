@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
+import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -250,6 +251,17 @@ suite('RemotesEditor', () => {
 		const options = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.remotes-this-computer-options > .monaco-button')];
 		const option = (container: HTMLElement, method: string) => container.querySelector<HTMLElement>(`.remotes-this-computer-options > [data-sharing-method="${method}"]`)!;
 		const invitation = 'Share this computer to use its agents and folders from your other devices.';
+		/** Records what screen readers are alerted to from now on. */
+		const recordAlerts = () => {
+			const host = dom.append(document.body, dom.$('div'));
+			setARIAContainer(host);
+			store.add(toDisposable(() => {
+				// Later alerts must not go to the removed container.
+				setARIAContainer(document.body);
+				host.remove();
+			}));
+			return () => [...host.querySelectorAll('.monaco-alert')].map(region => region.textContent).filter(text => !!text);
+		};
 		const read = (container: HTMLElement) => {
 			const failure = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
 			return {
@@ -342,6 +354,7 @@ suite('RemotesEditor', () => {
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			const emptyStatusTop = container.querySelector<HTMLElement>('.remotes-this-computer-status')!.getBoundingClientRect().top;
+			const alerts = recordAlerts();
 			option(container, 'devTunnel').click();
 			await timeout(0);
 			const failureElement = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
@@ -350,6 +363,8 @@ suite('RemotesEditor', () => {
 				inPlaceOfStatus: Math.abs(failureElement.getBoundingClientRect().top - emptyStatusTop) < 1,
 				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby')?.split(' ').includes(failureElement.id),
 				accessible: editor.getAccessibilityContent().includes('Sharing via Dev Tunnel didn\'t start.\nConnection failed'),
+				// The notification reports the failure.
+				alerts: alerts(),
 			};
 			const retry = failureElement.querySelector<HTMLElement>('.monaco-button')!;
 			retry.click();
@@ -361,7 +376,7 @@ suite('RemotesEditor', () => {
 			retry.click();
 			await timeout(0);
 			assert.deepStrictEqual({ failed, retried, recovered: read(container), commands, errors: errors.length }, {
-				failed: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], inPlaceOfStatus: true, describesOptions: true, accessible: true },
+				failed: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], inPlaceOfStatus: true, describesOptions: true, accessible: true, alerts: [] },
 				retried: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], focused: 'devTunnel' },
 				recovered: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
@@ -370,16 +385,19 @@ suite('RemotesEditor', () => {
 		});
 
 		for (const method of ['devTunnel', 'githubEnvironment'] as const) {
-			test(`a ${method} start that completes without sharing shows a failure`, async () => {
+			test(`a ${method} start that completes without sharing shows and announces a failure`, async () => {
 				const { editor, container, input, instantiation } = createDescribedEditor();
 				instantiation.stub(ICommandService, {}, 'executeCommand', async () => undefined);
 				await editor.setInput(input, undefined, {}, CancellationToken.None);
 				await timeout(0);
+				const alerts = recordAlerts();
 				option(container, method).click();
 				await timeout(0);
-				assert.deepStrictEqual(read(container), {
+				const label = method === 'devTunnel' ? 'Dev Tunnel' : 'GitHub Environment';
+				assert.deepStrictEqual({ ...read(container), alerts: alerts() }, {
 					selected: 'off', status: '',
-					failure: [`Sharing via ${method === 'devTunnel' ? 'Dev Tunnel' : 'GitHub Environment'} didn't start.`, 'See the sharing log for details.'],
+					failure: [`Sharing via ${label} didn't start.`, 'See the sharing log for details.'],
+					alerts: [`Sharing via ${label} didn't start. See the sharing log for details.`],
 				});
 			});
 		}
@@ -485,6 +503,45 @@ suite('RemotesEditor', () => {
 			await release.complete();
 			await timeout(0);
 			assert.deepStrictEqual({ ...read(container), withdrawals: sharing.enabledCalls }, { selected: 'off', status: invitation, failure: undefined, withdrawals: [false] });
+		});
+
+		test('choosing Off while a Dev Tunnel shares also retries a failed GitHub Environment withdrawal', async () => {
+			const { editor, container, input, instantiation, sharing, tunnel } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
+			let toggles = 0;
+			instantiation.stub(INotificationService, 'error', () => { });
+			instantiation.stub(ICommandService, {
+				executeCommand: async (id: string) => {
+					if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+						switch (++toggles) {
+							case 1:
+								// Withdrawing reports the environment as stopped before it fails.
+								sharing.state.set('disabled', undefined);
+								throw new Error('Withdrawal failed');
+							case 2:
+								tunnel.fireStatus({ type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false });
+								break;
+							default:
+								tunnel.fireStatus({ type: 'disconnected' });
+						}
+					}
+					return undefined;
+				},
+			});
+			sharing.state.set('enabled', undefined);
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			option(container, 'off').click();
+			await timeout(0);
+			option(container, 'devTunnel').click();
+			await timeout(0);
+			const tunnelShared = read(container);
+			option(container, 'off').click();
+			await timeout(0);
+			assert.deepStrictEqual({ tunnelShared, stopped: read(container), withdrawals: sharing.enabledCalls }, {
+				tunnelShared: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
+				stopped: { selected: 'off', status: invitation, failure: undefined },
+				withdrawals: [false],
+			});
 		});
 
 		test('a canceled sign-in keeps sharing off without a failure', async () => {

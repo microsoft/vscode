@@ -5,6 +5,7 @@
 
 import './media/thisComputerSection.css';
 import * as dom from '../../../../../../base/browser/dom.js';
+import { alert } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
@@ -26,7 +27,7 @@ import { defaultButtonStyles } from '../../../../../../platform/theme/browser/de
 import { CLOSE_MODAL_EDITOR_COMMAND_ID } from '../../../../../browser/parts/editor/editorCommands.js';
 import { showWindowLogActionId } from '../../../../../services/log/common/logConstants.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
-import { GitHubEnvironmentsAvailability, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState } from '../../../../chat/electron-browser/remoteConnectionsSharing.js';
+import { GitHubEnvironmentsAvailability, IRemoteConnectionsFailure, RemoteConnectionsMethod, RemoteConnectionsSharing, RemoteConnectionsState } from '../../../../chat/electron-browser/remoteConnectionsSharing.js';
 import { RemoteTunnelCommandIds } from '../../../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../common/sessionCommands.js';
 
@@ -75,6 +76,8 @@ export class ThisComputerSection extends Disposable {
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
+	/** The failure shown last, so a failure is announced only when it first shows. */
+	private seenFailure: IRemoteConnectionsFailure | undefined;
 
 	constructor(
 		container: HTMLElement,
@@ -134,7 +137,7 @@ export class ThisComputerSection extends Disposable {
 		this.statusIcon = dom.append(this.status, dom.$('span.remotes-this-computer-status-icon', { 'aria-hidden': 'true' }));
 		this.statusText = dom.append(this.status, dom.$('span.remotes-this-computer-status-text'));
 
-		// Not a live region: the sharing service also reports the error in a notification.
+		// Not a live region: the sharing service reports most failures in a notification, and the others are announced when they appear.
 		this.failure = dom.append(this.domNode, dom.$('.remotes-this-computer-failure', { id: generateUuid() }));
 		const failureTitle = dom.append(this.failure, dom.$('p.remotes-this-computer-failure-title'));
 		dom.append(failureTitle, renderIcon(Codicon.error)).setAttribute('aria-hidden', 'true');
@@ -158,6 +161,7 @@ export class ThisComputerSection extends Disposable {
 		}, { opener: () => { void this.openSharingLog(); } }));
 
 		this._register(this.sharing.onDidChange(() => this.update()));
+		this.seenFailure = this.sharing.failure;
 		this.update();
 	}
 
@@ -264,6 +268,11 @@ export class ThisComputerSection extends Disposable {
 			: failure.method === 'off' ? localize('thisComputer.stopFailed', "Sharing didn't stop.")
 				: localize('thisComputer.startFailed', "Sharing via {0} didn't start.", methodLabels[failure.method]);
 		this.failureDetail.textContent = failure?.message ?? '';
+		// The failure below the options is no live region, because the sharing service reports most failures in a notification.
+		if (failure && failure !== this.seenFailure && !failure.notified) {
+			alert(`${this.failureTitle.textContent} ${failure.message}`);
+		}
+		this.seenFailure = failure;
 
 		this.policy.hidden = availability !== 'policyDisabled';
 		const descriptions = [this.policy, this.failure].filter(element => !element.hidden).map(element => element.id);
