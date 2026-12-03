@@ -13,8 +13,8 @@ export interface IOutputPartState {
 	height: number;
 	webviewState?: string;
 	showingSource?: boolean;
-	/** The chat width at which the height stopped following the content, because the content kept changing it. */
-	heightHeldAtWidth?: number;
+	/** Set while the height no longer follows the content, because the content kept changing it. It applies to that content at that chat width only. */
+	heightHold?: { readonly width: number; readonly contentHash: number };
 }
 
 export const IChatOutputPartStateCache = createDecorator<IChatOutputPartStateCache>('IChatOutputPartStateCache');
@@ -72,7 +72,7 @@ export class ChatOutputPartStateCache implements IChatOutputPartStateCache {
 						height: state.height,
 						webviewState: typeof state.webviewState === 'string' ? state.webviewState : undefined,
 						showingSource: typeof state.showingSource === 'boolean' ? state.showingSource : undefined,
-						heightHeldAtWidth: typeof state.heightHeldAtWidth === 'number' ? state.heightHeldAtWidth : undefined,
+						heightHold: typeof state.heightHold?.width === 'number' && typeof state.heightHold.contentHash === 'number' ? { width: state.heightHold.width, contentHash: state.heightHold.contentHash } : undefined,
 					});
 				}
 			}

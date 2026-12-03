@@ -14,7 +14,7 @@ suite('ChatOutputPartStateCache', () => {
 
 	test('restores the state of an output part in the next window session', () => {
 		const storageService = disposables.add(new TestStorageService());
-		const state: IOutputPartState = { height: 600, webviewState: 'state', showingSource: true, heightHeldAtWidth: 500 };
+		const state: IOutputPartState = { height: 600, webviewState: 'state', showingSource: true, heightHold: { width: 500, contentHash: 42 } };
 		new ChatOutputPartStateCache(storageService).set('key', state);
 		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 

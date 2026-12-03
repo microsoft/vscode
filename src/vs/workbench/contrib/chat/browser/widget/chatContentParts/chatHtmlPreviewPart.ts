@@ -9,6 +9,7 @@ import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Action, IAction, Separator } from '../../../../../../base/common/actions.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { hash } from '../../../../../../base/common/hash.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../base/common/observable.js';
@@ -73,7 +74,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 	private expandedPreview: ChatHtmlPreviewEditorInput | undefined;
 	private readonly stateCacheKey: string;
 	private readonly partState: IOutputPartState;
-	private width: number | undefined;
+	private width: number;
 	private unsettledHeightChanges = 0;
 	private tallestUnsettledHeight = 0;
 	private lastHeightChange = 0;
@@ -106,6 +107,12 @@ export class ChatHtmlPreviewPart extends Disposable {
 		this.stateCacheKey = `htmlPreview/${data.chatSessionResource.toString()}/${data.element.id}/${data.codeBlockIndex}`;
 		this.partState = stateCache.get(this.stateCacheKey) ?? { height: 0 };
 		stateCache.set(this.stateCacheKey, this.partState);
+		this.width = context.currentWidth.get();
+		const hold = this.partState.heightHold;
+		if (hold && (hold.width !== this.width || hold.contentHash !== hash(data.text))) {
+			// The hold was taken at another chat width, or for a document that this one has replaced in the block.
+			this.partState.heightHold = undefined;
+		}
 		this._register(autorun(reader => this.setWidth(context.currentWidth.read(reader))));
 		this.source = this._register(editorPool.get(this.reuseKey));
 		this.source.object.render({ ...data, languageId: 'html' }, context.currentWidth.get());
@@ -333,7 +340,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 		const wasCutOff = !this.cutOffNotice.hidden;
 		let height = Math.min(reported, ChatHtmlPreviewPart.maxPreviewHeight);
 		let cutOff = reported > height;
-		if (this.partState.heightHeldAtWidth !== undefined) {
+		if (this.partState.heightHold) {
 			// The height no longer follows the document. The note can still appear, but then it stays.
 			height = current;
 			cutOff = wasCutOff || reported > height;
@@ -345,7 +352,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 			this.unsettledHeightChanges = continuesRun ? this.unsettledHeightChanges + 1 : 1;
 			this.tallestUnsettledHeight = continuesRun ? Math.max(this.tallestUnsettledHeight, height) : height;
 			if (this.unsettledHeightChanges >= ChatHtmlPreviewPart.maxUnsettledHeightChanges) {
-				this.partState.heightHeldAtWidth = this.width;
+				this.partState.heightHold = { width: this.width, contentHash: hash(this.data.text) };
 				height = this.tallestUnsettledHeight;
 				cutOff = reported > height;
 			}
@@ -357,10 +364,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 		return heightChanged || cutOff !== wasCutOff;
 	}
 
-	/**
-	 * Lets the document choose its height again when the chat's width changes, also for a part that is built at another width.
-	 * A new webview does not, because scrolling the preview out of view and back creates one.
-	 */
+	/** Lets the document choose its height again when the chat's width changes. A new webview does not, because scrolling the preview out of view and back creates one. */
 	private setWidth(width: number): void {
 		if (width === this.width) {
 			return;
@@ -369,9 +373,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 		this.unsettledHeightChanges = 0;
 		this.tallestUnsettledHeight = 0;
 		this.lastHeightChange = 0;
-		if (this.partState.heightHeldAtWidth !== width) {
-			this.partState.heightHeldAtWidth = undefined;
-		}
+		this.partState.heightHold = undefined;
 	}
 
 	private async openPreview(): Promise<void> {

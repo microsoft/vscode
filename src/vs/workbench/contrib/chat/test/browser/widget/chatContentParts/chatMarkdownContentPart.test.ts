@@ -1617,7 +1617,7 @@ suite('ChatMarkdownContentPart', () => {
 			}
 		});
 
-		test('keeps a held height in a new webview and in a rebuilt part, until the chat width changes', () => {
+		test('keeps a held height in a new webview and in a rebuilt part, until the chat width or the document changes', () => {
 			const currentWidth = observableValue('currentWidth', 500);
 			const context = { ...createRenderContext(), currentWidth };
 			const height = (part: ChatMarkdownContentPart) => part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')!.style.height;
@@ -1638,17 +1638,25 @@ suite('ChatMarkdownContentPart', () => {
 			const rebuilt = createMarkdownPart(fenced(), context, false, false, options);
 			report(100);
 			const inRebuiltPart = height(rebuilt);
-			currentWidth.set(700, undefined);
-			report(300);
-			const afterResize = height(rebuilt);
-			keepResizing();
 			rebuilt.dispose();
 
+			// The same block of the same response, with another document.
+			const replacement = '<p>Replacement</p>';
+			const replaced = createMarkdownPart(fenced(replacement), context, false, false, options);
+			report(1200);
+			const withReplacedDocument = height(replaced);
+			keepResizing();
+			currentWidth.set(700, undefined);
+			report(300);
+			const afterResize = height(replaced);
+			keepResizing();
+			replaced.dispose();
+
 			currentWidth.set(800, undefined);
-			const rebuiltAtNewWidth = createMarkdownPart(fenced(), context, false, false, options);
+			const rebuiltAtNewWidth = createMarkdownPart(fenced(replacement), context, false, false, options);
 			report(100);
-			assert.deepStrictEqual({ inNewWebview, inRebuiltPart, afterResize, rebuiltAtNewWidth: height(rebuiltAtNewWidth) }, {
-				inNewWebview: '600px', inRebuiltPart: '600px', afterResize: '300px', rebuiltAtNewWidth: '100px',
+			assert.deepStrictEqual({ inNewWebview, inRebuiltPart, withReplacedDocument, afterResize, rebuiltAtNewWidth: height(rebuiltAtNewWidth) }, {
+				inNewWebview: '600px', inRebuiltPart: '600px', withReplacedDocument: '1200px', afterResize: '300px', rebuiltAtNewWidth: '100px',
 			});
 		});
 
