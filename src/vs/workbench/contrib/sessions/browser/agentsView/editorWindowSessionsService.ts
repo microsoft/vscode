@@ -97,7 +97,6 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 	arrangeSessions(): void { }
 	evenSessionSizes(): void { }
 	toggleSessionStickiness(): void { }
-	closeAllSessions(): void { }
 	attachChat(): void { }
 	async detachChat(): Promise<void> { }
 	async reopenLastClosedItem(): Promise<void> { }
@@ -215,6 +214,12 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 
 	async closeChat(_session: ISession, chat: IChat, _options?: ICloseChatOptions): Promise<void> {
 		await this._presenter.closeChat(chat.resource);
+	}
+
+	/** Closes every chat the presenter shows, such as the chat part's tabs. */
+	async closeAllSessions(): Promise<void> {
+		this._open.start();
+		await this._presenter.closeAllChats();
 	}
 
 	closeSession(session: ISession | undefined): void {

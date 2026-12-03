@@ -49,6 +49,9 @@ export interface IEditorWindowSessionsPresenter {
 	/** Stops showing `chatResource`, where it shows it. */
 	closeChat(chatResource: URI): Promise<void>;
 
+	/** Stops showing every chat it shows. */
+	closeAllChats(): Promise<void>;
+
 	/** Whether it shows `chatResource`. */
 	isShowing(chatResource: URI): boolean;
 
@@ -115,6 +118,13 @@ class ChatViewSessionsPresenter implements IEditorWindowSessionsPresenter {
 	/** A new chat of the Chat view's own takes the place of `chatResource` while the Chat view shows it; other chats stay. */
 	async closeChat(chatResource: URI): Promise<void> {
 		if (isEqual(this._chatViewHostService.shownSession.get()?.resource, chatResource)) {
+			await this._chatViewHostService.newChat(undefined, { ownChat: true, preserveFocus: true });
+		}
+	}
+
+	/** A new chat of the Chat view's own takes the place of the chat it shows. */
+	async closeAllChats(): Promise<void> {
+		if (this._chatViewHostService.shownSession.get()) {
 			await this._chatViewHostService.newChat(undefined, { ownChat: true, preserveFocus: true });
 		}
 	}

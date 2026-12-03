@@ -281,6 +281,10 @@ export class AgentsChatPartPresenter implements IEditorWindowSessionsPresenter {
 		return this._existing()?.closeChat(chatResource);
 	}
 
+	async closeAllChats(): Promise<void> {
+		return this._existing()?.closeAllChats();
+	}
+
 	isShowing(chatResource: URI): boolean {
 		return !!this._existing()?.isShowing(chatResource);
 	}

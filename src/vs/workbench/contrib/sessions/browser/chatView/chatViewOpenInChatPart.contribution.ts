@@ -184,6 +184,10 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 		await this._editorService.closeEditors(this._editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof ChatEditorInput && isEqual(editor.sessionResource, chatResource)));
 	}
 
+	async closeAllChats(): Promise<void> {
+		await this._editorService.closeEditors(this._editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof ChatEditorInput));
+	}
+
 	isShowing(chatResource: URI): boolean {
 		return this._editorService.getEditors(EditorsOrder.SEQUENTIAL).some(({ editor }) => editor instanceof ChatEditorInput && isEqual(editor.sessionResource, chatResource));
 	}

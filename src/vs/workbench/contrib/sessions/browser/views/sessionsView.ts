@@ -729,9 +729,8 @@ export class SessionsView extends ViewPane {
 		const sessionsContainer = DOM.append(parent, $('.agent-sessions-container'));
 		const sidebarBody = DOM.append(sessionsContainer, $('.agent-sessions-sidebar-body'));
 		const activityBar = this.sessionsActivityBar = this._register(this.instantiationService.createInstance(SessionsActivityBar, sidebarBody, () => this.sessionsControl?.focus(), () => {
-			// Another docked label starts over: its sessions replace the ones that were open, on a new session
-			this.sessionsService.closeAllSessions();
-			this.commandService.executeCommand(NEW_SESSION_ACTION_ID);
+			// Another docked label starts over: the sessions that were open close, and a new session shows
+			void this.sessionsService.closeAllSessions().then(() => this.commandService.executeCommand(NEW_SESSION_ACTION_ID));
 		}));
 		this.sidebarSplitViewContainer = DOM.append(sidebarBody, $('.agent-sessions-sidebar-splitview-container'));
 		this._register(runOnChange(activityBar.visible, () => this.layoutSidebarSplitView()));

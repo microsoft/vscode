@@ -498,7 +498,7 @@ export interface ISessionsService extends ISessionGridPanes {
 	 * Close all sessions currently shown in the grid and land on the
 	 * new-session view. No-op when no session is currently visible.
 	 */
-	closeAllSessions(): void;
+	closeAllSessions(): Promise<void>;
 
 	/** Moves focus into the grid's active pane: its session's chat, or the new-session composer. */
 	focusActiveSession(): void;
@@ -2629,7 +2629,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}], 0);
 	}
 
-	closeAllSessions(): void {
+	async closeAllSessions(): Promise<void> {
 		this._cancelRestore();
 		this._startOpenSession();
 		const ids = this._visibility.panes.get().flatMap(pane => {

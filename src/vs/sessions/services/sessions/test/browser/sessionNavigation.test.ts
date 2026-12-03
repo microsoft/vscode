@@ -281,7 +281,7 @@ class MockSessionStore implements ISessionsManagementService {
 	toggleSessionStickiness(_session: ISession): void { throw new Error('not implemented'); }
 	insertAt(_session: ISession, _targetSessionId: string, _side: 'left' | 'right', _activate?: boolean): void { throw new Error('not implemented'); }
 	closeSession(_session: ISession | undefined): void { throw new Error('not implemented'); }
-	closeAllSessions(): void { throw new Error('not implemented'); }
+	closeAllSessions(): Promise<void> { throw new Error('not implemented'); }
 	setActive(_session: ISession): void { throw new Error('not implemented'); }
 	cancelCurrentRequest(_session: ISession): Promise<void> { throw new Error('not implemented'); }
 	archiveSession(_session: ISession): Promise<void> { throw new Error('not implemented'); }
