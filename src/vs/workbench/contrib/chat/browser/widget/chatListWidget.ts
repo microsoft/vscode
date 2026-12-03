@@ -456,6 +456,7 @@ export class ChatListWidget extends Disposable {
 	private _scrollAlignment = 0;
 	private readonly _lastItemIdContextKey: IContextKey<string[]>;
 	private readonly _lastCompleteResponseIdContextKey: IContextKey<string[]>;
+	private _lastCompleteResponseId: string | undefined;
 
 	private readonly _location: ChatAgentLocation | undefined;
 	private readonly _getSelectedModelRequestOptions: (() => Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>) | undefined;
@@ -622,6 +623,7 @@ export class ChatListWidget extends Disposable {
 		// Create renderer delegate
 		const rendererDelegate: IChatRendererDelegate = {
 			getListLength: () => this._tree.getListRenderCount(null),
+			getLastCompleteResponseId: () => this._lastCompleteResponseId,
 			onDidScroll: this.onDidScroll,
 			container: this._container,
 			getOverlayClippingContainer: () => this.getOverlayClippingContainer(),
@@ -1154,15 +1156,19 @@ export class ChatListWidget extends Disposable {
 			this._lastItem = undefined;
 			this._renderedState = undefined;
 			this._lastItemIdContextKey.set([]);
+			this._lastCompleteResponseId = undefined;
 			this._lastCompleteResponseIdContextKey.set([]);
 			return;
 		}
 
 		const items = this._viewModel.getItems();
 		// A response completes without changing the items, so update this before only the changed responses are refreshed.
-		const lastCompleteResponse = items.findLast(item => isResponseVM(item) && showsResponseToolbar(item));
-		this._lastCompleteResponseIdContextKey.set(lastCompleteResponse ? [lastCompleteResponse.id] : []);
-		if (changes?.length && this.refreshChangedResponses(this._viewModel, items, changes)) {
+		// When it moves to another response, both rows re-render for their toolbar's visibility.
+		const lastCompleteResponseId = items.findLast(item => isResponseVM(item) && showsResponseToolbar(item))?.id;
+		const lastCompleteResponseChanged = lastCompleteResponseId !== this._lastCompleteResponseId;
+		this._lastCompleteResponseId = lastCompleteResponseId;
+		this._lastCompleteResponseIdContextKey.set(lastCompleteResponseId ? [lastCompleteResponseId] : []);
+		if (changes?.length && !lastCompleteResponseChanged && this.refreshChangedResponses(this._viewModel, items, changes)) {
 			return;
 		}
 
@@ -1284,6 +1290,8 @@ export class ChatListWidget extends Disposable {
 			`_${consecutiveRequestIds.has(element.id) ? 'consecutive' : ''}` +
 			// Re-render the old and new tail rows when the list grows or shrinks.
 			`_${isLastItem ? 'last' : ''}` +
+			// Re-render the old and new last complete responses, whose toolbars stay visible.
+			`_${element.id === this._lastCompleteResponseId ? 'lastComplete' : ''}` +
 			// Re-render all if invoked by setting change
 			`_setting${this._settingChangeCounter}` +
 			// Rerender request if we got new content references in the response
