@@ -122,7 +122,10 @@ where the editor sits, and a canvas of that size would be stretched to fit:
 text would blur, and subpixel (ClearType) text's color stripes would no longer
 fall on the display's. The observer reports after layout and before paint, so
 a frame drawn at the rounded size is drawn again at the observed one before it
-shows. Where the browser can't observe device pixels, the size is rounded.
+shows. It reports only changes of that box, and zoomed out (a ratio below 1) a
+CSS resize can keep the box while the new size rounds to another, so the box is
+also read when the canvas's CSS size changes. Where the browser can't observe
+device pixels, the size is rounded.
 
 ## Scrolling by compositor
 

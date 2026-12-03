@@ -11,7 +11,7 @@ import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
-import { markAsSingleton, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { markAsSingleton, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { editorBackground, editorForeground, editorSelectionBackground, editorSelectionForeground, editorInactiveSelection } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
@@ -420,18 +420,31 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// `View` mounts the canvas as the editor's bottom layer. Pointer input
 		// reaches the DOM editor above it, which remains the source of truth.
 		this.canvas.domNode.style.pointerEvents = 'none';
+		const onDeviceSize = (width: number, height: number) => {
+			const css = this._canvasCssSize;
+			if (!css) {
+				return;
+			}
+			this._deviceCanvasSize = { cssWidth: css.width, cssHeight: css.height, dpr: this._measure().dpr, width, height };
+			// Observed after layout, before paint: the frame shows sized right.
+			if (this.canvas.domNode.width !== width || this.canvas.domNode.height !== height) {
+				this._present();
+			}
+		};
 		try {
-			this._register(observeDevicePixelDimensions(this.canvas.domNode, getWindow(editorRoot), (width, height) => {
-				const css = this._canvasCssSize;
-				if (!css) {
-					return;
+			const canvasWindow = getWindow(editorRoot);
+			this._register(observeDevicePixelDimensions(this.canvas.domNode, canvasWindow, onDeviceSize));
+			// That observer reports only changes of the device-pixel box. Zoomed
+			// out, a CSS resize can keep that box while the new CSS size rounds to
+			// another, so read the box on CSS resizes too: every entry carries it.
+			const cssObserver = new canvasWindow.ResizeObserver(entries => {
+				const box = entries[entries.length - 1].devicePixelContentBoxSize?.[0];
+				if (box && box.inlineSize > 0 && box.blockSize > 0) {
+					onDeviceSize(box.inlineSize, box.blockSize);
 				}
-				this._deviceCanvasSize = { cssWidth: css.width, cssHeight: css.height, dpr: this._measure().dpr, width, height };
-				// Observed after layout, before paint: the frame shows sized right.
-				if (this.canvas.domNode.width !== width || this.canvas.domNode.height !== height) {
-					this._present();
-				}
-			}));
+			});
+			cssObserver.observe(this.canvas.domNode);
+			this._register(toDisposable(() => cssObserver.disconnect()));
 		} catch {
 			// The browser can't observe device pixels: sizes are rounded.
 		}
