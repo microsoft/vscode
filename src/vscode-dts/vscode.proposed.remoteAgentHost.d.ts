@@ -12,6 +12,9 @@ declare module 'vscode' {
 	export interface RemoteAgentHost {
 		/**
 		 * The name of the host, as shown to the user. Users can rename it locally.
+		 *
+		 * Chat adds the name to the names of the host's agents, for example `Claude [My Host]`, except to an
+		 * agent that has the same name as the host.
 		 */
 		readonly name: string;
 
@@ -31,6 +34,19 @@ declare module 'vscode' {
 		 * The token the host requires to accept a connection, if any.
 		 */
 		readonly connectionToken?: string;
+
+		/**
+		 * The icon of the host's agents and their sessions in Chat, for example in the session type picker,
+		 * the sessions list and above their responses. Use a codicon, or an icon the extension contributes with the `icons` contribution point.
+		 * The icon's color is ignored.
+		 */
+		readonly icon?: ThemeIcon;
+
+		/**
+		 * Whether Chat omits the name and icon of the host's agents above each of their responses, as it does
+		 * for Copilot. Defaults to `false`.
+		 */
+		readonly hideAgentIdentityInResponses?: boolean;
 	}
 
 	export namespace chat {

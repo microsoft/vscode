@@ -9,6 +9,7 @@ import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { Schemas } from '../../../../../../base/common/network.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { getAgentHostChatId } from '../../../../../../platform/agentHost/common/agentHostChatIdentity.js';
 import { AgentSession } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -90,6 +91,8 @@ export class AgentHostSessionListController extends Disposable implements IChatS
 		private readonly _description: string | undefined,
 		private readonly _connectionAuthority: string,
 		private readonly _useSessionTitleForDefaultChat: boolean,
+		/** Icon of the sessions. Defaults to their session type's. */
+		private readonly _icon: ThemeIcon | undefined,
 		@IAgentHostUntitledProvisionalSessionService private readonly _provisional: IAgentHostUntitledProvisionalSessionService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IAgentHostNewSessionFolderService private readonly _newSessionFolderService: IAgentHostNewSessionFolderService,
@@ -406,7 +409,7 @@ export class AgentHostSessionListController extends Disposable implements IChatS
 			label: opts.title || `Session ${AgentSession.id(resource).substring(0, 8)}`,
 			children: opts.children,
 			description,
-			iconPath: getAgentSessionProviderIcon(this._sessionType),
+			iconPath: this._icon ?? getAgentSessionProviderIcon(this._sessionType),
 			...(opts.status !== undefined ? { status: mapSessionStatus(opts.status) } : undefined),
 			archived: opts.status !== undefined && (opts.status & SessionStatus.IsArchived) === SessionStatus.IsArchived,
 			canArchive: opts.chat ? this._sessionListStore.canArchiveChat : undefined,

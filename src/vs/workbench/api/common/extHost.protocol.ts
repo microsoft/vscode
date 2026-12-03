@@ -2467,6 +2467,8 @@ export interface RemoteAgentHostDto {
 	readonly name: string;
 	readonly address: string;
 	readonly connectionToken?: string;
+	readonly icon?: ThemeIcon;
+	readonly hideAgentIdentityInResponses?: boolean;
 }
 
 export interface MainThreadRemoteAgentHostsShape extends IDisposable {

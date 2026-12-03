@@ -2099,6 +2099,15 @@ suite('ChatListRenderer', () => {
 				true,
 			]);
 		});
+
+		test('hides the response identity of an agent that asks for it, but not the user identity', () => {
+			const sessionResource = URI.from({ scheme: 'remote-test-authority-hub' });
+			assert.deepStrictEqual([
+				shouldHideChatUserIdentity('Hub', sessionResource, true, false, false, true),
+				shouldHideChatUserIdentity('User', sessionResource, false, false, false, true),
+				shouldHideChatUserIdentity('Hub', sessionResource, true, false, false, false),
+			], [true, false, false]);
+		});
 	});
 
 	suite('buildPlanReviewProgressContent', () => {

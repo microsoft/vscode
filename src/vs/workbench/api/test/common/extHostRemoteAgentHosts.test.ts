@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import type * as vscode from 'vscode';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { nullExtensionDescription } from '../../../services/extensions/common/extensions.js';
 import { MainThreadRemoteAgentHostsShape, RemoteAgentHostDto } from '../../common/extHost.protocol.js';
 import { ExtHostRemoteAgentHosts } from '../../common/extHostRemoteAgentHosts.js';
+import { ThemeColor, ThemeIcon } from '../../common/extHostTypes.js';
 import { SingleProxyRPCProtocol } from './testRPCProtocol.js';
 
 suite('ExtHostRemoteAgentHosts', () => {
@@ -49,6 +51,35 @@ suite('ExtHostRemoteAgentHosts', () => {
 			],
 			noName: 'A remote agent host needs a name.',
 			badAddress: 'Invalid remote agent host address: \'ftp://localhost\'. Expected host:port, or a ws:// or wss:// URL.',
+		});
+	});
+
+	test('forwards how the host\'s agents are presented and rejects an invalid icon', () => {
+		const calls: RemoteAgentHostDto[] = [];
+		const hosts = new ExtHostRemoteAgentHosts(SingleProxyRPCProtocol({
+			$registerRemoteAgentHost: (_handle: number, host: RemoteAgentHostDto) => { calls.push(host); },
+			$unregisterRemoteAgentHost: () => { },
+		}));
+		const register = (host: Partial<vscode.RemoteAgentHost>) => hosts.registerRemoteAgentHost(nullExtensionDescription, { name: 'Hub', address: 'localhost:8445', ...host }).dispose();
+
+		register({ icon: new ThemeIcon('hub', new ThemeColor('charts.blue')), hideAgentIdentityInResponses: true });
+		register({});
+		let invalidIcon: string | undefined;
+		try {
+			register({ icon: { id: '' } as vscode.ThemeIcon });
+		} catch (error) {
+			invalidIcon = (error as Error).message;
+		}
+
+		assert.deepStrictEqual({
+			presentation: calls.map(({ icon, hideAgentIdentityInResponses }) => ({ icon, hideAgentIdentityInResponses })),
+			invalidIcon,
+		}, {
+			presentation: [
+				{ icon: { id: 'hub' }, hideAgentIdentityInResponses: true },
+				{ icon: undefined, hideAgentIdentityInResponses: undefined },
+			],
+			invalidIcon: 'The icon of a remote agent host must be a ThemeIcon.',
 		});
 	});
 });

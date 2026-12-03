@@ -130,6 +130,8 @@ export interface IChatAgentMetadata {
 	followupPlaceholder?: string;
 	isSticky?: boolean;
 	additionalWelcomeMessage?: string | IMarkdownString;
+	/** Whether Chat omits the agent's name and icon above its responses. */
+	hideResponseIdentity?: boolean;
 }
 
 export type UserSelectedTools = Record<string, boolean>;

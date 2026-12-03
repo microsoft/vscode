@@ -25,6 +25,7 @@ import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
 import { AgentHostSteeringMessageHandoff } from './agentHostSteeringMessageHandoff.js';
 import { MicrotaskDelay } from '../../../../../../base/common/symbols.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { Mutable } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
@@ -1148,6 +1149,10 @@ export interface IAgentHostSessionHandlerConfig {
 	readonly agentId: string;
 	readonly sessionType: string;
 	readonly fullName: string;
+	/** Icon of the agent and its sessions. Defaults to its session type's. */
+	readonly icon?: ThemeIcon;
+	/** Whether Chat omits the agent's name and icon above its responses. */
+	readonly hideResponseIdentity?: boolean;
 	readonly description: string;
 	/** The agent connection to use for this handler. */
 	readonly connection: IAgentConnection;
@@ -2283,6 +2288,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	// ---- Agent registration -------------------------------------------------
 
+	private get _icon(): ThemeIcon {
+		return this._config.icon ?? getAgentSessionProviderIcon(this._config.sessionType);
+	}
+
 	private _registerAgent(): void {
 		const agentData: IChatAgentData = {
 			id: this._config.agentId,
@@ -2296,7 +2305,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			isDefault: false,
 			isDynamic: true,
 			isCore: true,
-			metadata: { themeIcon: getAgentSessionProviderIcon(this._config.sessionType) },
+			metadata: {
+				themeIcon: this._icon,
+				...(this._config.hideResponseIdentity ? { hideResponseIdentity: true } : {}),
+			},
 			slashCommands: [],
 			locations: [ChatAgentLocation.Chat],
 			modes: [ChatModeKind.Agent, ChatModeKind.Ask],
@@ -7254,7 +7266,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return {
 			resource: sessionResource.with({ fragment: getAgentHostChatId(summary.resource) }),
 			label: summary.title || localize('agentHost.sideChatLabel', "Side Chat"),
-			iconPath: getAgentSessionProviderIcon(this._config.sessionType),
+			iconPath: this._icon,
 			timing: { created: now, lastRequestStarted: now, lastRequestEnded: now },
 		};
 	}
@@ -7384,7 +7396,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return {
 			resource: forkedResource,
 			label: forkedLabel,
-			iconPath: getAgentSessionProviderIcon(this._config.sessionType),
+			iconPath: this._icon,
 			timing: { created: now, lastRequestStarted: now, lastRequestEnded: now },
 		};
 	}
