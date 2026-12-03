@@ -129,11 +129,14 @@ suite('SessionWorkspaceEditor', () => {
 				if (updateError) {
 					throw updateError;
 				}
-				return setWorkspace({ ...current!, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
+				// Saving writes the workspace's file, also one that was missing
+				const { missing: _missing, ...saved } = current!;
+				return setWorkspace({ ...saved, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
 			},
 			workspaces,
 			getWorkspace: uri => workspaces.get().find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => candidate.toString() === uri.toString())),
 		}));
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async (id: string, ...args: unknown[]) => { calls.push(`command ${id} ${args.map(arg => URI.isUri(arg) ? arg.path : String(arg)).join(' ')}`); return undefined; } }));
 		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => container.remove()));
 		const widget = disposables.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, container, target));
@@ -406,6 +409,46 @@ suite('SessionWorkspaceEditor', () => {
 			refused: { errors: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'], name: 'Agents', color: 'Green' },
 			other: { errors: ['Could not save the workspace \'Agents\'. See the log for details.'], name: 'Agents', color: 'Green' },
 			cancelled: { errors: [], name: 'Platform', color: 'Blue' },
+		});
+	});
+
+	test('a workspace whose file is missing says so, and offers to recreate the file or remove the workspace', async () => {
+		const { container, widget, calls, button, setWorkspace } = createWidget({ kind: 'edit', workspace: { ...agents, missing: true } });
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const view = () => {
+			const notice = container.querySelector<HTMLElement>('.session-workspace-editor-missing');
+			return {
+				notice: notice && !notice.hidden ? notice.querySelector('.session-workspace-editor-missing-message')?.textContent : undefined,
+				actions: notice && !notice.hidden ? Array.from(notice.querySelectorAll('.monaco-button'), action => action.textContent) : [],
+				describedBy: input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text),
+			};
+		};
+
+		const opened = view();
+		button('Remove Workspace...').click();
+		button('Recreate File').click();
+		await widget.flush();
+		const recreated = view();
+		// Missing again, as another window found
+		setWorkspace({ ...agents, missing: true });
+		const missingAgain = view();
+
+		assert.deepStrictEqual({ opened, recreated, missingAgain, calls }, {
+			opened: {
+				notice: 'The workspace file \'Agents.code-workspace\' is missing.',
+				actions: ['Recreate File', 'Remove Workspace...'],
+				describedBy: ['The workspace file \'Agents.code-workspace\' is missing.'],
+			},
+			recreated: { notice: undefined, actions: [], describedBy: [] },
+			missingAgain: {
+				notice: 'The workspace file \'Agents.code-workspace\' is missing.',
+				actions: ['Recreate File', 'Remove Workspace...'],
+				describedBy: ['The workspace file \'Agents.code-workspace\' is missing.'],
+			},
+			calls: [
+				'command sessions.workspaces.remove /user/AgentsWorkspaces/Agents.code-workspace',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents","folders":["/work/vscode","/work/vscode-docs"]}',
+			],
 		});
 	});
 
