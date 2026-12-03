@@ -16,6 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { IDelayedHoverOptions } from '../../../../../../base/browser/ui/hover/hover.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
@@ -97,7 +98,15 @@ suite('SessionWorkspaceEditor', () => {
 	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
-		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({ setupDelayedHover: () => Disposable.None }));
+		// The hovers the editor sets up, by their target
+		const hovers = new Map<HTMLElement, () => IDelayedHoverOptions>();
+		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({
+			setupDelayedHover: (target, options) => {
+				hovers.set(target, typeof options === 'function' ? options : () => options);
+				return Disposable.None;
+			},
+		}));
+		const hover = (target: HTMLElement) => hovers.get(target)?.().content;
 		const dialogs: IOpenDialogOptions[] = [];
 		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
 		const calls: string[] = [];
@@ -174,7 +183,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService };
+		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService, hover };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -582,6 +591,69 @@ suite('SessionWorkspaceEditor', () => {
 			workspaceReset: 'Workspace icon reset to the default',
 			group: 'Group icon set to rocket',
 			groupReset: 'Group icon reset to the default',
+		});
+	});
+
+	test('the icon button is at the start of the Name field, before the name, and Enter or Space opens the icon picker, for a group as for a workspace', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'flame' };
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { container, hover } = createWidget(target);
+			const iconButton = container.querySelector<HTMLElement>('.session-workspace-editor-icon')!;
+			const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const key = (element: HTMLElement, keyCode: number) => element.dispatchEvent(new KeyboardEvent('keydown', { keyCode, bubbles: true, cancelable: true }));
+			const picker = () => mainWindow.document.querySelector<HTMLElement>('.icon-select-box');
+			/** Whether the key on the icon button opens the picker, which Escape on its Reset button then closes. */
+			const opensPicker = async (keyCode: number) => {
+				const openBefore = !!picker();
+				key(iconButton, keyCode);
+				await timeout(0);
+				const opened = picker();
+				const reset = Array.from(opened?.querySelectorAll<HTMLElement>('.monaco-button') ?? []).find(candidate => candidate.textContent === 'Reset to default');
+				if (reset) {
+					key(reset, 27);
+					await timeout(0);
+				}
+				return !openBefore && !!opened && !picker();
+			};
+			return {
+				inNameField: iconButton.closest('.monaco-inputbox') === nameInput.closest('.monaco-inputbox'),
+				beforeName: !!(iconButton.compareDocumentPosition(nameInput) & Node.DOCUMENT_POSITION_FOLLOWING),
+				button: {
+					role: iconButton.getAttribute('role'),
+					tabindex: iconButton.getAttribute('tabindex'),
+					hasPopup: iconButton.getAttribute('aria-haspopup'),
+					label: iconButton.getAttribute('aria-label'),
+					hover: hover(iconButton),
+				},
+				rows: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row'))
+					.filter(row => !row.hidden)
+					.map(row => [row.querySelector('.session-workspace-editor-label')?.textContent, ...Array.from(row.querySelectorAll('.session-workspace-editor-description'), description => description.textContent)]),
+				enterOpensPicker: await opensPicker(13),
+				spaceOpensPicker: await opensPicker(32),
+			};
+		};
+
+		assert.deepStrictEqual({
+			workspace: await run({ kind: 'edit', workspace: agents }),
+			group: await run({ kind: 'group', group: release }),
+		}, {
+			workspace: {
+				inNameField: true,
+				beforeName: true,
+				button: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: folder', hover: 'Change Icon' },
+				rows: [['Name'], ['Color'], ['Folders', 'Sessions of this workspace work in its folders, starting in its default folder.']],
+				enterOpensPicker: true,
+				spaceOpensPicker: true,
+			},
+			group: {
+				inNameField: true,
+				beforeName: true,
+				button: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Group Icon: flame', hover: 'Change Icon' },
+				// A group has no folders
+				rows: [['Name'], ['Color']],
+				enterOpensPicker: true,
+				spaceOpensPicker: true,
+			},
 		});
 	});
 
