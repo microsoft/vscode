@@ -48269,6 +48269,26 @@ suite('AgentService (node dispatcher)', () => {
 		});
 	});
 
+	test('links a pull request to a chat, giving an entry for it recorded without an origin the chat', async () => {
+		const localService = disposables.add(createTestAgentService(
+			new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+		));
+		registerTestAgentProvider(localService, disposables.add(new MockAgent('copilot')));
+		const session = await localService.createSession({ provider: 'copilot', legacyChatUris: true });
+		const chat = buildDefaultChatUri(session.toString());
+		const stateManager = getStateManager(localService);
+		const url = 'https://github.com/microsoft/vscode/pull/1';
+		stateManager.setSessionMeta(session.toString(), withSessionArtifacts(stateManager.getSessionState(session.toString())?._meta, [{
+			id: 'reference', type: SessionArtifactType.PullRequest, label: url, link: url, isArtifact: false,
+		}]));
+
+		await localService.linkChatPullRequest(session, URI.parse(chat), url, undefined);
+
+		assert.deepStrictEqual(readSessionArtifacts(stateManager.getSessionState(session.toString())?._meta).map(({ id, isArtifact, origin }) => ({ id, isArtifact, origin })), [
+			{ id: 'reference', isArtifact: true, origin: { chat } },
+		]);
+	});
+
 	suite('artifact automation transcript', () => {
 		let cleanup: (() => Promise<void>) | undefined;
 		teardown(async () => {

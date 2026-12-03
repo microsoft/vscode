@@ -11536,6 +11536,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			this._ensureSessionStateSubscription(sessionId, this._hydrationRequestedSessions.has(sessionId));
 		}
 
+		// The host looks for local clones of a repository among these, such as for checking out a pull request.
+		if (connection.registerRecentFoldersProvider) {
+			store.add(connection.registerRecentFoldersProvider(() => this.recentWorkspacesService.getWorkspaceCatalog(true)
+				.filter(recent => recent.providerId === this.id)
+				.flatMap(recent => recent.workspace.folders.map(folder => folder.root))));
+		}
+
 		store.add(connection.onDidNotification(n => {
 			if (n.type === NotificationType.SessionAdded) {
 				this._handleSessionAdded(n.summary);

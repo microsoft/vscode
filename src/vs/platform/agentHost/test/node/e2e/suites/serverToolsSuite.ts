@@ -74,6 +74,7 @@ function getSessionToolNames(supportsWorkspaceChange: boolean): readonly Session
 		SessionServerToolName.DeleteSession,
 		// Offered to every provider that can move a chat's folders into worktrees, also without moving the chat itself
 		SessionServerToolName.IsolateSession,
+		...(supportsWorkspaceChange ? [SessionServerToolName.CheckoutPullRequestSession] : []),
 	];
 }
 

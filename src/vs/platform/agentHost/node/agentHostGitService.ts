@@ -789,10 +789,16 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return output !== undefined;
 	}
 
-	async createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean }): Promise<void> {
+	async createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean; readonly startPoint?: string; readonly track?: boolean }): Promise<void> {
+		// Both are positional, so a leading '-' would make git read them as options.
+		if (branchName.startsWith('-') || options?.startPoint?.startsWith('-')) {
+			throw new Error(`Invalid branch name or start point: '${branchName}', '${options?.startPoint}'`);
+		}
+		const tracking = options?.startPoint !== undefined && options.track ? '--track' : '--no-track';
+		const startPoint = options?.startPoint !== undefined ? [options.startPoint] : [];
 		const args = options?.checkout
-			? ['checkout', '-q', '-b', branchName, '--no-track']
-			: ['branch', '-q', branchName];
+			? ['checkout', '-q', '-b', branchName, tracking, ...startPoint]
+			: ['branch', '-q', ...(startPoint.length ? [tracking] : []), branchName, ...startPoint];
 
 		await this._runGit(workingDirectory, args, { throwOnError: true });
 	}
@@ -811,9 +817,9 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 	}
 
-	async hasUncommittedChanges(workingDirectory: URI): Promise<boolean> {
-		const output = await this._runGitStatus(workingDirectory, ['--porcelain']);
-		return !!output && output.trim().length > 0;
+	async hasUncommittedChanges(workingDirectory: URI, options?: { readonly strict?: boolean }): Promise<boolean> {
+		const output = await this._runGitStatus(workingDirectory, options?.strict ? ['--porcelain', '--untracked-files=all'] : ['--porcelain']);
+		return output === undefined ? options?.strict === true : output.trim().length > 0;
 	}
 
 	async createStash(workingDirectory: URI, options?: { readonly message?: string; readonly includeUntracked?: boolean; readonly staged?: boolean }): Promise<void> {
