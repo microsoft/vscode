@@ -25,7 +25,7 @@ import { DOMLineBreaksComputerFactory } from '../../view/domLineBreaksComputer.j
 import { ICommandDelegate } from '../../view/viewController.js';
 import { ViewUserInputEvents } from '../../view/viewUserInputEvents.js';
 import { CodeEditorContributions } from './codeEditorContributions.js';
-import { IEditorConfiguration } from '../../../common/config/editorConfiguration.js';
+import { IEditorConfiguration, IEditorViewBackgrounds } from '../../../common/config/editorConfiguration.js';
 import { ConfigurationChangedEvent, EditorLayoutInfo, EditorOption, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, filterFontDecorations, filterValidationDecorations } from '../../../common/config/editorOptions.js';
 import { CursorColumns } from '../../../common/core/cursorColumns.js';
 import { IDimension } from '../../../common/core/2d/dimension.js';
@@ -299,7 +299,7 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 
 		this._configuration = this._register(this._createConfiguration(codeEditorWidgetOptions.isSimpleWidget || false,
 			codeEditorWidgetOptions.contextMenuId ?? (codeEditorWidgetOptions.isSimpleWidget ? MenuId.SimpleEditorContext : MenuId.EditorContext),
-			options, accessibilityService));
+			options, accessibilityService, codeEditorWidgetOptions.editorViewBackgrounds));
 		this._domElement.style?.setProperty('--editor-font-size', this._configuration.options.get(EditorOption.fontSize) + 'px');
 		this._register(this._configuration.onDidChange((e) => {
 			this._onDidChangeConfiguration.fire(e);
@@ -411,8 +411,8 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 		this._modelData?.view.writeScreenReaderContent(reason);
 	}
 
-	protected _createConfiguration(isSimpleWidget: boolean, contextMenuId: MenuId, options: Readonly<IEditorConstructionOptions>, accessibilityService: IAccessibilityService): EditorConfiguration {
-		return new EditorConfiguration(isSimpleWidget, contextMenuId, options, this._domElement, accessibilityService);
+	protected _createConfiguration(isSimpleWidget: boolean, contextMenuId: MenuId, options: Readonly<IEditorConstructionOptions>, accessibilityService: IAccessibilityService, editorViewBackgrounds?: IEditorViewBackgrounds): EditorConfiguration {
+		return new EditorConfiguration(isSimpleWidget, contextMenuId, options, this._domElement, editorViewBackgrounds, accessibilityService);
 	}
 
 	public getId(): string {
@@ -2116,6 +2116,13 @@ export interface ICodeEditorWidgetOptions {
 	 * Defaults to MenuId.SimpleEditorContext or MenuId.EditorContext depending on whether the widget is simple.
 	 */
 	contextMenuId?: MenuId;
+
+	/**
+	 * Theme colors for the content and gutter backgrounds, when the embedder's
+	 * CSS repaints them (a peek view, for example). The `editorView` renderer
+	 * paints these instead of the theme's editor colors.
+	 */
+	editorViewBackgrounds?: IEditorViewBackgrounds;
 
 	/**
 	 * Define extra context keys that will be defined in the context service

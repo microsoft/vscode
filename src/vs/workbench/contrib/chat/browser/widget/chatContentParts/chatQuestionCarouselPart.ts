@@ -9,6 +9,7 @@ import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEv
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IMarkdownString, MarkdownString, isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
+import { Lazy } from '../../../../../../base/common/lazy.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -43,6 +44,7 @@ import { ITerminalChatService } from '../../../../terminal/browser/terminal.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
+import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { getCompactCodicon } from '../../chatIcons.js';
 import { CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton } from '../chatCard.js';
 import { ChatCardListbox } from '../chatCardListbox.js';
@@ -903,6 +905,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return true;
 	}
 
+	/** Renders question text as chat markdown, with tables that scroll sideways instead of being clipped by the card. */
+	private renderQuestionMarkdown(selector: string, markdown: IMarkdownString, store: DisposableStore): HTMLElement {
+		const container = dom.$(selector);
+		const rendered = store.add(this._markdownRenderer.render(markdown, { markedOptions: { gfm: true, breaks: true } }));
+		container.appendChild(rendered.element);
+
+		const layoutParticipants = new Lazy(() => {
+			const participants = new Set<() => void>();
+			const observer = store.add(new dom.DisposableResizeObserver('ChatQuestionCarouselPart.tableLayout', () => participants.forEach(layout => layout()), dom.getWindow(this.domNode)));
+			store.add(observer.observe(container));
+			return participants;
+		});
+		store.add(wrapTablesWithScrollable(container, layoutParticipants, localize('chat.questionCarousel.scrollableTable', "Scrollable question table")));
+		return container;
+	}
+
 	private renderCurrentQuestion(focusContainerForScreenReader: boolean = false): void {
 		if (!this._questionContainer) {
 			return;
@@ -934,12 +952,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const bodyContent = dom.$('.chat-question-input-container');
 
 		// Render carousel-level message if present (e.g. from MCP elicitation)
-		if (this.carousel.message && this._currentIndex === 0) {
-			const messageMd = isMarkdownString(this.carousel.message) ? MarkdownString.lift(this.carousel.message) : new MarkdownString(this.carousel.message);
-			const carouselMessage = dom.$('.chat-question-carousel-message');
-			const renderedMessage = questionRenderStore.add(this._markdownRenderer.render(messageMd));
-			carouselMessage.appendChild(renderedMessage.element);
-			bodyContent.appendChild(carouselMessage);
+		const carouselMessage = this.carousel.message;
+		if (carouselMessage && this._currentIndex === 0 && (isMarkdownString(carouselMessage) ? carouselMessage.value : carouselMessage).trim()) {
+			const messageMd = isMarkdownString(carouselMessage) ? MarkdownString.lift(carouselMessage) : new MarkdownString(carouselMessage);
+			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-carousel-message', messageMd, questionRenderStore));
 		}
 
 		// Only the short heading is pinned; a long message scrolls with the body so it can't crowd out the answers.
@@ -952,7 +968,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			title.setAttribute('aria-label', messageContent);
 
 			const titleValue = escapeLeadingMarkdownBlockSyntax(rawValue);
-			const suffixed = question.required ? `${titleValue} *` : titleValue;
+			// The asterisk is an MCP form convention; agent questions are not forms.
+			const suffixed = question.required && this.carousel.source?.type === 'mcp' ? `${titleValue} *` : titleValue;
 			const md = isMarkdownString(headingText)
 				? MarkdownString.lift({ ...headingText, value: suffixed })
 				: new MarkdownString(suffixed);
@@ -986,10 +1003,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			if (messageValue.trim() && !shownTexts.includes(messageValue.trim())) {
 				shownTexts.push(messageValue.trim());
 				const messageMd = isMarkdownString(question.message) ? MarkdownString.lift(question.message) : new MarkdownString(question.message);
-				const messageEl = dom.$('.chat-question-message');
-				const renderedMessage = questionRenderStore.add(this._markdownRenderer.render(messageMd));
-				messageEl.appendChild(renderedMessage.element);
-				bodyContent.appendChild(messageEl);
+				bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-message', messageMd, questionRenderStore));
 			}
 		}
 
@@ -1013,10 +1027,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const detailedMd = isMarkdownString(question.detailedMessage)
 				? MarkdownString.lift(question.detailedMessage)
 				: new MarkdownString(question.detailedMessage);
-			const detailedMessageEl = dom.$('.chat-question-detailed-message');
-			const renderedDetailedMessage = questionRenderStore.add(this._markdownRenderer.render(detailedMd));
-			detailedMessageEl.appendChild(renderedDetailedMessage.element);
-			bodyContent.appendChild(detailedMessageEl);
+			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-detailed-message', detailedMd, questionRenderStore));
 		}
 
 		if (question.note) {
@@ -1047,13 +1058,18 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		bodyScrollableNode.setAttribute('aria-label', localize('chat.questionCarousel.details', "Question details"));
 		this._questionContainer.appendChild(bodyScrollableNode);
 
+		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
+		questionRenderStore.add(dom.addDisposableListener(bodyContent, dom.EventType.SCROLL, () => {
+			bodyScrollable.setScrollPosition({ scrollTop: bodyContent.scrollTop });
+		}));
+
 		// The scrollable element has no keyboard support of its own, so scroll when the wrapper itself has focus.
 		questionRenderStore.add(dom.addDisposableListener(bodyScrollableNode, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 			if (e.target !== bodyScrollableNode) {
 				return;
 			}
 			const { height, scrollHeight } = bodyScrollable.getScrollDimensions();
-			const { scrollTop } = bodyScrollable.getScrollPosition();
+			const { scrollTop } = bodyContent;
 			let newScrollTop: number;
 			switch (new StandardKeyboardEvent(e).keyCode) {
 				case KeyCode.UpArrow: newScrollTop = scrollTop - BODY_SCROLL_LINE_HEIGHT; break;
@@ -1242,8 +1258,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		const previousState = this._primaryState;
-		const fromWidth = button.element.getBoundingClientRect().width;
-		const fromRadius = dom.getWindow(button.element).getComputedStyle(button.element).borderTopLeftRadius;
+		const fromBounds = button.element.getBoundingClientRect();
+		// Animate the painted radius, not the oversized value used to make a circle.
+		const fromRadius = Math.min(parseFloat(dom.getWindow(button.element).getComputedStyle(button.element).borderTopLeftRadius), fromBounds.width / 2, fromBounds.height / 2);
 		this.cancelPrimaryAnimations();
 		this._primaryState = state;
 
@@ -1254,19 +1271,19 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		button.setTitle(label);
 
 		if (previousState && !this._accessibilityService.isMotionReduced()) {
-			this.animatePrimaryButton(button.element, fromWidth, fromRadius, state === 'action' ? 1 : -1);
+			this.animatePrimaryButton(button.element, fromBounds.width, fromRadius, state === 'action' ? 1 : -1);
 		}
 	}
 
 	/**
 	 * @param direction `1` when scrolling down to the answers, so the new content rises from below, `-1` when scrolling back up.
 	 */
-	private animatePrimaryButton(element: HTMLElement, fromWidth: number, fromRadius: string, direction: 1 | -1): void {
-		const toWidth = element.getBoundingClientRect().width;
-		const toRadius = dom.getWindow(element).getComputedStyle(element).borderTopLeftRadius;
-		if (fromWidth !== toWidth) {
+	private animatePrimaryButton(element: HTMLElement, fromWidth: number, fromRadius: number, direction: 1 | -1): void {
+		const toBounds = element.getBoundingClientRect();
+		const toRadius = Math.min(parseFloat(dom.getWindow(element).getComputedStyle(element).borderTopLeftRadius), toBounds.width / 2, toBounds.height / 2);
+		if (fromWidth !== toBounds.width || fromRadius !== toRadius) {
 			this._primaryAnimations.push(element.animate(
-				[{ width: `${fromWidth}px`, borderRadius: fromRadius }, { width: `${toWidth}px`, borderRadius: toRadius }],
+				[{ width: `${fromWidth}px`, borderRadius: `${fromRadius}px` }, { width: `${toBounds.width}px`, borderRadius: `${toRadius}px` }],
 				{ duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
 			));
 		}

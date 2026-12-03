@@ -25,7 +25,7 @@ import { StandardKeyboardEvent } from './keyboardEvent.js';
 import { StandardMouseEvent } from './mouseEvent.js';
 import { renderIcon, renderLabelWithIcons } from './ui/iconLabel/iconLabels.js';
 
-export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString) => void;
+export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString, event?: StandardMouseEvent | StandardKeyboardEvent) => void;
 
 /**
  * Options for the rendering of markdown with {@link renderMarkdown}.
@@ -590,7 +590,7 @@ function activateLink(mdStr: IMarkdownString, options: MarkdownRenderOptions, ev
 			if (mdStr.baseUri) {
 				href = resolveWithBaseUri(URI.from(mdStr.baseUri), href);
 			}
-			options.actionHandler?.(href, mdStr);
+			options.actionHandler?.(href, mdStr, event);
 		}
 	} catch (err) {
 		onUnexpectedError(err);

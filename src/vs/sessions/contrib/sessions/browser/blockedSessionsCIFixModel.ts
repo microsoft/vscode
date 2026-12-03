@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { derived, IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { derived, IObservable, IReader, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ChatSendResult, IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../../../workbench/contrib/chat/common/constants.js';
@@ -13,7 +13,10 @@ import { ISession } from '../../../../workbench/services/sessions/common/session
 import { buildFixCIPrompt, countRequiredChecks } from '../../../../workbench/contrib/sessions/browser/fixCIChecks.js';
 import { IGitHubService } from '../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { GitHubPullRequestCIModel } from '../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
-import { ISessionCIFixModel, ISessionCIFixState } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { ISessionAgentMergeService, isPullRequestCIFixedByAgentMerge } from '../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
+import { GitHubPullRequestState } from '../../../../workbench/contrib/sessions/common/github/types.js';
+import { getSessionPullRequests } from '../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
+import { ISessionCIFixModel, ISessionCIFixState } from '../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 
 /**
  * Backs the per-session "Fix CI" row shown in the blocked-sessions dropdown for
@@ -44,6 +47,7 @@ export class BlockedSessionsCIFixModel extends Disposable implements ISessionCIF
 		@IGitHubService private readonly _gitHubService: IGitHubService,
 		@IChatService private readonly _chatService: IChatService,
 		@ILogService private readonly _logService: ILogService,
+		@ISessionAgentMergeService private readonly _sessionAgentMergeService: ISessionAgentMergeService,
 	) {
 		super();
 	}
@@ -52,39 +56,36 @@ export class BlockedSessionsCIFixModel extends Disposable implements ISessionCIF
 		let obs = this._states.get(session);
 		if (!obs) {
 			obs = derived(this, reader => {
-				const gitHubInfo = session.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader);
-				if (!gitHubInfo?.pullRequest) {
-					return undefined;
-				}
-
 				// `delayedStore` (released *after* the recompute) keeps these ref-counted,
 				// shared models alive across a recompute; `store` would release the last
 				// reference first and force an empty model plus a refetch every time.
-				const prRef = reader.delayedStore.add(this._gitHubService.createPullRequestModelReference(gitHubInfo.owner, gitHubInfo.repo, gitHubInfo.pullRequest.number));
-				const livePR = prRef.object.pullRequest.read(reader);
-				if (!livePR) {
-					return undefined;
-				}
-
-				const ciRef = reader.delayedStore.add(this._gitHubService.createPullRequestCIModelReference(gitHubInfo.owner, gitHubInfo.repo, gitHubInfo.pullRequest.number, livePR.headSha));
-				const ciModel = ciRef.object;
-
-				// Once a fix has been requested for the current head commit, hide the
-				// row until a new commit lands (mirrors the chat input CI banner).
-				if (ciModel.fixRequested.read(reader)) {
-					return undefined;
-				}
-
-				const required = ciModel.requiredChecks.read(reader);
+				const required = this._findFailingCIModel(session, reader, reference => reader.delayedStore.add(reference))?.requiredChecks.read(reader);
 				const counts = required ? countRequiredChecks(required) : undefined;
-				if (!counts?.failed) {
-					return undefined;
-				}
-				return { failed: counts.failed, pending: counts.pending };
+				return counts?.failed ? { failed: counts.failed, pending: counts.pending } : undefined;
 			});
 			this._states.set(session, obs);
 		}
 		return obs;
+	}
+
+	/**
+	 * The CI model of the first of the session's pull requests (see {@link getSessionPullRequests}) whose required
+	 * checks fail, among those whose failures block the session as `BlockedSessions` decides: open pull requests
+	 * that are not drafts and whose CI Agent Merge does not fix. Once a fix has been requested for a pull request's
+	 * current head commit, it is skipped until a new commit lands (mirrors the chat input CI banner).
+	 */
+	private _findFailingCIModel(session: ISession, reader: IReader | undefined, acquire: <T extends IDisposable>(reference: T) => T): GitHubPullRequestCIModel | undefined {
+		for (const pullRequest of getSessionPullRequests(session, reader)) {
+			const livePR = acquire(this._gitHubService.createPullRequestModelReference(pullRequest.owner, pullRequest.repo, pullRequest.number)).object.pullRequest.read(reader);
+			if (!livePR || livePR.isDraft || livePR.state !== GitHubPullRequestState.Open || isPullRequestCIFixedByAgentMerge(session, pullRequest, this._sessionAgentMergeService, reader)) {
+				continue;
+			}
+			const ciModel = acquire(this._gitHubService.createPullRequestCIModelReference(pullRequest.owner, pullRequest.repo, pullRequest.number, livePR.headSha)).object;
+			if (!ciModel.fixRequested.read(reader) && ciModel.requiredChecks.read(reader)?.failed.length) {
+				return ciModel;
+			}
+		}
+		return undefined;
 	}
 
 	fixCI(session: ISession): void {
@@ -107,7 +108,7 @@ export class BlockedSessionsCIFixModel extends Disposable implements ISessionCIF
 		// the fix requested.
 		const store = new DisposableStore();
 		try {
-			const ciModel = this._acquireCIModel(session, store);
+			const ciModel = this._findFailingCIModel(session, undefined, reference => store.add(reference));
 			if (!ciModel) {
 				return;
 			}
@@ -142,22 +143,6 @@ export class BlockedSessionsCIFixModel extends Disposable implements ISessionCIF
 		} finally {
 			store.dispose();
 		}
-	}
-
-	private _acquireCIModel(session: ISession, store: DisposableStore): GitHubPullRequestCIModel | undefined {
-		const gitHubInfo = session.workspace.get()?.folders[0]?.gitRepository?.gitHubInfo.get();
-		if (!gitHubInfo?.pullRequest) {
-			return undefined;
-		}
-
-		const prRef = store.add(this._gitHubService.createPullRequestModelReference(gitHubInfo.owner, gitHubInfo.repo, gitHubInfo.pullRequest.number));
-		const livePR = prRef.object.pullRequest.get();
-		if (!livePR) {
-			return undefined;
-		}
-
-		const ciRef = store.add(this._gitHubService.createPullRequestCIModelReference(gitHubInfo.owner, gitHubInfo.repo, gitHubInfo.pullRequest.number, livePR.headSha));
-		return ciRef.object;
 	}
 
 	private _setHidden(sessionId: string, hidden: boolean): void {

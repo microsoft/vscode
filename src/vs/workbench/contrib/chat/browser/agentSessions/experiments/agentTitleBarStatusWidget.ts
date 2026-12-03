@@ -43,6 +43,7 @@ import { LayoutSettings } from '../../../../../services/layout/browser/layoutSer
 import { WindowTitle } from '../../../../../browser/parts/titlebar/windowTitle.js';
 import { IFolderLocation } from '../../../../../../platform/workspace/common/folderLocations.js';
 import { CommandCenterLabel } from '../../../../../browser/parts/titlebar/commandCenterLabel.js';
+import { ISessionWorkspaceTitle } from '../../../../../services/sessions/browser/sessionWorkspaceTitle.js';
 import { ChatAIDisabledSettingId, ChatConfiguration } from '../../../common/constants.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IChatWidgetService } from '../../chat.js';
@@ -362,7 +363,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 				attentionCount: attentionNeededSessions.length,
 				attentionText,
 				label,
-				folderLocation: this._windowTitle.folderLocationInfo ? { description: this._windowTitle.folderLocationInfo.description, icon: this._windowTitle.folderLocationInfo.icon?.id } : undefined,
+				folderLocation: this._windowTitle.folderLocationInfo ? { label: this._windowTitle.folderLocationInfo.label, description: this._windowTitle.folderLocationInfo.description, icon: this._windowTitle.folderLocationInfo.icon?.id } : undefined,
+				sessionWorkspaceTitle: this._windowTitle.sessionWorkspaceTitle,
 				isFilteredToUnread,
 				isFilteredToInProgress,
 				isFilteredToNeedsInput,
@@ -564,15 +566,23 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 		// While the folder is at an alternate location, the label shows the location layout
 		const folderLocation = !isCompactMode && progressText ? undefined : this._windowTitle.folderLocationInfo;
-		const commandCenterLabel = disposables.add(this.instantiationService.createInstance(CommandCenterLabel, label, getDefaultHoverDelegate('mouse')));
-		const showLabel = (text: string, location: IFolderLocation | undefined) => {
-			commandCenterLabel.update(text, location);
-			// The button's own name overrides its descendants, so it has to carry the location
-			inputArea.setAttribute('aria-label', location
-				? localize('openQuickAccessAtFolderLocation', "Open Quick Access, {0}", label.getAttribute('aria-label') ?? text)
+		const quickAccessTooltip = () => {
+			const kbForTooltip = this.keybindingService.lookupKeybinding(UNIFIED_QUICK_ACCESS_ACTION_ID)?.getLabel();
+			return kbForTooltip
+				? localize('askTooltip', "Open Quick Access ({0})", kbForTooltip)
+				: localize('askTooltip2', "Open Quick Access");
+		};
+		const commandCenterLabel = disposables.add(this.instantiationService.createInstance(CommandCenterLabel, label, getDefaultHoverDelegate('mouse'), quickAccessTooltip));
+		const sessionWorkspaceTitle = this._windowTitle.sessionWorkspaceTitle;
+		const showLabel = (text: string, location: IFolderLocation | undefined, sessionTitle: ISessionWorkspaceTitle | undefined) => {
+			commandCenterLabel.update(text, location, sessionTitle);
+			// The button's own name overrides its descendants, so it has to carry the location and the session
+			const labelAriaLabel = label.getAttribute('aria-label');
+			inputArea.setAttribute('aria-label', labelAriaLabel
+				? localize('openQuickAccessAtFolderLocation', "Open Quick Access, {0}", labelAriaLabel)
 				: localize('openQuickAccess', "Open Quick Access"));
 		};
-		showLabel(defaultLabel, folderLocation);
+		showLabel(defaultLabel, folderLocation, sessionWorkspaceTitle);
 		inputArea.appendChild(label);
 
 		if (isCompactMode) {
@@ -598,14 +608,14 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 				disposables.add(addDisposableListener(inputArea, EventType.MOUSE_ENTER, () => {
 					reset(leftIcon, renderIcon(Codicon.searchSparkle));
 					leftIcon.classList.remove('has-attention');
-					showLabel(hoverLabel, undefined);
+					showLabel(hoverLabel, undefined, undefined);
 					label.classList.remove('has-progress');
 					sendIcon.classList.remove('hidden');
 				}));
 
 				disposables.add(addDisposableListener(inputArea, EventType.MOUSE_LEAVE, () => {
 					reset(leftIcon, renderIcon(Codicon.searchSparkle));
-					showLabel(defaultLabel, folderLocation);
+					showLabel(defaultLabel, folderLocation, sessionWorkspaceTitle);
 					sendIcon.classList.add('hidden');
 				}));
 			}
@@ -613,12 +623,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 		// Setup hover tooltip on input area
 		const hoverDelegate = getDefaultHoverDelegate('mouse');
-		disposables.add(this.hoverService.setupManagedHover(hoverDelegate, inputArea, () => {
-			const kbForTooltip = this.keybindingService.lookupKeybinding(UNIFIED_QUICK_ACCESS_ACTION_ID)?.getLabel();
-			return kbForTooltip
-				? localize('askTooltip', "Open Quick Access ({0})", kbForTooltip)
-				: localize('askTooltip2', "Open Quick Access");
-		}));
+		disposables.add(this.hoverService.setupManagedHover(hoverDelegate, inputArea, quickAccessTooltip));
 
 		// Click handler - always open quick access in compact mode (attention sessions are handled by the badge)
 		disposables.add(addDisposableListener(inputArea, EventType.CLICK, (e) => {
