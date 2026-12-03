@@ -4914,8 +4914,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// The model a custom agent names is where the model picker starts. A router picked after it routes, as a model picked after it runs.
 		const customAgentName = request.agent && await this._readCustomAgentName(request.agent.uri);
 		const snapshot = await catalog.whenSettled(token);
-		const models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
-		const file = findModelRouter(snapshot, chat, request.selection.id);
+		// Checked before the models are listed, so a listing that fails does not hide that the router is gone.
+		if (registered && !findModelRouter(snapshot, chat, request.selection.id)?.router) {
+			throw unavailable();
+		}
+		let models: readonly IAgentModelInfo[];
+		try {
+			models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
+		} catch (error) {
+			if (!registered || isCancellationError(error)) {
+				throw error;
+			}
+			this._logService.warn(`[ModelRouter] The models that ${request.selection.id} routes between could not be listed`, error);
+			throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceModelsUnavailable', "This chat's model router can't route right now, because the models of this agent host could not be listed. Try again, or choose another model."));
+		}
+		// A registered router can leave, or routers be turned off, while the models are listed.
+		const file = findModelRouter(registered ? await this._modelRouterCatalog.value?.whenSettled(token) : snapshot, chat, request.selection.id);
 		if (registered) {
 			if (!file?.router) {
 				throw unavailable();

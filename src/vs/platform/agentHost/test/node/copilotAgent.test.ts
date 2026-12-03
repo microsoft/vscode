@@ -25244,6 +25244,24 @@ suite('CopilotAgent', () => {
 					formats: ['code.visualstudio.com/byok-endpoints@1', 'code.visualstudio.com/model-router@1'],
 				});
 			});
+
+			test('a router a client registered that is gone fails a turn before the models are listed, and one that leaves meanwhile fails it afterwards', async () => {
+				const modelsListed = new DeferredPromise<void>();
+				const h = await createRoutedAgent('router-registered-leaves', modelsListed.p);
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
+				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId: source.id });
+				const route = (turnId: string) => h.agent.resolveTurnModel(h.chat, { turnId, selection: { id: modelId }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None)
+					.then(() => 'routed', (error: Error) => getErrorCode(error));
+				// The host is still listing its models, which a turn whose router is gone does not wait for.
+				const gone = await raceTimeout(route('turn-1'), 100) ?? 'waited for the models';
+				h.agent.setModelSources([source]);
+				const leaving = route('turn-2');
+				// Routing has found the router and waits for the models. The router's window leaves before they are listed.
+				await timeout(50);
+				h.agent.setModelSources([]);
+				modelsListed.complete();
+				assert.deepStrictEqual({ gone, leaving: await leaving }, { gone: 'modelSourceUnavailable', leaving: 'modelSourceUnavailable' });
+			});
 		});
 
 		test('warming launches, starts MCP and then initializes tools without announcing the chat, and the first send claims it', async () => {
