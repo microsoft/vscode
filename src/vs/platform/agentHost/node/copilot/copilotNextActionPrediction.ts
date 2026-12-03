@@ -116,15 +116,6 @@ export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionO
 	return Object.keys(update).length ? update : undefined;
 }
 
-/**
- * Whether a session asks for Next Action Prediction, as the runtime reads its options: when they mention it, unless the
- * user turned it off, or for the autopilot harness. VS Code sends its own data for the session only then (CLIENTS.md
- * 3.10, 3.19).
- */
-export function asksForNextActionPrediction(options: NextActionPredictionOptions | undefined): boolean {
-	return !!options && (options.enabled !== false || options.answerQuestions === true || options.applySteers === true);
-}
-
 /** Orders every publish of this host process, so a window takes a republish of the same `(epoch, revision)`. */
 let publishSeq = 0;
 
@@ -208,7 +199,7 @@ interface IAnswerBox {
 interface ITrackedInput {
 	readonly clientId: string;
 	readonly box: IAnswerBox | undefined;
-	readonly request: NextActionPredictionUpdateInputRequest;
+	readonly text: string;
 }
 
 interface IRequestLink {
@@ -232,8 +223,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
-	/** Inputs whose last update the runtime got carried text. */
-	private readonly _textHeld = new Set<string>();
 	private _lastVersion = 0;
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
@@ -243,8 +232,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		readonly chat: URI,
 		private readonly _session: ICopilotNextActionPredictionSession,
 		onChanged: Event<NextActionPredictionChangedData>,
-		/** What the session asks of Next Action Prediction, as the host last applied it; undefined when it asked nothing. */
-		private _options: NextActionPredictionOptions | undefined,
+		private _shareClientData: boolean,
 		private readonly _logService: ILogService,
 	) {
 		super();
@@ -256,9 +244,22 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}));
 	}
 
-	/** Whether the session asks for Next Action Prediction: VS Code sends the runtime its own data for it only then. */
+	/** Permission to share drafts and other sessions, independent of the runtime's prediction rollout. */
 	get served(): boolean {
-		return asksForNextActionPrediction(this._options);
+		return this._shareClientData;
+	}
+
+	setShareClientData(enabled: boolean): void {
+		if (enabled === this._shareClientData) {
+			return;
+		}
+		this._shareClientData = enabled;
+		if (!enabled) {
+			for (const { clientId, box } of this._inputs.values()) {
+				this._sendInput(clientId, box, '', false);
+			}
+		}
+		this._publish(undefined);
 	}
 
 	/**
@@ -275,29 +276,15 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** Applies a change of the user's settings to the live session (CLIENTS.md 3.1). Resolves whether it applied. */
 	async updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<boolean> {
 		try {
-			await this._session.rpc.options.update({ execution: { nextActionPrediction } });
+			const { success } = await this._session.rpc.options.update({ execution: { nextActionPrediction } });
+			if (!success) {
+				this._logService.warn('[NAP] runtime did not apply options.update');
+			}
+			return success;
 		} catch (error) {
 			this._logService.warn('[NAP] options.update failed', error);
 			return false;
 		}
-		if (this._store.isDisposed) {
-			return true;
-		}
-		const served = this.served;
-		const options: NextActionPredictionOptions = { ...this._options };
-		for (const [option, value] of Object.entries(nextActionPrediction) as [keyof NextActionPredictionOptions, boolean | null][]) {
-			if (value === null) {
-				delete options[option];
-			} else {
-				options[option] = value;
-			}
-		}
-		this._options = options;
-		if (this.served !== served) {
-			this._publish(undefined);
-			this._resendInputs();
-		}
-		return true;
 	}
 
 	/** The chat's snapshot with the host's ids. */
@@ -416,21 +403,32 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		} else if (!this._presence.delete(clientId)) {
 			return;
 		}
+		if (!presence?.shareClientData) {
+			for (const tracked of this._inputs.values()) {
+				if (tracked.clientId === clientId) {
+					this._sendInput(clientId, tracked.box, '', false);
+				}
+			}
+			return;
+		}
 		// The composer's focus is part of its input (CLIENTS.md 3.10): re-sent at once on a change.
 		const focused = (p: IAgentHostNextActionPredictionPresence | undefined) => !!p?.clientFocused && !!p.inputFocused;
 		if (focused(previous?.presence) !== focused(presence)) {
 			const tracked = this._inputs.get(composerInputId(clientId));
 			if (tracked) {
-				this._sendInput(clientId, tracked.box, tracked.request.text ?? '', focused(presence), tracked.request.length);
+				this._sendInput(clientId, tracked.box, tracked.text, focused(presence));
 			}
 		}
 	}
 
 	/** A client's unsent text in this chat's composer or one of its answer boxes, from its AHP actions. */
 	updateInput(clientId: string, input: AgentHostNextActionPredictionInput): void {
+		const presence = this._presence.get(clientId)?.presence;
+		if (!this.served || !presence?.shareClientData) {
+			return;
+		}
 		if (input.kind === 'composer') {
-			const presence = this._presence.get(clientId)?.presence;
-			this._sendInput(clientId, undefined, input.text, !!presence?.clientFocused && !!presence.inputFocused);
+			this._sendInput(clientId, undefined, input.text, presence.clientFocused && presence.inputFocused);
 			return;
 		}
 		const runtimeRequestId = this._ahpToRuntime.get(input.requestId);
@@ -441,7 +439,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	}
 
 	/** Sends the composer's input, or with `box` an answer box's, with its text. */
-	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean, length = text.length): void {
+	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean): void {
 		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
 		this._lastVersion = Math.max(this._lastVersion + 1, Date.now());
@@ -450,26 +448,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			inputId,
 			version: this._lastVersion,
 			...where,
-			length,
+			length: text.length,
 			focused,
-			...(length > 0 ? { text } : {}),
+			...(text ? { text } : {}),
 		};
-		if (length > 0) {
-			this._inputs.set(inputId, { clientId, box, request: { ...request, ...(text ? { text } : {}) } });
+		if (text) {
+			this._inputs.set(inputId, { clientId, box, text });
 		} else {
 			this._inputs.delete(inputId);
-		}
-		if (!this.served) {
-			// Nothing may be sent now, but the runtime keeps the last text it got until a newer update: withdrawn once.
-			if (this._textHeld.delete(inputId)) {
-				this._updateInput({ inputId, version: this._lastVersion, ...where, length: 0, focused: false });
-			}
-			return;
-		}
-		if (request.text !== undefined) {
-			this._textHeld.add(inputId);
-		} else {
-			this._textHeld.delete(inputId);
 		}
 		this._updateInput(request);
 	}
@@ -490,26 +476,14 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 		for (const tracked of [...this._inputs.values()]) {
 			if (tracked.box?.requestId === runtimeRequestId) {
-				this._sendInput(tracked.clientId, tracked.box, '', false, 0);
+				this._sendInput(tracked.clientId, tracked.box, '', false);
 			}
 		}
 	}
 
 	/** Drops a disconnected client's inputs (`length: 0`) and presence. */
 	clientDisconnected(clientId: string): void {
-		for (const tracked of [...this._inputs.values()]) {
-			if (tracked.clientId === clientId) {
-				this._sendInput(clientId, tracked.box, '', false, 0);
-			}
-		}
 		this.updatePresence(clientId, undefined);
-	}
-
-	/** After the state changed: the inputs as they now may be sent. */
-	private _resendInputs(): void {
-		for (const tracked of [...this._inputs.values()]) {
-			this._sendInput(tracked.clientId, tracked.box, tracked.request.text ?? '', tracked.request.focused, tracked.request.length);
-		}
 	}
 
 	async reportSessions(request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
@@ -542,7 +516,15 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		this._bridges.set(chat, bridge);
 		bridge.setFocusTimes(clientId => this._focusedAt.get(clientId));
 		this._released.delete(chat);
-		const listener = bridge.onDidChange(change => this._onDidChange.fire(change));
+		if (!bridge.served) {
+			this._inputs.delete(chat);
+		}
+		const listener = bridge.onDidChange(change => {
+			if (!change.served) {
+				this._inputs.delete(chat);
+			}
+			this._onDidChange.fire(change);
+		});
 		for (const [clientId, presence] of this._presenceByClient) {
 			const p = presence.find(x => x.chat === chat.toString());
 			if (p) {
@@ -581,6 +563,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	stopServingReleased(): void {
 		for (const [chat, released] of [...this._released]) {
 			this._released.delete(chat);
+			this._inputs.delete(chat);
 			this._onDidChange.fire({ ...released, served: false, seq: ++publishSeq });
 		}
 	}
@@ -601,12 +584,18 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	}
 
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void {
-		this._presenceByClient.set(clientId, presence);
+		const presenceOnly = presence.map(({ draft: _draft, ...p }) => p);
+		this._presenceByClient.set(clientId, presenceOnly);
+		for (const [chat, inputs] of this._inputs) {
+			if (!this._canShareClientData(chat, clientId) && inputs.delete(clientId) && !inputs.size) {
+				this._inputs.delete(chat);
+			}
+		}
 		if (presence.some(p => p.clientFocused)) {
 			this._focusedAt.set(clientId, Date.now());
 		}
 		for (const [chat, bridge] of this._bridges) {
-			bridge.updatePresence(clientId, presence.find(p => p.chat === chat.toString()));
+			bridge.updatePresence(clientId, presenceOnly.find(p => p.chat === chat.toString()));
 		}
 		// A window that (re)connects sends its drafts with its presence: the host dropped them when it disconnected.
 		for (const p of presence) {
@@ -617,6 +606,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	}
 
 	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void {
+		const bridge = this._bridges.get(chat);
+		if (!(bridge?.served ?? this._released.has(chat)) || !this._canShareClientData(chat, clientId)) {
+			return;
+		}
 		if (input.kind === 'composer') {
 			let inputs = this._inputs.get(chat);
 			if (input.text) {
@@ -629,10 +622,17 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 				this._inputs.delete(chat);
 			}
 		}
-		this._bridges.get(chat)?.updateInput(clientId, input);
+		bridge?.updateInput(clientId, input);
 	}
 
-	async reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
+	private _canShareClientData(chat: URI, clientId: string): boolean {
+		return this._presenceByClient.get(clientId)?.some(p => p.chat === chat.toString() && p.shareClientData === true) ?? false;
+	}
+
+	async reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
+		if (!this._canShareClientData(chat, clientId)) {
+			return { wanted: [] };
+		}
 		return this._bridges.get(chat)?.reportSessions(request) ?? { wanted: [] };
 	}
 

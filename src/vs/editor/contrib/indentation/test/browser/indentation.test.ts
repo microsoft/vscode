@@ -1343,6 +1343,31 @@ suite('Auto Indent On Type - TypeScript/JavaScript', () => {
 		});
 	});
 
+	test('closing brace after braceless if followed by another statement keeps block indentation', () => {
+		const model = createTextModel([
+			'function outer() {',
+			'    if (cond) {',
+			'        if (a)',
+			'            doSomething();',
+			'        doMore();',
+			'        ',
+		].join('\n'), languageId, {});
+		disposables.add(model);
+
+		withTestCodeEditor(model, { autoIndent: 'full', serviceCollection }, (editor, viewModel) => {
+			editor.setSelection(new Selection(6, 9, 6, 9));
+			viewModel.type('}', 'keyboard');
+			assert.deepStrictEqual(model.getLinesContent(), [
+				'function outer() {',
+				'    if (cond) {',
+				'        if (a)',
+				'            doSomething();',
+				'        doMore();',
+				'    }',
+			]);
+		});
+	});
+
 	test.skip('issue #125261: typing closing brace does not keep the current indentation', () => {
 
 		// https://github.com/microsoft/vscode/issues/125261

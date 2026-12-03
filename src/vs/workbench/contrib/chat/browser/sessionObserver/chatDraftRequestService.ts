@@ -4,10 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ActiveChatSessionHost, ChatDraftOutcome, IChatDraftRequest, IChatDraftRequestService, IChatDraftResolution } from '../../common/sessionObserver/chatSessionObserver.js';
+
+interface IDraftDispatch {
+	readonly draft: IChatDraftRequest;
+	abandoned?: IChatDraftResolution;
+}
 
 /**
  * Drafts (Next Action Prediction): a third pending kind beside Steering and Queued.
@@ -18,8 +24,9 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 	declare readonly _serviceBrand: undefined;
 
 	private readonly byId = new Map<string, IChatDraftRequest>();
-	private readonly editing = new ResourceMap<IChatDraftRequest>();
-	private readonly states = new Map<string, 'shown' | 'hidden' | 'editing'>();
+	private readonly editing = new ResourceMap<{ draft: IChatDraftRequest; inputUri: URI }>();
+	private readonly states = new Map<string, 'shown' | 'hidden'>();
+	private readonly dispatching = new Map<string, IDraftDispatch>();
 
 	private readonly _onDidChangeDrafts = this._register(new Emitter<URI>());
 	readonly onDidChangeDrafts = this._onDidChangeDrafts.event;
@@ -48,17 +55,28 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 	}
 
 	resolveDraft(id: string, outcome: ChatDraftOutcome, details: { finalText?: string; edited?: boolean; reason?: string; requestId?: string } = {}): void {
-		const d = this.byId.get(id) ?? [...this.editing.values()].find(x => x.id === id);
+		const attempt = this.dispatching.get(id);
+		const accepted = outcome === 'sent' || outcome === 'queued' || outcome === 'steered';
+		const d = (accepted ? attempt?.draft : undefined) ?? this.byId.get(id) ?? [...this.editing.values()].find(x => x.draft.id === id)?.draft;
 		if (!d) {
 			return;
 		}
 		this.byId.delete(id);
 		this.states.delete(id);
-		if (this.editing.get(d.session)?.id === id) {
+		if (this.editingDraft(d.session)?.id === id) {
 			this.editing.delete(d.session);
 		}
+		const resolution = { draft: d, outcome, ...details, edited: !!details.edited };
+		if (attempt && !accepted) {
+			// Remove it from the composer now, but let a send already handed to the service settle.
+			attempt.abandoned = resolution;
+		} else {
+			this.dispatching.delete(id);
+		}
 		this._onDidChangeDrafts.fire(d.session);
-		this._onDidResolveDraft.fire({ draft: d, outcome, edited: !!details.edited, ...(details.finalText !== undefined ? { finalText: details.finalText } : {}), ...(details.reason ? { reason: details.reason } : {}), ...(details.requestId ? { requestId: details.requestId } : {}) });
+		if (!attempt || accepted) {
+			this._onDidResolveDraft.fire(resolution);
+		}
 	}
 
 	getDrafts(session: URI): readonly IChatDraftRequest[] {
@@ -70,31 +88,57 @@ export class ChatDraftRequestService extends Disposable implements IChatDraftReq
 		return this.byId.get(id);
 	}
 
-	reportDraftState(id: string, state: 'shown' | 'hidden' | 'editing', host: ActiveChatSessionHost): void {
-		const d = this.byId.get(id) ?? [...this.editing.values()].find(x => x.id === id);
+	beginDispatch(draft: IChatDraftRequest): IDisposable | undefined {
+		if (this.dispatching.has(draft.id) || (this.getDraft(draft.id) !== draft && this.editingDraft(draft.session) !== draft)) {
+			return undefined;
+		}
+		const attempt: IDraftDispatch = { draft };
+		this.dispatching.set(draft.id, attempt);
+		return toDisposable(() => {
+			if (this.dispatching.get(draft.id) === attempt) {
+				this.dispatching.delete(draft.id);
+				if (attempt.abandoned) {
+					this._onDidResolveDraft.fire(attempt.abandoned);
+				}
+			}
+		});
+	}
+
+	dispatchingDraft(id: string): IChatDraftRequest | undefined {
+		return this.dispatching.get(id)?.draft;
+	}
+
+	reportDraftState(id: string, state: 'shown' | 'hidden', host: ActiveChatSessionHost): void {
+		const d = this.byId.get(id);
 		if (!d || this.states.get(id) === state) {
 			return;
 		}
 		this.states.set(id, state);
-		if (state === 'editing') {
-			// The draft moves into the input; it resolves when the user sends from there.
-			this.byId.delete(id);
-			this.editing.set(d.session, d);
-			this._onDidChangeDrafts.fire(d.session);
-		}
 		this._onDidChangeDraftState.fire({ draft: d, state, host });
 	}
 
-	stageForSubmit(id: string): void {
-		const d = this.byId.get(id);
-		if (d) {
-			this.byId.delete(id);
-			this.editing.set(d.session, d);
-			this._onDidChangeDrafts.fire(d.session);
+	takeForEditing(id: string, host: ActiveChatSessionHost, inputUri: URI): IChatDraftRequest | undefined {
+		const draft = this.byId.get(id);
+		if (!draft || this.dispatching.has(id) || this.editing.has(draft.session)) {
+			return undefined;
 		}
+		this.byId.delete(id);
+		this.editing.set(draft.session, { draft, inputUri });
+		this._onDidChangeDrafts.fire(draft.session);
+		this._onDidChangeDraftState.fire({ draft, state: 'editing', host });
+		return draft;
 	}
 
-	editingDraft(session: URI): IChatDraftRequest | undefined {
-		return this.editing.get(session);
+	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined {
+		const editing = this.editing.get(session);
+		return !inputUri || isEqual(editing?.inputUri, inputUri) ? editing?.draft : undefined;
+	}
+
+	releaseInput(inputUri: URI): void {
+		for (const editing of this.editing.values()) {
+			if (isEqual(editing.inputUri, inputUri)) {
+				this.resolveDraft(editing.draft.id, 'expired', { reason: 'inputDisposed' });
+			}
+		}
 	}
 }

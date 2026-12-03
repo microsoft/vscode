@@ -10,19 +10,20 @@ import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
+import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { supportsAgentHostNextActionPrediction, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
-import { IChatWidgetService, type IChatWidget } from '../../chat.js';
-import { NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
-import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionEvent, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatWidgetService } from '../../chat.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
+import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
 // The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
 // the runtime's snapshot of each chat it serves, and this feeder renders it through the chat's suggestion services
@@ -37,8 +38,6 @@ const DAY = 86_400_000;
 export const REPORT_SESSIONS_MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
-/** An editing steer's input must stay empty this long to count as cleared: a send empties it too, just before. */
-const CLEARED_SETTLE_MS = 300;
 /** How long a submission's suggestion waits for the message the session handler builds from it. */
 const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
@@ -46,10 +45,7 @@ const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
 
 // ---- snapshot → nap-seams shapes ------------------------------------------------------------
 
-/**
- * A reply as the input-suggestion service takes it: its text, or for a pending question or plan review its answer,
- * which the carousel and plan review render while they show and the chat input otherwise (never an empty `text`).
- */
+/** A plain reply for the composer or an answer for its specific question or plan review. */
 export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInputSuggestion {
 	if (!s.answers) {
 		return { id: s.id, text: s.text };
@@ -78,6 +74,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 		session,
 		text: s.text,
 		label: localize('nap.draft.label', "Suggested by NAP"),
+		requestMetadata: withNextActionSuggestionId(undefined, s.id),
 		...(s.reason ? { detail: s.reason } : {}),
 		...(s.externalInstruction ? { warning: localize('nap.draft.external', "Relays someone else's instruction: check it before sending") } : {}),
 		createdAt: Date.parse(s.createdAt) || Date.now(),
@@ -116,6 +113,9 @@ export function reportForDraftState(draft: Pick<IChatDraftRequest, 'id'>, state:
 
 /** N3, the steer: how its draft ended. A sent one is attributed by the message it rides; an expired one the runtime ended. */
 export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
+	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
+		return { suggestionId: resolution.draft.id, action: 'cleared' };
+	}
 	return resolution.outcome === 'discarded'
 		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(resolution.reason ? { reason: resolution.reason } : {}) }
 		: undefined;
@@ -160,8 +160,8 @@ export function toOutsideSessionInfo(info: IChatSessionObservedInfo): Record<str
 	return plain(info) as Record<string, unknown>;
 }
 
-/** N1's event as the runtime's `ChatSessionEvent` takes it, an unsent input's text included: the runtime applies the user's setting to it. */
-export function toOutsideSessionEvent(event: object): Record<string, unknown> {
+/** Converts an observed transcript event to the runtime's session contract. */
+export function toOutsideSessionEvent(event: IChatSessionEvent): Record<string, unknown> {
 	const out = plain(event) as Record<string, unknown>;
 	if (out.kind === 'userMessage' && Array.isArray(out.attachments)) {
 		out.attachments = (out.attachments as Record<string, unknown>[]).map(a => {
@@ -224,7 +224,11 @@ export async function reportOutsideSessions(
 	infos: readonly IChatSessionObservedInfo[],
 	read: (info: IChatSessionObservedInfo, from: number) => Promise<IAgentHostNextActionOutsideTranscript | undefined>,
 	unreadable: Map<string, number>,
+	canReport: () => boolean = () => true,
 ): Promise<void> {
+	if (!canReport()) {
+		return;
+	}
 	const byResource = new Map(infos.map(i => [i.resource.toString(), i]));
 	let { wanted } = await report({ sessions: infos.map(toOutsideSessionInfo) });
 	const tried = new Set<string>();
@@ -234,13 +238,16 @@ export async function reportOutsideSessions(
 		let batch: IAgentHostNextActionOutsideTranscript[] = [];
 		let size = 0;
 		const flush = async () => {
-			if (batch.length) {
+			if (batch.length && canReport()) {
 				next = (await report({ transcripts: batch })).wanted;
 				batch = [];
 				size = 0;
 			}
 		};
 		for (const w of wanted) {
+			if (!canReport()) {
+				return;
+			}
 			if (tried.has(key(w))) {
 				continue;
 			}
@@ -250,6 +257,9 @@ export async function reportOutsideSessions(
 				continue;
 			}
 			const transcript = await read(info, w.from);
+			if (!canReport()) {
+				return;
+			}
 			if (!transcript) {
 				unreadable.set(w.resource, info.lastActivityAt);
 				continue;
@@ -276,13 +286,30 @@ class ChatEntry {
 	seq = -1;
 	suggestions: readonly IAgentHostNextActionSuggestion[] = [];
 	served = false;
+	servedResource: URI | undefined;
+	resendDraft = true;
+	dataGeneration = 0;
 	notifier: string | undefined;
 	/** What the input-suggestion service holds of the reply, so a republish with new request ids sets it again. */
 	replyKey: string | undefined;
 	replyId: string | undefined;
 	steerId: string | undefined;
+	takenReplyId: string | undefined;
+	readonly key: string;
+	readonly unreadable = new Map<string, number>();
 
-	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection) { }
+	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection) {
+		this.key = nextActionChatKey(connection, chat);
+	}
+
+	/** Workbench draft IDs are window-wide; only the original suggestion ID goes back on the wire. */
+	localId(id: string): string {
+		return `${this.key}:${id}`;
+	}
+
+	suggestionId(localId: string): string | undefined {
+		return localId.startsWith(`${this.key}:`) ? localId.slice(this.key.length + 1) : undefined;
+	}
 
 	/** True when what to render changed. */
 	accept(snapshot: IAgentHostNextActionPredictionSnapshot): boolean {
@@ -311,6 +338,7 @@ class ChatEntry {
 }
 
 interface ISubmission {
+	readonly entry: ChatEntry;
 	readonly resource: URI;
 	readonly text: string;
 	readonly id: string;
@@ -325,20 +353,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md 3.2). */
 	private readonly _reported = new Set<string>();
 	private readonly _notified = new Set<string>();
-	/** The replies Tab or a word-accept took into an input here: a send from it names the reply, and the runtime decides (CLIENTS.md 3.9). */
-	private readonly _taken = new Set<string>();
 	private readonly _submissions: ISubmission[] = [];
-	private readonly _lastPresence = new Map<IAgentConnection, string>();
+	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<boolean> }>();
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
 	private readonly _generations = new Map<IAgentConnection, number>();
-	/** Connections that (re)connected since this window last sent them its presence: it sends its drafts with it. */
-	private readonly _resendDrafts = new Set<IAgentConnection>();
-	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(false), PRESENCE_DEBOUNCE_MS));
+	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._reportSessionsForAll(), REPORT_SESSIONS_DEBOUNCE_MS));
-	private readonly _clearedChecks = this._register(new DisposableMap<string>());
-	private readonly _widgetListeners = this._register(new DisposableMap<IChatWidget>());
-	/** Outside sessions whose transcript couldn't be read, at the info's `lastActivityAt`: skipped until it changes. */
-	private readonly _unreadable = new Map<string, number>();
 
 	constructor(
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
@@ -354,6 +374,19 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
 		this._register(registry.registerAttribution((resource, text, kind) => this.attributionFor(resource, text, kind)));
+		this._register(registry.onDidUnbind(({ connection, chat, resource }) => {
+			const entry = this._entries.get(nextActionChatKey(connection, chat));
+			if (entry) {
+				this._render(entry, resource);
+				const draft = this._drafts.editingDraft(resource);
+				if (draft?.owner === NAP_OWNER && entry.suggestionId(draft.id) !== undefined) {
+					this._drafts.resolveDraft(draft.id, 'expired', { reason: 'withdrawn' });
+				}
+				entry.servedResource = undefined;
+				entry.dataGeneration++;
+				this._sendPresence();
+			}
+		}));
 		this._register(registry.onDidBind(binding => {
 			this._watchConnection(binding.connection);
 			void this._fetch(binding.connection, binding.chat);
@@ -366,34 +399,33 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._register(this._suggestions.onDidChangeSuggestionState(e => this._onSuggestionState(e)));
 		this._register(this._suggestions.onDidSubmitRequest(s => {
 			const entry = this._entryForResource(s.session);
-			// Any send ends the reply: Tab's take no longer counts.
-			const taken = entry?.reply?.id;
-			if (taken) {
-				this._taken.delete(taken);
-			}
 			if (!entry) {
 				return;
 			}
-			const fromSuggestion = s.fromSuggestion?.owner === NAP_OWNER ? s.fromSuggestion.id : undefined;
-			const fromDraft = s.fromDraft?.owner === NAP_OWNER ? s.fromDraft.id : undefined;
+			const fromSuggestion = s.fromSuggestion?.owner === NAP_OWNER ? entry.suggestionId(s.fromSuggestion.id) : undefined;
+			const reply = fromSuggestion ? entry.suggestions.find(x => x.id === fromSuggestion) : undefined;
 			if (s.kind === 'answer' || s.kind === 'planDecision') {
-				const reply = fromSuggestion ? entry.suggestions.find(x => x.id === fromSuggestion) : undefined;
-				if (reply?.answers) {
+				if (reply?.answers && reply.answers.requestId === s.requestId && (reply.answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')) {
 					// Before the answer completes the request (`chat/inputCompleted`), so the runtime links the two.
 					this._report(entry, { suggestionId: reply.id, action: 'used', requestId: reply.answers.requestId }, true);
 				}
 				return;
 			}
-			const id = fromSuggestion ?? fromDraft;
+			if (s.fromDraft) {
+				return; // Drafts carry their attribution on the request itself, not the next matching message.
+			}
+			entry.takenReplyId = undefined;
+			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
-				this._submissions.push({ resource: s.session, text: s.text, id, at: Date.now() });
+				this._submissions.push({ entry, resource: s.session, text: s.text, id, at: Date.now() });
 			}
 		}));
 		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
 			const entry = draft.owner === NAP_OWNER ? this._entryForResource(draft.session) : undefined;
 			const report = entry && reportForDraftState(draft, state);
-			if (entry && report) {
-				this._report(entry, report);
+			const suggestionId = entry?.suggestionId(draft.id);
+			if (entry && report && suggestionId !== undefined) {
+				this._report(entry, { ...report, suggestionId });
 			}
 			if (state === 'editing') {
 				this._updateMark(draft.session);
@@ -405,18 +437,29 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			const entry = this._entryForResource(resolution.draft.session);
 			const report = entry && reportForDraftResolution(resolution);
-			if (entry && report) {
-				this._report(entry, report, true);
+			const suggestionId = entry?.suggestionId(resolution.draft.id);
+			if (entry && report && suggestionId !== undefined) {
+				this._report(entry, { ...report, suggestionId }, true);
 			}
 			this._updateMark(resolution.draft.session);
 		}));
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
 		this._register(this._hostService.onDidChangeFocus(() => this._presenceScheduler.schedule()));
 		this._register(this._observer.onDidChangeSessions(() => this._sessionsScheduler.schedule()));
-
-		this._widgets.getAllWidgets().forEach(w => this._bindWidget(w));
-		this._register(this._widgets.onDidAddWidget(w => this._bindWidget(w)));
-		this._register(this._widgets.onDidRemoveWidget(w => this._widgetListeners.deleteAndDispose(w)));
+		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(NextActionPredictionEnabledSettingId)) {
+				let reportSessions = false;
+				for (const entry of this._entries.values()) {
+					entry.dataGeneration++;
+					this._updateServed(entry, this._resourceFor(entry));
+					reportSessions ||= this._canReportSessions(entry);
+				}
+				this._sendPresence();
+				if (reportSessions) {
+					this._sessionsScheduler.schedule();
+				}
+			}
+		}));
 	}
 
 	private _connectionsServiceValue: IAgentHostConnectionsService | null | undefined;
@@ -433,7 +476,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	private _supports(connection: IAgentConnection): boolean {
-		return !!connection.nextActionPrediction && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
+		return !!connection.nextActionPrediction && connection.connectionAvailable?.get() !== false && supportsAgentHostNextActionPrediction(connection.initializeResult.get());
 	}
 
 	/**
@@ -441,7 +484,18 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	 * Action Prediction (CLIENTS.md 3.19).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
-		return this._supports(entry.connection) && entry.served;
+		return this._supports(entry.connection) && entry.served && inspectValue<boolean>(this._configurationService, NextActionPredictionEnabledSettingId)?.[0] === true;
+	}
+
+	private _updateServed(entry: ChatEntry, resource: URI | undefined): void {
+		const granted = resource && this._takesClientData(entry) ? resource : undefined;
+		if (entry.servedResource && !isEqual(entry.servedResource, granted)) {
+			agentHostNextActionPredictionRegistry.setServed(entry.servedResource, entry.connection, entry.chat, false);
+		}
+		entry.servedResource = granted;
+		if (granted) {
+			agentHostNextActionPredictionRegistry.setServed(granted, entry.connection, entry.chat, true);
+		}
 	}
 
 	private _watchConnection(connection: IAgentConnection): void {
@@ -449,38 +503,30 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		const store = new DisposableStore();
-		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot)));
+		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot, 'push')));
 		// A new connection (an initialize, or a reconnect): the host dropped this window's presence and drafts, so send
 		// them again, the drafts with new versions, and re-read (CLIENTS.md 3.14).
-		const reconnected = () => {
+		store.add(autorun(reader => {
+			const initialized = connection.initializeResult.read(reader);
+			const available = connection.connectionAvailable?.read(reader) !== false;
 			this._generations.set(connection, (this._generations.get(connection) ?? 0) + 1);
-			this._lastPresence.delete(connection);
-			this._resendDrafts.add(connection);
 			// A restarted host counts its publishes from the start again.
 			for (const entry of this._entries.values()) {
 				if (entry.connection === connection) {
 					entry.seq = -1;
+					entry.served = false;
+					entry.dataGeneration++;
+					entry.resendDraft = true;
+					this._updateServed(entry, undefined);
 				}
 			}
-			void this._list(connection);
-			this._presenceScheduler.schedule();
-		};
-		store.add(autorun(reader => {
-			const result = connection.initializeResult.read(reader);
-			if (result && supportsAgentHostNextActionPrediction(result)) {
-				reconnected();
+			if (available && supportsAgentHostNextActionPrediction(initialized)) {
+				void this._list(connection);
+				this._sendPresence(connection);
+			} else {
+				this._lastPresence.delete(connection);
 			}
 		}));
-		let wasAvailable = connection.connectionAvailable?.get() ?? true;
-		if (connection.connectionAvailable) {
-			store.add(autorun(reader => {
-				const available = connection.connectionAvailable!.read(reader);
-				if (available && !wasAvailable && this._supports(connection)) {
-					reconnected();
-				}
-				wasAvailable = available;
-			}));
-		}
 		store.add(toDisposable(() => this._generations.delete(connection)));
 		this._connections.set(connection, store);
 	}
@@ -496,7 +542,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				return;
 			}
 			if (snapshot) {
-				this._onSnapshot(connection, snapshot);
+				this._onSnapshot(connection, snapshot, 'bind');
 			} else {
 				this._forget(chat, connection);
 			}
@@ -532,55 +578,74 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}
 		for (const snapshot of snapshots) {
-			this._onSnapshot(connection, snapshot);
+			this._onSnapshot(connection, snapshot, 'list');
 		}
 	}
 
 	/** The host doesn't serve the chat (any more): nothing on offer here, and not served. */
 	private _forget(chat: string, connection: IAgentConnection): void {
-		const entry = this._entries.get(chat);
-		if (!entry || entry.connection !== connection) {
+		const key = nextActionChatKey(connection, chat);
+		const entry = this._entries.get(key);
+		if (!entry) {
 			return;
 		}
 		const resource = this._resourceFor(entry);
 		entry.suggestions = [];
 		entry.served = false;
+		this._updateServed(entry, undefined);
 		if (resource) {
 			this._render(entry, resource);
-			agentHostNextActionPredictionRegistry.setServed(resource, false);
 		}
-		this._entries.delete(chat);
+		this._entries.delete(key);
+		this._sendPresence();
 	}
 
 	private _entryForResource(resource: URI): ChatEntry | undefined {
 		const binding = agentHostNextActionPredictionRegistry.forResource(resource);
-		return binding ? this._entries.get(binding.chat) : undefined;
+		return binding ? this._entries.get(nextActionChatKey(binding.connection, binding.chat)) : undefined;
 	}
 
 	/** The chat-session resource that shows a chat: the one a handler bound, else the session's own. */
 	private _resourceFor(entry: ChatEntry): URI | undefined {
-		return agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource ?? this._connectionsService?.findSessionResource(URI.parse(entry.session));
+		const bound = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
+		if (bound) {
+			return bound.resource;
+		}
+		const service = this._connectionsService;
+		const owner = service?.connections.find(info => info.connection === entry.connection);
+		if (!owner || !service) {
+			return undefined;
+		}
+		const session = URI.parse(entry.session);
+		const resource = service.findSessionResource(session, owner.authority);
+		const resolved = resource && service.resolveSessionResource(resource);
+		return resource && resolved?.connection === entry.connection && isEqual(resolved.backendSession, session) && !agentHostNextActionPredictionRegistry.forResource(resource) ? resource : undefined;
 	}
 
-	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot): void {
-		let entry = this._entries.get(snapshot.chat);
-		if (!entry || entry.connection !== connection) {
+	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'bind' | 'list'): void {
+		const key = nextActionChatKey(connection, snapshot.chat);
+		let entry = this._entries.get(key);
+		if (!entry) {
 			entry = new ChatEntry(snapshot.chat, snapshot.session, connection);
-			this._entries.set(snapshot.chat, entry);
+			this._entries.set(key, entry);
 		}
 		const tookClientData = this._takesClientData(entry);
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
-		// Served while the session asks for Next Action Prediction, whether or not the runtime suggests for it (CLIENTS.md 6.10).
-		if (resource) {
-			agentHostNextActionPredictionRegistry.setServed(resource, entry.served);
-		}
-		if (!changed || !resource) {
+		this._updateServed(entry, resource);
+		// Opening a chat can make an unchanged, previously unbound suggestion visible.
+		if (!resource || (!changed && source !== 'bind')) {
 			return;
 		}
-		this._render(entry, resource, snapshot.notify ? snapshot.suggestionId : undefined);
-		this._presenceScheduler.schedule();
-		if (this._takesClientData(entry) && !tookClientData) {
+		this._render(entry, resource, source === 'push' && snapshot.notify ? snapshot.suggestionId : undefined);
+		const takesClientData = this._takesClientData(entry);
+		if (!takesClientData && tookClientData) {
+			entry.dataGeneration++;
+			this._sendPresence();
+		} else {
+			this._presenceScheduler.schedule();
+		}
+		if (takesClientData && (!tookClientData || source === 'bind')) {
 			this._sessionsScheduler.schedule();
 		}
 	}
@@ -592,33 +657,37 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	/** Renders what the chat has on offer; `notifyOf` names the steer the runtime asked this change to notify of. */
 	private _render(entry: ChatEntry, resource: URI, notifyOf?: string): void {
-		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.chat);
+		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
 
 		// N2, the reply. The runtime kept what the user typed before it offered it (RUNTIME.md D-017); a republish of the
 		// same reply with the host's request ids now linked sets it again.
-		const replySuggestion = reply && toInputSuggestion(reply);
+		const replySuggestion = reply && { ...toInputSuggestion(reply), id: entry.localId(reply.id) };
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
-			this._suggestions.setSuggestion(NAP_OWNER, resource, replySuggestion);
+			if (reply.id !== entry.replyId) {
+				entry.takenReplyId = undefined;
+			}
 			entry.replyId = reply.id;
 			entry.replyKey = replyKey;
+			this._suggestions.setSuggestion(NAP_OWNER, resource, replySuggestion);
 		} else if (!reply && entry.replyId) {
 			const current = this._suggestions.getSuggestion(resource);
-			if (current?.owner === NAP_OWNER && current.id === entry.replyId) {
+			if (current?.owner === NAP_OWNER && current.id === entry.localId(entry.replyId)) {
 				this._suggestions.setSuggestion(NAP_OWNER, resource, undefined);
 			}
 			entry.replyId = undefined;
 			entry.replyKey = undefined;
+			entry.takenReplyId = undefined;
 		}
 
 		// N3, the steer.
 		if (steer && steer.id !== entry.steerId) {
-			this._drafts.setDraft(toDraft(steer, resource));
+			this._drafts.setDraft({ ...toDraft(steer, resource), id: entry.localId(steer.id) });
 			entry.steerId = steer.id;
 		} else if (!steer && entry.steerId) {
-			const id = entry.steerId;
+			const id = entry.localId(entry.steerId);
 			entry.steerId = undefined;
 			// One the user took to edit here stays theirs, with its id, until they send or clear it.
 			if (this._drafts.editingDraft(resource)?.id !== id && this._drafts.getDraft(id)) {
@@ -628,16 +697,17 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		this._updateMark(resource);
 
 		// N6, the notification the runtime asked for, raised from one window (CLIENTS.md 3.7, 3.17).
-		if (steer && notifyOf === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
-			this._notified.add(steer.id);
+		if (steer && notifyOf === steer.id && this._speaksFor(entry) && !this._notified.has(entry.localId(steer.id))) {
+			this._notified.add(entry.localId(steer.id));
 			void this._notify(entry, resource, steer);
 		}
 	}
 
 	/** The runtime's mark on the session while its steer waits here, not taken to edit (CLIENTS.md 3.7). */
 	private _updateMark(resource: URI): void {
-		const steer = this._entryForResource(resource)?.steer;
-		const waiting = steer?.mark && this._drafts.getDraft(steer.id) ? steer.mark : undefined;
+		const entry = this._entryForResource(resource);
+		const steer = entry?.steer;
+		const waiting = entry && steer?.mark && this._drafts.getDraft(entry.localId(steer.id)) ? steer.mark : undefined;
 		chatSessionAttentionRegistry.set(NAP_OWNER, resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
@@ -675,16 +745,17 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		const entry = this._entryForResource(e.session);
-		if (!entry) {
+		const id = entry?.suggestionId(e.id);
+		if (!entry || id === undefined) {
 			return;
 		}
-		if (e.state === 'accepted' || e.state === 'partiallyAccepted') {
-			this._taken.add(e.id);
+		const answers = entry.suggestions.find(s => s.id === id)?.answers;
+		if (!answers && entry.replyId === id && (e.state === 'accepted' || e.state === 'partiallyAccepted')) {
+			entry.takenReplyId = id;
 		}
-		const report = reportForSuggestionState(e);
+		const report = reportForSuggestionState({ ...e, id });
 		if (report) {
 			// The page acted on, by the form field it answers: a structured question's only (section 2.5.1).
-			const answers = entry.suggestions.find(s => s.id === e.id)?.answers;
 			const field = e.questionIndex !== undefined && answers?.request === 'elicitation' ? answers.questionIds?.[e.questionIndex] : undefined;
 			this._report(entry, { ...report, ...(field ? { field } : {}) }, e.state === 'accepted' || e.state === 'partiallyAccepted');
 		}
@@ -695,7 +766,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!entry.connection.nextActionPrediction) {
 			return;
 		}
-		const key = `${report.suggestionId}\u0000${report.action}\u0000${report.hiddenReason ?? ''}\u0000${report.field ?? ''}`;
+		const key = JSON.stringify([entry.key, report.suggestionId, report.action, report.hiddenReason, report.field]);
 		if (!repeatable) {
 			if (this._reported.has(key)) {
 				return;
@@ -709,84 +780,68 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/**
 	 * The suggestion taken into the input a message the window is sending came from (CLIENTS.md 3.9); the runtime decides
 	 * whether the message counts as its. A send the chat service accepted before the message was built carries its
-	 * submission; a queued or steering message is built first, from the services' state of the moment: the reply Tab or
-	 * a word-accept took into the input, else the steer being edited.
+	 * submission; a queued or steering message is built first, from the reply taken into the input.
 	 */
 	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): string | undefined {
 		const now = Date.now();
 		while (this._submissions.length && now - this._submissions[0].at > SUBMISSION_ATTRIBUTION_MS) {
 			this._submissions.shift();
 		}
-		const recorded = this._submissions.findIndex(s => isEqual(s.resource, resource) && norm(s.text) === norm(text));
+		const entry = this._entryForResource(resource);
+		if (!entry) {
+			return undefined;
+		}
+		const recorded = this._submissions.findIndex(s => s.entry === entry && isEqual(s.resource, resource) && norm(s.text) === norm(text));
 		if (recorded >= 0) {
 			return this._submissions.splice(recorded, 1)[0].id;
 		}
-		if (!this._entryForResource(resource)) {
-			return undefined;
-		}
 		const current = this._suggestions.getSuggestion(resource);
-		if (current?.owner === NAP_OWNER && this._taken.has(current.id)) {
-			return current.id;
+		if (current?.owner === NAP_OWNER && !current.answer && entry.takenReplyId !== undefined && entry.suggestionId(current.id) === entry.takenReplyId) {
+			return entry.takenReplyId;
 		}
-		const draft = this._drafts.editingDraft(resource);
-		return draft?.owner === NAP_OWNER ? draft.id : undefined;
-	}
-
-	// ---- an edited steer's input emptied: `cleared` (CLIENTS.md 6.6 N3) ----
-
-	private _bindWidget(w: IChatWidget): void {
-		if (this._widgetListeners.has(w)) {
-			return;
-		}
-		this._widgetListeners.set(w, w.inputEditor.onDidChangeModelContent(() => {
-			const resource = w.viewModel?.sessionResource;
-			const draft = resource && this._drafts.editingDraft(resource);
-			if (!resource || draft?.owner !== NAP_OWNER || w.inputEditor.getModel()?.getValue().trim()) {
-				return;
-			}
-			const id = draft.id;
-			const check = new RunOnceScheduler(() => {
-				this._clearedChecks.deleteAndDispose(id);
-				const entry = this._entryForResource(resource);
-				if (entry && this._drafts.editingDraft(resource)?.id === id && !w.inputEditor.getModel()?.getValue().trim()) {
-					this._report(entry, { suggestionId: id, action: 'cleared' });
-					this._drafts.resolveDraft(id, 'expired', { reason: 'cleared' });
-				}
-			}, CLEARED_SETTLE_MS);
-			this._clearedChecks.set(id, check);
-			check.schedule();
-		}));
+		return undefined;
 	}
 
 	// ---- presence (CLIENTS.md 3.11, 6.7) ----
 
-	private _sendPresence(force: boolean): void {
+	private _sendPresence(forceConnection?: IAgentConnection): void {
 		const byConnection = new Map<IAgentConnection, IAgentHostNextActionPredictionPresence[]>();
 		const focused = this._hostService.hasFocus;
 		for (const entry of this._entries.values()) {
-			const resource = agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource;
+			const resource = agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat)?.resource;
 			// Every chat the runtime runs Next Action Prediction for: the host picks the window that speaks for it from these
 			// (CLIENTS.md 3.17), and reads the composer's focus for its input (3.10).
-			if (!this._takesClientData(entry) || !resource) {
+			if (!this._supports(entry.connection) || !resource) {
 				continue;
 			}
 			const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
 			const list = byConnection.get(entry.connection) ?? [];
-			const draft = this._resendDrafts.has(entry.connection) ? this._draftOf(resource) : undefined;
-			list.push({ ...presenceFor(entry.chat, active, focused), ...(draft ? { draft } : {}) });
+			const shareClientData = this._takesClientData(entry);
+			const draft = shareClientData && entry.resendDraft ? this._draftOf(resource) : undefined;
+			if (shareClientData) {
+				entry.resendDraft = false;
+			}
+			list.push({ ...presenceFor(entry.chat, active, focused), ...(shareClientData ? { shareClientData: true } : {}), ...(draft ? { draft } : {}) });
 			byConnection.set(entry.connection, list);
 		}
-		for (const connection of byConnection.keys()) {
-			this._resendDrafts.delete(connection);
+		for (const connection of this._lastPresence.keys()) {
+			if (!byConnection.has(connection)) {
+				byConnection.set(connection, []);
+			}
 		}
 		for (const [connection, presence] of byConnection) {
 			const key = JSON.stringify(presence);
-			if (!force && this._lastPresence.get(connection) === key) {
+			if (connection !== forceConnection && this._lastPresence.get(connection)?.key === key) {
 				continue;
 			}
-			this._lastPresence.set(connection, key);
-			connection.nextActionPrediction!.updatePresence(presence)
-				.catch(error => this._logService.trace('[NAP] presence dropped', error));
+			const sent: Promise<boolean> = connection.nextActionPrediction!.updatePresence(presence).then(() => true, error => {
+				if (this._lastPresence.get(connection)?.sent === sent) {
+					this._lastPresence.delete(connection);
+				}
+				this._logService.trace('[NAP] presence dropped', error);
+				return false;
+			});
+			this._lastPresence.set(connection, { key, sent });
 		}
 	}
 
@@ -800,7 +855,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private async _reportSessionsForAll(): Promise<void> {
 		for (const entry of this._entries.values()) {
-			if (this._takesClientData(entry) && agentHostNextActionPredictionRegistry.forChat(entry.chat) && this._speaksFor(entry)) {
+			if (this._canReportSessions(entry)) {
 				try {
 					await this._reportSessions(entry);
 				} catch (error) {
@@ -810,18 +865,31 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
+	private _canReportSessions(entry: ChatEntry): boolean {
+		return !this._store.isDisposed && this._entries.get(entry.key) === entry && this._takesClientData(entry) && !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat) && this._speaksFor(entry);
+	}
+
 	private async _reportSessions(entry: ChatEntry): Promise<void> {
+		this._sendPresence();
+		const generation = entry.dataGeneration;
+		const canReport = () => this._canReportSessions(entry) && generation === entry.dataGeneration;
+		if (!await this._lastPresence.get(entry.connection)?.sent || !canReport()) {
+			return;
+		}
 		const nap = entry.connection.nextActionPrediction!;
 		const chat = URI.parse(entry.chat);
 		const infos = (await this._observer.getSessions(Date.now() - 30 * DAY)).filter(i => !isRuntimeSession(i));
-		await reportOutsideSessions(params => nap.reportSessions(chat, params), infos, (info, from) => this._readTranscript(info, from), this._unreadable);
+		await reportOutsideSessions(params => nap.reportSessions(chat, params), infos, (info, from) => this._readTranscript(info, from, canReport), entry.unreadable, canReport);
 	}
 
 	/** The part of a session's log the runtime wants, as much as fits in one call; a log too short for the tail is sent whole. */
-	private async _readTranscript(info: IChatSessionObservedInfo, wantedFrom: number): Promise<IAgentHostNextActionOutsideTranscript | undefined> {
+	private async _readTranscript(info: IChatSessionObservedInfo, wantedFrom: number, canReport: () => boolean): Promise<IAgentHostNextActionOutsideTranscript | undefined> {
 		try {
 			const transcript = await this._observer.observe(info.resource);
 			try {
+				if (!canReport()) {
+					return undefined;
+				}
 				const events = transcript.events;
 				const from = wantedFrom > 0 && events.length >= wantedFrom ? wantedFrom : 0;
 				return fitTranscript(info.resource.toString(), info.lastActivityAt, from, events.slice(from).map(e => toOutsideSessionEvent(e)));
@@ -836,10 +904,13 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	override dispose(): void {
 		for (const entry of this._entries.values()) {
 			const resource = this._resourceFor(entry);
+			this._updateServed(entry, undefined);
 			if (resource) {
 				chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined);
 			}
 		}
+		this._entries.clear();
+		this._sendPresence();
 		super.dispose();
 	}
 }

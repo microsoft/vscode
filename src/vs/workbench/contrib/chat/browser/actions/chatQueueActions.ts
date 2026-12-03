@@ -20,7 +20,7 @@ import { IChatSideChatService } from '../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { isRequestVM } from '../../common/model/chatViewModel.js';
 import { IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
-import { ActiveChatSessionHost, IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { captureSideChatSelection } from '../chatSideChat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
@@ -378,13 +378,12 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 
 // ---- Suggested drafts (Next Action Prediction) ----
 
-function draftContext(accessor: ServicesAccessor, args: unknown[]): { id: string; text: string; session: URI } | undefined {
+function draftContext(accessor: ServicesAccessor, args: unknown[]) {
 	const [context] = args;
 	if (!isRequestVM(context) || context.pendingKind !== ChatRequestQueueKind.Draft) {
 		return undefined;
 	}
-	const draft = accessor.get(IChatDraftRequestService).getDraft(context.id);
-	return draft ? { id: draft.id, text: draft.text, session: draft.session } : undefined;
+	return accessor.get(IChatDraftRequestService).getDraft(context.id);
 }
 
 const draftMenu = (order: number, group = 'navigation') => [{
@@ -405,9 +404,7 @@ export class ChatEditDraftRequestAction extends Action2 {
 		if (!d || !widget) {
 			return;
 		}
-		widget.setInput(d.text);
-		widget.focusInput();
-		accessor.get(IChatDraftRequestService).reportDraftState(d.id, 'editing', widgetHost(widget));
+		widget.takeDraftIntoInput(d.id);
 	}
 }
 
@@ -419,9 +416,7 @@ abstract class ChatSendDraftAction extends Action2 {
 		if (!d || !widget) {
 			return;
 		}
-		// Staged as the session's draft-in-progress, the submission resolves it (steered or queued).
-		accessor.get(IChatDraftRequestService).stageForSubmit(d.id);
-		await widget.acceptInput(d.text, { queue: this.queue, storeToHistory: true });
+		await widget.acceptInput(d.text, { queue: this.queue, suggestedDraftId: d.id, preserveInput: true });
 	}
 }
 
@@ -479,11 +474,11 @@ export class ChatDiscardDraftWithReasonAction extends Action2 {
 }
 
 /** The newest draft on the focused widget's session, with that widget. */
-function focusedDraft(accessor: ServicesAccessor): { widget: IChatWidget; id: string; text: string } | undefined {
+function focusedDraft(accessor: ServicesAccessor): { widget: IChatWidget; id: string } | undefined {
 	const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
 	const session = widget?.viewModel?.sessionResource;
 	const draft = session ? accessor.get(IChatDraftRequestService).getDrafts(session).at(-1) : undefined;
-	return widget && draft ? { widget, id: draft.id, text: draft.text } : undefined;
+	return widget && draft ? { widget, id: draft.id } : undefined;
 }
 
 /** Draft keys act only from an empty, focused chat input with no ghost text or suggest widget showing. */
@@ -504,7 +499,7 @@ export class ChatTakeDraftIntoInputAction extends Action2 {
 		super({
 			id: ChatTakeDraftIntoInputAction.ID, title: localize2('chat.takeDraftIntoInput', "Edit Suggested Draft"), f1: false, category: CHAT_CATEGORY,
 			precondition: ChatContextKeys.hasDraftRequest,
-			keybinding: { primary: KeyCode.Tab, when: draftKeyWhen, weight: KeybindingWeight.WorkbenchContrib },
+			keybinding: { primary: KeyCode.Tab, when: ContextKeyExpr.and(draftKeyWhen, ChatContextKeys.inputHasSendableContent.negate(), EditorContextKeys.tabMovesFocus.negate()), weight: KeybindingWeight.WorkbenchContrib },
 		});
 	}
 	override run(accessor: ServicesAccessor): void {
@@ -512,9 +507,7 @@ export class ChatTakeDraftIntoInputAction extends Action2 {
 		if (!d) {
 			return;
 		}
-		d.widget.setInput(d.text);
-		d.widget.focusInput();
-		accessor.get(IChatDraftRequestService).reportDraftState(d.id, 'editing', widgetHost(d.widget));
+		d.widget.takeDraftIntoInput(d.id);
 	}
 }
 
@@ -534,11 +527,6 @@ export class ChatDismissDraftAction extends Action2 {
 			accessor.get(IChatDraftRequestService).resolveDraft(d.id, 'discarded', { reason: 'escape' });
 		}
 	}
-}
-
-function widgetHost(widget: IChatWidget): ActiveChatSessionHost {
-	const ctx = widget.viewContext as { viewId?: string; isQuickChat?: boolean };
-	return ctx.viewId ? 'chatView' : ctx.isQuickChat ? 'quickChat' : 'chatEditor';
 }
 
 export function registerChatQueueActions(): void {

@@ -93,7 +93,7 @@ export interface IChatSessionQuestionItem {
 	readonly format?: string;
 }
 
-/** The facts of an event, without its envelope. */
+/** Transcript events exclude unsent composer text and answer drafts. */
 export type ChatSessionEventData =
 	| { readonly kind: 'turnStarted'; readonly trigger: 'user' | 'system' | 'autopilot' | 'steering' | 'queued' }
 	| {
@@ -126,7 +126,6 @@ export type ChatSessionEventData =
 	| { readonly kind: 'error'; readonly message: string; readonly code?: string; readonly details?: string; readonly resumable?: boolean }
 	| { readonly kind: 'turnEnded'; readonly outcome: 'completed' | 'needsInput' | 'cancelled' | 'failed'; readonly cancelledBy?: 'user' | 'system'; readonly reason?: string }
 	| { readonly kind: 'pending'; readonly items: readonly { readonly id: string; readonly kind: 'queued' | 'steering'; readonly text: string; readonly at: number }[] }
-	| { readonly kind: 'input'; readonly textLength: number; readonly text?: string }
 	| { readonly kind: 'transcriptVisibility'; readonly visible: boolean };
 
 export type IChatSessionEvent = IChatSessionEventBase & ChatSessionEventData;
@@ -263,6 +262,14 @@ export interface IChatRequestSubmission {
 	readonly fromDraft?: { readonly id: string; readonly owner: string };
 }
 
+/** A pending request's view of the session's suggestion. A disposed surface can no longer act on it. */
+export interface IChatInputAnswerSurface extends IDisposable {
+	readonly answer: IChatInputSuggestion['answer'];
+	readonly onDidChangeAnswer: Event<void>;
+	reportInteraction(state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
+	submit(selected: readonly string[], text: string): void;
+}
+
 export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionService>('chatInputSuggestionService');
 
 export interface IChatInputSuggestionService {
@@ -274,12 +281,8 @@ export interface IChatInputSuggestionService {
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void;
-	/** A question carousel or plan review was answered: reports it as a submission, with the suggested answer it showed. */
-	reportAnswer(session: URI, answer: { readonly kind: 'answer' | 'planDecision'; readonly selected: readonly string[]; readonly text: string }): void;
-	/** An open question carousel or plan review takes the session's answer while it is shown; the chat input defers to it. */
-	claimAnswerSurface(session: URI): IDisposable;
-	/** An answer surface showed the suggestion (a marked option, a placeholder) or inserted its free-form text, on a question of its carousel if `questionIndex`. */
-	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
+	/** Binds an answer surface to its input request (not a turn, tool invocation, or individual question). */
+	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
 }
 
 // ---- N6: calling the user to a session -------------------------------------------------------
@@ -378,6 +381,8 @@ export interface IChatDraftRequest {
 	readonly label: string;
 	readonly detail?: string;
 	readonly warning?: string;
+	/** Provider metadata for the request made from this draft. */
+	readonly requestMetadata?: Record<string, unknown>;
 	readonly createdAt: number;
 }
 
@@ -402,12 +407,15 @@ export interface IChatDraftRequestService {
 	resolveDraft(id: string, outcome: ChatDraftOutcome, details?: { finalText?: string; edited?: boolean; reason?: string; requestId?: string }): void;
 	getDrafts(session: URI): readonly IChatDraftRequest[];
 	getDraft(id: string): IChatDraftRequest | undefined;
+	/** Claims this exact draft for one dispatch attempt without removing it before acceptance. */
+	beginDispatch(draft: IChatDraftRequest): IDisposable | undefined;
+	dispatchingDraft(id: string): IChatDraftRequest | undefined;
 	readonly onDidChangeDrafts: Event<URI>;
 	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'hidden' | 'editing'; readonly host: ActiveChatSessionHost }>;
 	readonly onDidResolveDraft: Event<IChatDraftResolution>;
-	reportDraftState(id: string, state: 'shown' | 'hidden' | 'editing', host: ActiveChatSessionHost): void;
+	reportDraftState(id: string, state: 'shown' | 'hidden', host: ActiveChatSessionHost): void;
+	takeForEditing(id: string, host: ActiveChatSessionHost, inputUri: URI): IChatDraftRequest | undefined;
+	releaseInput(inputUri: URI): void;
 	/** The draft the user moved into a session's input to edit, until it is sent or abandoned. */
-	editingDraft(session: URI): IChatDraftRequest | undefined;
-	/** Marks a draft as about to be submitted as is (Steer Now, Queue); the submission resolves it. */
-	stageForSubmit(id: string): void;
+	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined;
 }

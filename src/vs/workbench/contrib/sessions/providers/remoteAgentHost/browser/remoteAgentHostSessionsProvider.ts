@@ -1065,7 +1065,12 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 
 	/** Update the connection status for this provider. */
 	setConnectionStatus(status: RemoteAgentHostConnectionStatus): void {
-		this._connectionStatus.set(status, undefined);
+		transaction(tx => {
+			this._connectionStatus.set(status, tx);
+			if (status.kind === 'incompatible' || !this._connection) {
+				this._automationStore.clearConnection(status.kind === 'incompatible' ? 'incompatible' : 'disconnected');
+			}
+		});
 	}
 
 	/** Refresh the provider's display name and notify picker consumers. */
@@ -1149,6 +1154,11 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		if (resource && !this._sessionResourceAliases.has(backendSession.toString())) {
 			this._sessionResourceAliases.set(backendSession.toString(), this.agentHostConnectionsService.registerSessionResourceAlias(resource, backendSession, this._connectionAuthority, provider));
 		}
+	}
+
+	protected override unregisterBackendSession(backendSession: URI): void {
+		this._sessionResourceAliases.deleteAndDispose(backendSession.toString());
+		this.agentHostConnectionsService.unregisterSessionResource(backendSession, this._connectionAuthority);
 	}
 
 	protected override _mapBackendSessionResource(resource: URI): URI | undefined {
@@ -1266,7 +1276,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._listedConnection = undefined;
 		this._passiveRelay.set(false, undefined);
 		this._connectionChanged.trigger(undefined);
-		this._automationStore.clearConnection();
+		this._automationStore.clearConnection(this._connectionStatus.get().kind === 'incompatible' ? 'incompatible' : 'disconnected');
 		this._defaultDirectory = undefined;
 		this.updateResourceLabelHomes();
 		this._disposeAllNewSessions();

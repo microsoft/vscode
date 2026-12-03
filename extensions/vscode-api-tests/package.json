@@ -58,7 +58,6 @@
     "inlineCompletionsAdditions",
     "devDeviceId",
     "languageModelProxy",
-    "agentSessionsWorkspace",
     "linkPresentation",
     "workbenchMode"
   ],

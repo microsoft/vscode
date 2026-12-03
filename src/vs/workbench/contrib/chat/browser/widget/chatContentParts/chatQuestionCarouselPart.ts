@@ -9,6 +9,7 @@ import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEv
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IMarkdownString, MarkdownString, isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
+import { Lazy } from '../../../../../../base/common/lazy.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -23,7 +24,7 @@ import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
-import { IChatInputSuggestion, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
@@ -44,6 +45,7 @@ import { ITerminalChatService } from '../../../../terminal/browser/terminal.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../chatContentMarkdownRenderer.js';
+import { wrapTablesWithScrollable } from './chatMarkdownTableScrolling.js';
 import { getCompactCodicon } from '../../chatIcons.js';
 import { CHAT_CARD_HEADER_CLASS, CHAT_CARD_LARGE_CLASS, CHAT_CARD_TITLE_CLASS, createChatCardIconButton } from '../chatCard.js';
 import { ChatCardListbox } from '../chatCardListbox.js';
@@ -184,8 +186,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	private _isSkipped = false;
 
 	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
-	private readonly _suggestions: IChatInputSuggestionService | undefined;
-	private readonly _answerClaim = this._register(new MutableDisposable());
+	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
 	/** Questions the user has answered themselves: a suggestion selects options only in the others. */
 	private readonly _touched = new Set<string>();
 
@@ -245,17 +246,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 		this._register({ dispose: () => { this._inChatQuestionCarouselContextKey.reset(); this._chatQuestionCarouselHasTerminalContextKey.reset(); } });
 
-		this._suggestions = this.resolveSuggestionService();
+		const suggestions = this.resolveSuggestionService();
 		const session = this.sessionResource;
-		if (this._suggestions && session && !carousel.isUsed) {
-			this._answerClaim.value = this._suggestions.claimAnswerSurface(session);
-			this._register(this._suggestions.onDidChangeSuggestions(uri => {
-				if (uri.toString() === session.toString() && this._answerClaim.value && !this.carousel.isUsed) {
+		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
+		if (suggestions && session && !carousel.isUsed && !responseIsComplete) {
+			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(session, 'answer', carousel.resolveId);
+			this._register(claim.onDidChangeAnswer(() => {
+				const question = this.carousel.questions[this._currentIndex];
+				if (question && !this.carousel.isUsed) {
 					// A new suggestion often comes while the user is typing an answer: keep their focus and caret.
 					const typing = ([this._freeformAnswerEditors, this._textAnswerEditors] as const)
 						.flatMap(editors => [...editors].filter(([, e]) => e.hasFocus()).map(([id, e]) => ({ editors, id, caret: e.caretOffset() })))[0];
-					this.saveCurrentAnswer();
+					if (!this._touched.has(question.id) && !question.password) {
+						this._answers.delete(question.id);
+					}
 					this.renderCurrentQuestion();
+					this.saveCurrentAnswer();
 					if (typing) {
 						typing.editors.get(typing.id)?.focusAt(typing.caret);
 					}
@@ -297,7 +303,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		// If carousel was already used OR the response is complete, show summary of answers
 		// When response is complete, the carousel can no longer be interacted with
-		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
 		if (carousel.isUsed || responseIsComplete) {
 			this._isSkipped = true;
 			this.domNode.classList.add('chat-question-carousel-used');
@@ -474,7 +479,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			return;
 		}
 
-		this.carousel.draftAnswers = Object.fromEntries(this.getAnswersWithoutPasswords().entries());
+		const draft = this.getAnswersWithoutPasswords();
+		const question = this.carousel.questions[this._currentIndex];
+		if (question && !this._touched.has(question.id) && this.suggestionFor(question)) {
+			// Restored draft answers are user choices, not a pending suggestion's initial selection.
+			draft.delete(question.id);
+		}
+		this.carousel.draftAnswers = Object.fromEntries(draft);
 		this.carousel.draftCurrentIndex = this._currentIndex;
 		this.carousel.draftCollapsed = this._isCollapsed;
 	}
@@ -785,6 +796,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this.saveCurrentAnswer();
 		this._options.onDidDismiss?.(this.getAnswersWithoutPasswords());
 		this._isSkipped = true;
+		this._answerClaim.clear();
 
 		this._options.onSubmit(undefined, byUser);
 
@@ -934,6 +946,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return true;
 	}
 
+	/** Renders question text as chat markdown, with tables that scroll sideways instead of being clipped by the card. */
+	private renderQuestionMarkdown(selector: string, markdown: IMarkdownString, store: DisposableStore): HTMLElement {
+		const container = dom.$(selector);
+		const rendered = store.add(this._markdownRenderer.render(markdown, { markedOptions: { gfm: true, breaks: true } }));
+		container.appendChild(rendered.element);
+
+		const layoutParticipants = new Lazy(() => {
+			const participants = new Set<() => void>();
+			const observer = store.add(new dom.DisposableResizeObserver('ChatQuestionCarouselPart.tableLayout', () => participants.forEach(layout => layout()), dom.getWindow(this.domNode)));
+			store.add(observer.observe(container));
+			return participants;
+		});
+		store.add(wrapTablesWithScrollable(container, layoutParticipants, localize('chat.questionCarousel.scrollableTable', "Scrollable question table")));
+		return container;
+	}
+
 	private renderCurrentQuestion(focusContainerForScreenReader: boolean = false): void {
 		if (!this._questionContainer) {
 			return;
@@ -965,12 +993,10 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const bodyContent = dom.$('.chat-question-input-container');
 
 		// Render carousel-level message if present (e.g. from MCP elicitation)
-		if (this.carousel.message && this._currentIndex === 0) {
-			const messageMd = isMarkdownString(this.carousel.message) ? MarkdownString.lift(this.carousel.message) : new MarkdownString(this.carousel.message);
-			const carouselMessage = dom.$('.chat-question-carousel-message');
-			const renderedMessage = questionRenderStore.add(this._markdownRenderer.render(messageMd, { markedOptions: { gfm: true, breaks: true } }));
-			carouselMessage.appendChild(renderedMessage.element);
-			bodyContent.appendChild(carouselMessage);
+		const carouselMessage = this.carousel.message;
+		if (carouselMessage && this._currentIndex === 0 && (isMarkdownString(carouselMessage) ? carouselMessage.value : carouselMessage).trim()) {
+			const messageMd = isMarkdownString(carouselMessage) ? MarkdownString.lift(carouselMessage) : new MarkdownString(carouselMessage);
+			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-carousel-message', messageMd, questionRenderStore));
 		}
 
 		// Only the short heading is pinned; a long message scrolls with the body so it can't crowd out the answers.
@@ -983,7 +1009,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			title.setAttribute('aria-label', messageContent);
 
 			const titleValue = escapeLeadingMarkdownBlockSyntax(rawValue);
-			const suffixed = question.required ? `${titleValue} *` : titleValue;
+			// The asterisk is an MCP form convention; agent questions are not forms.
+			const suffixed = question.required && this.carousel.source?.type === 'mcp' ? `${titleValue} *` : titleValue;
 			const md = isMarkdownString(headingText)
 				? MarkdownString.lift({ ...headingText, value: suffixed })
 				: new MarkdownString(suffixed);
@@ -1017,10 +1044,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			if (messageValue.trim() && !shownTexts.includes(messageValue.trim())) {
 				shownTexts.push(messageValue.trim());
 				const messageMd = isMarkdownString(question.message) ? MarkdownString.lift(question.message) : new MarkdownString(question.message);
-				const messageEl = dom.$('.chat-question-message');
-				const renderedMessage = questionRenderStore.add(this._markdownRenderer.render(messageMd, { markedOptions: { gfm: true, breaks: true } }));
-				messageEl.appendChild(renderedMessage.element);
-				bodyContent.appendChild(messageEl);
+				bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-message', messageMd, questionRenderStore));
 			}
 		}
 
@@ -1044,10 +1068,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			const detailedMd = isMarkdownString(question.detailedMessage)
 				? MarkdownString.lift(question.detailedMessage)
 				: new MarkdownString(question.detailedMessage);
-			const detailedMessageEl = dom.$('.chat-question-detailed-message');
-			const renderedDetailedMessage = questionRenderStore.add(this._markdownRenderer.render(detailedMd, { markedOptions: { gfm: true, breaks: true } }));
-			detailedMessageEl.appendChild(renderedDetailedMessage.element);
-			bodyContent.appendChild(detailedMessageEl);
+			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-detailed-message', detailedMd, questionRenderStore));
 		}
 
 		if (question.note) {
@@ -1078,13 +1099,18 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		bodyScrollableNode.setAttribute('aria-label', localize('chat.questionCarousel.details', "Question details"));
 		this._questionContainer.appendChild(bodyScrollableNode);
 
+		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
+		questionRenderStore.add(dom.addDisposableListener(bodyContent, dom.EventType.SCROLL, () => {
+			bodyScrollable.setScrollPosition({ scrollTop: bodyContent.scrollTop });
+		}));
+
 		// The scrollable element has no keyboard support of its own, so scroll when the wrapper itself has focus.
 		questionRenderStore.add(dom.addDisposableListener(bodyScrollableNode, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 			if (e.target !== bodyScrollableNode) {
 				return;
 			}
 			const { height, scrollHeight } = bodyScrollable.getScrollDimensions();
-			const { scrollTop } = bodyScrollable.getScrollPosition();
+			const { scrollTop } = bodyContent;
 			let newScrollTop: number;
 			switch (new StandardKeyboardEvent(e).keyCode) {
 				case KeyCode.UpArrow: newScrollTop = scrollTop - BODY_SCROLL_LINE_HEIGHT; break;
@@ -1273,8 +1299,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		const previousState = this._primaryState;
-		const fromWidth = button.element.getBoundingClientRect().width;
-		const fromRadius = dom.getWindow(button.element).getComputedStyle(button.element).borderTopLeftRadius;
+		const fromBounds = button.element.getBoundingClientRect();
+		// Animate the painted radius, not the oversized value used to make a circle.
+		const fromRadius = Math.min(parseFloat(dom.getWindow(button.element).getComputedStyle(button.element).borderTopLeftRadius), fromBounds.width / 2, fromBounds.height / 2);
 		this.cancelPrimaryAnimations();
 		this._primaryState = state;
 
@@ -1285,19 +1312,19 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		button.setTitle(label);
 
 		if (previousState && !this._accessibilityService.isMotionReduced()) {
-			this.animatePrimaryButton(button.element, fromWidth, fromRadius, state === 'action' ? 1 : -1);
+			this.animatePrimaryButton(button.element, fromBounds.width, fromRadius, state === 'action' ? 1 : -1);
 		}
 	}
 
 	/**
 	 * @param direction `1` when scrolling down to the answers, so the new content rises from below, `-1` when scrolling back up.
 	 */
-	private animatePrimaryButton(element: HTMLElement, fromWidth: number, fromRadius: string, direction: 1 | -1): void {
-		const toWidth = element.getBoundingClientRect().width;
-		const toRadius = dom.getWindow(element).getComputedStyle(element).borderTopLeftRadius;
-		if (fromWidth !== toWidth) {
+	private animatePrimaryButton(element: HTMLElement, fromWidth: number, fromRadius: number, direction: 1 | -1): void {
+		const toBounds = element.getBoundingClientRect();
+		const toRadius = Math.min(parseFloat(dom.getWindow(element).getComputedStyle(element).borderTopLeftRadius), toBounds.width / 2, toBounds.height / 2);
+		if (fromWidth !== toBounds.width || fromRadius !== toRadius) {
 			this._primaryAnimations.push(element.animate(
-				[{ width: `${fromWidth}px`, borderRadius: fromRadius }, { width: `${toWidth}px`, borderRadius: toRadius }],
+				[{ width: `${fromWidth}px`, borderRadius: `${fromRadius}px` }, { width: `${toBounds.width}px`, borderRadius: `${toRadius}px` }],
 				{ duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
 			));
 		}
@@ -1398,12 +1425,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return this._options.sessionResource ?? this._context?.element?.sessionResource;
 	}
 
-	/** The suggested answer for this carousel's session, while the carousel takes answers. */
-	private get suggestedAnswer(): IChatInputSuggestion['answer'] | undefined {
-		const session = this.sessionResource;
-		return session && this._answerClaim.value ? this._suggestions?.getSuggestion(session)?.answer : undefined;
-	}
-
 	/** Moving on from a question keeps the answer the user saw there: a later suggestion doesn't change it. */
 	private markCurrentAnswered(): void {
 		const question = this.carousel.questions[this._currentIndex];
@@ -1414,7 +1435,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	/** The suggestion's answer to this question of the carousel. */
 	private suggestionFor(question: IChatQuestion): IChatInputSuggestionQuestionAnswer | undefined {
-		return suggestedAnswerForQuestion(this.suggestedAnswer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
+		return suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
 	}
 
 	/**
@@ -1447,14 +1468,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			listItem.appendChild(marker);
 			const current = listItem.getAttribute('aria-label') ?? label;
 			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
-			this._suggestions?.reportAnswerInteraction(this.sessionResource!, 'shown', undefined, this.carousel.questions.indexOf(question));
+			this._answerClaim.value?.reportInteraction('shown', undefined, this.carousel.questions.indexOf(question));
 		}
 	}
 
 	/** Reports the submitted answer, so a suggestion it matches counts as accepted. */
 	private reportAnswer(answers: ReadonlyMap<string, IChatQuestionAnswerValue>): void {
-		const session = this.sessionResource;
-		if (!this._suggestions || !session) {
+		if (!this._answerClaim.value) {
 			return;
 		}
 		const selected: string[] = [];
@@ -1482,8 +1502,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				}
 			}
 		}
+		this._answerClaim.value.submit(selected, texts.join('\n'));
 		this._answerClaim.clear();
-		this._suggestions.reportAnswer(session, { kind: 'answer', selected, text: texts.join('\n') });
 	}
 
 	/**

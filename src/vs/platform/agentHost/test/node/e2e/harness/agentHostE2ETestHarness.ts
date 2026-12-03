@@ -329,6 +329,8 @@ export interface IAgentHostE2EProviderConfig {
 	readonly supportsPluginCustomizationDiscoveryE2E?: boolean;
 	/** Provider publishes live workspace-agent file changes through customization state. */
 	readonly supportsWorkspaceAgentWatchE2E?: boolean;
+	/** Provider publishes live workspace instruction file changes through customization state. */
+	readonly supportsWorkspaceInstructionWatchE2E?: boolean;
 	/**
 	 * Whether the suite should be enabled. Returning false skips the suite
 	 * entirely (mirrors `suite.skip(...)`).

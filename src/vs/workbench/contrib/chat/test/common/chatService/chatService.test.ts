@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY, COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, IManagedSettingsService, NullManagedSettingsService, TemporaryDefaultToLocalHarnessSettingId } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { AccountPolicyGateState, IAccountPolicyGateService } from '../../../../../services/policies/common/accountPolicyService.js';
 import { spy, stub, useFakeTimers } from 'sinon';
 import { DeferredPromise, disposableTimeout, installFakeRunWhenIdle, raceTimeout, timeout } from '../../../../../../base/common/async.js';
@@ -188,6 +189,24 @@ suite('ChatService', () => {
 		return service;
 	}
 
+	test('canceling sandbox migration prevents send, queue and retry without removing history', async () => {
+		let cancel = false;
+		instantiationService.stub(IChatSessionsService, new class extends MockChatSessionsService {
+			override confirmLegacySandboxMigration() { return cancel ? Promise.resolve(false) : undefined; }
+		}());
+		const service = createChatService();
+		const model = startSessionModel(service).object;
+		const initial = await service.sendRequest(model.sessionResource, 'history');
+		ChatSendResult.assertSent(initial);
+		await initial.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		cancel = true;
+		const send = await service.sendRequest(model.sessionResource, 'follow-up');
+		const queue = await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued });
+		await service.resendRequest(original);
+		assert.deepStrictEqual([send.kind, queue.kind, model.getPendingRequests().length, model.getRequests().map(r => r.id)], ['rejected', 'rejected', 0, [original.id]]);
+	});
+
 	function startSessionModel(service: IChatService, location: ChatAgentLocation = ChatAgentLocation.Chat): IChatModelReference {
 		const ref = testDisposables.add(service.startNewLocalSession(location));
 		return ref;
@@ -221,6 +240,7 @@ suite('ChatService', () => {
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IViewsService, new TestExtensionService());
 		instantiationService.stub(IWorkspaceContextService, new TestContextService());
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		slashCommandService = testDisposables.add(instantiationService.createInstance(ChatSlashCommandService));
 		instantiationService.stub(IChatSlashCommandService, slashCommandService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
@@ -648,9 +668,9 @@ suite('ChatService', () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
 		const modeInfo: IChatRequestModeInfo = { kind: undefined, isBuiltin: true, modeInstructions: undefined, telemetryModeId: undefined, applyCodeBlockSuggestionId: undefined };
-		const accepted: { isNewSession: boolean; modeInfo?: IChatRequestModeInfo }[] = [];
-		testDisposables.add(service.onDidAcceptRequest(event => accepted.push({ isNewSession: event.isNewSession, modeInfo: event.modeInfo })));
-		await service.sendRequest(model.sessionResource, '');
+		const accepted: Pick<IChatRequestAcceptedEvent, 'isNewSession' | 'modeInfo' | 'suggestedDraftId'>[] = [];
+		testDisposables.add(service.onDidAcceptRequest(({ isNewSession, modeInfo, suggestedDraftId }) => accepted.push({ isNewSession, modeInfo, suggestedDraftId })));
+		await service.sendRequest(model.sessionResource, '', { suggestedDraftId: 'rejected' });
 		const first = await service.sendRequest(model.sessionResource, 'first', { modeInfo });
 		ChatSendResult.assertSent(first);
 		await first.data.responseCompletePromise;
@@ -658,14 +678,14 @@ suite('ChatService', () => {
 		const system = await service.sendRequest(model.sessionResource, 'system', { isSystemInitiated: true });
 		ChatSendResult.assertSent(system);
 		await system.data.responseCompletePromise;
-		await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued, pauseQueue: true });
+		await service.sendRequest(model.sessionResource, 'queued', { queue: ChatRequestQueueKind.Queued, pauseQueue: true, suggestedDraftId: 'draft' });
 		await service.sendRequest(model.sessionResource, 'steering', { queue: ChatRequestQueueKind.Steering, pauseQueue: true });
 		service.processPendingRequests(model.sessionResource);
 		await timeout(10);
 		assert.deepStrictEqual(accepted, [
-			{ isNewSession: true, modeInfo },
-			{ isNewSession: false, modeInfo: undefined },
-			{ isNewSession: false, modeInfo: undefined },
+			{ isNewSession: true, modeInfo, suggestedDraftId: undefined },
+			{ isNewSession: false, modeInfo: undefined, suggestedDraftId: 'draft' },
+			{ isNewSession: false, modeInfo: undefined, suggestedDraftId: undefined },
 		]);
 	});
 
@@ -3637,16 +3657,23 @@ suite('ChatService', () => {
 			});
 			testDisposables.add((await service.acquireOrLoadSession(untitledResource, ChatAgentLocation.Chat, CancellationToken.None))!);
 
+			const pending = () => ({ sessionTypes: service.getPendingRequestSessionTypes(), requests: service.getInFlightRequests() });
 			const send = service.sendRequest(untitledResource, 'hello', { agentId: remoteScheme });
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const whileMaterializing = pending();
 
 			materialization.complete(realItem(realResource));
 			const result = await send;
-
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), [remoteScheme]);
+			const inProgress = pending();
+			const requestId = service.getSession(realResource)?.getRequests().at(-1)?.id;
 			ChatSendResult.assertSent(result);
 			await result.data.responseCompletePromise;
-			assert.deepStrictEqual(service.getPendingRequestSessionTypes(), []);
+
+			assert.deepStrictEqual({ hasRequest: requestId !== undefined, whileMaterializing, inProgress, completed: pending() }, {
+				hasRequest: true,
+				whileMaterializing: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId: undefined }] },
+				inProgress: { sessionTypes: [remoteScheme], requests: [{ sessionType: remoteScheme, requestId }] },
+				completed: { sessionTypes: [], requests: [] },
+			});
 		});
 
 		test('materialization rejects a send when the real session is read-only', async () => {

@@ -294,6 +294,7 @@ function resolveEntraIdentity(request: Extract<EntraTokenProviderArgs, { kind: '
 	if (request.reason === 'forceInteractive') {
 		return undefined;
 	}
+	// The runtime routes by tenant, so an account whose tenant is not yet known waits for a credential that carries it.
 	return authority.tenantId ? { kind: 'identity', accountId: authority.accountId, tenantId: authority.tenantId } : undefined;
 }
 

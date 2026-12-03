@@ -6,10 +6,11 @@
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../../base/common/map.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { getOrSet, ResourceMap } from '../../../../../base/common/map.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { Position } from '../../../../../editor/common/core/position.js';
@@ -20,7 +21,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
-import { ActiveChatSessionHost, ChatInputSuggestionState, IChatDraftRequestService, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, IChatSessionObserverService, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ActiveChatSessionHost, ChatInputSuggestionState, IChatDraftRequestService, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, IChatSessionObserverService, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
@@ -54,13 +55,12 @@ interface IEntry {
 }
 
 interface ISuggestionItem extends InlineCompletion {
-	readonly suggestionId: string;
+	readonly entry: IEntry;
 	readonly session: URI;
 	readonly prefixLength: number;
 	/** The words this input offers: the whole suggestion in the chat input, a question's own in its answer box. */
 	readonly text: string;
-	/** Whether the input is a question's answer box, not the chat input. */
-	readonly answerBox: boolean;
+	readonly answerRequestId?: string;
 	/** For an answer box: the index of its carousel's question. */
 	readonly questionIndex?: number;
 }
@@ -86,11 +86,7 @@ function answerWords(a: IChatInputSuggestion['answer']): string {
 	return a?.questions ? a.questions.map(q => q.freeform).filter(Boolean).join('\n') : a?.freeform ?? '';
 }
 
-/** The words a suggested answer offers the answer box backed by `uri`: its question's, or the whole answer's. */
-function answerBoxText(a: IChatInputSuggestion['answer'], uri: URI): string | undefined {
-	const q = getChatQuestionAnswerQuestion(uri);
-	return q ? suggestedAnswerForQuestion(a, q.index, q.count)?.freeform : a?.freeform;
-}
+type AnswerKind = 'answer' | 'planDecision';
 
 /**
  * Pushed input suggestions (Next Action Prediction): ghost text in every chat
@@ -168,8 +164,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				return;
 			}
 			const session = e.chatSessionResource;
-			const entry = this.entries.get(session);
-			const draft = this.drafts.editingDraft(session);
+			// A draft sent from its row does not use (or consume) an unrelated composer suggestion.
+			const entry = e.suggestedDraftId === undefined ? this.composerEntry(session) : undefined;
+			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			// Sent from an input Tab or a word-accept took the suggestion into: its owner decides whether it counts.
 			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted.chars } : undefined;
@@ -181,8 +178,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			if (draft) {
 				this.drafts.resolveDraft(draft.id, kind === 'steer' ? 'steered' : kind === 'queue' ? 'queued' : 'sent', { finalText: e.text, edited: norm(e.text) !== norm(draft.text), requestId });
 			}
-			// Any submission ends the suggestion's life.
-			if (entry) {
+			if (entry && this.entries.get(session) === entry) {
 				this.entries.delete(session);
 				this._onDidChangeSuggestions.fire(session);
 				this.restore(session);
@@ -192,10 +188,19 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	private readonly widgetListeners = this._register(new DisposableMap<IChatWidget>());
 
+	private composerEntry(session: URI): IEntry | undefined {
+		const entry = this.entries.get(session);
+		const answer = entry?.suggestion.answer;
+		if (answer && (answer.questionId !== undefined || answer.reviewId !== undefined || this.answerSurfaces.has(session))) {
+			return undefined;
+		}
+		return entry;
+	}
+
 	/** The live, undismissed suggestion for the session a widget shows. */
 	private entryFor(w: IChatWidget): IEntry | undefined {
 		const session = w.viewModel?.sessionResource;
-		const entry = session ? this.entries.get(session) : undefined;
+		const entry = session ? this.composerEntry(session) : undefined;
 		return entry && !entry.dismissed ? entry : undefined;
 	}
 
@@ -307,7 +312,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}
 		this.clearShown(session);
 		this._onDidChangeSuggestions.fire(session);
-		if (!suggestion) {
+		if (!this.composerEntry(session)) {
 			this.restore(session);
 			return;
 		}
@@ -324,40 +329,84 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		return e ? { ...e.suggestion, owner: e.owner } : undefined;
 	}
 
-	private readonly answerSurfaces = new ResourceMap<number>();
+	private readonly answerSurfaces = new ResourceMap<Set<{ kind: AnswerKind; requestId: string | undefined }>>();
 
-	claimAnswerSurface(session: URI): IDisposable {
-		this.answerSurfaces.set(session, (this.answerSurfaces.get(session) ?? 0) + 1);
-		return toDisposable(() => {
-			const n = (this.answerSurfaces.get(session) ?? 1) - 1;
-			if (n > 0) {
-				this.answerSurfaces.set(session, n);
-			} else {
-				this.answerSurfaces.delete(session);
-			}
-		});
-	}
-
-	reportAnswer(session: URI, answer: { readonly kind: 'answer' | 'planDecision'; readonly selected: readonly string[]; readonly text: string }): void {
+	private answerEntry(session: URI, kind: AnswerKind, requestId: string | undefined): IEntry | undefined {
 		const entry = this.entries.get(session);
-		const text = [answer.selected.join(', '), answer.text].filter(Boolean).join(' — ');
-		// The answer the surface showed goes with it; its owner decides whether the answer counts as the suggestion's.
-		const shown = entry?.suggestion.answer ? entry : undefined;
-		this._onDidSubmitRequest.fire({
-			session, requestId: generateUuid(), text, kind: answer.kind, host: this.hostFor(session),
-			...(shown ? { fromSuggestion: { id: shown.suggestion.id, owner: shown.owner, acceptedChars: shown.accepted?.chars ?? 0 } } : {}),
-		});
-		if (entry) {
-			this.entries.delete(session);
-			this._onDidChangeSuggestions.fire(session);
+		const answer = entry?.suggestion.answer;
+		if (!requestId || !answer || entry?.dismissed) {
+			return undefined;
 		}
+		return (kind === 'answer'
+			? answer.questionId === requestId && answer.reviewId === undefined
+			: answer.reviewId === requestId && answer.questionId === undefined) ? entry : undefined;
 	}
 
-	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void {
-		const e = this.entries.get(session);
-		if (!e?.suggestion.answer) {
-			return;
+	claimAnswerSurface(session: URI, kind: AnswerKind, requestId: string | undefined): IChatInputAnswerSurface {
+		const target = { kind, requestId };
+		const wasInComposer = this.composerEntry(session)?.suggestion.answer;
+		const active = getOrSet(this.answerSurfaces, session, new Set<typeof target>());
+		active.add(target);
+		if (wasInComposer) {
+			this.clearShown(session);
+			this.restore(session);
 		}
+		const entryForSurface = () => active.has(target) ? this.answerEntry(session, kind, requestId) : undefined;
+		let previous = entryForSurface();
+		const store = new DisposableStore();
+		const onDidChangeAnswer = Event.signal(Event.filter(this.onDidChangeSuggestions, uri => {
+			if (!active.has(target) || !isEqual(uri, session)) {
+				return false;
+			}
+			const entry = entryForSurface();
+			if (previous === entry) {
+				return false;
+			}
+			previous = entry;
+			return true;
+		}, store));
+		const dispose = () => {
+			store.dispose();
+			if (active.delete(target) && !active.size) {
+				this.answerSurfaces.delete(session);
+				if (this.composerEntry(session)?.suggestion.answer) {
+					for (const w of this.chatWidgetService.getAllWidgets()) {
+						if (w.viewModel?.sessionResource.toString() === session.toString()) {
+							this.showIn(w);
+						}
+					}
+				}
+			}
+		};
+		return {
+			get answer() { return entryForSurface()?.suggestion.answer; },
+			onDidChangeAnswer,
+			reportInteraction: (state, acceptedChars, questionIndex) => {
+				const entry = entryForSurface();
+				if (entry) {
+					this.reportAnswerInteraction(session, entry, state, acceptedChars, questionIndex);
+				}
+			},
+			submit: (selected, words) => {
+				if (!active.has(target)) {
+					return;
+				}
+				const entry = entryForSurface();
+				dispose();
+				this._onDidSubmitRequest.fire({
+					session, requestId: requestId ?? generateUuid(), text: [selected.join(', '), words].filter(Boolean).join(' — '), kind, host: this.hostFor(session),
+					...(entry ? { fromSuggestion: { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted?.chars ?? 0 } } : {}),
+				});
+				if (entry && this.entries.get(session) === entry) {
+					this.entries.delete(session);
+					this._onDidChangeSuggestions.fire(session);
+				}
+			},
+			dispose,
+		};
+	}
+
+	private reportAnswerInteraction(session: URI, e: IEntry, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void {
 		const page = questionIndex !== undefined ? { questionIndex } : {};
 		if (state === 'shown') {
 			if (!e.shown) {
@@ -373,7 +422,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void {
-		const e = this.entries.get(session);
+		const e = this.composerEntry(session);
 		if (e && e.suggestion.id === id) {
 			this._onDidChangeSuggestionState.fire({ id, session, owner: e.owner, state, host, ...details });
 		}
@@ -384,15 +433,18 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	private provide(model: ITextModel, position: Position, _context: InlineCompletionContext, _token: CancellationToken): ISuggestionList | undefined {
-		// The free-form answer box of an open question or plan review: its suggested words.
 		const answerSession = getChatQuestionAnswerSessionResource(model.uri);
+		const question = getChatQuestionAnswerQuestion(model.uri);
 		let session: URI | undefined;
 		let text: string | undefined;
 		let entry: IEntry | undefined;
 		if (answerSession) {
 			session = answerSession;
-			entry = this.entries.get(session);
-			text = answerBoxText(entry?.suggestion.answer, model.uri);
+			if (!question?.requestId) {
+				return undefined;
+			}
+			entry = this.answerBoxEntry(session, question.requestId);
+			text = suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count)?.freeform;
 		} else {
 			const widget = this.widgetFor(model);
 			session = widget?.viewModel?.sessionResource;
@@ -400,9 +452,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			if (!session || !widget?.viewModel?.model.hasRequests) {
 				return undefined;
 			}
-			entry = this.entries.get(session);
-			// While a question carousel or plan review shows, the answer goes there, not to the input.
-			text = entry && !(entry.suggestion.answer && this.answerSurfaces.has(session)) ? suggestionText(entry.suggestion) : undefined;
+			entry = this.composerEntry(session);
+			text = entry && suggestionText(entry.suggestion);
 		}
 		if (!entry || entry.dismissed || !text) {
 			return undefined;
@@ -423,31 +474,44 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		const item: ISuggestionItem = {
 			insertText,
 			range: new Range(1, 1, end.lineNumber, end.column),
-			suggestionId: entry.suggestion.id,
+			entry,
 			session,
 			prefixLength: current.length,
 			text,
-			answerBox: !!answerSession,
-			...(answerSession ? { questionIndex: getChatQuestionAnswerQuestion(model.uri)?.index } : {}),
+			...(question ? { answerRequestId: question.requestId, questionIndex: question.index } : {}),
 		};
 		return { items: [item], enableForwardStability: true };
 	}
 
+	private answerBoxEntry(session: URI, requestId: string): IEntry | undefined {
+		const surfaces = this.answerSurfaces.get(session);
+		return surfaces && [...surfaces].some(s => s.kind === 'answer' && s.requestId === requestId)
+			? this.answerEntry(session, 'answer', requestId) : undefined;
+	}
+
+	private currentEntry(item: ISuggestionItem): IEntry | undefined {
+		const entry = item.answerRequestId ? this.answerBoxEntry(item.session, item.answerRequestId) : this.composerEntry(item.session);
+		return entry === item.entry && !entry.dismissed ? entry : undefined;
+	}
+
 	private onShown(item: ISuggestionItem): void {
+		const e = this.currentEntry(item);
+		if (!e) {
+			return;
+		}
 		// Only ghost text in the chat input hides its placeholder: an answer box's leaves the chat input as it was.
-		if (!item.answerBox && this.entries.has(item.session)) {
+		if (!item.answerRequestId) {
 			this.markShown(item.session, true);
 		}
-		const e = this.entries.get(item.session);
-		if (e && e.suggestion.id === item.suggestionId && !e.shown) {
+		if (!e.shown) {
 			e.shown = true;
 			this.fire(item.session, e, 'shown', item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : undefined);
 		}
 	}
 
 	private onAccepted(item: ISuggestionItem, chars: number, partial: boolean): void {
-		const e = this.entries.get(item.session);
-		if (e && e.suggestion.id === item.suggestionId) {
+		const e = this.currentEntry(item);
+		if (e) {
 			const accepted = Math.max(0, chars);
 			e.accepted = { chars: accepted, text: item.text.slice(0, item.prefixLength + accepted) };
 			this.fire(item.session, e, partial ? 'partiallyAccepted' : 'accepted', { acceptedChars: accepted, ...(item.questionIndex !== undefined ? { questionIndex: item.questionIndex } : {}) });
@@ -455,11 +519,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	private onEnd(item: ISuggestionItem, reason: InlineCompletionEndOfLifeReason<ISuggestionItem>): void {
-		const e = this.entries.get(item.session);
-		if (!e || e.suggestion.id !== item.suggestionId) {
+		const e = this.currentEntry(item);
+		if (!e) {
 			return;
 		}
-		if (reason.kind !== InlineCompletionEndOfLifeReasonKind.Ignored && !item.answerBox) {
+		if (reason.kind !== InlineCompletionEndOfLifeReasonKind.Ignored && !item.answerRequestId) {
 			this.markShown(item.session, false);
 		}
 		if (reason.kind === InlineCompletionEndOfLifeReasonKind.Accepted) {
@@ -467,6 +531,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		} else if (reason.kind === InlineCompletionEndOfLifeReasonKind.Rejected) {
 			e.dismissed = true;
 			this.fire(item.session, e, 'rejected');
+			if (item.answerRequestId) {
+				this._onDidChangeSuggestions.fire(item.session);
+			}
 			this.restore(item.session);
 		} else if (reason.userTypingDisagreed && e.shown) {
 			this.fire(item.session, e, 'hidden', { reason: 'userTypingDisagreed' });

@@ -15,7 +15,7 @@ import {
 	AgentHostAgentOrchestrationLimitsSettingId,
 	AgentHostSessionModelOptionsSettingId,
 	AgentHostAutoAttachPullRequestsSettingId,
-	AgentHostGitCoalesceReadsSettingId,
+	AgentHostGitTurnCheckpointsSettingId,
 	AgentHostByokModelsEnabledSettingId,
 	CanvasesEnabledSettingId,
 	AgentHostGitHubMcpServerEnabledSettingId,
@@ -29,6 +29,7 @@ import {
 	AgentHostMarkdownPlanRichLinksEnabledSettingId,
 	AgentHostOverlapProviderPreparationSettingId,
 	AgentHostPrewarmSessionsSettingId,
+	AgentHostResumeSessionsAfterRestartSettingId,
 	AgentHostOTelCaptureContentSettingId,
 	AgentHostOTelCaptureIdentitySettingId,
 	AgentHostOTelDbSpanExporterEnabledSettingId,
@@ -49,7 +50,7 @@ import {
 	AgentHostSessionModelOptionsConfigKey,
 	agentHostSessionModelOptionsValues,
 	AgentHostAutoAttachPullRequestsConfigKey,
-	AgentHostGitCoalesceReadsConfigKey,
+	AgentHostGitTurnCheckpointsConfigKey,
 	AgentHostByokModelsEnabledConfigKey,
 	AgentHostByokModelsEnabledDefault,
 	AgentHostCanvasesEnabledConfigKey,
@@ -60,8 +61,10 @@ import {
 	AgentHostMarkdownPlanRichLinksEnabledConfigKey,
 	AgentHostOverlapProviderPreparationConfigKey,
 	AgentHostPrewarmSessionsConfigKey,
+	AgentHostResumeSessionsAfterRestartConfigKey,
 	AgentHostKeepAwakeConfigKey,
 	agentHostKeepAwakeConfiguration,
+	agentHostResumeSessionsConfiguration,
 	AgentHostSystemProxyEnabledConfigKey,
 	AgentHostWorkspaceSnapshotEnabledConfigKey,
 	AgentHostMcpSkillsEnabledConfigKey,
@@ -69,6 +72,7 @@ import {
 import { AgentMergeConfigKey, AgentMergeSettingId, AGENT_MERGE_SETTING_TAG } from './agentMerge.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from './agentHostChatProviders.js';
 import { artifactToolsConfigurationProperties } from './artifactToolsConfiguration.js';
+import { workPresentationConfigurationProperties } from './workPresentationConfiguration.js';
 import { computerUseConfigurationProperties } from './computerUseConfiguration.js';
 import { chatMoveConfigurationProperties } from './chatMoveConfiguration.js';
 import { titleGenerationConfigurationProperties } from './titleGenerationConfiguration.js';
@@ -248,6 +252,7 @@ configurationRegistry.registerConfiguration({
 			agentHost: { key: AgentHostKeepAwakeConfigKey },
 		},
 		...artifactToolsConfigurationProperties,
+		...workPresentationConfigurationProperties,
 		[CanvasesEnabledSettingId]: {
 			type: 'boolean',
 			markdownDescription: nls.localize('chat.canvases.enabled', "Controls whether Agent Host Copilot sessions can open Canvases with interactive content in the Agents Window and the Editor Window. Sessions on remote agent hosts also require `#{0}#`, so canvas pages load through the agent host's network. Running sessions pick up changes to this setting when they next send a request or open a canvas.", 'workbench.browser.enableRemoteProxy'),
@@ -278,14 +283,14 @@ configurationRegistry.registerConfiguration({
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostAutoAttachPullRequestsConfigKey },
 		},
-		[AgentHostGitCoalesceReadsSettingId]: {
+		[AgentHostGitTurnCheckpointsSettingId]: {
 			type: 'boolean',
-			description: nls.localize('chat.agentHost.git.coalesceReads', "Controls whether the Agent Host shares one process between identical read-only git commands that run at the same time, and limits how many read-only git commands run at once. This reduces git process pile-ups and timeouts when many sessions refresh together."),
+			description: nls.localize('chat.agentHost.git.turnCheckpoints', "Controls whether the Agent Host captures git checkpoints when a session starts and at the start and end of each turn. Changes are computed from tracked file edits and do not use these checkpoints."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
-			agentHost: { key: AgentHostGitCoalesceReadsConfigKey },
+			agentHost: { key: AgentHostGitTurnCheckpointsConfigKey },
 		},
 		[AgentHostMarkdownPlanRichLinksEnabledSettingId]: {
 			type: 'boolean',
@@ -329,6 +334,14 @@ configurationRegistry.registerConfiguration({
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostPrewarmSessionsConfigKey },
+		},
+		[AgentHostResumeSessionsAfterRestartSettingId]: {
+			...agentHostResumeSessionsConfiguration,
+			markdownDescription: nls.localize('chat.agentHost.resumeSessionsAfterRestart', "Controls when local Copilot sessions that are working as VS Code shuts down continue automatically once it has started again. VS Code doesn't ask for confirmation before such a shutdown while only these sessions are working. Sessions waiting for your input, such as a confirmation or an answer, don't continue."),
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostResumeSessionsAfterRestartConfigKey, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[AgentHostMcpSkillsEnabledSettingId]: {
 			type: 'boolean',

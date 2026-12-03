@@ -8,7 +8,7 @@ import type { ISettableObservable } from '../../../base/common/observable.js';
 import type { StopWatch } from '../../../base/common/stopwatch.js';
 import type { URI } from '../../../base/common/uri.js';
 import { createDecorator, type BrandedService } from '../../instantiation/common/instantiation.js';
-import type { IAgent, IAgentChatUsageSignal } from './agent.js';
+import type { IAgent, IAgentChatUsageSignal, IAgentTurnModelDecision } from './agent.js';
 import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
 import type { AgentHostLaunchKind, AgentHostTurnFailureStage, IAgentHostClientTelemetryContext } from './agentHostTelemetry.js';
 import type { ActionOrigin, StateAction } from './state/sessionActions.js';
@@ -63,6 +63,8 @@ export interface IOutgoingTurn {
 	 * `undefined` for workspace-less turns.
 	 */
 	readonly workingDirectories?: readonly URI[];
+	/** The decisions a model was asked to pick this turn's model, once the turn is on that model. */
+	readonly modelDecisions?: readonly IAgentTurnModelDecision[];
 }
 
 /**
@@ -310,7 +312,7 @@ export interface IAgentHostChatContribution extends IDisposable {
 	 *
 	 * Must not throw; the dispatcher isolates failures.
 	 */
-	onWillShutdown?(): void;
+	onWillShutdown?(event: IAgentHostWillShutdownEvent): void;
 	/**
 	 * Awaited before the turn is sent. Instructions are concatenated in `order`;
 	 * text replacements are threaded in `order`, so each contribution observes
@@ -351,6 +353,12 @@ export interface IAgentHostChatContribution extends IDisposable {
 	onHydrateChat?(context: IHydrationContext, restored: IRestoredChat): IRestoredChat | Promise<IRestoredChat>;
 }
 
+/** A graceful shutdown of the host. */
+export interface IAgentHostWillShutdownEvent {
+	/** Whether the host starts again right away, e.g. because VS Code restarts to install an update or relaunches. */
+	readonly restart: boolean;
+}
+
 export type IAgentHostChatContributionSignature<Services extends BrandedService[]> = new (context: IAgentHostChatContributionContext, ...services: Services) => IAgentHostChatContribution;
 
 /** Dispatches chat lifecycle hooks to registered contributions. */
@@ -375,7 +383,8 @@ export interface IAgentHostChatContributions extends IDisposable {
 	chatUsage(signal: IAgentChatUsageSignal): void;
 	didRestoreSession(session: ProtocolURI): void;
 	didHandOverWorktree(session: ProtocolURI, chat: ProtocolURI): void;
-	willShutdown(): void;
+	/** Defaults to a shutdown that is not followed by a restart. */
+	willShutdown(event?: IAgentHostWillShutdownEvent): void;
 	outgoingTurn(turn: IOutgoingTurn): Promise<IOutgoingTurnContributionResult>;
 	incomingRequest(request: IIncomingRequest): IncomingRequestDisposition;
 	hydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]>;

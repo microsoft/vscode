@@ -47,7 +47,7 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	epoch: vNumber(),
 	revision: vNumber(),
 	suggestions: vArray(suggestionValidator),
-	/** The session asks for Next Action Prediction (unless the user turned it off, or for the harness): the window sends its own data for it. */
+	/** The host accepts client drafts and outside-session data. Suggestions can be offered independently. */
 	served: vBoolean(),
 	/** On a pushed change: the suggestion it is about. A window notifies of a steer only when a change is about it. */
 	suggestionId: vOptionalProp(vString()),
@@ -89,6 +89,8 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 	clientFocused: vBoolean(),
 	sessionVisible: vBoolean(),
 	inputFocused: vBoolean(),
+	/** This client explicitly permits its drafts and outside sessions to be shared for this chat. */
+	shareClientData: vOptionalProp(vBoolean()),
 	/** The window's unsent composer text, sent when it (re)connects: the host dropped its input when it disconnected. */
 	draft: vOptionalProp(vString()),
 });

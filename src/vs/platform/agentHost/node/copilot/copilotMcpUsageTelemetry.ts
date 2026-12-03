@@ -8,6 +8,7 @@ import type { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import type { ToolCallResult } from '../../common/state/sessionState.js';
 import { deriveToolInvokedResult } from '../agentHostToolCallTracker.js';
 import type { IAgentHostEventClassification } from '../agentHostTelemetryReporter.js';
+import type { ICopilotConnectorServer } from './copilotConnectors.js';
 import type { CopilotSessionFailureCorrelation } from './copilotFailureTelemetry.js';
 
 interface IMcpUsageContext extends CopilotSessionFailureCorrelation {
@@ -164,4 +165,43 @@ type McpAuthenticationClassification = IAgentHostEventClassification & {
 
 export function reportCopilotMcpAuthentication(telemetryService: ITelemetryService, event: McpAuthenticationEvent): void {
 	telemetryService.publicLog2<McpAuthenticationEvent, McpAuthenticationClassification>('agentHost.mcpAuthentication', event);
+}
+
+export type McpRoutingFailureCategory = 'serverUnavailable' | 'serverStopped' | 'serverError' | 'activationFailed' | 'activationCancelled' | 'toolDiscoveryFailed' | 'retryLimit' | 'cancelled';
+
+const copilotConnectorTelemetryNames = new Set([
+	'kusto',
+	'microsoftlearndocsmcpserver',
+	'slack',
+	'workiqmcp',
+]);
+
+type McpRoutingFailureEvent = CopilotSessionFailureCorrelation & {
+	toolCallId: string;
+	category: McpRoutingFailureCategory;
+	serverKind: 'connector' | 'other';
+	server: string;
+};
+
+type McpRoutingFailureClassification = IAgentHostEventClassification & {
+	owner: 'aeschli';
+	comment: 'Records a routing proxy handler failure using control-flow categories and permitted Connector names. Does not include error messages or configuration.';
+	agentSessionId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Existing owning agent session identifier.' };
+	chatSessionId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Existing chat telemetry identifier.' };
+	turnId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Host turn at handler entry, when present.' };
+	sdkSessionId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Existing SDK session identifier.' };
+	toolCallId: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Opaque SDK tool call identifier for correlation with per-call telemetry.' };
+	category: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Bounded failure category based on the proxy control flow, not error text.' };
+	serverKind: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the runtime identified the server as a Copilot Connector at handler entry.' };
+	server: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Connector catalog name with the githubcopilot prefix or on the explicit allowlist, or other for all other servers.' };
+};
+
+export function reportCopilotMcpRoutingFailure(telemetryService: ITelemetryService, event: Omit<McpRoutingFailureEvent, 'serverKind' | 'server'>, connector: ICopilotConnectorServer | undefined): void {
+	const connectorName = connector?.connectorName;
+	const server = connectorName && (connectorName.startsWith('githubcopilot') || copilotConnectorTelemetryNames.has(connectorName)) ? connectorName : 'other';
+	telemetryService.publicLog2<McpRoutingFailureEvent, McpRoutingFailureClassification>('agentHost.mcpRoutingFailure', {
+		...event,
+		serverKind: connector ? 'connector' : 'other',
+		server,
+	});
 }

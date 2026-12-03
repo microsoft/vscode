@@ -40,7 +40,7 @@ import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateM
 import { AgentHostUtilityModelUnavailableError, AgentHostUtilityModelUnavailableReason, IAgentHostUtilityModelService, type IAgentHostUtilityModelContext } from './agentHostUtilityModelService.js';
 import { getAgentMergeConfiguration, isAgentMergeEnabled } from './agentMergeConfiguration.js';
 import { IAgentBranchNameGenerator } from './shared/agentBranchNameGenerator.js';
-import { type ICopilotUtilityChatMessage } from './shared/copilotApiService.js';
+import { type ICopilotUtilityChatMessage } from './shared/copilotUtilityModelService.js';
 
 /**
  * Soft upper bound, in characters, for the conversation context fed to the
@@ -82,8 +82,7 @@ export type PullRequestCreatedHandler = (event: PullRequestCreatedEvent) => Prom
  * Operation availability is recomputed by
  * `AgentHostChangesetOperationService.updateOperations`.
  *
- * The flow mirrors the Copilot CLI extension's `createPullRequest` helper
- * (`extensions/copilot/src/extension/chatSessions/vscode-node/copilotCLIChatSessionsContribution.ts`):
+ * The flow:
  *
  * 1. Resolve session → working directory + current/base branch from
  *    {@link ISessionGitState}.
@@ -787,6 +786,8 @@ export class AgentHostPullRequestOperationHandler implements IChangesetOperation
 		switch (reason) {
 			case AgentHostUtilityModelUnavailableReason.CopilotSignInRequired:
 				return localize('agentHost.changeset.pr.generationAuthRequired', "Sign in to Copilot to generate a pull request title and description, or enter them manually.");
+			case AgentHostUtilityModelUnavailableReason.CopilotUtilityModelUnavailable:
+				return localize('agentHost.changeset.pr.generationCopilotUtilityModelUnavailable', "Your Copilot account has no model to generate a pull request title and description. Enter them manually.");
 			case AgentHostUtilityModelUnavailableReason.NotConfigured:
 				return localize('agentHost.changeset.pr.generationUtilityModelNotConfigured', "No utility model is configured for the selected BYOK model. Configure {0} or {1} to generate a pull request title and description, or enter them manually.", 'chat.utilitySmallModel', 'chat.byokUtilityModelDefault');
 			case AgentHostUtilityModelUnavailableReason.ByokModelUnavailable:

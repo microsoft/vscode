@@ -76,7 +76,7 @@ const TOKEN_ENVIRONMENT_KEYS = ['VSCODE_NAP_LIVE_GITHUB_TOKEN', 'GITHUB_TOKEN', 
 const WINDOW = 'window-1';
 /** What a run observed beyond its assertions, written to `nap-live-notes.json` in a kept home (the runner allows no console output). */
 const notes: Record<string, unknown> = {};
-const WINDOW_PRESENCE = { clientFocused: true, sessionVisible: true, inputFocused: true };
+const WINDOW_PRESENCE = { clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
 
 // ---- what the runtime saw ------------------------------------------------------------------------
 
@@ -529,11 +529,11 @@ class LiveHost {
 			const since = host.agent.observer.calls.length;
 			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...WINDOW_PRESENCE }]);
 			const listed = await until('the runtime to want the listed session', async () => {
-				const result = await host.service.reportSessions(a.chat, { sessions: [outside] });
+				const result = await host.service.reportSessions(a.chat, WINDOW, { sessions: [outside] });
 				return result.wanted.length ? result.wanted : undefined;
 			}, 60_000, () => host.agent.observer.summary());
 			assert.deepStrictEqual(listed, [{ resource: outside.resource, from: 0 }]);
-			const after = await host.service.reportSessions(a.chat, {
+			const after = await host.service.reportSessions(a.chat, WINDOW, {
 				transcripts: [{
 					resource: outside.resource, lastActivityAt: outside.lastActivityAt, from: 0, events: [
 						{ seq: 1, id: 'o1', at: outside.lastActivityAt - 60_000, kind: 'turnStarted', trigger: 'user', turnId: 't1' },
@@ -549,7 +549,7 @@ class LiveHost {
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
 
 			// The runtime holds the transcript: listed again, it wants nothing.
-			assert.deepStrictEqual((await host.service.reportSessions(a.chat, { sessions: [outside] })).wanted, []);
+			assert.deepStrictEqual((await host.service.reportSessions(a.chat, WINDOW, { sessions: [outside] })).wanted, []);
 		});
 
 		test('a hand-back reply reaches the bridge, and the newer snapshot wins', async () => {
@@ -646,9 +646,9 @@ class LiveHost {
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: 'please also write the tests' });
 			await until('the calls to settle', () => {
 				const calls = host.agent.observer.calls.slice(since);
-				return ['reportInteraction', 'updateInput'].every(m => host.agent.observer.callsOf(m, since).length) && calls.every(c => c.outcome);
+				return host.agent.observer.callsOf('reportInteraction', since).length > 0 && calls.every(c => c.outcome);
 			}, 30_000, () => host.agent.observer.summary());
-			assert.strictEqual(host.agent.observer.callsOf('updateInput', since).at(-1)?.params.text, 'please also write the tests');
+			assert.deepStrictEqual(host.agent.observer.callsOf('updateInput', since), [], 'Another client enabling predictions cannot opt VS Code into sharing its drafts');
 		});
 	});
 

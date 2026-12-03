@@ -88,8 +88,8 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		this._forChat(chat)?.nap.updateInput(chat, clientId, input);
 	}
 
-	async reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
-		return this._forChat(chat)?.nap.reportSessions(chat, request) ?? { wanted: [] };
+	async reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
+		return this._forChat(chat)?.nap.reportSessions(chat, clientId, request) ?? { wanted: [] };
 	}
 
 	clientDisconnected(clientId: string): void {

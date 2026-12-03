@@ -31,7 +31,6 @@ import {
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ChatSessionObservedStatus, ChatSessionUserMessageOrigin, IChatSessionContentRef, IChatSessionEventAttachment, IChatSessionEventInput, IChatSessionFidelity, IChatSessionTranscriptSink, IChatSessionTranscriptSource } from '../../common/sessionObserver/chatSessionObserver.js';
-import { COPILOT_CLI_EH_SCHEME } from '../copilotCliEventsUri.js';
 
 type Ev = IChatSessionEventInput;
 type Questions = Extract<Ev, { kind: 'question' }>['questions'];
@@ -163,6 +162,17 @@ function questionsOf(request: ChatInputRequest): Questions {
 	});
 }
 
+/** Completing an input request may leave draft answers from earlier edits alongside the final answers. */
+function resolvedAnswers(request: ChatInputRequest): NonNullable<ChatInputRequest['answers']> {
+	const answers: NonNullable<ChatInputRequest['answers']> = Object.create(null);
+	for (const [id, answer] of Object.entries(request.answers ?? {})) {
+		if (answer.state !== ChatInputAnswerState.Draft) {
+			answers[id] = answer;
+		}
+	}
+	return answers;
+}
+
 function answersOf(request: ChatInputRequest, response: ChatInputResponseKind): Answers {
 	const questions = request.questions ?? [];
 	if (!questions.length) {
@@ -171,8 +181,9 @@ function answersOf(request: ChatInputRequest, response: ChatInputResponseKind): 
 	if (response !== ChatInputResponseKind.Accept) {
 		return questions.map(() => ({}));
 	}
+	const answers = resolvedAnswers(request);
 	return questions.map(q => {
-		const answer = request.answers?.[q.id];
+		const answer = answers[q.id];
 		if (!answer || answer.state === ChatInputAnswerState.Skipped) {
 			return answer?.freeformValues?.length ? { text: answer.freeformValues.join('\n') } : {};
 		}
@@ -857,7 +868,7 @@ export class AgentHostTranscriptProjector {
 			if (part.response !== undefined) {
 				const response = part.response;
 				this.once(`pland:${id}`, out, () => {
-					const result = plan.fromInputCompletion(response, request.answers);
+					const result = plan.fromInputCompletion(response, resolvedAnswers(request));
 					const action = result?.action ?? (response === ChatInputResponseKind.Cancel ? 'cancel' : result?.feedback ? 'feedback' : 'reject');
 					return { ...env(`pland:${id}`, rawType), kind: 'planReviewDecision', reviewId: id, action, ...(result?.feedback ? { feedback: result.feedback } : {}) };
 				});
@@ -1058,12 +1069,7 @@ class AgentHostChatObservation extends Disposable {
 	}
 }
 
-/**
- * The transcript source for agent-host sessions (Claude, Codex, and remote agent hosts):
- * subscribes to the session's chat channel on the owning connection, so the full history and
- * every live change reach the log whether or not a widget shows the session. Local Copilot CLI
- * sessions are left to the Copilot CLI source, which reads the CLI's own log.
- */
+/** Subscribes to an agent-host session's chat channel on its owning connection, even without an open widget. */
 export class AgentHostTranscriptSource extends Disposable implements IChatSessionTranscriptSource {
 	readonly id = 'agentHost';
 	readonly priority = 50;
@@ -1090,9 +1096,7 @@ export class AgentHostTranscriptSource extends Disposable implements IChatSessio
 	}
 
 	canObserve(resource: URI): boolean {
-		// A local Copilot agent-host session is the Copilot CLI source's when its CLI log is found
-		// under the session's id (richer: model calls, per-event times); this source takes it otherwise.
-		if (resource.scheme === COPILOT_CLI_EH_SCHEME || !parseAgentHostHarness(resource.scheme)) {
+		if (!parseAgentHostHarness(resource.scheme)) {
 			return false;
 		}
 		try {

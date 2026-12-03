@@ -285,6 +285,30 @@ suite('AgentHostTranscriptSource', () => {
 		assert.deepStrictEqual(only(done, 'planReviewDecision').map(e => e.action), ['Implement']);
 	});
 
+	test('resolved requests leave draft answers and unsubmitted plan feedback out of the transcript', () => {
+		const { projector } = createProjector();
+		const draft = { state: ChatInputAnswerState.Draft as const, value: { kind: ChatInputAnswerValueKind.Text as const, value: 'not submitted' } };
+		const request: ChatInputRequest = {
+			id: 'q', questions: [
+				{ id: 'one', kind: ChatInputQuestionKind.Text, message: 'First answer?' },
+				{ id: 'two', kind: ChatInputQuestionKind.Text, message: 'Second answer?' },
+			],
+			answers: { one: draft, two: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'submitted' } } },
+		};
+		const plan = {
+			id: 'p', planReview: { title: 'Plan', content: 'Do the work', actions: [{ id: 'go', label: 'Implement' }], canProvideFeedback: true, answerQuestionId: 'action' },
+			answers: { action: draft },
+		};
+		const events = projector.project(snapshot([turn('t', 0, msg('Plan it'), [
+			{ kind: ResponsePartKind.InputRequest, request, response: ChatInputResponseKind.Accept },
+			{ kind: ResponsePartKind.InputRequest, request: plan, response: ChatInputResponseKind.Accept },
+		])]));
+		assert.deepStrictEqual({
+			answers: only(events, 'questionAnswer').map(e => e.answers),
+			feedback: only(events, 'planReviewDecision').map(e => e.feedback),
+		}, { answers: [[{}, { text: 'submitted' }]], feedback: [undefined] });
+	});
+
 	test('content refs: the log waits for content in order, then maps referenced input, output and file edits', () => {
 		const content: Record<string, string> = {};
 		const { projector, stored } = createProjector(content);
@@ -333,7 +357,7 @@ suite('AgentHostTranscriptSource', () => {
 		assert.deepStrictEqual(diff.split('\n').filter(l => l.startsWith('@@')), ['@@ -1,5 +1,5 @@', '@@ -15,6 +15,6 @@']);
 	});
 
-	test('canObserve takes agent-host sessions (the CLI source keeps those with a CLI log) and needs the connections service', () => {
+	test('canObserve takes agent-host sessions and needs the connections service', () => {
 		const connections = { resolveSessionResourceIdentity: (r: URI) => /^(agent-host|remote)-/.test(r.scheme) ? { connectionAuthority: 'local', backendSession: r } : undefined } as unknown as IAgentHostConnectionsService;
 		const withService = { invokeFunction: (fn: (accessor: unknown) => unknown) => fn({ get: () => connections }) } as unknown as IInstantiationService;
 		const source = store.add(new AgentHostTranscriptSource(withService, new NullLogService()));

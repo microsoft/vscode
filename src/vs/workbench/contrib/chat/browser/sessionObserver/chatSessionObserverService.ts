@@ -4,29 +4,24 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
-import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { ITextModel } from '../../../../../editor/common/model.js';
-import { IModelService } from '../../../../../editor/common/services/model.js';
+import { isCopilotAgentHostProvider, parseAgentHostHarness } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { ChatSessionStatus, isSessionInProgressStatus } from '../../common/chatSessionsService.js';
+import { ChatSessionStatus, isSessionInProgressStatus, SessionType } from '../../common/chatSessionsService.js';
 import { ChatAgentLocation } from '../../common/constants.js';
 import { ActiveChatSessionHost, ChatSessionObservedStatus, IActiveChatSession, IChatSessionContentRef, IChatSessionEvent, IChatSessionEventInput, IChatSessionObservedInfo, IChatSessionObservedList, IChatSessionObserverService, IChatSessionsObservedChangeEvent, IChatSessionTranscript, IChatSessionTranscriptSource } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IAgentSession } from '../agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
 import { IChatWidget, IChatWidgetService, isIChatResourceViewContext, isIChatViewViewContext } from '../chat.js';
-import { getChatQuestionAnswerSessionResource } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { COPILOT_CLI_EH_SCHEME, COPILOT_CLI_LOCAL_AH_SCHEME } from '../copilotCliEventsUri.js';
 import { AgentHostTranscriptSource } from './agentHostTranscriptSource.js';
 import { ChatModelTranscriptSource } from './chatModelTranscriptSource.js';
 import { CloudSessionTranscriptSource } from './cloudSessionTranscriptSource.js';
-import { CopilotCliTranscriptSource } from './copilotCliTranscriptSource.js';
 
 const DAY = 86_400_000;
 /** A log nobody observes is kept warm briefly, so quick re-observations don't reload it. */
@@ -35,15 +30,12 @@ const LINGER_MS = 30_000;
 export const NO_FIDELITY = { reasoning: 'none', toolOutput: 'truncated', diffs: 'none', timestamps: 'perTurn', modelCalls: false, liveWithoutWidget: false, liveLatencyMs: 0 } as const;
 
 export function providerOf(resource: URI, providerType: string): { provider: string; harness?: string } {
-	if (resource.scheme === COPILOT_CLI_EH_SCHEME) {
+	if (resource.scheme === SessionType.CopilotCLI) {
 		return { provider: 'copilotCli' };
 	}
-	if (resource.scheme === COPILOT_CLI_LOCAL_AH_SCHEME) {
-		return { provider: 'agentHost', harness: 'copilot' };
-	}
-	const ah = /^(?:agent-host|remote-.+?)-(.+)$/.exec(resource.scheme);
-	if (ah) {
-		return { provider: 'agentHost', harness: ah[1] === 'copilotcli' ? 'copilot' : ah[1] };
+	const harness = parseAgentHostHarness(resource.scheme);
+	if (harness) {
+		return { provider: 'agentHost', harness: isCopilotAgentHostProvider(harness) ? 'copilot' : harness };
 	}
 	if (/cloud|coding-agent|copilot-swe/i.test(providerType) || /cloud/i.test(resource.scheme)) {
 		return { provider: 'cloud' };
@@ -96,9 +88,6 @@ function infoOf(s: IAgentSession): IChatSessionObservedInfo {
 		fidelity: NO_FIDELITY,
 	};
 }
-
-/** How long the chat input must stay unchanged before its text is reported as the session's unsent input. */
-const INPUT_SETTLE_MS = 400;
 
 class SharedLog extends Disposable {
 	readonly events: IChatSessionEvent[] = [];
@@ -163,10 +152,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 	private readonly _onDidChangeActiveSessions = this._register(new Emitter<readonly IActiveChatSession[]>());
 	readonly onDidChangeActiveSessions = this._onDidChangeActiveSessions.event;
 	private readonly widgetListeners = this._register(new DisposableStore());
-	/** What each observed session's input held when last reported, so an unchanged input isn't reported again. */
-	private readonly lastInput = new ResourceMap<string>();
-	private readonly answerBoxes = this._register(new DisposableMap<string, DisposableStore>());
-	private inputReports: RunOnceScheduler[] = [];
 
 	constructor(
 		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
@@ -175,10 +160,8 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly logService: ILogService,
-		@IModelService modelService: IModelService,
 	) {
 		super();
-		this._register(this.registerSource(this._register(instantiationService.createInstance(CopilotCliTranscriptSource))));
 		this._register(this.registerSource(this._register(instantiationService.createInstance(AgentHostTranscriptSource))));
 		this._register(this.registerSource(this._register(instantiationService.createInstance(ChatModelTranscriptSource))));
 		this._register(this.registerSource(this._register(instantiationService.createInstance(CloudSessionTranscriptSource))));
@@ -187,10 +170,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 		this._register(this.chatWidgetService.onDidChangeFocusedWidget(() => this.updateActive()));
 		this._register(this.chatWidgetService.onDidChangeFocusedSession(() => this.updateActive()));
 		this._register(this.hostService.onDidChangeFocus(() => this.updateActive()));
-		this._register(modelService.onModelAdded(m => this.watchAnswerBox(m)));
-		for (const m of modelService.getModels()) {
-			this.watchAnswerBox(m);
-		}
 		this.updateActive();
 	}
 
@@ -381,12 +360,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 	}
 
 	private updateActive(): void {
-		// Focus moving away right after typing must not lose the input's last report.
-		for (const r of this.inputReports.splice(0)) {
-			if (r.isScheduled()) {
-				r.flush();
-			}
-		}
 		this.widgetListeners.clear();
 		const focused = this.hostService.hasFocus;
 		const last = this.chatWidgetService.lastFocusedWidget;
@@ -397,10 +370,6 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			this.widgetListeners.add(w.onDidChangeViewModel(() => this.updateActive()));
 			this.widgetListeners.add(w.inputEditor.onDidFocusEditorText(() => this.updateActive()));
 			this.widgetListeners.add(w.inputEditor.onDidBlurEditorText(() => this.updateActive()));
-			// The session's unsent input, once typing pauses: an `input` event in its log, if it is observed.
-			const report = this.widgetListeners.add(new RunOnceScheduler(() => this.reportInput(w), INPUT_SETTLE_MS));
-			this.inputReports.push(report);
-			this.widgetListeners.add(w.inputEditor.onDidChangeModelContent(() => report.schedule()));
 			const resource = w.viewModel?.sessionResource;
 			if (!resource || seen.has(resource) || !w.domNode.isConnected) {
 				continue;
@@ -414,42 +383,5 @@ export class ChatSessionObserverService extends Disposable implements IChatSessi
 			this._active = out;
 			this._onDidChangeActiveSessions.fire(out);
 		}
-	}
-
-	private reportInput(w: IChatWidget): void {
-		const resource = w.viewModel?.sessionResource;
-		if (resource) {
-			this.reportText(resource, w.inputEditor.getModel()?.getValue() ?? '');
-		}
-	}
-
-	/**
-	 * The free-form answer box of an open question or plan review is where the user writes their answer,
-	 * so its text is the session's unsent input too, once typing pauses. When it closes, the chat input is again.
-	 */
-	private watchAnswerBox(model: ITextModel): void {
-		const session = getChatQuestionAnswerSessionResource(model.uri);
-		if (!session) {
-			return;
-		}
-		const key = model.uri.toString();
-		const store = new DisposableStore();
-		const report = store.add(new RunOnceScheduler(() => this.reportText(session, model.getValue()), INPUT_SETTLE_MS));
-		store.add(model.onDidChangeContent(() => report.schedule()));
-		store.add(model.onWillDispose(() => {
-			report.cancel();
-			this.reportText(session, this.chatWidgetService.getWidgetBySessionResource(session)?.inputEditor.getModel()?.getValue() ?? '');
-			this.answerBoxes.deleteAndDispose(key);
-		}));
-		this.answerBoxes.set(key, store);
-	}
-
-	private reportText(resource: URI, text: string): void {
-		const log = this.logs.get(resource);
-		if (!log || this.lastInput.get(resource) === text) {
-			return;
-		}
-		this.lastInput.set(resource, text);
-		void log.then(l => l.append([{ id: `input:${generateUuid()}`, at: Date.now(), kind: 'input', textLength: text.length, text }]), () => undefined);
 	}
 }

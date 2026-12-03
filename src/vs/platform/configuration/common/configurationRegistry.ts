@@ -74,9 +74,8 @@ export interface IAgentHostConfigurationSync {
 	readonly scope?: AgentHostConfigurationSyncScope;
 
 	/**
-	 * Mirrors only a value set in a global layer (policy, user or application), as `{ value }`, and `{}` when none
-	 * is, never the registered default: the agent host tells what the user chose from no choice, and leaves the
-	 * default to whoever owns it. {@link transform} maps the value inside; {@link derivedKeys} get the object.
+	 * Mirrors a non-null value explicitly set in a global layer as `{ value }`; null or unset sends `{}`.
+	 * {@link transform} maps the value inside; {@link derivedKeys} get the object.
 	 */
 	readonly configuredOnly?: boolean;
 }
@@ -362,22 +361,6 @@ export interface IConfigurationPropertySchema extends IJSONSchema {
 		/**
 		 * When `true`, this setting is read-only in the Agents window
 		 * and cannot be changed by the user.
-		 */
-		readOnly?: boolean;
-	};
-
-	/**
-	 * Default overrides for Agents mode in an editor window, independent of Agents window overrides.
-	 */
-	agentsMode?: {
-		/**
-		 * Default value in Agents mode. This is metadata only: Agents mode's configuration service resolves it.
-		 */
-		default?: unknown;
-
-		/**
-		 * When `true`, this setting is read-only in Agents mode and cannot be changed by the user.
-		 * This is metadata only: Agents mode's configuration service enforces it.
 		 */
 		readOnly?: boolean;
 	};

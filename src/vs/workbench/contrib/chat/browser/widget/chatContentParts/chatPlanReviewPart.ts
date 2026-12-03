@@ -39,7 +39,7 @@ import { ITextFileService } from '../../../../../services/textfile/common/textfi
 import { IChatPlanApprovalAction, IChatPlanReview, IChatPlanReviewResult } from '../../../common/chatService/chatService.js';
 import { IPlanReviewFeedbackItem, IPlanReviewFeedbackService } from '../../planReviewFeedback/planReviewFeedbackService.js';
 import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
-import { IChatInputSuggestionService } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionService } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { IChatContentPart } from './chatContentParts.js';
@@ -91,9 +91,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	private readonly _commentRowDisposables = this._register(new DisposableStore());
 
 	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
-	private readonly _suggestions: IChatInputSuggestionService | undefined;
-	private readonly _answerClaim = this._register(new MutableDisposable());
-	private readonly _sessionResource: URI;
+	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
 
 	constructor(
 		public readonly review: IChatPlanReview,
@@ -114,8 +112,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 	) {
 		super();
 
-		this._sessionResource = context.element.sessionResource;
-		this._suggestions = (() => {
+		const suggestions = (() => {
 			try {
 				return instantiationService.invokeFunction(accessor => accessor.get(IChatInputSuggestionService));
 			} catch {
@@ -131,10 +128,10 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 		const isResponseComplete = context.element.isComplete === true;
 		this._isSubmitted = !!review.isUsed || isResponseComplete;
-		if (this._suggestions && !this._isSubmitted) {
-			this._answerClaim.value = this._suggestions.claimAnswerSurface(this._sessionResource);
-			this._register(this._suggestions.onDidChangeSuggestions(uri => {
-				if (isEqual(uri, this._sessionResource) && this._answerClaim.value && !this._isSubmitted) {
+		if (suggestions && !this._isSubmitted) {
+			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(context.element.sessionResource, 'planDecision', review.resolveId);
+			this._register(claim.onDidChangeAnswer(() => {
+				if (!this._isSubmitted) {
 					this.updateCollapsedPresentation();
 					this.updateFeedbackPlaceholder();
 				}
@@ -441,7 +438,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 				e.stopPropagation();
 				textarea.value = suggested;
 				textarea.dispatchEvent(new (dom.getWindow(textarea).Event)(dom.EventType.INPUT));
-				this._suggestions?.reportAnswerInteraction(this._sessionResource, 'accepted', suggested.length);
+				this._answerClaim.value?.reportInteraction('accepted', suggested.length);
 			}
 		}));
 
@@ -464,7 +461,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 
 	/** The suggested decision for this session, while the review takes answers. */
 	private get suggestedAnswer() {
-		return this._answerClaim.value ? this._suggestions?.getSuggestion(this._sessionResource)?.answer : undefined;
+		return this._answerClaim.value?.answer;
 	}
 
 	/**
@@ -487,16 +484,14 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 			: localize('chat.planReview.feedbackPlaceholder', 'Add an overall comment for the agent...');
 		textarea.classList.toggle('chat-plan-review-feedback-suggested', !!suggested);
 		if (suggested && this._isFeedbackMode) {
-			this._suggestions?.reportAnswerInteraction(this._sessionResource, 'shown');
+			this._answerClaim.value?.reportInteraction('shown');
 		}
 	}
 
 	/** Reports the decision, so a suggestion it matches counts as accepted. */
 	private reportDecision(selected: string[], text: string | undefined): void {
-		if (this._suggestions && this._answerClaim.value) {
-			this._answerClaim.clear();
-			this._suggestions.reportAnswer(this._sessionResource, { kind: 'planDecision', selected, text: text ?? '' });
-		}
+		this._answerClaim.value?.submit(selected, text ?? '');
+		this._answerClaim.clear();
 	}
 
 	private renderCommentsList(): void {
@@ -727,7 +722,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		button.label = `$(${Codicon.sparkle.id}) ${label}`;
 		button.element.classList.add('chat-plan-review-suggested-action');
 		button.element.setAttribute('aria-label', localize('chat.planReview.suggestedAria', "{0} (suggested)", label));
-		this._suggestions?.reportAnswerInteraction(this._sessionResource, 'shown');
+		this._answerClaim.value?.reportInteraction('shown');
 	}
 
 	private canSubmitFeedback(): boolean {

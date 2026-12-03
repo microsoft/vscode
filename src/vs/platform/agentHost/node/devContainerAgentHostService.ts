@@ -14,6 +14,7 @@ import { equals } from '../../../base/common/arrays.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage, isCancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
+import { Lazy } from '../../../base/common/lazy.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { join, posix, win32 } from '../../../base/common/path.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
@@ -34,17 +35,17 @@ import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { type AgentHostEndpointAddress, selectAgentHostEndpoint } from '../common/agentHostEndpointRegistry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
-import { DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
+import { DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEnvironmentVolumeLookupTimeoutMs, DevContainerFolderContainersLookupTimeoutMs, devContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, VSCODE_REMOTE_CONTAINERS_SESSION_ENV, type DevContainerAgentHostSource, type DevContainerEngine } from '../common/devContainerAgentHost.js';
 import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '../common/devContainerEnvironments.js';
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
-import { isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
+import { getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
-import { checked, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, prepareDevContainerSample } from './devContainerSamples.js';
+import { checked, getDevContainerCliErrorResultMessage, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, parseDevContainerErrorResult, prepareDevContainerSample } from './devContainerSamples.js';
 import { IDevContainerSandboxConfiguration, isDevContainerSandboxSupported, parseDevContainerSandboxConfiguration, prepareDevContainerSandboxConfiguration } from './devContainerSandbox.js';
 import { buildCreateDevContainerCacheCommand, buildLinkDevContainerServerCacheCommand, canAddDevContainerServerCacheMount, devContainerServerCacheMount, getDevContainerCliCachePath, getDevContainerServerCachePath } from './devContainerServerCache.js';
-import { DevContainerShell, IDevContainerShellResult } from './devContainerShell.js';
+import { DevContainerShell, DevContainerShellExitedError, IDevContainerShellResult } from './devContainerShell.js';
 import { IDevContainerSecurityOptions, IDevContainerStateErrorValues, IDevContainerStateLinkProgress, buildLinkDevContainerStateCommand, devContainerStateIdLabel, findDevContainerStateMount, getDefaultDevContainerIdLabels, getDevContainerId, getDevContainerSecurityOptions, getDevContainerStateLinkSkippedMessage, getDevContainerStateMount, getDevContainerStateMountTarget, getDevContainerStateTargetKind, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, getDevContainerUpErrorCause, isDevContainerRunning, isDevContainerStateVolumeFor, parseLinkDevContainerStateOutput, sanitizeDevContainerStateErrorMessage } from './devContainerState.js';
 import { prepareOwnerOnlyDirectory } from './localAgentHostMetadata.js';
 import { ensureRemoteAgentHostCliInstalled } from './remoteAgentHostCliInstaller.js';
@@ -87,10 +88,64 @@ function toDevContainerExec(run: (command: string) => Promise<IDevContainerShell
 	return async (command, options) => {
 		const result = await run(command);
 		if (result.code !== 0 && !options?.ignoreExitCode) {
-			throw new Error(localize('devContainerAgentHost.commandFailed', "Dev Container command failed (exit {0}): {1}\nstderr: {2}", result.code, command, result.stderr));
+			throw tagConnectFailure(new Error(localize('devContainerAgentHost.commandFailed', "Dev Container command failed (exit {0}): {1}\nstderr: {2}", result.code, command, result.stderr)), 'containerCommand');
 		}
 		return result;
 	};
+}
+
+/** Causes of errors whose type and message do not identify them, see {@link getConnectFailureCause}. */
+const connectFailureCauses = new WeakMap<object, DevContainerConnectFailureCause>();
+
+/** Tags an error with why a connection attempt failed, unless it already has a cause other than `replace`. */
+function tagConnectFailure<T>(error: T, cause: DevContainerConnectFailureCause, replace?: DevContainerConnectFailureCause): T {
+	if (typeof error === 'object' && error !== null) {
+		const existing = connectFailureCauses.get(error);
+		if (existing === undefined || existing === replace) {
+			connectFailureCauses.set(error, cause);
+		}
+	}
+	return error;
+}
+
+/** Classifies why a connection attempt failed with a fixed identifier, for telemetry instead of the error message. */
+function getConnectFailureCause(error: unknown): DevContainerConnectFailureCause {
+	if (error instanceof DevContainerShellExitedError) {
+		return 'shellExited';
+	}
+	if (error instanceof AgentHostStartError) {
+		return 'agentHostExit';
+	}
+	if (typeof error !== 'object' || error === null) {
+		return 'other';
+	}
+	const tagged = connectFailureCauses.get(error);
+	if (tagged) {
+		return tagged;
+	}
+	const message = getErrorMessage(error);
+	if (message.startsWith('Timed out waiting for ')) {
+		return 'timeout';
+	}
+	// Errors of engine commands include their output, e.g., when the Docker daemon is not running.
+	const upErrorCause = getDevContainerUpErrorCause(undefined, message);
+	if (upErrorCause !== 'other') {
+		return upErrorCause;
+	}
+	if (isSpawnError(error)) {
+		return 'spawn';
+	}
+	const { code } = error as { readonly code?: unknown };
+	if (typeof code === 'string' && /^E[A-Z0-9]+$/.test(code)) {
+		return 'system';
+	}
+	return 'other';
+}
+
+/** Whether a process could not be spawned, e.g., because its executable was not found. */
+function isSpawnError(error: object): boolean {
+	const { syscall } = error as { readonly syscall?: unknown };
+	return typeof syscall === 'string' && syscall.startsWith('spawn');
 }
 
 function getSourceKey(source: DevContainerAgentHostSource): string {
@@ -133,7 +188,7 @@ export function waitForDevContainerRelayConnection(
 			webSocket.off('open', onOpen);
 			webSocket.off('error', onError);
 			webSocket.off('close', onWebSocketClose);
-			child.off('error', onError);
+			child.off('error', onChildError);
 			child.off('close', onChildClose);
 			if (error) {
 				reject(error);
@@ -142,16 +197,18 @@ export function waitForDevContainerRelayConnection(
 			}
 		};
 		const onOpen = () => finish();
-		const onError = (error: Error) => finish(error);
-		const onWebSocketClose = (code: number) => finish(new Error(`Dev Container relay WebSocket closed before connecting (code ${code})`));
-		const onChildClose = (code: number | null, signal: NodeJS.Signals | null) => finish(new Error(`Dev Container relay process exited before connecting (exit code ${code ?? 'unknown'}${signal ? `, signal ${signal}` : ''})`));
-		const timeoutHandle = setTimeout(() => finish(new Error(`Timed out waiting for Dev Container relay to connect after ${timeoutMs}ms`)), timeoutMs);
+		const onError = (error: Error) => finish(tagConnectFailure(error, 'relayError'));
+		// A relay process that could not be spawned reports the spawn cause, see `getConnectFailureCause`.
+		const onChildError = (error: Error) => finish(isSpawnError(error) ? error : tagConnectFailure(error, 'relayError'));
+		const onWebSocketClose = (code: number) => finish(tagConnectFailure(new Error(`Dev Container relay WebSocket closed before connecting (code ${code})`), 'relayClosed'));
+		const onChildClose = (code: number | null, signal: NodeJS.Signals | null) => finish(tagConnectFailure(new Error(`Dev Container relay process exited before connecting (exit code ${code ?? 'unknown'}${signal ? `, signal ${signal}` : ''})`), 'relayClosed'));
+		const timeoutHandle = setTimeout(() => finish(tagConnectFailure(new Error(`Timed out waiting for Dev Container relay to connect after ${timeoutMs}ms`), 'timeout')), timeoutMs);
 		const cancellationListener = token.onCancellationRequested(() => finish(new CancellationError()));
 
 		webSocket.once('open', onOpen);
 		webSocket.once('error', onError);
 		webSocket.once('close', onWebSocketClose);
-		child.once('error', onError);
+		child.once('error', onChildError);
 		child.once('close', onChildClose);
 	});
 }
@@ -184,12 +241,6 @@ const devContainerUserCommandsResultValidator = vObj({
 	outcome: vLiteral('success'),
 });
 
-const devContainerErrorResultValidator = vObj({
-	outcome: vLiteral('error'),
-	description: vOptionalProp(vString()),
-	message: vOptionalProp(vString()),
-});
-
 const devContainerStateConfigurationValidator = vObj({
 	configuration: vObj({
 		dockerComposeFile: vOptionalProp(vUnknown()),
@@ -208,6 +259,15 @@ const devContainerMountsValidator = vArray(vObj({
 	Destination: vString(),
 	Name: vOptionalProp(vString()),
 }));
+
+/** The containers that `up` reuses for a folder and its selected configuration file. */
+interface IDevContainerFolderContainer {
+	readonly idLabels: readonly string[];
+	/** Whether the id labels aren't the Dev Container CLI's defaults, so each CLI call for the container passes them. */
+	readonly explicitIdLabels: boolean;
+	/** The states of the containers with the id labels, see `docker ps --format {{.State}}`. */
+	readonly states: readonly string[];
+}
 
 /** How to read the container user's HOME as the Agent Host's shell sees it. */
 interface IDevContainerUserQuery {
@@ -276,8 +336,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	private readonly _connections = this._register(new DisposableMap<string, IDevContainerRelay>());
 	private readonly _connectionStores = this._register(new DisposableMap<string, DisposableStore>());
-	/** What each connection attempt is doing, for telemetry when it fails. */
-	private readonly _connectStages = new Map<string, DevContainerConnectStage>();
+	/** What each connection attempt is doing, and why it failed if the stage knows, for telemetry when it fails. */
+	private readonly _connectStages = new Map<string, { readonly stage: DevContainerConnectStage; readonly cause?: DevContainerConnectFailureCause }>();
 	private readonly _connectionTokenSources = new Map<string, CancellationTokenSource>();
 	private readonly _connectionWorkspaces = new Map<string, string>();
 	/** The container engine of each connection, see {@link IDevContainerAgentHostConfig.engine}. */
@@ -292,6 +352,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private _dockerExecutable: { path: string; executable: Promise<string | undefined> } | undefined;
 	private _wslcExecutable: Promise<string | undefined> | undefined;
 	private _certificatesFile: Promise<string | undefined> | undefined;
+	/** Windows paths of WSL folders by their Linux paths, see {@link _getWslWindowsPath}. */
+	private readonly _wslWindowsPaths = new Map<string, string | undefined>();
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
@@ -326,10 +388,13 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private async _connect(config: IDevContainerAgentHostConfig, tokenSource: CancellationTokenSource): Promise<IDevContainerAgentHostConnectResult> {
 		const source = getConfigSource(config);
 		const workspaceKey = getSourceKey(source);
+		const initialStage = hasKey(config, { workspaceFolder: true }) ? 'readConfig' : 'prepare';
 		if (this._suspendedWorkspaces.has(workspaceKey) && config.resume !== true) {
+			this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: initialStage, cause: 'stopped' });
 			throw new Error(localize('devContainerAgentHost.containerSuspended', "Dev Container for '{0}' is stopped.", config.name));
 		}
 		if (this._removedEnvironments.has(workspaceKey)) {
+			this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: initialStage, cause: 'removed' });
 			throw new Error(localize('devContainerAgentHost.environmentRemoved', "Dev Container '{0}' was deleted.", config.name));
 		}
 		const store = new DisposableStore();
@@ -351,7 +416,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			this._connectionWorkspaces.set(config.connectionId, workspaceKey);
 			store.add(toDisposable(() => this._connectionWorkspaces.delete(config.connectionId)));
 		};
-		this._connectStages.set(config.connectionId, hasKey(config, { workspaceFolder: true }) ? 'readConfig' : 'prepare');
+		this._connectStages.set(config.connectionId, { stage: initialStage });
 
 		try {
 			this._logService.info(`${LOG_PREFIX} Starting Dev Container for ${config.name} with ${engine}`);
@@ -377,7 +442,21 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				workspaceSelector = prepared.cliArgs;
 			} else {
 				workspaceSelector = config.workspaceFolder;
-				const configuration = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, tokenSource.token);
+				let configuration: Promise<string>;
+				let folderContainer: Lazy<Promise<IDevContainerFolderContainer>>;
+				let idLabelArgs: readonly string[] = [];
+				if (this._isWsl()) {
+					// The CLI merges the configuration of an existing container from its metadata, rather than resolving its
+					// Features and image again, only if the read selects the container, which may have the WSL labels. So the
+					// container is found with the configuration file of a read without the merged configuration first.
+					const configurationFile = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, [], tokenSource.token);
+					folderContainer = new Lazy(() => this._findFolderContainer(config.workspaceFolder, configurationFile, engine, tokenSource.token));
+					idLabelArgs = await this._getIdLabelArgs(folderContainer);
+					configuration = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, [...idLabelArgs, '--include-merged-configuration'], tokenSource.token);
+				} else {
+					configuration = this._readDevContainerConfiguration(config.connectionId, config.workspaceFolder, ['--include-merged-configuration'], tokenSource.token);
+					folderContainer = new Lazy(() => this._findFolderContainer(config.workspaceFolder, configuration, engine, tokenSource.token));
+				}
 				const cacheMountArgs = await this._getServerCacheMountArgs(config.connectionId, configuration, tokenSource.token);
 				if (sandboxEnabled) {
 					const directory = await mkdtemp(join(this._environmentService.tmpDir.fsPath, 'vscode-dev-container-sandbox-'));
@@ -388,11 +467,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					workspaceSelector = ['--workspace-folder', config.workspaceFolder, ...sandbox.args];
 					sandboxEnvironment = sandbox.environment;
 				}
-				const userStateMount = config.persistUserState ? await this._getUserStateMountArgs(config.connectionId, configuration, config.workspaceFolder, tokenSource.token) : { args: [], keepExistingFolders: true };
-				const selectorArgs = typeof workspaceSelector === 'string' ? ['--workspace-folder', workspaceSelector] : workspaceSelector;
+				const userStateMount = config.persistUserState ? await this._getUserStateMountArgs(config.connectionId, configuration, folderContainer, tokenSource.token) : { args: [], keepExistingFolders: true };
+				const selectorArgs = [...typeof workspaceSelector === 'string' ? ['--workspace-folder', workspaceSelector] : workspaceSelector, ...idLabelArgs];
+				if (idLabelArgs.length) {
+					workspaceSelector = selectorArgs;
+				}
 				// `up` starts a stopped container, which a connection without user action must not do, so this checks right before it.
-				if (config.requireRunning && !await this._isFolderContainerRunning(config.workspaceFolder, configuration, engine, tokenSource.token)) {
-					throw new Error(localize('devContainerAgentHost.containerNotRunning', "The Dev Container for '{0}' is not running.", config.name));
+				if (config.requireRunning && !await this._isFolderContainerRunning(folderContainer, engine, tokenSource.token)) {
+					throw tagConnectFailure(new Error(localize('devContainerAgentHost.containerNotRunning', "The Dev Container for '{0}' is not running.", config.name)), 'notRunning');
 				}
 				const up = await this._runDevContainerStage(
 					config.connectionId,
@@ -405,7 +487,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					parseDevContainerUpResult,
 				);
 				if (!up.parsed) {
-					throw new Error(localize('devContainerAgentHost.invalidUpResult', "Dev Container CLI returned an invalid result: {0}", up.stdout.trim() || up.stderr.trim()));
+					throw new Error(getDevContainerCliErrorResultMessage(up.stdout) ?? localize('devContainerAgentHost.invalidUpResult', "Dev Container CLI returned an invalid result: {0}", up.stdout.trim() || up.stderr.trim()));
 				}
 				upResult = up.parsed;
 				registerContainer(upResult.containerId);
@@ -451,7 +533,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			]);
 			const platform = resolveRemotePlatform(unameS, unameM, libc);
 			if (!platform) {
-				throw new Error(localize('devContainerAgentHost.unsupportedPlatform', "Unsupported Dev Container platform: {0} {1}", unameS.trim(), unameM.trim()));
+				throw tagConnectFailure(new Error(localize('devContainerAgentHost.unsupportedPlatform', "Unsupported Dev Container platform: {0} {1}", unameS.trim(), unameM.trim())), 'unsupportedPlatform');
 			}
 
 			const serverDataFolderName = this._productService.serverDataFolderName ?? '.vscode-server-oss';
@@ -466,6 +548,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				logPrefix: LOG_PREFIX,
 				cliCacheDir,
 				reportCacheStatus: message => this._reportOutput(config.connectionId, `${message}\n`),
+			}).catch(error => {
+				// Failed download and install commands are reported as the installation's.
+				throw tagConnectFailure(error, 'cliInstall', 'containerCommand');
 			});
 			const { cliBin } = cliInstallation;
 			const cliDataDir = getRemoteCLIDataDir(serverDataFolderName);
@@ -538,10 +623,19 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 				...(hasKey(config, { workspaceFolder: true }) ? { hostWorkspaceFolder: config.workspaceFolder } : {}),
 			};
 		} catch (error) {
-			const stage = this._connectStages.get(config.connectionId);
-			if (stage && !isCancellationError(error) && !tokenSource.token.isCancellationRequested) {
-				// Waiting for the Agent Host to register or its relay to connect timed out.
-				this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: getErrorMessage(error).startsWith('Timed out waiting for ') ? 'timeout' : stage });
+			const attempt = this._connectStages.get(config.connectionId);
+			if (attempt && !isCancellationError(error) && !tokenSource.token.isCancellationRequested) {
+				let cause = attempt.cause ?? getConnectFailureCause(error);
+				// The Dev Containers CLI doesn't print the output of the engine commands it runs, e.g., `wslc ps` when WSLc's
+				// session doesn't start, so these failures have no known cause.
+				const engineErrorCode = engine === 'wslc' && cause === 'other' ? await this._checkWslc(config.connectionId, tokenSource.token) : undefined;
+				if (engineErrorCode !== undefined) {
+					cause = 'daemon';
+				}
+				if (!tokenSource.token.isCancellationRequested) {
+					// Waiting for the Agent Host to register or its relay to connect timed out.
+					this._onDidFailConnect.fire({ connectionId: config.connectionId, stage: cause === 'timeout' ? 'timeout' : attempt.stage, cause, ...engineErrorCode !== undefined ? { engineErrorCode } : {} });
+				}
 			}
 			if (sampleContainerStarted) {
 				try {
@@ -560,9 +654,41 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}
 	}
 
-	private _setConnectStage(connectionId: string, stage: DevContainerConnectStage): void {
+	/** Sets what a connection attempt is doing, with why it failed if it is known before the attempt throws. */
+	private _setConnectStage(connectionId: string, stage: DevContainerConnectStage, cause?: DevContainerConnectFailureCause): void {
 		if (this._connectStages.has(connectionId)) {
-			this._connectStages.set(connectionId, stage);
+			this._connectStages.set(connectionId, { stage, cause });
+		}
+	}
+
+	/**
+	 * Checks whether WSLc works by listing its containers. If it doesn't, reports WSLc's error and returns its error code,
+	 * `unknown` if it printed none, or `timeout` if it didn't answer in time. Returns `undefined` if WSLc works, if the
+	 * check could not run, or if the connection was cancelled.
+	 */
+	private async _checkWslc(connectionId: string, token: CancellationToken): Promise<string | undefined> {
+		const tokenSource = new CancellationTokenSource(token);
+		const timer = setTimeout(() => tokenSource.cancel(), DEV_CONTAINER_ENGINE_LOOKUP_TIMEOUT_MS);
+		try {
+			const result = await this._runDocker(['ps', '--quiet'], tokenSource.token, 'wslc');
+			if (result.code === 0) {
+				return undefined;
+			}
+			this._reportOutput(connectionId, localize('devContainerAgentHost.wslcNotWorking', "WSL containers (wslc) are not working (exit {0}): {1}\n", result.code, result.stderr.trim() || result.stdout.trim()));
+			return getWslcErrorCode(result.stderr) ?? 'unknown';
+		} catch (error) {
+			if (token.isCancellationRequested) {
+				return undefined;
+			}
+			if (isCancellationError(error)) {
+				this._reportOutput(connectionId, localize('devContainerAgentHost.wslcNotResponding', "WSL containers (wslc) did not respond within {0} seconds.\n", DEV_CONTAINER_ENGINE_LOOKUP_TIMEOUT_MS / 1000));
+				return 'timeout';
+			}
+			this._logService.warn(`${LOG_PREFIX} Cannot check whether WSL containers work`, error);
+			return undefined;
+		} finally {
+			clearTimeout(timer);
+			tokenSource.dispose();
 		}
 	}
 
@@ -673,10 +799,12 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}, sandboxEnabled, persistUserState);
 	}
 
-	private async _readDevContainerConfiguration(connectionId: string, workspaceFolder: string, token: CancellationToken): Promise<string> {
-		const result = await this._runDevContainer(connectionId, ['read-configuration', ...DEV_CONTAINER_LOG_ARGS, '--workspace-folder', workspaceFolder, '--include-merged-configuration'], token);
+	private async _readDevContainerConfiguration(connectionId: string, workspaceFolder: string, args: readonly string[], token: CancellationToken): Promise<string> {
+		const result = await this._runDevContainer(connectionId, ['read-configuration', ...DEV_CONTAINER_LOG_ARGS, '--workspace-folder', workspaceFolder, ...args], token);
 		if (result.code !== 0) {
-			throw new Error(`Cannot read Dev Container configuration (exit ${result.code}): ${result.stderr}`);
+			const error = new Error(`Cannot read Dev Container configuration (exit ${result.code}): ${result.stderr}`);
+			const cause = getDevContainerUpErrorCause(parseDevContainerErrorResult(result.stdout), result.stderr);
+			throw cause !== 'other' ? tagConnectFailure(error, cause) : error;
 		}
 		return result.stdout;
 	}
@@ -713,7 +841,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	 * Mount arguments for a new container's user state volume. Existing folders in the home folders are kept when linking
 	 * unless the container is new or was stopped, so no process may be using them.
 	 */
-	private async _getUserStateMountArgs(connectionId: string, configuration: Promise<string>, workspaceFolder: string, token: CancellationToken): Promise<{ readonly args: readonly string[]; readonly keepExistingFolders: boolean }> {
+	private async _getUserStateMountArgs(connectionId: string, configuration: Promise<string>, folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, token: CancellationToken): Promise<{ readonly args: readonly string[]; readonly keepExistingFolders: boolean }> {
 		this._setConnectStage(connectionId, 'mount');
 		let output: string;
 		try {
@@ -736,19 +864,13 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			if (error) {
 				throw new Error(`Invalid Dev Container configuration: ${error.message}`);
 			}
-			// `--mount` does not substitute ${devcontainerId}, so compute the id the CLI gives a new container.
-			const { configPath } = parseDevContainerSandboxConfiguration(output);
-			const idLabels = getDefaultDevContainerIdLabels(process.platform, workspaceFolder, configPath);
 			const mountTarget = getDevContainerStateMountTarget(content.configuration, content.mergedConfiguration?.mounts);
 			target = getDevContainerStateTargetKind(mountTarget);
 			// Only new containers get the mount; adding it to an existing Compose container could recreate it.
 			reason = 'listContainers';
+			// `--mount` does not substitute ${devcontainerId}, so compute the id from the labels `up` gives a new container.
 			const engine = this._getConnectionEngine(connectionId);
-			const existing = await this._runDocker(['ps', '-a', '--format', '{{.State}}', ...idLabels.flatMap(label => ['--filter', `label=${label}`])], token, engine);
-			if (existing.code !== 0) {
-				throw new Error(`Cannot list Docker containers (exit ${existing.code}): ${existing.stderr}`);
-			}
-			const states = existing.stdout.split(/\r?\n/).filter(state => state.trim());
+			const { idLabels, states } = await this._getFolderContainerStates(folderContainer, engine, token);
 			keepExistingFolders = states.some(isDevContainerRunning);
 			if (states.length) {
 				this._logService.info(`${LOG_PREFIX} Keeping existing container mounts; only new containers keep user state on a volume`);
@@ -897,7 +1019,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private async _runUserCommands(connectionId: string, selectorArgs: readonly string[], token: CancellationToken, environment: NodeJS.ProcessEnv | undefined, errorValues: IDevContainerStateErrorValues): Promise<void> {
 		const result = await this._runDevContainerStage(connectionId, 'userCommands', true, ['run-user-commands', ...DEV_CONTAINER_LOG_ARGS, ...selectorArgs], token, environment, parseDevContainerUserCommandsResult, errorValues);
 		if (!result.parsed) {
-			throw new Error(localize('devContainerAgentHost.lifecycleFailed', "Dev Container lifecycle commands failed: {0}", result.stdout.trim() || result.stderr.trim()));
+			throw new Error(getDevContainerCliErrorResultMessage(result.stdout) ?? localize('devContainerAgentHost.lifecycleFailed', "Dev Container lifecycle commands failed: {0}", result.stdout.trim() || result.stderr.trim()));
 		}
 	}
 
@@ -920,9 +1042,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		}
 		const parsed = parse(result.stdout);
 		const succeeded = result.code === 0 && parsed !== undefined;
-		this._onDidReportUserState.fire(succeeded
-			? { connectionId, stage, outcome: 'succeeded', ...lifecycle }
-			: { connectionId, stage, outcome: 'failed', reason: result.code !== 0 ? 'exitCode' : 'result', exitCode: result.code, errorCause: getDevContainerUpErrorCause(parseDevContainerErrorResult(result.stdout), result.stderr), ...lifecycle, ...persistUserState ? { errorMessage: getDevContainerCliErrorMessage(result.stdout, result.stderr, errorValues) } : {} });
+		if (succeeded) {
+			this._onDidReportUserState.fire({ connectionId, stage, outcome: 'succeeded', ...lifecycle });
+		} else {
+			const errorCause = getDevContainerUpErrorCause(parseDevContainerErrorResult(result.stdout), result.stderr);
+			// The connection attempt fails with an error that no longer has the CLI's error result.
+			this._setConnectStage(connectionId, stage, errorCause);
+			this._onDidReportUserState.fire({ connectionId, stage, outcome: 'failed', reason: result.code !== 0 ? 'exitCode' : 'result', exitCode: result.code, errorCause, ...lifecycle, ...persistUserState ? { errorMessage: getDevContainerCliErrorMessage(result.stdout, result.stderr, errorValues) } : {} });
+		}
 		return { stdout: result.stdout, stderr: result.stderr, code: result.code, parsed: succeeded ? parsed : undefined };
 	}
 
@@ -1403,7 +1530,24 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			if (result.code !== 0) {
 				throw new Error(`Cannot list Docker containers (exit ${result.code}): ${result.stderr}`);
 			}
-			return parseDevContainerFolderContainers(result.stdout, process.platform);
+			const wslWindowsPaths = this._isWsl() ? new Map<string, string>() : undefined;
+			if (wslWindowsPaths) {
+				await Promise.all(getWslFolderContainerCandidates(result.stdout).map(async folder => {
+					try {
+						const windowsPath = await this._getWslWindowsPath(folder, tokenSource.token);
+						if (windowsPath !== undefined) {
+							wslWindowsPaths.set(folder, windowsPath);
+						}
+					} catch (error) {
+						if (isCancellationError(error)) {
+							throw error;
+						}
+						// The folder's containers with the extension's labels aren't listed, while its others are.
+						this._logService.warn(`${LOG_PREFIX} Cannot list a WSL folder's containers that Dev Containers labeled with its Windows path`, getErrorMessage(error));
+					}
+				}));
+			}
+			return parseDevContainerFolderContainers(result.stdout, process.platform, wslWindowsPaths);
 		} finally {
 			clearTimeout(timer);
 			tokenSource.dispose();
@@ -1411,24 +1555,101 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/**
-	 * Whether the container that `up` reuses for the folder and its selected configuration file runs. Another
-	 * configuration file's container may run while that one is stopped, and `up` would start it.
+	 * Finds the containers that `up` reuses for the folder and its selected configuration file. In WSL, Dev Containers
+	 * labels the container of a folder that it opens from a WSL window with the folder's Windows path, so that container
+	 * is shared with such windows. A container with the CLI's default labels, which earlier versions created, is used
+	 * until one with the extension's labels exists, and a new container gets the extension's labels.
 	 */
-	private async _isFolderContainerRunning(workspaceFolder: string, configuration: Promise<string>, engine: DevContainerEngine, token: CancellationToken): Promise<boolean> {
+	private async _findFolderContainer(workspaceFolder: string, configuration: Promise<string>, engine: DevContainerEngine, token: CancellationToken): Promise<IDevContainerFolderContainer> {
 		const { configPath } = parseDevContainerSandboxConfiguration(await configuration);
-		const idLabels = getDefaultDevContainerIdLabels(process.platform, workspaceFolder, configPath);
+		const defaultIdLabels = getDefaultDevContainerIdLabels(process.platform, workspaceFolder, configPath);
+		const windowsFolder = await this._getWslWindowsPath(workspaceFolder, token);
+		if (windowsFolder === undefined) {
+			return { idLabels: defaultIdLabels, explicitIdLabels: false, states: await this._listContainerStates(defaultIdLabels, engine, token) };
+		}
+		const wslIdLabels = getWslDevContainerIdLabels(windowsFolder, configPath);
+		const states = await this._listContainerStates(wslIdLabels, engine, token);
+		const defaultStates = states.length ? [] : await this._listContainerStates(defaultIdLabels, engine, token);
+		return defaultStates.length
+			? { idLabels: defaultIdLabels, explicitIdLabels: false, states: defaultStates }
+			: { idLabels: wslIdLabels, explicitIdLabels: true, states };
+	}
+
+	private async _listContainerStates(idLabels: readonly string[], engine: DevContainerEngine, token: CancellationToken): Promise<string[]> {
 		const result = await this._runDocker(['ps', '-a', '--format', '{{.State}}', ...idLabels.flatMap(label => ['--filter', `label=${label}`])], token, engine);
 		if (result.code !== 0) {
 			throw new Error(`Cannot list Docker containers (exit ${result.code}): ${result.stderr}`);
 		}
-		const states = result.stdout.split(/\r?\n/).filter(state => state.trim());
+		return result.stdout.split(/\r?\n/).filter(state => state.trim());
+	}
+
+	/**
+	 * `--id-label` arguments selecting the folder's container for each CLI call, unless it has the CLI's default labels.
+	 * Failing to find the container, including when its configuration can't be read, fails the connection, as `up` with
+	 * other labels could create a second container.
+	 */
+	private async _getIdLabelArgs(folderContainer: Lazy<Promise<IDevContainerFolderContainer>>): Promise<readonly string[]> {
+		const { idLabels, explicitIdLabels } = await folderContainer.value;
+		return explicitIdLabels ? idLabels.flatMap(label => ['--id-label', label]) : [];
+	}
+
+	/**
+	 * Whether this host runs in WSL for windows on Windows, whose Dev Containers extension labels the containers of the
+	 * host's folders with their Windows paths. A desktop's shared process doesn't, even in WSL: its windows run there.
+	 */
+	protected _isWsl(): boolean {
+		return false;
+	}
+
+	/**
+	 * The Windows path with which Dev Containers labels the container of a folder in the WSL distribution's file system
+	 * that it opens from a WSL window: `wslpath -w` output, such as `\\wsl.localhost\Ubuntu\home\me\project`. Undefined
+	 * outside WSL and for folders on Windows drives, such as `/mnt/c/project`, whose containers Dev Containers labels like
+	 * those of Windows folders. Throws if `wslpath` fails, as the folder's container could then not be found.
+	 */
+	private async _getWslWindowsPath(folder: string, token: CancellationToken): Promise<string | undefined> {
+		if (!this._isWsl()) {
+			return undefined;
+		}
+		const linuxFolder = posix.resolve(folder);
+		if (this._wslWindowsPaths.has(linuxFolder)) {
+			return this._wslWindowsPaths.get(linuxFolder);
+		}
+		const result = await this._runLocalCommand('wslpath', ['-w', linuxFolder], process.env, token);
+		const windowsPath = result.stdout.trim();
+		if (result.code !== 0 || !windowsPath) {
+			throw new Error(`Cannot get the Windows path of a WSL folder (exit ${result.code}): ${result.stderr.trim()}`);
+		}
+		// Like `isWslPath` in Dev Containers.
+		const labelPath = /^\\\\wsl(?:\.localhost|\$)?\\/i.test(windowsPath) ? windowsPath : undefined;
+		this._wslWindowsPaths.set(linuxFolder, labelPath);
+		return labelPath;
+	}
+
+	/**
+	 * The folder's container, with current states: states from an earlier lookup, such as the one that selects its labels
+	 * in WSL, are queried again, as another client may have started or stopped the container since.
+	 */
+	private async _getFolderContainerStates(folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, engine: DevContainerEngine, token: CancellationToken): Promise<IDevContainerFolderContainer> {
+		const lookedUp = folderContainer.hasValue;
+		const container = await folderContainer.value;
+		return lookedUp ? { ...container, states: await this._listContainerStates(container.idLabels, engine, token) } : container;
+	}
+
+	/**
+	 * Whether the containers that `up` reuses for the folder and its selected configuration file run. Another
+	 * configuration file's container may run while that one is stopped, and `up` would start it.
+	 */
+	private async _isFolderContainerRunning(folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, engine: DevContainerEngine, token: CancellationToken): Promise<boolean> {
+		const { states } = await this._getFolderContainerStates(folderContainer, engine, token);
 		return states.length > 0 && states.every(isDevContainerRunning);
 	}
 
 	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
 		const available = await this._getAvailableEngines();
-		// With one engine, there is no other engine to keep using.
-		const existing = source !== undefined && available.length > 1 ? (await this._findExistingEngine(source, available)).existing : undefined;
+		// With Docker alone, there is no other engine to keep using. A WSLc container is reported even without Docker, since
+		// clients that do not create new WSLc containers still keep using existing ones.
+		const existing = source !== undefined && (available.length > 1 || available.includes('wslc')) ? (await this._findExistingEngine(source, available)).existing : undefined;
 		return { available, ...(existing ? { existing } : {}) };
 	}
 
@@ -1632,9 +1853,9 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	private async _getEngineExecutable(engine: DevContainerEngine): Promise<string> {
 		const executable = await this._resolveEngineExecutable(engine);
 		if (!executable) {
-			throw new Error(engine === 'wslc'
+			throw tagConnectFailure(new Error(engine === 'wslc'
 				? localize('devContainerAgentHost.wslcUnavailable', "WSL containers (wslc) are not available.")
-				: localize('devContainerAgentHost.dockerUnavailable', "Docker is not available."));
+				: localize('devContainerAgentHost.dockerUnavailable', "Docker is not available.")), 'engineUnavailable');
 		}
 		return executable;
 	}
@@ -1799,6 +2020,10 @@ export class RemoteDevContainerAgentHostService extends DevContainerAgentHostSer
 		return Promise.resolve(process.env);
 	}
 
+	protected override _isWsl(): boolean {
+		return process.platform === 'linux' && !!process.env.WSL_DISTRO_NAME;
+	}
+
 	/**
 	 * Refreshes Copilot's shared bundle before each CLI run. Agent Host roots include its `NODE_EXTRA_CA_CERTS` file;
 	 * native roots are loaded once and client roots once per connection.
@@ -1848,21 +2073,6 @@ function parseDevContainerUserCommandsResult(output: string): true | undefined {
 	}) || undefined;
 }
 
-/** The error result a failed Dev Container CLI command wrote to stdout. */
-function parseDevContainerErrorResult(stdout: string): { readonly description?: string; readonly message?: string } | undefined {
-	for (const line of stdout.trim().split('\n').reverse()) {
-		try {
-			const { content, error } = devContainerErrorResultValidator.validate(JSON.parse(line));
-			if (!error) {
-				return content;
-			}
-		} catch {
-			// Continue scanning earlier output lines.
-		}
-	}
-	return undefined;
-}
-
 /** A failed Dev Container CLI command's error result and Docker daemon error, or its stderr, for telemetry. */
 export function getDevContainerCliErrorMessage(stdout: string, stderr: string, values?: IDevContainerStateErrorValues): string | undefined {
 	const result = parseDevContainerErrorResult(stdout);
@@ -1889,13 +2099,16 @@ export function parseDevContainerMounts(output: string): readonly IDevContainerM
 }
 
 /**
- * Reads the containers listed with {@link devContainerFolderContainerFormat} and keeps those whose id labels are the
- * defaults for their folder and one of its default configuration files, which a connection with the folder's path
- * reuses. Others would get a container of their own: for example, Dev Containers labels a WSL folder's container with
- * the folder's Windows UNC path and its configuration file's Linux path. A folder runs if any of its containers runs.
+ * The id labels Dev Containers gives the container of a WSL folder that it opens from a WSL window: the folder's Windows
+ * path and the configuration file's Linux path.
  */
-export function parseDevContainerFolderContainers(output: string, platform: string): { readonly workspaceFolder: string; readonly running: boolean }[] {
-	const containers: (readonly [workspaceFolder: string, configFile: string, state: string])[] = [];
+function getWslDevContainerIdLabels(windowsFolder: string, configFile: string): string[] {
+	return [`devcontainer.local_folder=${windowsFolder}`, `devcontainer.config_file=${configFile}`];
+}
+
+/** Reads the folder and configuration file id labels and the state of each container listed with {@link devContainerFolderContainerFormat}. */
+function parseDevContainerFolderContainerLabels(output: string): (readonly [localFolder: string, configFile: string, state: string])[] {
+	const containers: (readonly [string, string, string])[] = [];
 	for (const line of output.split(/\r?\n/)) {
 		let value: unknown;
 		try {
@@ -1904,11 +2117,32 @@ export function parseDevContainerFolderContainers(output: string, platform: stri
 			continue;
 		}
 		if (Array.isArray(value) && value.length === 3 && value.every(item => typeof item === 'string')) {
-			const [workspaceFolder, configFile, state] = value;
-			containers.push([workspaceFolder, configFile, state]);
+			containers.push([value[0], value[1], value[2]]);
 		}
 	}
-	return getDevContainerFolders(containers, platform);
+	return containers;
+}
+
+/** The Linux folder whose default configuration file a `devcontainer.config_file` label names. */
+function getDefaultConfigFileFolder(configFile: string): string | undefined {
+	if (!posix.isAbsolute(configFile)) {
+		return undefined;
+	}
+	const folder = posix.basename(configFile) === '.devcontainer.json' ? posix.dirname(configFile) : posix.dirname(posix.dirname(configFile));
+	return [posix.join(folder, '.devcontainer', 'devcontainer.json'), posix.join(folder, '.devcontainer.json')].includes(configFile) ? folder : undefined;
+}
+
+/** The Linux folders of listed containers that Dev Containers may have labeled with the folders' Windows paths. */
+function getWslFolderContainerCandidates(output: string): string[] {
+	const folders = parseDevContainerFolderContainerLabels(output)
+		.filter(([localFolder]) => !posix.isAbsolute(localFolder))
+		.map(([, configFile]) => getDefaultConfigFileFolder(configFile));
+	return [...new Set(folders.filter(folder => folder !== undefined))];
+}
+
+/** Reads the folder containers listed with {@link devContainerFolderContainerFormat}, see {@link getDevContainerFolders}. */
+export function parseDevContainerFolderContainers(output: string, platform: string, wslWindowsPaths?: ReadonlyMap<string, string>): { readonly workspaceFolder: string; readonly running: boolean }[] {
+	return getDevContainerFolders(parseDevContainerFolderContainerLabels(output), platform, wslWindowsPaths);
 }
 
 const wslcFolderContainersValidator = vArray(vObj({
@@ -1931,17 +2165,40 @@ function parseWslcFolderContainers(output: string, platform: string): { readonly
 	return error ? undefined : getDevContainerFolders(content.map(({ Config: { Labels: labels }, State }) => [labels['devcontainer.local_folder'], labels['devcontainer.config_file'], State.Status] as const), platform);
 }
 
-function getDevContainerFolders(containers: readonly (readonly [workspaceFolder: string, configFile: string, state: string])[], platform: string): { readonly workspaceFolder: string; readonly running: boolean }[] {
+/**
+ * Keeps the folder containers whose id labels are the defaults for their folder and one of its default configuration
+ * files, which a connection with the folder's path reuses. Others would get a container of their own. In WSL, given the
+ * Windows paths of folders, this also keeps those with the id labels Dev Containers gives the containers of WSL folders,
+ * which a connection with the same configuration file prefers, so only their states count when a configuration file has
+ * both. A folder runs if any of its counted containers runs.
+ */
+function getDevContainerFolders(containers: readonly (readonly [localFolder: string, configFile: string, state: string])[], platform: string, wslWindowsPaths?: ReadonlyMap<string, string>): { readonly workspaceFolder: string; readonly running: boolean }[] {
 	const path = platform === 'win32' ? win32 : posix;
-	const folders = new Map<string, boolean>();
-	for (const [workspaceFolder, configFile, state] of containers) {
-		const labels = [`devcontainer.local_folder=${workspaceFolder}`, `devcontainer.config_file=${configFile}`];
-		const usesDefaults = !!workspaceFolder && path.isAbsolute(workspaceFolder)
-			&& [path.join(workspaceFolder, '.devcontainer', 'devcontainer.json'), path.join(workspaceFolder, '.devcontainer.json')]
-				.some(defaultConfigFile => equals(getDefaultDevContainerIdLabels(platform, workspaceFolder, defaultConfigFile), labels));
-		if (usesDefaults) {
-			folders.set(workspaceFolder, folders.get(workspaceFolder) || state.trim().toLowerCase() === 'running');
+	const configs = new Map<string, { readonly workspaceFolder: string; running: boolean; wsl: boolean }>();
+	for (const [localFolder, configFile, state] of containers) {
+		const labels = [`devcontainer.local_folder=${localFolder}`, `devcontainer.config_file=${configFile}`];
+		const usesDefaults = !!localFolder && path.isAbsolute(localFolder)
+			&& [path.join(localFolder, '.devcontainer', 'devcontainer.json'), path.join(localFolder, '.devcontainer.json')]
+				.some(defaultConfigFile => equals(getDefaultDevContainerIdLabels(platform, localFolder, defaultConfigFile), labels));
+		const wslFolder = !usesDefaults && wslWindowsPaths ? getDefaultConfigFileFolder(configFile) : undefined;
+		const wsl = wslFolder !== undefined && wslWindowsPaths?.get(wslFolder) === localFolder;
+		const workspaceFolder = usesDefaults ? localFolder : wsl ? wslFolder : undefined;
+		if (workspaceFolder === undefined) {
+			continue;
 		}
+		const running = state.trim().toLowerCase() === 'running';
+		// The folder and which of its default configuration files the container is for.
+		const key = JSON.stringify([workspaceFolder, /[\\/]\.devcontainer\.json$/.test(configFile)]);
+		const config = configs.get(key);
+		if (!config || (wsl && !config.wsl)) {
+			configs.set(key, { workspaceFolder, running, wsl });
+		} else if (wsl === config.wsl) {
+			config.running ||= running;
+		}
+	}
+	const folders = new Map<string, boolean>();
+	for (const { workspaceFolder, running } of configs.values()) {
+		folders.set(workspaceFolder, folders.get(workspaceFolder) || running);
 	}
 	return [...folders].map(([workspaceFolder, running]) => ({ workspaceFolder, running }));
 }

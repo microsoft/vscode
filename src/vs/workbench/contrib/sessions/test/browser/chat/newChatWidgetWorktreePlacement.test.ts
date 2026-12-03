@@ -13,6 +13,7 @@ import { IContextKeyService } from '../../../../../../platform/contextkey/common
 import { URI } from '../../../../../../base/common/uri.js';
 import { extUri } from '../../../../../../base/common/resources.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -187,6 +188,7 @@ suite('NewChatWidget new worktree placement', () => {
 				return { session: next, trustDeclined: false };
 			},
 			configurationService: new TestConfigurationService({ 'chat.editorWindow.enableWorktree': true }),
+			agentsModeService: new NullAgentsModeService(),
 			uriIdentityService: upcastPartial<IUriIdentityService>({ extUri }),
 			newSessionComposerService: upcastPartial<INewSessionComposerService>({ notifyUserWorkspaceSelection: () => { } }),
 		});
@@ -271,6 +273,7 @@ suite('NewChatWidget New Worktree offer', () => {
 			worktreeSendChoiceService: upcastPartial<INewSessionWorktreeSendChoiceService>({ provider: constObservable(provider) }),
 			contextKeyService: upcastPartial<IContextKeyService>({ onDidChangeContext: Event.None, contextMatchesRules: () => true }),
 			configurationService: new TestConfigurationService({ 'chat.editorWindow.enableWorktree': worktreeSupport, 'chat.viewSessions.sessionsList.enabled': false }),
+			agentsModeService: new NullAgentsModeService(),
 		}) as INewChatWidgetInternals;
 		const checkbox = widget._createNewWorktreeCheckboxVisible(newWorktree, constObservable([folder])).get();
 		const inPicker = widget._getPickerNewWorktree(newWorktree).isAvailable();

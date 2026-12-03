@@ -7,8 +7,7 @@ import { localize2 } from '../../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
-
-// The 0.6.7 extension's "Open Settings" (CLIENTS.md 6.11): the settings that write the runtime's options.
+import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 
 const category = localize2('nextActionPrediction.category', "Next Action Prediction");
 
@@ -18,6 +17,7 @@ registerAction2(class OpenNextActionPredictionSettingsAction extends Action2 {
 			id: 'chat.nextActionPrediction.openSettings',
 			title: localize2('nextActionPrediction.openSettings', "Open Settings"),
 			category,
+			precondition: ChatContextKeys.enabled,
 			f1: true,
 		});
 	}

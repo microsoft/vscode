@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { observableValue } from '../../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -18,6 +19,7 @@ import { IChatViewHostService, IChatViewHostSessionStart } from '../../../browse
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { IResourceEditorInput } from '../../../../../../platform/editor/common/editor.js';
 import { AgentSessionProviders, AgentSessionsViewerOrientation, IAgentSessionsControl } from '../../../browser/agentSessions/agentSessions.js';
 import { ChatSessionPosition, openChatSessionAndSend } from '../../../browser/chatSessions/chatSessions.contribution.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
@@ -84,6 +86,7 @@ suite('Open Chat', () => {
 		let sendKind: 'sent' | 'failed' = 'sent';
 		let startFails = false;
 		let composerAvailable = true;
+		const newChatsOpenInEditor = observableValue('newChatsOpenInEditor', false);
 		const prepared = URI.from({ scheme: AgentSessionProviders.AgentHostCopilot, path: '/untitled-prepared' });
 		const materialized = URI.from({ scheme: AgentSessionProviders.AgentHostCopilot, path: '/session-1' });
 		const composer = upcastPartial<IChatWidget>({
@@ -92,6 +95,7 @@ suite('Open Chat', () => {
 		});
 		// A host that shows only sessions whose request ran, such as the Agents view, and holds the session's model meanwhile
 		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({
+			newChatsOpenInEditor,
 			startSession: async (resource, options) => {
 				calls.push({ start: resource.toString(), local: options.local });
 				if (startFails) {
@@ -128,6 +132,10 @@ suite('Open Chat', () => {
 		for (const service of services) {
 			instantiationService.stub(service, {});
 		}
+		instantiationService.stub(IEditorService, 'openEditor', async (input: IResourceEditorInput) => {
+			calls.push({ editor: input.resource?.toString(), pinned: input.options?.pinned });
+			return undefined;
+		});
 		const open = (type: string, sessionResource?: URI, chatSendOptions?: Parameters<typeof openChatSessionAndSend>[2]) => instantiationService.invokeFunction(accessor => openChatSessionAndSend(accessor, { type, displayName: type, position: ChatSessionPosition.Sidebar, sessionResource }, chatSendOptions));
 		const plain = { prompt: 'review this', attachedContext: [upcastPartial<IChatRequestVariableEntry>({ id: 'file' })] };
 		const start = { start: prepared.toString(), local: false };
@@ -144,6 +152,8 @@ suite('Open Chat', () => {
 		await run('opened', AgentSessionProviders.AgentHostCopilot, prepared);
 		startFails = true;
 		await run('notShown', AgentSessionProviders.AgentHostCopilot, prepared, plain);
+		newChatsOpenInEditor.set(true, undefined);
+		await run('editorArea', AgentSessionProviders.AgentHostCopilot, prepared);
 
 		assert.deepStrictEqual(steps, {
 			sent: { result: { resource: materialized, sendOutcome: 'sent' }, calls: [start, 'hold', send, { moved: materialized.toString() }, { complete: materialized.toString(), sent: true }, 'release'] },
@@ -158,6 +168,7 @@ suite('Open Chat', () => {
 			opened: { result: { resource: prepared, sendOutcome: 'none' }, calls: [start, 'hold', { complete: prepared.toString(), sent: false }, 'release'] },
 			// A host that cannot show it opens nothing and sends nothing
 			notShown: { result: undefined, calls: [start] },
+			editorArea: { result: { resource: prepared, sendOutcome: 'none' }, calls: [{ editor: prepared.toString(), pinned: true }] },
 		});
 	});
 
