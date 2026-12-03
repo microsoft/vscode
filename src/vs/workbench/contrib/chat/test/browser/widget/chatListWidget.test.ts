@@ -189,11 +189,13 @@ suite('ChatListWidget', () => {
 				instantiationService.stub(IContextKeyService, store.add(instantiationService.createInstance(ContextKeyService)));
 				instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
 			});
+			// Like the setting that turns Continue on on and off.
+			const enabled = contextKeyService.createKey<boolean>('test.persistentFooterActionEnabled', true);
 			if (persistent) {
 				// Like Continue on Web, offered only on the last complete response.
 				store.add(registerAction2(class extends Action2 {
 					constructor() {
-						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when: ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key) } });
+						super({ id: 'test.persistentFooterAction', title: 'Persistent', icon: Codicon.globe, menu: { id: MenuId.ChatMessageFooter, group: 'navigation', when: ContextKeyExpr.and(ContextKeyExpr.has('test.persistentFooterActionEnabled'), ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastCompleteResponseId.key)) } });
 					}
 					run() { }
 				}));
@@ -240,11 +242,19 @@ suite('ChatListWidget', () => {
 			widget.refresh();
 			states.push(await state());
 
+			// The rendered response follows its toolbar's menu, without a refresh of the list.
+			enabled.set(false);
+			states.push(await state());
+			enabled.set(true);
+			states.push(await state());
+
 			// Without a persistent action, only the last row's toolbar shows.
 			assert.deepStrictEqual(states, [
 				{ key: 'Answer', visible: ['Answer'] },
 				{ key: 'Answer', visible: persistent ? ['Answer'] : [] },
 				{ key: 'Running', visible: ['Running'] },
+				{ key: 'Running', visible: persistent ? ['Running'] : [] },
+				{ key: 'Running', visible: [] },
 				{ key: 'Running', visible: persistent ? ['Running'] : [] },
 			]);
 		});
