@@ -532,10 +532,10 @@ export function pullRequestBody(previousVersion: string, version: string, runtim
 	return [
 		`Bumps \`${SDK}\` from \`${previousVersion}\` to \`${version}\`, with Copilot runtime \`${runtimeVersion}\`, in \`package.json\`, \`remote/package.json\` and both pnpm lockfiles.`,
 		'',
-		`The [Copilot SDK bump workflow](${runUrl}) opened this draft. It took the version from public npm after checking the registry signatures of the SDK and its platform packages, and checked that the lockfiles changed only those packages. An agent following the \`bump-copilot-sdk\` skill now adapts the code and the Agent Host tests on this branch, and adds its findings below.`,
+		`The [Copilot SDK bump workflow](${runUrl}) opened this draft. It took the version from public npm after checking the registry signatures of the SDK and its platform packages, and checked that the lockfiles changed only those packages. An agent following the \`bump-copilot-sdk\` skill now adapts the code and the Agent Host tests on this branch, and reports its findings in a comment.`,
 		'',
 		'**Before merging, a maintainer:**',
-		'- reviews the agent\'s commits and anything it lists under **Needs human review**;',
+		'- reviews the agent\'s commits and anything its comment lists under **Needs human review**;',
 		'- starts CI, which doesn\'t start on its own for this pull request: close and reopen it, or push a commit;',
 		'- queues an SDK Validation build (pipeline 720) on this branch, as the `bump-copilot-sdk` skill describes.',
 	].join('\n');
