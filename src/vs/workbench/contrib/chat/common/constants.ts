@@ -257,6 +257,14 @@ export const enum WelcomeSignInStyle {
 	GitHubCard = 'githubCard',
 	/** A card at the bottom of the page that sums up what signing in brings in one sentence. */
 	CompactCard = 'compactCard',
+	/** A card at the bottom of the page that leads with the AI models that GitHub Copilot offers, then agents and GitHub. */
+	ModelsCard = 'modelsCard',
+	/** Like {@link GitHubCard}, but its GitHub Copilot benefit names the AI models that GitHub Copilot offers. */
+	GitHubModelsCard = 'githubModelsCard',
+	/** Like {@link CopilotCard}, but it names the AI models that GitHub Copilot offers instead of its free features. */
+	CopilotModelsCard = 'copilotModelsCard',
+	/** Like {@link CompactCard}, but its sentence names the AI models that GitHub Copilot offers. */
+	CompactModelsCard = 'compactModelsCard',
 }
 
 /** Reads the sign-in style, falling back to the setting's default, {@link WelcomeSignInStyle.Button}. */
@@ -266,6 +274,10 @@ export function getWelcomeSignInStyle(configurationService: IConfigurationServic
 		case WelcomeSignInStyle.CopilotCard:
 		case WelcomeSignInStyle.GitHubCard:
 		case WelcomeSignInStyle.CompactCard:
+		case WelcomeSignInStyle.ModelsCard:
+		case WelcomeSignInStyle.GitHubModelsCard:
+		case WelcomeSignInStyle.CopilotModelsCard:
+		case WelcomeSignInStyle.CompactModelsCard:
 			return style;
 		default:
 			return WelcomeSignInStyle.Button;

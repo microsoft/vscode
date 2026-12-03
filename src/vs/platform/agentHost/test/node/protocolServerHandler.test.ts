@@ -2787,13 +2787,13 @@ suite('ProtocolServerHandler', () => {
 		assert.deepStrictEqual({ codes, calls }, { codes: operations.map(() => JsonRpcErrorCodes.InvalidParams), calls: [] });
 	});
 
-	test('local ingress enables plugin management without enabling general host administration', async () => {
+	test('local ingress enables customization management without enabling general host administration', async () => {
 		const { calls } = enablePluginManagement();
 		const catalog = enableCatalogManagement();
 		const localServer = disposables.add(new MockProtocolServer());
 		disposables.add(new ProtocolServerHandler(
 			agentService, stateManager, localServer,
-			{ allowExtensionMethods: false, allowPluginManagement: true, allowCatalogManagement: true },
+			{ allowExtensionMethods: false, allowCustomizationManagement: true },
 			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 		));
@@ -2830,7 +2830,7 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
-	for (const mode of ['relay', 'passive', 'scoped', 'disabled', 'unavailable', 'local-relay', 'local-passive'] as const) {
+	for (const mode of ['relay', 'passive', 'scoped', 'disabled', 'customizations-disabled', 'unavailable', 'local-relay', 'local-passive'] as const) {
 		test(`does not advertise or execute plugin management for ${mode} connections`, async () => {
 			const { calls } = enablePluginManagement();
 			const catalog = enableCatalogManagement();
@@ -2841,7 +2841,7 @@ suite('ProtocolServerHandler', () => {
 			const localServer = disposables.add(new MockProtocolServer());
 			disposables.add(new ProtocolServerHandler(
 				agentService, stateManager, localServer,
-				{ allowExtensionMethods: mode !== 'disabled' && !mode.startsWith('local-'), ...(mode.startsWith('local-') ? { allowPluginManagement: true, allowCatalogManagement: true } : {}), ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
+				{ allowExtensionMethods: mode !== 'disabled' && !mode.startsWith('local-'), ...(mode.startsWith('local-') ? { allowCustomizationManagement: true } : {}), ...(mode === 'customizations-disabled' ? { allowCustomizationManagement: false } : {}), ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
 				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 			));
@@ -2859,7 +2859,7 @@ suite('ProtocolServerHandler', () => {
 			}
 			assert.deepStrictEqual({ capability: supportsAgentHostPluginManagement(initialized.result as InitializeResult), calls, responses }, {
 				capability: false, calls: [],
-				responses: Array(9).fill(mode === 'disabled' || mode === 'unavailable' ? JsonRpcErrorCodes.MethodNotFound : JsonRpcErrorCodes.InvalidRequest),
+				responses: Array(9).fill(mode === 'disabled' || mode === 'customizations-disabled' || mode === 'unavailable' ? JsonRpcErrorCodes.MethodNotFound : JsonRpcErrorCodes.InvalidRequest),
 			});
 			for (const [index, method] of [SearchCustomizationMarketplaceMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, ApplyCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, AddMcpServerConfigurationMethod].entries()) {
 				const response = waitForResponse(transport, index + 40);

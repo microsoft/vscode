@@ -681,9 +681,8 @@ export interface IProtocolServerConfig {
 	 * methods such as `vscode/removeSessionArtifact` are always available.
 	 */
 	readonly allowExtensionMethods?: boolean;
-	/** Allows only the plugin-management extension requests when general host-control methods are disabled. */
-	readonly allowPluginManagement?: boolean;
-	readonly allowCatalogManagement?: boolean;
+	/** Allows plugin, catalog and MCP management independently of host control. Defaults to {@link allowExtensionMethods}. */
+	readonly allowCustomizationManagement?: boolean;
 	/**
 	 * Shuts the host process down so its launcher starts it again. Offered to
 	 * direct clients through `vscode/restartAgentHost` only when set, because
@@ -4217,7 +4216,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _supportsCatalogManagement(transport: IProtocolTransport): boolean {
-		return (this._config.allowCatalogManagement ?? this._config.allowExtensionMethods !== false)
+		return (this._config.allowCustomizationManagement ?? this._config.allowExtensionMethods !== false)
 			&& transport.relayClientId === undefined && !transport.relayPassive
 			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
 			&& !!this._agentService.searchCustomizationMarketplace && !!this._agentService.listCustomizationInstallations
@@ -4262,7 +4261,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _supportsPluginManagement(transport: IProtocolTransport): boolean {
-		return (this._config.allowPluginManagement ?? this._config.allowExtensionMethods !== false)
+		return (this._config.allowCustomizationManagement ?? this._config.allowExtensionMethods !== false)
 			&& transport.relayClientId === undefined && !transport.relayPassive
 			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
 			&& !!this._agentService.installPlugin && !!this._agentService.listPluginInstallations
@@ -4616,10 +4615,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === CompleteSavedChatContinuationExtensionMethod) {
 			return this._handleCompleteSavedChatContinuationRequest(client, params);
 		}
-		if (isCatalogManagementMethod(method) && this._config.allowCatalogManagement === true) {
+		if (isCatalogManagementMethod(method) && this._config.allowCustomizationManagement === true) {
 			return this._handleCatalogManagementRequest(client, method, params);
 		}
-		if (isPluginManagementMethod(method) && this._config.allowPluginManagement === true) {
+		if (isPluginManagementMethod(method) && this._config.allowCustomizationManagement === true) {
 			return this._handlePluginManagementRequest(client, method, params);
 		}
 		// A direct client may recheck certificate status without permission to change host trust.

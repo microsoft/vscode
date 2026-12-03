@@ -13,6 +13,7 @@ import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js'
 import { ToolBar } from '../../../../base/browser/ui/toolbar/toolbar.js';
 import { Action, IAction, Separator } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { asShownAccount } from '../../../../base/common/defaultAccount.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
@@ -426,7 +427,7 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 		if (comment.kind === AgentFeedbackKind.PRReview) {
 			return nls.localize('prCommentAuthor', "PR reviewer");
 		}
-		const accountName = this._defaultAccountService.currentDefaultAccount?.accountName;
+		const accountName = asShownAccount(this._defaultAccountService.currentDefaultAccount)?.accountName;
 		return accountName ? nls.localize('commentAuthor', "@{0}", accountName) : nls.localize('userCommentAuthor', "You");
 	}
 

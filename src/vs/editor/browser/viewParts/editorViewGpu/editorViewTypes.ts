@@ -60,6 +60,7 @@ export interface EditorViewConfig {
 	lineHighlightBorder?: number;
 	lineHighlightWidth?: number;
 	highlightLines?: number[];
+	highlightWrappedLines?: boolean;
 	highlightContent?: boolean;
 	highlightMargin?: boolean;
 	cursors?: CursorInput[];

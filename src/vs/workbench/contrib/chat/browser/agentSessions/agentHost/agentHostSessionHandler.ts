@@ -7790,7 +7790,17 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			);
 			// Compare the applied input, not a potentially lossy protocol round trip.
 			if (modelChanged || !equals(inputContent(syncedInputState), inputContent(localState))) {
-				// The pending outbound debounce will publish the local edit (last writer wins).
+				// The pending outbound debounce will publish the local edit (last writer wins). An agent
+				// selected elsewhere (another client, or the host) still applies unless this composer
+				// changed its agent too, so the local edit is published with the new agent.
+				const syncedAgent = draftState.synced?.agent?.uri;
+				if (remoteDraft && remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent) {
+					const mode = this._draftToInputState(sessionResource, remoteDraft)?.mode;
+					draftState.applyRemote(remoteDraft);
+					if (mode) {
+						inputModel.setState({ mode });
+					}
+				}
 				return;
 			}
 			draftState.applyRemote(remoteDraft);
