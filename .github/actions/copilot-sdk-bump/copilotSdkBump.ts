@@ -182,6 +182,12 @@ export function checkRelease(version: string, packuments: ReadonlyMap<string, IP
 			pending.push(`${name}@${version}`);
 			continue;
 		}
+		// The signature covers the manifest's own name and version, so a validly signed manifest of another
+		// package or version must not stand in for this one.
+		if (manifest.name !== name || manifest.version !== version) {
+			problems.push(`${name}@${version}: npm returned the manifest of ${JSON.stringify(manifest.name)}@${JSON.stringify(manifest.version)}`);
+			continue;
+		}
 		const problem = checkRegistrySignature(manifest, packument?.time?.[version], keys);
 		if (problem) {
 			problems.push(problem);
@@ -390,13 +396,14 @@ export async function findBumpPullRequest(github: IGitHub, owner: string, repo: 
 	return data.items.find(item => /copilot[ -]?sdk/i.test(item.title) && mentionsVersion.test(item.title))?.number;
 }
 
-async function branchExists(github: IGitHub, owner: string, repo: string, branch: string): Promise<boolean> {
+/** The commit at the head of `branch`, or undefined when there's no such branch. */
+async function branchCommit(github: IGitHub, owner: string, repo: string, branch: string): Promise<string | undefined> {
 	try {
-		await github.request('GET /repos/{owner}/{repo}/git/ref/{ref}', { owner, repo, ref: `heads/${branch}` });
-		return true;
+		const { data } = await github.request<{ readonly object: { readonly sha: string } }>('GET /repos/{owner}/{repo}/git/ref/{ref}', { owner, repo, ref: `heads/${branch}` });
+		return data.object.sha;
 	} catch (error) {
 		if ((error as { status?: number }).status === 404) {
-			return false;
+			return undefined;
 		}
 		throw error;
 	}
@@ -470,7 +477,7 @@ export async function detect(github: IGitHub, context: IContext, core: ICore, en
 		return;
 	}
 	const branch = `${BRANCH_PREFIX}${version}`;
-	if (await branchExists(github, owner, repo, branch)) {
+	if (await branchCommit(github, owner, repo, branch) !== undefined) {
 		core.info(`Branch ${branch} already exists.`);
 		return;
 	}
@@ -534,9 +541,21 @@ export function pullRequestBody(previousVersion: string, version: string, runtim
 	].join('\n');
 }
 
+/** The author of pull requests opened with a workflow's `GITHUB_TOKEN`. */
+const WORKFLOW_BOT = 'github-actions[bot]';
+
+interface IPullRequest {
+	readonly number: number;
+	readonly html_url: string;
+	readonly state: string;
+	readonly user: { readonly login: string } | null;
+}
+
 /**
  * `publish`: commits the verified bump on a new `copilot-sdk-bump/<version>` branch through the Git
- * data API, so the token never reaches git, and opens it as a labeled draft pull request.
+ * data API, so the token never reaches git, and opens it as a labeled draft pull request. A rerun of a
+ * failed `prepare` job resumes: it reuses the branch when it holds exactly this bump, and this workflow's
+ * open pull request from it, then labels it and sets the outputs that start the agent.
  */
 export async function publish(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
 	const { version, runtimeVersion, previousVersion } = requireVersions(env);
@@ -556,26 +575,51 @@ export async function publish(github: IGitHub, context: IContext, core: ICore, e
 	}
 	const { data: newTree } = await github.request<{ readonly sha: string }>('POST /repos/{owner}/{repo}/git/trees', { owner, repo, base_tree: baseCommit.tree.sha, tree });
 	const title = `agentHost: bump Copilot SDK to ${version}`;
-	const message = `${title}\n\nUpdates ${SDK} from ${previousVersion} to ${version} and copilotRuntimeVersion to ${runtimeVersion}, resolved from registry.npmjs.org.`;
-	const { data: commit } = await github.request<{ readonly sha: string }>('POST /repos/{owner}/{repo}/git/commits', { owner, repo, message, tree: newTree.sha, parents: [baseSha] });
 	const branch = `${BRANCH_PREFIX}${version}`;
-	await github.request('POST /repos/{owner}/{repo}/git/refs', { owner, repo, ref: `refs/heads/${branch}`, sha: commit.sha });
-	let pull: { readonly number: number; readonly html_url: string };
-	try {
-		const runUrl = `${env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
-		({ data: pull } = await github.request<{ readonly number: number; readonly html_url: string }>('POST /repos/{owner}/{repo}/pulls', {
-			owner, repo, title, head: branch, base: BASE_BRANCH, draft: true, body: pullRequestBody(previousVersion, version, runtimeVersion, runUrl),
-		}));
-	} catch (error) {
-		// Without a pull request, the branch would make every later run skip this version.
-		await github.request('DELETE /repos/{owner}/{repo}/git/refs/{ref}', { owner, repo, ref: `heads/${branch}` });
-		throw error;
+	let headSha = await branchCommit(github, owner, repo, branch);
+	let pull: IPullRequest | undefined;
+	if (headSha === undefined) {
+		const message = `${title}\n\nUpdates ${SDK} from ${previousVersion} to ${version} and copilotRuntimeVersion to ${runtimeVersion}, resolved from registry.npmjs.org.`;
+		const { data: commit } = await github.request<{ readonly sha: string }>('POST /repos/{owner}/{repo}/git/commits', { owner, repo, message, tree: newTree.sha, parents: [baseSha] });
+		await github.request('POST /repos/{owner}/{repo}/git/refs', { owner, repo, ref: `refs/heads/${branch}`, sha: commit.sha });
+		headSha = commit.sha;
+	} else {
+		// Git trees are content-addressed: the same tree on the same parent is exactly the bump verified now.
+		const { data: existing } = await github.request<{ readonly tree: { readonly sha: string }; readonly parents: readonly { readonly sha: string }[] }>('GET /repos/{owner}/{repo}/git/commits/{commit_sha}', { owner, repo, commit_sha: headSha });
+		if (existing.tree.sha !== newTree.sha || existing.parents.length !== 1 || existing.parents[0].sha !== baseSha) {
+			core.setFailed(`Branch ${branch} already exists and doesn't hold exactly this bump of ${baseSha}. Delete the branch, or finish the bump by hand.`);
+			return;
+		}
+		const { data: pulls } = await github.request<readonly IPullRequest[]>('GET /repos/{owner}/{repo}/pulls', { owner, repo, head: `${owner}:${branch}`, base: BASE_BRANCH, state: 'all', per_page: 100 });
+		if (pulls.some(candidate => candidate.user?.login !== WORKFLOW_BOT)) {
+			core.setFailed(`A pull request from ${branch} wasn't opened by this workflow. Finish the bump by hand.`);
+			return;
+		}
+		pull = pulls.find(candidate => candidate.state === 'open');
+		if (!pull && pulls.length > 0) {
+			core.setFailed(`Pull request #${pulls[0].number} from ${branch} was closed. Delete the branch to bump again.`);
+			return;
+		}
+		core.info(`Resuming the bump on ${branch}${pull ? ` and #${pull.number}` : ''}.`);
 	}
+	if (!pull) {
+		try {
+			const runUrl = `${env.GITHUB_SERVER_URL}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+			({ data: pull } = await github.request<IPullRequest>('POST /repos/{owner}/{repo}/pulls', {
+				owner, repo, title, head: branch, base: BASE_BRANCH, draft: true, body: pullRequestBody(previousVersion, version, runtimeVersion, runUrl),
+			}));
+		} catch (error) {
+			// Without a pull request, the branch would make every later run skip this version.
+			await github.request('DELETE /repos/{owner}/{repo}/git/refs/{ref}', { owner, repo, ref: `heads/${branch}` });
+			throw error;
+		}
+	}
+	// The agent can push to the pull request only while it has this label. Adding it again is a no-op.
 	await github.request('POST /repos/{owner}/{repo}/issues/{issue_number}/labels', { owner, repo, issue_number: pull.number, labels: [LABEL] });
-	core.info(`Opened ${pull.html_url}`);
+	core.info(`Bump pull request: ${pull.html_url}`);
 	core.setOutput('pr_number', String(pull.number));
 	core.setOutput('branch', branch);
-	core.setOutput('head_sha', commit.sha);
+	core.setOutput('head_sha', headSha);
 }
 
 export async function run(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
