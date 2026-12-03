@@ -805,7 +805,7 @@ extends:
               - template: build/azure-pipelines/common/sanity-tests.yml@self
                 parameters:
                   name: linux_amd64_containers
-                  displayName: Linux amd64 Containers
+                  displayName: Linux
                   poolName: 1es-ubuntu-22.04-x64
                   arch: amd64
                   containers:
@@ -857,7 +857,7 @@ extends:
               - template: build/azure-pipelines/common/sanity-tests.yml@self
                 parameters:
                   name: linux_arm64_containers
-                  displayName: Linux arm64 Containers
+                  displayName: Linux
                   poolName: 1es-azure-linux-3-arm64
                   arch: arm64
                   containers:
