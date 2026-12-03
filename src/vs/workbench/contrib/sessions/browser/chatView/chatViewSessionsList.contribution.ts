@@ -32,7 +32,7 @@ import { registerAgentsViewNewSessionActions } from '../agentsView/agentsChatPar
 import { ChatViewSessionsListProvider } from '../agentsView/chatViewSessionsList.js';
 import { IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
 import { ChatViewSessionsGroupingState, EditorWindowSessionsList } from '../agentsView/editorWindowSessionsList.js';
-import { ChatViewSessionsListContext, ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
+import { ChatViewSessionsListTitleContext } from '../views/sessionsView.js';
 import { registerSessionsListAccessibilityHelp } from '../views/sessionsListActions.js';
 import { ChatViewSessionsListAccessibilityHelp } from './chatViewSessionsListAccessibilityHelp.js';
 import { AccessibleViewRegistry } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
@@ -160,7 +160,7 @@ class ChatViewSessionsListFeature extends Disposable {
 		this._register(autorun(reader => sessionsOnlyContext.set(sessionsOnly.read(reader))));
 		this._register(toDisposable(() => sessionsOnlyContext.reset()));
 
-		const sessionsListContext = ChatViewSessionsListContext.bindTo(contextKeyService);
+		const sessionsListContext = ChatContextKeys.chatViewSessionsList.bindTo(contextKeyService);
 		sessionsListContext.set(true);
 		this._register(toDisposable(() => sessionsListContext.reset()));
 

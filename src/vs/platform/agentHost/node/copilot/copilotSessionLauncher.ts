@@ -1704,6 +1704,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
 		const hooksEnabled = areCopilotHooksEnabled(this._configurationService);
 		const repositoryHooksEnabled = hooksEnabled && plan.workspace?.kind !== 'virtual' && getCopilotWorkingDirectoryTrust(plan, workspaceTrust) !== undefined;
+		if (hooksEnabled && plan.workspace?.kind !== 'virtual' && plan.workingDirectory && !plan.workspaceless && !repositoryHooksEnabled) {
+			this._logService.info(`[Copilot:${plan.sessionId}] Repository hooks disabled because working directory is not trusted (workspaceTrust: ${workspaceTrust ? `enabled=${workspaceTrust.enabled}, trustedUris=${workspaceTrust.trustedUris.length}` : 'absent'})`);
+		}
 		const customAgentHooksEnabled = areCopilotCustomAgentHooksTrusted(plan, workspaceTrust);
 		const customAgentsPromise = plan.isEphemeral || plan.workspace?.kind === 'virtual' ? Promise.resolve([]) : toSdkCustomAgents(getCopilotCustomAgents(plan.snapshot), this._fileService, availableModelIds, undefined, hooksEnabled && customAgentHooksEnabled);
 		const byokPromise = this._resolveLaunchByokSessionConfig(plan, runtime.cancellationToken ?? CancellationToken.None);

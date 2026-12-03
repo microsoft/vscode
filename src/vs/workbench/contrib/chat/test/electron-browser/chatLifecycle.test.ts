@@ -6,11 +6,15 @@
 import assert from 'assert';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AgentHostResumeSessionsMode } from '../../../../../platform/agentHost/common/agentHostSchema.js';
+import { AgentHostResumeSessionsAfterRestartSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IConfirmation, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 import { AgentSessionProviders } from '../../browser/agentSessions/agentSessions.js';
 import { AgentSessionStatus } from '../../browser/agentSessions/agentSessionsModel.js';
-import { confirmSessionShutdown, getChatUnattendedRestartBlocker, getEffectiveSessionShutdownReason, shouldWarnForInFlightSessionShutdown, shouldWarnForSessionShutdown } from '../../electron-browser/chatLifecycle.js';
+import type { IChatInFlightRequest } from '../../common/chatService/chatService.js';
+import { confirmSessionShutdown, getChatUnattendedRestartBlocker, getEffectiveSessionShutdownReason, type IChatShutdownWork, shouldWarnForChatShutdown, shouldWarnForInFlightSessionShutdown, shouldWarnForSessionShutdown, willLocalAgentHostResumeWorkingChats } from '../../electron-browser/chatLifecycle.js';
 
 suite('ChatLifecycle', () => {
 	type TestSession = Parameters<typeof shouldWarnForSessionShutdown>[0];
@@ -60,6 +64,65 @@ suite('ChatLifecycle', () => {
 			{ name: 'completed', warnings: { close: false, load: false, reload: false, quit: false } },
 			{ name: 'needs input', warnings: { close: true, load: true, reload: true, quit: true } },
 		]);
+	});
+
+	test('asks the local Agent Host whether it continues its work only when nothing else would stop', async () => {
+		const copilot = AgentSessionProviders.AgentHostCopilot;
+		const scenarios: { readonly name: string; readonly work: IChatShutdownWork }[] = [
+			{ name: 'running Copilot request', work: { inFlightRequests: [{ sessionType: copilot, requestId: 'request' }], sessions: [createSession(copilot)] } },
+			{ name: 'running local session', work: { inFlightRequests: [{ sessionType: copilot, requestId: 'request' }], sessions: [createSession(copilot), createSession(AgentSessionProviders.Local)] } },
+			{ name: 'idle', work: { inFlightRequests: [], sessions: [createSession(copilot, AgentSessionStatus.Completed)] } },
+		];
+
+		const results = [];
+		for (const { name, work } of scenarios) {
+			for (const resumes of [true, false]) {
+				let asked = 0;
+				const warns = await shouldWarnForChatShutdown(work, ShutdownReason.QUIT, async () => { asked++; return resumes; });
+				results.push({ name, resumes, warns, asked });
+			}
+		}
+
+		assert.deepStrictEqual(results, [
+			{ name: 'running Copilot request', resumes: true, warns: false, asked: 1 },
+			{ name: 'running Copilot request', resumes: false, warns: true, asked: 1 },
+			{ name: 'running local session', resumes: true, warns: true, asked: 0 },
+			{ name: 'running local session', resumes: false, warns: true, asked: 0 },
+			{ name: 'idle', resumes: true, warns: false, asked: 0 },
+			{ name: 'idle', resumes: false, warns: false, asked: 0 },
+		]);
+	});
+
+	test('asks the local Agent Host about its in-flight requests only for shutdowns after which it resumes sessions', async () => {
+		const copilot = AgentSessionProviders.AgentHostCopilot;
+		const ask = async (mode: AgentHostResumeSessionsMode, willRestart: boolean, inFlightRequests: readonly IChatInFlightRequest[] = [], answer: () => Promise<boolean> = async () => true) => {
+			const asked: { readonly turnIds: readonly string[]; readonly restart: boolean }[] = [];
+			const resumes = await willLocalAgentHostResumeWorkingChats(
+				new TestConfigurationService({ [AgentHostResumeSessionsAfterRestartSettingId]: mode }),
+				{ willResumeWorkingChatsAfterShutdown: (turnIds, restart) => { asked.push({ turnIds, restart }); return answer(); } },
+				inFlightRequests,
+				willRestart,
+			);
+			return { resumes, asked };
+		};
+
+		assert.deepStrictEqual({
+			off: await ask(AgentHostResumeSessionsMode.Off, true),
+			quitAfterRestartOnly: await ask(AgentHostResumeSessionsMode.AfterRestart, false),
+			restart: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [{ sessionType: copilot, requestId: 'request' }, { sessionType: AgentSessionProviders.Local, requestId: 'local-request' }]),
+			quitAfterShutdown: await ask(AgentHostResumeSessionsMode.AfterShutdown, false),
+			creatingSession: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [{ sessionType: copilot, requestId: undefined }]),
+			doesNotResume: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [], async () => false),
+			fails: await ask(AgentHostResumeSessionsMode.AfterRestart, true, [], async () => { throw new Error('The Agent Host is gone.'); }),
+		}, {
+			off: { resumes: false, asked: [] },
+			quitAfterRestartOnly: { resumes: false, asked: [] },
+			restart: { resumes: true, asked: [{ turnIds: ['request'], restart: true }] },
+			quitAfterShutdown: { resumes: true, asked: [{ turnIds: [], restart: false }] },
+			creatingSession: { resumes: false, asked: [] },
+			doesNotResume: { resumes: false, asked: [{ turnIds: [], restart: true }] },
+			fails: { resumes: false, asked: [{ turnIds: [], restart: true }] },
+		});
 	});
 
 	test('treats closing the last non-macOS window as application quit', () => {

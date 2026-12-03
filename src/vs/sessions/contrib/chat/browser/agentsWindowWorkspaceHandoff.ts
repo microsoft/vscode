@@ -31,8 +31,11 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
 import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/common/newChatDraftState.js';
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
-import { ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
+import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
 
 export const WORKSPACE_HANDOFF_TIMEOUT_MS = 15_000;
 
@@ -101,6 +104,8 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		@IRemoteWorkspaceHandoffService private readonly remoteWorkspaceHandoffService: IRemoteWorkspaceHandoffService,
 		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this._register(lifecycleService.onWillShutdown(() => this.cancel()));
@@ -231,6 +236,8 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 			const remoteWithoutFolder = !!intent.remote && !intent.draft && !folderUri;
 			let draftNeedsNavigation = !!intent.draft && !intent.revealNewSession;
 			let noWorkspaceNeedsSelection = !!intent.noWorkspace || remoteWithoutFolder;
+			let untrustedFallback = false;
+			let checkedTrustForFolder: URI | undefined;
 			const deadline = Date.now() + WORKSPACE_HANDOFF_TIMEOUT_MS;
 			while (!source.token.isCancellationRequested) {
 				const currentSession = this._focusedSessionHostService.focusedHost.get().session.get();
@@ -241,6 +248,16 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 
 				const resolved = folderUri ? this.sessionsManagementService.resolveWorkspace(folderUri) : undefined;
 				const providerReady = !folderUri || !!resolved;
+				if (!intent.draft && !noWorkspaceNeedsSelection && resolved && folderUri && !this.uriIdentityService.extUri.isEqual(checkedTrustForFolder, folderUri)) {
+					checkedTrustForFolder = folderUri;
+					if (await this._isWorkspaceUntrusted(folderUri, resolved.workspace, workspaceSelection, source.token)) {
+						noWorkspaceNeedsSelection = true;
+						untrustedFallback = true;
+					}
+					if (source.token.isCancellationRequested) {
+						return;
+					}
+				}
 				if (draftNeedsNavigation && providerReady) {
 					await this.sessionsService.openNewSession({ cancelRestore: true }, source.token);
 					draftNeedsNavigation = false;
@@ -255,7 +272,12 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 				}
 				const view = draftNeedsNavigation ? undefined : this.sessionsPartService.getSessionView(session?.sessionId);
 				if (noWorkspaceNeedsSelection && view) {
-					const result = view.selectNoWorkspace({ userSelection: false, preserveNavigation: true, isDefault: intent.isDefault && !intent.draft });
+					const result = view.selectNoWorkspace({
+						userSelection: false,
+						preserveNavigation: true,
+						isDefault: intent.isDefault && !intent.draft,
+						...(untrustedFallback ? { persist: false, automaticFallback: true } : undefined),
+					});
 					if (intent.draft) {
 						noWorkspaceNeedsSelection = false;
 						continue;
@@ -282,9 +304,11 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 					...(workspaceSelection?.workspaceConfig ? { workspaceConfig: workspaceSelection.workspaceConfig } : undefined),
 					...(workspaceSelection?.folders ? { folders: workspaceSelection.folders } : undefined),
 				};
-				const result = intent.draft
-					? providerReady ? await view?.applyDraft(intent.draft, folderUri, options, source.token) : undefined
-					: resolved && folderUri ? view?.selectWorkspace(folderUri, options) : undefined;
+				const result = noWorkspaceNeedsSelection
+					? undefined
+					: intent.draft
+						? providerReady ? await view?.applyDraft(intent.draft, folderUri, options, source.token) : undefined
+						: resolved && folderUri ? view?.selectWorkspace(folderUri, options) : undefined;
 				if (source.token.isCancellationRequested) {
 					return;
 				}
@@ -392,6 +416,27 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 			return folders;
 		}
 		return { folderUri: known.folders[0], workspaceConfig: { uri: known.uri, name: known.name, folders: known.folders } };
+	}
+
+	/** Whether a handed-off workspace requires trust that has not yet been granted, matching {@link ISessionsService.openNewSession}. */
+	private async _isWorkspaceUntrusted(
+		folderUri: URI,
+		workspace: ISessionWorkspace,
+		workspaceSelection: IWorkspaceSelection | undefined,
+		token: CancellationToken,
+	): Promise<boolean> {
+		if (!workspace.requiresWorkspaceTrust) {
+			return false;
+		}
+		const folders = workspaceSelection?.folders ?? workspaceSelection?.workspaceConfig?.folders ?? [folderUri];
+		const workspaceFile = workspaceSelection?.workspaceConfig?.uri;
+		const savedWorkspaceFile = workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined;
+		const uris = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
+		const trustInfos = await raceCancellationError(
+			Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri))),
+			token,
+		);
+		return !trustInfos.every(info => info.trusted);
 	}
 
 	/** Explains why the remote editor window's folder is not selected after starting without a workspace. */

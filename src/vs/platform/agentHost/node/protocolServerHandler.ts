@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createChatUriError } from '../common/agentHostChatMinting.js';
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, addPluginMarketplaceParamsValidator, browsePluginMarketplaceParamsValidator, installPluginParamsValidator, isPluginManagementMethod, pluginManagementScopeValidator, refreshPluginMarketplacesParamsValidator, removePluginMarketplaceParamsValidator, setPluginEnabledParamsValidator, uninstallPluginParamsValidator, type IAgentHostCustomizationManagementCommandMap } from '../common/agentHostCustomizationManagement.js';
+import { AgentHostPluginManagementCapability } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import type { IValidator } from '../../../base/common/validation.js';
 import { sandboxCertificateInstallationCapability, sandboxCertificateRefreshCapability, sandboxCertificateRemovalCapability, sandboxCertificateRotationCapability } from '../common/meta/agentSandboxCertificate.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod, sandboxCertificateParamsValidator } from '../common/sandboxCertificateProtocol.js';
 import { agentHostRestartCapability, CheckSandboxRequirementsExtensionMethod, RestartAgentHostExtensionMethod, sandboxRequirementsCapability, sandboxRequirementsParamsValidator, VerifySandboxRequirementsExtensionMethod } from '../common/sandboxRequirementsProtocol.js';
@@ -677,6 +680,8 @@ export interface IProtocolServerConfig {
 	 * methods such as `vscode/removeSessionArtifact` are always available.
 	 */
 	readonly allowExtensionMethods?: boolean;
+	/** Allows only the plugin-management extension requests when general host-control methods are disabled. */
+	readonly allowPluginManagement?: boolean;
 	/**
 	 * Shuts the host process down so its launcher starts it again. Offered to
 	 * direct clients through `vscode/restartAgentHost` only when set, because
@@ -1276,6 +1281,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						),
 						...(!this._config.relayRoots && !this._config.scopedRelayCredentials && this._agentService.automationsSupportExistingConversation
 							? { [AgentHostScheduledChatExistingConversationCapabilityMetaKey]: true } : {}),
+						...(this._supportsPluginManagement(transport) ? { [AgentHostPluginManagementCapability]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive ? { [AgentHostWorktreeDiskUsageCapabilityMetaKey]: true } : {}),
 						...(servesClientProxy ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
 						...(servesClientForwarding ? { [AgentHostClientForwardingCapabilityMetaKey]: true } : {}),
@@ -4179,6 +4185,77 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return chat;
 	}
 
+	private _supportsPluginManagement(transport: IProtocolTransport): boolean {
+		return (this._config.allowPluginManagement ?? this._config.allowExtensionMethods !== false)
+			&& transport.relayClientId === undefined && !transport.relayPassive
+			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
+			&& !!this._agentService.installPlugin && !!this._agentService.listPluginInstallations
+			&& !!this._agentService.uninstallPlugin && !!this._agentService.setPluginEnabled
+			&& !!this._agentService.listPluginMarketplaces && !!this._agentService.addPluginMarketplace
+			&& !!this._agentService.browsePluginMarketplace && !!this._agentService.removePluginMarketplace
+			&& !!this._agentService.refreshPluginMarketplaces;
+	}
+
+	private _validatePluginManagementParams<T extends { provider: string; session?: string; chat?: string }>(validator: IValidator<T>, value: unknown) {
+		const validated = validator.validate(value);
+		if (validated.error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message);
+		}
+		return { params: validated.content, ...this._parseAgentExtensionScope(validated.content) };
+	}
+
+	private async _handlePluginManagementRequest(client: IConnectedClient, method: keyof IAgentHostCustomizationManagementCommandMap, value: unknown): Promise<unknown> {
+		if (client.transport.relayClientId !== undefined || client.transport.relayPassive
+			|| this._config.relayRoots || this._config.relayRootMeta || this._config.scopedRelayCredentials) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, readOnlyConnectionMessage);
+		}
+		if (!this._supportsPluginManagement(client.transport)) {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Plugin management is unavailable');
+		}
+		switch (method) {
+			case InstallPluginExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(installPluginParamsValidator, value);
+				return this._agentService.installPlugin!(params.provider, { source: params.source }, session, chat);
+			}
+			case ListPluginInstallationsExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(pluginManagementScopeValidator, value);
+				const installations = await this._agentService.listPluginInstallations!(params.provider, session, chat);
+				return installations.map(plugin => ({ ...plugin, ...(plugin.resource ? { resource: plugin.resource.toString() } : {}) }));
+			}
+			case UninstallPluginExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(uninstallPluginParamsValidator, value);
+				return this._agentService.uninstallPlugin!(params.provider, { name: params.name, marketplace: params.marketplace, ...(params.directSourceId ? { directSourceId: params.directSourceId } : {}) }, session, chat);
+			}
+			case SetPluginEnabledExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(setPluginEnabledParamsValidator, value);
+				if (params.scope === 'global' && params.enabled === null || params.scope === 'repository' && !session) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Global enablement requires a boolean; repository enablement requires a session');
+				}
+				return this._agentService.setPluginEnabled!(params.provider, params.plugin, params.enabled, params.scope, session, chat);
+			}
+			case ListPluginMarketplacesExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(pluginManagementScopeValidator, value);
+				return this._agentService.listPluginMarketplaces!(params.provider, session, chat);
+			}
+			case AddPluginMarketplaceExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(addPluginMarketplaceParamsValidator, value);
+				return this._agentService.addPluginMarketplace!(params.provider, session, params.source, chat);
+			}
+			case BrowsePluginMarketplaceExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(browsePluginMarketplaceParamsValidator, value);
+				return this._agentService.browsePluginMarketplace!(params.provider, session, params.name, chat);
+			}
+			case RemovePluginMarketplaceExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(removePluginMarketplaceParamsValidator, value);
+				return this._agentService.removePluginMarketplace!(params.provider, session!, params.name, params.force, chat);
+			}
+			case RefreshPluginMarketplacesExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(refreshPluginMarketplacesParamsValidator, value);
+				return this._agentService.refreshPluginMarketplaces!(params.provider, session!, params.name, chat);
+			}
+		}
+	}
+
 	private _parseAgentExtensionScope(params: { readonly session?: string; readonly chat?: string }): { readonly session?: URI; readonly chat?: URI } {
 		if (params.session !== undefined && params.session.length === 0) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'session must be a non-empty URI string');
@@ -4463,10 +4540,17 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === CompleteSavedChatContinuationExtensionMethod) {
 			return this._handleCompleteSavedChatContinuationRequest(client, params);
 		}
+		if (isPluginManagementMethod(method) && this._config.allowPluginManagement === true) {
+			return this._handlePluginManagementRequest(client, method, params);
+		}
 		// A direct client may recheck certificate status without permission to change host trust.
 		const isCertificateStatusCheck = method === RefreshSandboxCertificateExtensionMethod && !this._config.relayRoots && !this._config.relayRootMeta;
 		if (this._config.allowExtensionMethods === false && !isCertificateStatusCheck) {
 			return undefined;
+		}
+
+		if (isPluginManagementMethod(method)) {
+			return this._handlePluginManagementRequest(client, method, params);
 		}
 
 		switch (method) {

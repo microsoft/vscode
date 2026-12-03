@@ -53,7 +53,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { AgentPermissionKind, AgentChatMigrationDeferred, AgentSession, type AgentChatMigrationResult, type AuthenticateParams, type IAgentResolveChatConfigParams, AgentWorkingDirectoryChangedError, GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, SubagentChatSignal, resolveAgentChatContext, resolveAgentChatOrigin, resolveSessionBackedStorage, type IAgent, type IAgentAdoptedWorktree, type IAgentChatAdoptionResult, type IAgentChatCanvasWatchHost, type IAgentChatContext, type IAgentChatDataChange, type IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChats, type IAgentCreateChatForkSource, type IAgentCreateChatOptions, type IAgentCreateChatRequestOptions, type IAgentCapabilities, type IAgentCreateChatResult, type IAgentCreateSessionConfig, type IAgentCreateSessionResult, type IAgentDescriptor, type IAgentDiscoveredChat, type IAgentListedChat, type IAgentLegacyChat, type IAgentMaterializeChatEvent, type IAgentSessionMetadata, type IAgentSpawnChatEvent, fixedChatOwnerRef, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentChatHistoryChange, type IAgentWarmChatSelection } from '../../common/agent.js';
 import { AgentHostPrewarmSessionsSettingId, IConnectionTrackerService } from '../../common/agentService.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
-import { AgentHostActiveAgentTitleGenerationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey, AgentHostGitTurnCheckpointsConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostActiveAgentTitleGenerationConfigKey, AgentHostWorkPresentationConfigKey, platformRootSchema, platformSessionSchema, AgentHostDeferredTitleGenerationConfigKey, AgentHostTitleGenerationConfigKey, AgentHostAutoArchiveMergedSessionsAfterDaysConfigKey, AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey, AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostAutoAttachPullRequestsConfigKey, AgentHostChatResourcesConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostPrewarmSessionsConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostWorkspaceTrustConfigKey, AgentHostGitTurnCheckpointsConfigKey } from '../../common/agentHostSchema.js';
 import { resolveTitleGenerationStrategy } from '../../common/titleGenerationConfiguration.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
 import { buildCanvasUri } from '../../common/canvasUri.js';
@@ -141,7 +141,7 @@ import { ADDITIONAL_WORKTREES_METADATA_KEY, readSessionAdditionalWorktrees, writ
 import { SessionArtifacts } from '../../node/shared/sessionArtifacts.js';
 import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, AuthenticateTargetKind, ContentEncoding, isMcpServerAuthenticateTarget, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, type AuthenticateTarget, type IStateSnapshot } from '../../common/state/sessionProtocol.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
-import { ArtifactIntegrationServerToolName, ArtifactServerToolName, SessionServerToolName } from '../../common/serverToolNames.js';
+import { ArtifactIntegrationServerToolName, ArtifactServerToolName, SessionServerToolName, WorkPresentationServerToolName } from '../../common/serverToolNames.js';
 import { setAgentMergeEnabledToolName } from '../../node/shared/agentMergeServerTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import { readEphemeralSessionMeta, withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
@@ -4065,15 +4065,13 @@ suite('AgentService (node dispatcher)', () => {
 				return [{ name: 'spark', marketplace: 'copilot-plugins' }];
 			};
 			registerTestAgentProvider(service, provider);
-			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { }());
-
-			await managementService.installPlugin(provider.id, { source: 'spark@copilot-plugins' }, session);
-			await managementService.uninstallPlugin(provider.id, { name: 'spark', marketplace: 'copilot-plugins' }, session);
-			await managementService.setPluginEnabled(provider.id, 'direct-source', true, 'global');
-			await managementService.setPluginEnabled(provider.id, 'spark@copilot-plugins', false, 'global', session, chat);
-			await managementService.setPluginEnabled(provider.id, 'spark@copilot-plugins', true, 'repository', session, chat);
-			await managementService.setPluginEnabled(provider.id, 'spark@copilot-plugins', null, 'repository', session, chat);
-			const inventory = await managementService.listPluginInstallations(provider.id, session, chat);
+			await service.installPlugin(provider.id, { source: 'spark@copilot-plugins' }, session);
+			await service.uninstallPlugin(provider.id, { name: 'spark', marketplace: 'copilot-plugins' }, session);
+			await service.setPluginEnabled(provider.id, 'direct-source', true, 'global');
+			await service.setPluginEnabled(provider.id, 'spark@copilot-plugins', false, 'global', session, chat);
+			await service.setPluginEnabled(provider.id, 'spark@copilot-plugins', true, 'repository', session, chat);
+			await service.setPluginEnabled(provider.id, 'spark@copilot-plugins', null, 'repository', session, chat);
+			const inventory = await service.listPluginInstallations(provider.id, session, chat);
 
 			assert.deepStrictEqual({ inventory, calls }, {
 				inventory: [{ name: 'spark', marketplace: 'copilot-plugins' }],
@@ -4088,7 +4086,7 @@ suite('AgentService (node dispatcher)', () => {
 				],
 			});
 			provider.setPluginEnabled = async () => { throw new Error('managed policy refused'); };
-			await assert.rejects(managementService.setPluginEnabled(provider.id, 'direct-source', true, 'global'), /managed policy refused/);
+			await assert.rejects(service.setPluginEnabled(provider.id, 'direct-source', true, 'global'), /managed policy refused/);
 		});
 
 		test('manages plugin marketplaces through the owning provider', async () => {
@@ -4116,13 +4114,11 @@ suite('AgentService (node dispatcher)', () => {
 				return [{ name: name ?? 'marketplace', success: true }];
 			};
 			registerTestAgentProvider(service, provider);
-			const managementService = new AgentHostManagementService(service, {} as IConnectionTrackerService, async () => { }, nullSessionDataService, new NullLogService(), disposables.add(new AgentHostSystemWakeService(new NullLogService())), new AgentHostMacAccessibilityTrustService(), NullTelemetryService, new class extends mock<IAgentHostAuthenticationController>() { }());
-
-			const listed = await managementService.listPluginMarketplaces(provider.id, session);
-			const added = await managementService.addPluginMarketplace(provider.id, session, 'owner/repository');
-			const browsed = await managementService.browsePluginMarketplace(provider.id, session, 'marketplace');
-			const removed = await managementService.removePluginMarketplace(provider.id, session, 'marketplace', true);
-			const refreshed = await managementService.refreshPluginMarketplaces(provider.id, session, 'marketplace');
+			const listed = await service.listPluginMarketplaces(provider.id, session);
+			const added = await service.addPluginMarketplace(provider.id, session, 'owner/repository');
+			const browsed = await service.browsePluginMarketplace(provider.id, session, 'marketplace');
+			const removed = await service.removePluginMarketplace(provider.id, session, 'marketplace', true);
+			const refreshed = await service.refreshPluginMarketplaces(provider.id, session, 'marketplace');
 
 			assert.deepStrictEqual({
 				listed,
@@ -4147,16 +4143,16 @@ suite('AgentService (node dispatcher)', () => {
 			});
 
 			calls.length = 0;
-			await managementService.listPluginMarketplaces(provider.id);
-			await managementService.addPluginMarketplace(provider.id, undefined, 'owner/repository#feature/beta');
-			await managementService.browsePluginMarketplace(provider.id, undefined, 'marketplace');
+			await service.listPluginMarketplaces(provider.id);
+			await service.addPluginMarketplace(provider.id, undefined, 'owner/repository#feature/beta');
+			await service.browsePluginMarketplace(provider.id, undefined, 'marketplace');
 			assert.deepStrictEqual(calls, [
 				['list', undefined],
 				['add', undefined, 'owner/repository#feature/beta'],
 				['browse', undefined, 'marketplace'],
 			]);
 			provider.addPluginMarketplace = async () => { throw new Error('managed policy refused'); };
-			await assert.rejects(managementService.addPluginMarketplace(provider.id, undefined, 'owner/repository'), /managed policy refused/);
+			await assert.rejects(service.addPluginMarketplace(provider.id, undefined, 'owner/repository'), /managed policy refused/);
 		});
 
 		test('lists, opens and closes canvases through the owning provider', async () => {
@@ -28145,6 +28141,19 @@ suite('AgentService (node dispatcher)', () => {
 				getStateManager(service).getSessionState(sessionResource.toString())?.serverTools?.some(tool => tool.name === SessionServerToolName.ListSessions),
 				true,
 			);
+		});
+
+		test('advertises present_work only while work presentations are on, following the setting without reconnecting', async () => {
+			registerTestAgentProvider(service, copilotAgent);
+			await createAgentSession(copilotAgent);
+			const sessionResource = (await copilotAgent.listSessions())[0].session;
+			await service.restoreSession(sessionResource);
+			const offered = () => getStateManager(service).getSessionState(sessionResource.toString())?.serverTools?.some(tool => tool.name === WorkPresentationServerToolName.PresentWork) ?? false;
+			const byDefault = offered();
+			getConfigurationService(service).updateRootConfig({ [AgentHostWorkPresentationConfigKey]: true });
+			const enabled = offered();
+			getConfigurationService(service).updateRootConfig({ [AgentHostWorkPresentationConfigKey]: false });
+			assert.deepStrictEqual({ byDefault, enabled, disabled: offered() }, { byDefault: false, enabled: true, disabled: false });
 		});
 
 		test('re-attaches persisted turn usage on restore', async () => {
