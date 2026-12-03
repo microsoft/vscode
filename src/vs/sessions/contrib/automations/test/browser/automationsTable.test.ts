@@ -306,6 +306,7 @@ suite('Automations modal table', () => {
 		const initial = rows();
 		const includesOlderAccessibleHistory = widget.getAccessibilityContent().includes('Alpha 30');
 		const more = container.querySelector<HTMLElement>('.automations-modal-history .automations-history-show-more')!;
+		const moreLabel = more.getAttribute('aria-label');
 		more.click();
 		const secondPage = rows();
 		container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-list-row')[1].click();
@@ -317,8 +318,8 @@ suite('Automations modal table', () => {
 		const lastPage = { count: rows(), moreHidden: currentMore.style.display === 'none' };
 		click('Close Details');
 		open();
-		assert.deepStrictEqual({ initial, secondPage, afterSwitch, lastPage, reopened: rows(), includesOlderAccessibleHistory }, {
-			initial: 10, secondPage: 30, afterSwitch: 10, lastPage: { count: 31, moreHidden: true }, reopened: 10, includesOlderAccessibleHistory: true,
+		assert.deepStrictEqual({ initial, moreLabel, secondPage, afterSwitch, lastPage, reopened: rows(), includesOlderAccessibleHistory }, {
+			initial: 10, moreLabel: 'Show more sessions, 21 remaining', secondPage: 30, afterSwitch: 10, lastPage: { count: 31, moreHidden: true }, reopened: 10, includesOlderAccessibleHistory: true,
 		});
 	});
 

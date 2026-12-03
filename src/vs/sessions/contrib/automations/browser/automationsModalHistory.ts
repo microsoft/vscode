@@ -59,6 +59,7 @@ export class AutomationsModalHistory extends Disposable {
 			contextMenuId: AgentsWindowMenus.AutomationsModalHistoryContext,
 			toolbarTelemetrySource: 'automationsModal.historyRow',
 			showHeader: false,
+			sessionWording: true,
 			openSession,
 			getRunContextKeys: rerun ? (run, reader) => [[AutomationModalRunRerunContext.key, rerun.getState(run, reader) ?? '']] : undefined,
 			handleRunAction: rerun ? async (action, run) => {

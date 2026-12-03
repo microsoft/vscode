@@ -67,6 +67,8 @@ export interface IAutomationRunHistoryOptions {
 	readonly getRunContextKeys?: (run: IAutomationRun, reader: IReader | undefined) => [string, ContextKeyValue][];
 	/** Runs an action the owning surface contributes for the exact run of a row; returns whether it handled it. */
 	readonly handleRunAction?: (action: IAction, run: IAutomationRun) => boolean | Promise<boolean>;
+	/** Describes the listed items as the sessions an automation started rather than as run history. */
+	readonly sessionWording?: boolean;
 }
 
 export function resolveAutomationRunSessions(runs: readonly IAutomationRun[], sessions: readonly ISession[], uriIdentityService: IUriIdentityService): ReadonlyMap<string, ISession> {
@@ -301,7 +303,9 @@ export class AutomationHistorySection extends Disposable {
 			this.pendingFocusRunId = this.firstHiddenRunId;
 			this.shouldRestoreFocus = true;
 			this.visibleRunCount.set(this.nextVisibleRunCount, undefined);
-			status(localize('moreHistoryShown', "More run history shown."));
+			status(this.options.sessionWording
+				? localize('moreSessionsShown', "More sessions shown.")
+				: localize('moreHistoryShown', "More run history shown."));
 		}));
 	}
 
@@ -382,7 +386,9 @@ export class AutomationHistorySection extends Disposable {
 			this.focusFallback.focus();
 		}
 		this.showMoreButton.element.style.display = hiddenRunCount ? '' : 'none';
-		this.showMoreButton.element.setAttribute('aria-label', localize('showMoreHistoryLabel', "Show more run history, {0} remaining", hiddenRunCount));
+		this.showMoreButton.element.setAttribute('aria-label', this.options.sessionWording
+			? localize('showMoreSessionsLabel', "Show more sessions, {0} remaining", hiddenRunCount)
+			: localize('showMoreHistoryLabel', "Show more run history, {0} remaining", hiddenRunCount));
 		this.runFocusTargets.clear();
 		this.renderedFocusableRunIds = [];
 
