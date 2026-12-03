@@ -28,12 +28,16 @@ const milestones = [
 /** The `permission` of the people of the fake repository, or the HTTP status of the request for it. */
 const permissions: Record<string, string | number> = { member: 'write', admin: 'admin', reporter: 'read', app: 404, outage: 500 };
 
+/** Tuesday, December 1. */
+const closedAt = '2026-12-01T12:00:00Z';
+
 /**
  * Closes issue 100 of a fake repository on Tuesday, December 1, and returns the title of the milestone that was
- * set, or else what was logged or thrown.
+ * set, or else what was logged or thrown. `eventClosedAt` is the time of the closure of the event, when the issue
+ * was closed again after it.
  */
-async function close(overrides: Partial<IIssue> = {}, closer = 'member'): Promise<string> {
-	const issue: IIssue = { title: 'Some bug', state_reason: 'completed', closed_at: '2026-12-01T12:00:00Z', milestone: null, labels: [], ...overrides };
+async function close(overrides: Partial<IIssue> = {}, closer = 'member', eventClosedAt = overrides.closed_at ?? closedAt): Promise<string> {
+	const issue: IIssue = { title: 'Some bug', state_reason: 'completed', closed_at: closedAt, milestone: null, labels: [], ...overrides };
 	const messages: string[] = [];
 	const github = {
 		async request<T>(route: string, parameters: Readonly<Record<string, string | number>> = {}): Promise<{ readonly data: T }> {
@@ -57,7 +61,7 @@ async function close(overrides: Partial<IIssue> = {}, closer = 'member'): Promis
 			return milestones as T[];
 		}
 	};
-	const context = { repo: { owner: 'microsoft', repo: 'vscode' }, payload: { issue: { number: 100 }, sender: { login: closer } } };
+	const context = { repo: { owner: 'microsoft', repo: 'vscode' }, payload: { issue: { number: 100, closed_at: eventClosedAt }, sender: { login: closer } } };
 	try {
 		await assignMilestone(github, context, { info: message => messages.push(message) });
 	} catch (error) {
@@ -114,12 +118,14 @@ suite('Milestone Assignment', () => {
 		assert.deepStrictEqual({
 			hasRelease: await close({ milestone: { title: '1.149.0' } }),
 			reopened: await close({ state_reason: 'reopened', closed_at: null }),
+			closedAgain: await close({ closed_at: '2026-12-01T13:00:00Z' }, 'member', closedAt),
 			noWriteAccess: await close({}, 'reporter'),
 			closedByApp: await close({}, 'app'),
 			permissionCheckFails: await close({}, 'outage'),
 		}, {
 			hasRelease: '#100 already has the milestone 1.149.0.',
 			reopened: '#100 is no longer closed as completed.',
+			closedAgain: '#100 was closed again after this event.',
 			noWriteAccess: '#100 was closed by reporter, who has no write access.',
 			closedByApp: '#100 was closed by app, who has no write access.',
 			permissionCheckFails: 'error: HTTP 500',

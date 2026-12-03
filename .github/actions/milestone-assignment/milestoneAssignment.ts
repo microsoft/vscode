@@ -17,7 +17,7 @@ interface IContext {
 	readonly repo: { readonly owner: string; readonly repo: string };
 	readonly payload: {
 		/** The issue when the event happened. */
-		readonly issue?: { readonly number: number };
+		readonly issue?: { readonly number: number; readonly closed_at?: string | null };
 		/** Who closed the issue. */
 		readonly sender?: { readonly login: string };
 	};
@@ -109,15 +109,21 @@ async function hasWriteAccess(github: IGitHub, owner: string, repo: string, user
 export async function assignMilestone(github: IGitHub, context: IContext, core: ICore): Promise<void> {
 	const { owner, repo } = context.repo;
 	const issueNumber = context.payload.issue?.number;
+	const closedAt = context.payload.issue?.closed_at;
 	const closer = context.payload.sender?.login;
-	if (!issueNumber || !closer) {
-		throw new Error('The event has no issue or no sender.');
+	if (!issueNumber || !closedAt || !closer) {
+		throw new Error('The event has no closed issue or no sender.');
 	}
 
 	// Reads the issue again because it may have changed since it was closed.
 	const { data: issue } = await github.request<IIssue>('GET /repos/{owner}/{repo}/issues/{issue_number}', { owner, repo, issue_number: issueNumber });
 	if (issue.state_reason !== 'completed' || !issue.closed_at) {
 		core.info(`#${issueNumber} is no longer closed as completed.`);
+		return;
+	}
+	// The sender closed the issue at the time of the event. A closure after it has its own run, with its own sender.
+	if (Date.parse(issue.closed_at) !== Date.parse(closedAt)) {
+		core.info(`#${issueNumber} was closed again after this event.`);
 		return;
 	}
 	// Keeps a release that someone chose.
