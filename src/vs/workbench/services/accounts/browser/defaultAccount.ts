@@ -95,6 +95,13 @@ interface IMcpRegistryResponse {
 	readonly mcp_registries: ReadonlyArray<IMcpRegistryProvider>;
 }
 
+/**
+ * Whether the account sets the policy state: a GitHub account, or a Microsoft account with linked GitHub data.
+ */
+function carriesGitHubPolicy(account: IDefaultAccountData | null | undefined): boolean {
+	return !!asGitHubAccount(account?.defaultAccount) || !!account?.policyData;
+}
+
 function toDefaultAccountConfig(defaultChatAgent: IDefaultChatAgent): IDefaultAccountConfig {
 	return {
 		preferredExtensions: [
@@ -652,8 +659,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			try {
 				const microsoftAccount = await this.getMicrosoftDefaultAccount();
 				if (microsoftAccount) {
-					this.blockManagedSettingsFreshnessWithoutToken(refreshRequirement);
-					return microsoftAccount;
+					return await this.withLinkedGitHubAccount(microsoftAccount, managedSettingsSources, refreshRequirement, options);
 				}
 			} catch (error) {
 				this.logService.error('[DefaultAccount] Error while reading the Microsoft default account', getErrorMessage(error));
@@ -676,6 +682,38 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		return await this.getDefaultAccountForAuthenticationProvider(defaultAccountProvider, managedSettingsSources, refreshRequirement, options);
 	}
 
+	/**
+	 * Returns a Microsoft account on GitHub Copilot with the entitlements and policy of its linked GitHub account.
+	 * Without a linked answer it keeps the linked data of the same Microsoft session, or else returns the account alone.
+	 */
+	private async withLinkedGitHubAccount(
+		microsoftAccount: IDefaultAccountData,
+		managedSettingsSources: IManagedSettingsSources,
+		refreshRequirement: ReturnType<typeof resolveForceRemoteSettingsRefresh>,
+		options?: IDefaultAccountRefreshOptions
+	): Promise<IDefaultAccountData> {
+		if (microsoftAccount.defaultAccount.copilotService === 'github') {
+			const provider = this.getDefaultAccountAuthenticationProvider();
+			let sessions: readonly AuthenticationSession[] = [];
+			try {
+				const account = { id: microsoftAccount.accountId, label: microsoftAccount.defaultAccount.accountName };
+				sessions = await this.authenticationService.getSessions(provider.id, this.defaultAccountConfig.authenticationProvider.scopes[0], { account }, true);
+			} catch (error) {
+				this.logService.error('[DefaultAccount] Failed to get the linked GitHub account', getErrorMessage(error));
+			}
+			const linked = sessions.length ? await this.getDefaultAccountFromAuthenticatedSessions(provider, [...sessions], options, managedSettingsSources) : null;
+			if (linked) {
+				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData: linked.defaultAccount.entitlementsData } };
+			}
+			const kept = this._defaultAccount;
+			if (kept?.defaultAccount.sessionId === microsoftAccount.defaultAccount.sessionId && kept.policyData) {
+				return kept;
+			}
+		}
+		this.blockManagedSettingsFreshnessWithoutToken(refreshRequirement);
+		return microsoftAccount;
+	}
+
 	private isAccountProviderAvailable(accountProvider: Pick<IDefaultAccountAuthenticationProvider, 'id'>): boolean {
 		return this.authenticationService.declaredProviders.some(p => p.id === accountProvider.id)
 			|| this.authenticationService.isAuthenticationProviderRegistered(accountProvider.id);
@@ -686,12 +724,12 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			return;
 		}
 
-		// Policy state changes only when a GitHub account is gained, replaced or lost: a Microsoft account is invisible to it.
-		const hadGitHubAccount = !!asGitHubAccount(this._defaultAccount?.defaultAccount);
+		// Policy state changes only when a GitHub account, or a Microsoft account with linked GitHub data, is gained, replaced or lost.
+		const hadGitHubAccount = carriesGitHubPolicy(this._defaultAccount);
 		this.logService.trace('[DefaultAccount] Updating default account:', account);
 		if (account) {
 			this._defaultAccount = account;
-			if (asGitHubAccount(account.defaultAccount)) {
+			if (carriesGitHubPolicy(account)) {
 				this.setCopilotTokenInfo(account.copilotTokenInfo);
 				this.setPolicyData(account.policyData);
 				this.setManagedSettingsCompatibilityError(account.policyData?.managedSettingsCompatibilityError ?? null);
