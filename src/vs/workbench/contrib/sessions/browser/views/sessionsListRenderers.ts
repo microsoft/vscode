@@ -342,6 +342,8 @@ export interface ISessionRowConfig {
 	readonly getTriageDescription?: (session: ISession, reader: IReader | undefined) => string | undefined;
 	/** Why Inbox Mode lists the session earlier than its notifications would, read in its hover and accessible label only. */
 	readonly getInboxReason?: (session: ISession, reader: IReader | undefined) => string | undefined;
+	/** Whether a decision model found that the finished session's last message needs the user, so its icon asks for input. */
+	readonly isInboxNeedsYou?: (session: ISession, reader: IReader | undefined) => boolean;
 	/** While searching, the field a session or standalone chat matched in that neither its row nor its section headers show. */
 	readonly getSearchHint?: (element: ISession | ISessionChatItem, shownTexts: readonly string[]) => ISessionSearchHint | undefined;
 	readonly scheduledSessionResources?: IObservable<ReadonlySet<string>>;
@@ -1743,8 +1745,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.supportsDeleteContext.set(capabilities.supportsDelete === true);
 			const completedStateIcon = getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
 
-			// The status icon widget snaps on row recycling and cross-fades real state changes.
-			template.statusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
+			// The status icon widget snaps on row recycling and cross-fades real state changes. A session that likely needs the
+			// user shows the input icon, though it waits for no input request.
+			const iconStatus = sessionStatus === SessionStatus.Completed && this.rowConfig.isInboxNeedsYou?.(element, reader) ? SessionStatus.NeedsInput : sessionStatus;
+			template.statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
 			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);

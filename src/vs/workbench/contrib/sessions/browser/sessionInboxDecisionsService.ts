@@ -144,6 +144,14 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			}
 		}));
 
+		// Turning a question on can be what makes decisions available, so don't wait out an earlier failure.
+		this._register(autorun(reader => {
+			needsYouEnabled.read(reader);
+			prioritiesEnabled.read(reader);
+			this._resume.clear();
+			this._paused.set(false, undefined);
+		}));
+
 		// A session that could be asked about is where the arms differ: only the treatment asks.
 		this._register(autorun(reader => {
 			const current = candidates.read(reader);

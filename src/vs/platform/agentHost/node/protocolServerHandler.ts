@@ -4007,11 +4007,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	/**
-	 * Decisions spend the host's Copilot account, so only direct clients allowed host-control methods may ask, and
-	 * only while client decisions are enabled on the host, which the agent service checks.
+	 * Decisions spend the host's Copilot account, so only direct clients may ask, and only while client decisions are
+	 * enabled on the host, which the agent service checks. They are not host control, so the local renderer, which may
+	 * not use host-control methods, still may.
 	 */
 	private _servesDecisions(transport: IConnectedClient['transport']): boolean {
-		return !!this._agentService.askDecisions && this._config.allowExtensionMethods !== false
+		return !!this._agentService.askDecisions
 			&& !this._config.relayRoots && !this._config.relayRootMeta
 			&& transport.relayClientId === undefined && !transport.relayPassive;
 	}

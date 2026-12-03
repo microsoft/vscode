@@ -887,6 +887,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getInboxReason: (session, reader) => this.getInboxDecisionReason(session, reader),
+			isInboxNeedsYou: (session, reader) => this.isInboxLayout() && !!this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId)?.needsYou,
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,

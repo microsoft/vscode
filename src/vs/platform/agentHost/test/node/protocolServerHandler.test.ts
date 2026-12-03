@@ -3548,9 +3548,17 @@ suite('ProtocolServerHandler', () => {
 	});
 
 	test('answers decisions for direct clients only, without extra request properties, and keeps the failure kind', async () => {
-		const advertised = (relay: boolean) => {
+		// The local renderer's data plane may not use host-control methods, but decisions are not host control.
+		const localServer = disposables.add(new MockProtocolServer());
+		disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, localServer, { allowExtensionMethods: false },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const advertised = (relay: boolean, target = server) => {
 			const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.Unknown, relay ? 'relay-decisions' : undefined));
-			server.simulateConnection(transport);
+			target.simulateConnection(transport);
 			transport.simulateMessage(request(1, 'initialize', { protocolVersions: getAgentHostClientProtocolVersions(true), clientId: relay ? 'relay-decisions' : 'direct-decisions-init' }));
 			const resp = findResponse(transport.sent, 1);
 			return supportsAgentHostDecisions(resp && hasKey(resp, { result: true }) ? resp.result as IAgentHostExtensionInitializeResult : undefined);
@@ -3570,8 +3578,9 @@ suite('ProtocolServerHandler', () => {
 		agentService.askDecisionsError = new AgentDecisionsUnavailableError({ kind: 'rateLimited', retryAfterMs: 1000 });
 		const failed = await send(22, { context: { kind: 'text', text: 'Done.' }, questions: [question] });
 
-		assert.deepStrictEqual({ direct: advertised(false), relayed: advertised(true), answered, invalid, failed, calls: agentService.askDecisionsCalls }, {
+		assert.deepStrictEqual({ direct: advertised(false), localRenderer: advertised(false, localServer), relayed: advertised(true), answered, invalid, failed, calls: agentService.askDecisionsCalls }, {
 			direct: true,
+			localRenderer: true,
 			relayed: false,
 			answered: { model: 'decisions-model', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] },
 			invalid: { code: JsonRpcErrorCodes.InvalidParams, data: undefined },
