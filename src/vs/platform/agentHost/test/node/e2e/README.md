@@ -625,7 +625,7 @@ Getting the host into that configuration needs a feature that genuinely reaches 
 | `fileDeleteReplayUnstableOnWindows` | Skips the file-deletion replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `fileCreateReplayUnstableOnWindows` | Skips the file-creation replay test on **Windows** for that provider. Recording and other platforms remain enabled. |
 | `RECORD` (env) | Set by `AGENT_HOST_REPLAY_RECORD=1` and internally during the first `AGENT_HOST_UPDATE_SNAPSHOTS=1` pass. The `can abort a running turn` test runs only for direct record mode, not bulk snapshot updates. |
-| `isWindows` | The worktree test is skipped on Windows (POSIX-shaped `.worktrees` paths + host-terminal `pwd`). |
+| `isWindows` with `supportsHostTerminalTool` | The worktree test is skipped on Windows for providers that use the host terminal tool, which publishes no terminal content there. Claude, which asserts the path in its own shell tool's text result, runs it on Windows. |
 
 File-operation capability and coverage are separate concerns. A provider with no native file tools can still run the behavior scenarios through `fileOperationStrategy: 'shell'`; those prompts pin portable `node -e` commands and retain direct filesystem assertions. Native-tool-only behavior, such as streaming file-creation argument deltas, remains gated by the corresponding tool-name field. Codex shell-backed file and peer-chat scenarios also run on Linux; the independent shell-result-text and Windows file-creation limitations remain tracked in [`KNOWN_ISSUES.md`](./KNOWN_ISSUES.md).
 
