@@ -21,11 +21,12 @@ suite('Webview service worker', () => {
 	}
 
 	test('removes only resource caches from older versions on activation', async () => {
-		const currentCache = 'vscode-resource-cache-7';
-		const newerCache = 'vscode-resource-cache-8';
+		const currentCache = 'vscode-resource-cache-8';
+		const newerCache = 'vscode-resource-cache-9';
 		const cacheNames = new Set([
 			'vscode-resource-cache-1',
 			'vscode-resource-cache-6',
+			'vscode-resource-cache-7',
 			currentCache,
 			newerCache,
 			'extension-cache',
@@ -75,15 +76,15 @@ suite('Webview service worker', () => {
 	}
 
 	function createResourceCache() {
-		const entries = new Map<string, Response>();
+		const entries = new Map<string, { key: Request; response: Response }>();
 		return {
-			keys: async (request?: Request) => [...entries.keys()].filter(url => !request || url === request.url).map(url => new Request(url)),
-			match: async (request: Request) => entries.get(request.url)?.clone(),
+			keys: async (request?: Request) => Object.freeze([...entries.values()].map(entry => entry.key).filter(key => !request || key.url === request.url)),
+			match: async (request: Request) => entries.get(request.url)?.response.clone(),
 			delete: async (request: Request) => entries.delete(request.url),
 			put: async (request: Request, response: Response) => {
 				const body = await response.arrayBuffer();
 				entries.delete(request.url);
-				entries.set(request.url, new Response(body, response));
+				entries.set(request.url, { key: request, response: new Response(body, response) });
 			},
 		};
 	}
@@ -92,7 +93,7 @@ suite('Webview service worker', () => {
 	 * Runs the whole worker as on Electron, where at most 32 resource requests
 	 * wait for the host at a time.
 	 */
-	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>) {
+	function startWorker(cache = createResourceCache(), storage?: Pick<CacheStorage, 'keys' | 'delete'>, byteBudget?: number) {
 		const origin = 'vscode-webview://webview-origin';
 		const location = new URL(`${origin}/service-worker.js?vscode-resource-base-authority=vscode-resource.vscode-cdn.net&remoteAuthority=&platform=electron`);
 		const listeners = new Map<string, (event: object) => void>();
@@ -109,7 +110,10 @@ suite('Webview service worker', () => {
 		};
 		const caches = { ...storage, open: async () => cache };
 		const quietConsole = { log: () => { }, error: () => { }, warn: () => { } };
-		new Function('self', 'location', 'caches', 'console', 'performance', readWorkerSource())(self, location, caches, quietConsole, { mark: () => { } });
+		const limits: { bytes: number } = new Function('self', 'location', 'caches', 'console', 'performance', `${readWorkerSource()}\nreturn resourceCacheLimits;`)(self, location, caches, quietConsole, { mark: () => { } });
+		if (byteBudget !== undefined) {
+			limits.bytes = byteBudget;
+		}
 
 		const dispatch = (type: string, event: object) => listeners.get(type)?.(event);
 		const message = (channel: string, data: object) => dispatch('message', { source: {}, data: { channel, data }, waitUntil: () => { } });
@@ -226,11 +230,40 @@ suite('Webview service worker', () => {
 		}, { validated: 'complete', denied: 401, range: [206, 'p'], validators: [undefined, 'tag', 'tag', undefined], rangeWrites: 0 });
 	});
 
+	test('shares the byte budget across differently sized entries and replacements after restart', async () => {
+		const cache = createResourceCache();
+		const start = () => {
+			const worker = startWorker(cache, undefined, 12);
+			let body: Blob;
+			const view = worker.addWebview('view', request => worker.answer(request, 200, { etag: 'tag', stream: body.stream() }));
+			return async (path: string, size: number) => {
+				body = new Blob([new Uint8Array(size)]);
+				await (await view.fetch(path, { mode: 'no-cors' })).arrayBuffer();
+				await worker.finishWrites();
+			};
+		};
+		const paths = async () => (await cache.keys()).map(key => new URL(key.url).pathname);
+		const write = start();
+		await write('/oldest', 2);
+		await write('/second', 3);
+		await write('/bundle', 5);
+		const restarted = start();
+		await restarted('/bundle', 7);
+		const full = await paths();
+		await restarted('/new', 5); // Evicts both oldest entries, not the bundle.
+		const evicted = await paths();
+		await restarted('/bundle', 2);
+		await restarted('/last', 5);
+		assert.deepStrictEqual([full, evicted, await paths()], [
+			['/oldest', '/second', '/bundle'], ['/bundle', '/new'], ['/new', '/bundle', '/last'],
+		]);
+	});
+
 	test('streams chunk messages immediately and caches only complete bodies at or below the byte limit', async () => {
 		const cache = createResourceCache();
-		const worker = startWorker(cache);
+		const limit = 32;
+		const worker = startWorker(cache, undefined, limit);
 		const view = worker.addWebview('view', request => worker.answer(request, 200, { etag: 'tag', stream: undefined }));
-		const limit = 1024 * 1024;
 		for (const extra of [0, 1]) {
 			const reader = (await view.fetch(`/size-${extra}`)).body!.getReader();
 			const { id } = view.requests[extra];
@@ -248,6 +281,42 @@ suite('Webview service worker', () => {
 		assert.deepStrictEqual(await Promise.all(keys.map(async key => [
 			new URL(key.url).pathname, (await (await cache.match(key))!.arrayBuffer()).byteLength,
 		])), [['/size-0', limit]]);
+	});
+
+	test('bounds bytes awaiting persistence without blocking loads and frees them after a write failure', async () => {
+		const cache = createResourceCache();
+		const writing = new Barrier();
+		const resume = new Barrier();
+		const worker = startWorker({
+			...cache,
+			put: async (key, response) => {
+				if (new URL(key.url).pathname === '/pending') {
+					writing.open();
+					await resume.wait();
+					throw new Error('Quota exceeded');
+				}
+				await cache.put(key, response);
+			},
+		}, undefined, 10);
+		const view = worker.addWebview('view', request => worker.answer(request, 200, { etag: 'tag' })); // 7 bytes per body
+		await (await view.fetch('/pending')).text();
+		await writing.wait();
+		const pending = worker.finishWrites();
+		const skipped = (async () => {
+			const text = await (await view.fetch('/skip')).text();
+			await worker.finishWrites();
+			return text;
+		})();
+		try {
+			assert.strictEqual(await raceTimeout(skipped, 3000), 'content');
+		} finally {
+			resume.open();
+			await Promise.all([pending, skipped]);
+		}
+		const afterFailure = await cache.keys();
+		await (await view.fetch('/retry')).text();
+		await worker.finishWrites();
+		assert.deepStrictEqual([afterFailure.length, (await cache.keys()).map(key => new URL(key.url).pathname)], [0, ['/retry']]);
 	});
 
 	test('failed cache writes release Electron body slots without failing the response', async () => {
