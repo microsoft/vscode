@@ -56,10 +56,16 @@
 	min-height: 44px;
 }
 
-.agent-sessions-workbench.phone-layout .monaco-dialog-box {
+/* Size the wrapper that is centered by the modal overlay. */
+.agent-sessions-workbench.phone-layout .monaco-dialog-modal-block > .dialog-shadow {
 	width: calc(100% - 32px);
+}
+
+.agent-sessions-workbench.phone-layout .monaco-dialog-box {
+	box-sizing: border-box;
+	width: 100%;
 	min-width: 0;
-	max-width: calc(100% - 32px);
+	max-width: 100%;
 }
 
 .agent-sessions-workbench.phone-layout .monaco-dialog-box .dialog-buttons-row .monaco-button {
