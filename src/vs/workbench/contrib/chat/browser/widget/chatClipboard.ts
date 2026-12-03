@@ -3,10 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { $, getWindow, isHTMLElement, isSVGElement } from '../../../../../base/browser/dom.js';
 import { appendEscapedMarkdownInlineCode, isPortableLinkTarget, isPortableMarkdownTarget } from '../../../../../base/common/htmlContent.js';
 import * as marked from '../../../../../base/common/marked/marked.js';
 import { IMarkdownEdit, markdownTokensToPlainText, rewriteMarkdownLinks } from '../../../../../base/common/markdownLinks.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
+import { katexContainerClassName, katexContainerSourceAttributeName } from '../../../markdown/common/markedKatexExtension.js';
 
 /**
  * Reads the target a rendered chat anchor points at. Clicks route through `data-href`, so that
@@ -21,6 +23,107 @@ const hiddenElementAttribute = 'data-chat-clipboard-hidden';
 /** Controls rendered alongside chat content; their markup says nothing about what the reader selected. */
 const controlSelector = '[role="toolbar"]';
 
+const mathSelector = `.interactive-response .chat-markdown-part .${katexContainerClassName}[${katexContainerSourceAttributeName}]`;
+
+interface ISelectedEquation {
+	readonly element: Element;
+	readonly source: string;
+}
+
+/** In plain text a selected glyph stands for its complete equation. Rich copy keeps the original range. */
+export function getChatMathSelectionText(selection: Selection, root: HTMLElement): string | undefined {
+	if (selection.isCollapsed || selection.rangeCount !== 1) {
+		return undefined;
+	}
+	const range = selection.getRangeAt(0);
+	const ancestor = range.commonAncestorContainer;
+	const scope = isHTMLElement(ancestor) ? ancestor : ancestor.parentElement;
+	if (!scope || !root.contains(scope)) {
+		return undefined;
+	}
+	const enclosingEquation = scope.closest(mathSelector);
+	// eslint-disable-next-line eslint-js/no-restricted-syntax -- only inspect rendered response math in the selected subtree
+	const candidates = enclosingEquation ? [enclosingEquation] : scope.querySelectorAll(mathSelector);
+	const equations: ISelectedEquation[] = [];
+	for (const equation of candidates) {
+		if (!range.intersectsNode(equation) || !equation.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })
+			|| (range.startContainer === equation && range.startOffset === equation.childNodes.length) || (range.endContainer === equation && range.endOffset === 0)) {
+			continue;
+		}
+		let source = equation.getAttribute(katexContainerSourceAttributeName)!;
+		// A caret immediately before the first or after the last glyph touches the wrapper and
+		// can even include its clipped MathML twin, but selects none of the visible equation.
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- KaTeX owns the generated markup
+		const visual = equation.querySelector('.katex-html');
+		if (visual && (equation.contains(range.startContainer) || equation.contains(range.endContainer)) && !scope.closest('.katex-mathml')) {
+			const glyphs = range.cloneRange();
+			if (!visual.contains(range.startContainer)) {
+				glyphs.setStart(visual, 0);
+			}
+			if (!visual.contains(range.endContainer)) {
+				glyphs.setEnd(visual, visual.childNodes.length);
+			}
+			// eslint-disable-next-line eslint-js/no-restricted-syntax -- a glyph can be drawn as SVG instead of text
+			if (!range.intersectsNode(visual) || (!glyphs.toString().replace(/[\s\u200B]/g, '') && !glyphs.cloneContents().querySelector('svg'))) {
+				source = '';
+			}
+		}
+		equations.push({ element: equation, source });
+	}
+	if (!equations.length) {
+		return undefined;
+	}
+	return enclosingEquation ? equations[0].source : getRenderedClipboardText(selection, equations);
+}
+
+/** Keep the browser's own text for selections across formatting, controls, requests and response rows. */
+function getRenderedClipboardText(selection: Selection, equations: readonly ISelectedEquation[]): string | undefined {
+	const range = selection.getRangeAt(0);
+	const delimiter = generateUuid();
+	const markers: HTMLElement[] = [];
+	const marker = (tag: 'span' | 'div' | 'p') => {
+		const element = $(tag);
+		element.style.cssText = 'font-size:0;line-height:0;margin:0;padding:0';
+		element.setAttribute('aria-hidden', 'true');
+		element.textContent = delimiter;
+		markers.push(element);
+		return element;
+	};
+	// No selection or glyph nodes are replaced. Bracket only the rendered math, synchronously,
+	// so even an identical-looking glyph in adjacent prose is never mistaken for an equation.
+	const startsInMath = equations[0].element.contains(range.startContainer);
+	const endsInMath = equations[equations.length - 1].element.contains(range.endContainer);
+	try {
+		for (const [i, { element, source }] of equations.entries()) {
+			if (i !== 0 || !startsInMath) {
+				element.prepend(marker('span'));
+			}
+			if (i !== equations.length - 1 || !endsInMath) {
+				const block = source.includes('\n');
+				element.append(marker(block ? (element.nextElementSibling?.localName === 'p' ? 'p' : 'div') : 'span'));
+			}
+		}
+		const parts = selection.toString().split(delimiter);
+		if (startsInMath) {
+			parts.unshift('');
+		}
+		if (endsInMath) {
+			parts.push('');
+		}
+		if (parts.length !== 2 * equations.length + 1) {
+			return undefined; // The browser didn't select one of the boundaries; keep its native copy.
+		}
+		for (const [i, { source }] of equations.entries()) {
+			parts[2 * i + 1] = source;
+		}
+		return parts.join('');
+	} finally {
+		for (const element of markers) {
+			element.remove();
+		}
+	}
+}
+
 /**
  * Clones a selected range of rendered chat content along with the elements it sits inside, up to
  * `root`. `cloneContents` returns only what lies between the range boundaries, which drops both
@@ -29,14 +132,17 @@ const controlSelector = '[role="toolbar"]';
  * stylesheet a list embeds, are left out, just as they are from the selected text, and so are
  * toolbars.
  */
-export function cloneVisibleSelection(range: Range, root: Node): DocumentFragment {
+export function cloneVisibleSelection(range: Range, root: Node, styleMath = false): DocumentFragment {
 	const hiddenElements = findHiddenElements(range);
 	for (const element of hiddenElements) {
 		element.setAttribute(hiddenElementAttribute, '');
 	}
 
 	try {
-		const fragment = cloneWithAncestors(range, root);
+		const fragment = cloneWithAncestors(range, root, !styleMath);
+		if (styleMath) {
+			inlineMathStyles(range, fragment);
+		}
 		// eslint-disable-next-line eslint-js/no-restricted-syntax -- operating on a detached fragment
 		for (const element of Array.from(fragment.querySelectorAll(`[${hiddenElementAttribute}], ${controlSelector}`))) {
 			element.remove();
@@ -45,6 +151,67 @@ export function cloneVisibleSelection(range: Range, root: Node): DocumentFragmen
 	} finally {
 		for (const element of hiddenElements) {
 			element.removeAttribute(hiddenElementAttribute);
+		}
+	}
+}
+
+// Rich destinations need the KaTeX font, superscript, fraction and limit layout even when
+// they do not have the originating document's stylesheet. Never export resource URLs.
+const inheritedMathStyles = ['font-family', 'font-size', 'font-style', 'font-weight', 'line-height', 'white-space', 'text-align', 'border-collapse'];
+const initialMathLayout = Object.entries({
+	display: 'inline', position: 'static', clip: 'auto', overflow: 'visible', 'vertical-align': 'baseline',
+	margin: '0px', padding: '0px', top: 'auto', left: 'auto', right: 'auto', bottom: 'auto', width: 'auto', height: 'auto',
+	'min-width': '0px', 'min-height': '0px', 'max-width': 'none', 'box-sizing': 'content-box', 'table-layout': 'auto', 'flex-direction': 'row', 'align-items': 'normal',
+});
+
+function inlineMathStyles(range: Range, fragment: DocumentFragment): void {
+	const scope = range.commonAncestorContainer;
+	const element = isHTMLElement(scope) ? scope : scope.parentElement;
+	if (!element) {
+		return;
+	}
+	const selector = '.katex-display, .katex, .katex *';
+	const root = element.closest(`.${katexContainerClassName}`) ?? element;
+	// Before hidden elements are pruned the cloned nodes have the same order as the selected ones.
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
+	const original = [...root.querySelectorAll(selector)].filter(node => range.intersectsNode(node));
+	// eslint-disable-next-line eslint-js/no-restricted-syntax -- operating on a detached fragment
+	const cloned = fragment.querySelectorAll(selector);
+	for (let i = 0; i < cloned.length; i++) {
+		const from = original[i];
+		const to = cloned[i];
+		if (!from || !(isHTMLElement(to) || isSVGElement(to))) {
+			continue;
+		}
+		const style = getWindow(from).getComputedStyle(from);
+		const parentStyle = from.parentElement?.closest('.katex') && getWindow(from).getComputedStyle(from.parentElement);
+		for (const property of inheritedMathStyles) {
+			const value = style.getPropertyValue(property);
+			if (value !== parentStyle?.getPropertyValue(property)) {
+				to.style.setProperty(property, value);
+			}
+		}
+		for (const [property, initial] of initialMathLayout) {
+			// A resolved width/height can be the width of the entire Chat pane. Keep intrinsic
+			// or relative sizes rather than freezing the equation to the originating viewport.
+			const size = property === 'width' || property === 'height' ? from.computedStyleMap?.().get(property) : undefined;
+			const value = size?.toString() ?? style.getPropertyValue(property);
+			if (value !== initial) {
+				to.style.setProperty(property, value);
+			}
+		}
+		for (const side of ['border-top', 'border-right', 'border-bottom', 'border-left']) {
+			if (style.getPropertyValue(`${side}-width`) !== '0px') {
+				to.style.setProperty(side, style.getPropertyValue(side));
+			}
+		}
+		if (isSVGElement(to)) {
+			for (const property of ['fill', 'stroke']) {
+				const value = style.getPropertyValue(property);
+				if (value === 'none' || CSS.supports('color', value)) {
+					to.style.setProperty(property, value);
+				}
+			}
 		}
 	}
 }
@@ -80,7 +247,7 @@ function findHiddenElements(range: Range): Element[] {
 	return hiddenElements;
 }
 
-function cloneWithAncestors(range: Range, root: Node): DocumentFragment {
+function cloneWithAncestors(range: Range, root: Node, expandLinks: boolean): DocumentFragment {
 	let content: Node = range.cloneContents();
 
 	for (
@@ -94,7 +261,7 @@ function cloneWithAncestors(range: Range, root: Node): DocumentFragment {
 
 		// A link is one unit: selecting part of `foo.ts:42` should still copy the whole
 		// reference rather than a fragment of its label.
-		if (ancestor.tagName === 'A') {
+		if (expandLinks && ancestor.tagName === 'A') {
 			content = ancestor.cloneNode(true);
 			continue;
 		}
