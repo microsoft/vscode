@@ -2484,7 +2484,8 @@ suite('GitHub pull request artifact integration', () => {
 
 	test('uses the merge queue when GitHub requires it without resubmitting completed work', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
-		const f = await fixture(store, { ...base, mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeQueueRequired: true } } });
+		// The required merge queue blocks direct merges, so GitHub reports a pull request that is ready for it as blocked.
+		const f = await fixture(store, { ...base, mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeStateStatus: 'BLOCKED', reviewDecision: 'APPROVED', mergeQueueRequired: true } } });
 		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
 		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.state === 'completed'));
 		await timeout(300);

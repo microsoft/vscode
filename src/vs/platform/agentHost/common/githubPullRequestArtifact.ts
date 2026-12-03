@@ -8,7 +8,7 @@ import { isArrayOf, isString } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { ArtifactAutomationOption } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { FragmentState, PullRequestCheck, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
+import { FragmentState, PullRequestCheck, PullRequestMergeability, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
 import { isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState, PullRequestCheckState, toMissingRequiredCheck, toUnreportedCheckSuiteCheck } from '../../github/common/pullRequestRequiredChecks.js';
 import { deriveGitHubEndpoints } from '../../github/common/githubEndpoints.js';
@@ -154,13 +154,31 @@ export function isPullRequestArtifactMergeable(snapshot: PullRequestSnapshot, au
 	}
 	const mergeability = snapshot.mergeability.value;
 	if (!mergeability.viewerCanMerge || mergeability.mergeable !== 'MERGEABLE' || !mergeability.queueRequirementKnown
-		|| !['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(mergeability.mergeStateStatus ?? '')
+		|| !isPullRequestArtifactMergeStateReady(snapshot, mergeability)
 		|| mergeability.reviewDecision === 'CHANGES_REQUESTED'
 		|| mergeability.mergeQueueEntryId || mergeability.autoMergeEnabled) {
 		return false;
 	}
 	return !automatic || (isCurrentPullRequestFragment(snapshot.reviewThreads)
 		&& getPullRequestArtifactThreads(snapshot).length === 0 && arePullRequestArtifactChecksReady(snapshot));
+}
+
+/**
+ * Whether GitHub's merge state permits merging the pull request, or adding it to the merge queue its base branch
+ * requires. Such a branch blocks direct merges, so GitHub reports a pull request that is ready for the queue as
+ * `BLOCKED`, the same as one that still lacks a required review or check. Those are then confirmed directly.
+ */
+function isPullRequestArtifactMergeStateReady(snapshot: PullRequestSnapshot, mergeability: PullRequestMergeability): boolean {
+	switch (mergeability.mergeStateStatus) {
+		case 'CLEAN':
+		case 'HAS_HOOKS':
+		case 'UNSTABLE':
+			return true;
+		case 'BLOCKED':
+			return mergeability.mergeQueueRequired && mergeability.reviewDecision !== 'REVIEW_REQUIRED' && arePullRequestArtifactChecksReady(snapshot);
+		default:
+			return false;
+	}
 }
 
 export interface GitHubPullRequestArtifactWorkspaceSettings {

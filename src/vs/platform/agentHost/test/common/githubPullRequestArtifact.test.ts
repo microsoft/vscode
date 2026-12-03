@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { PullRequestCheck, PullRequestMergeability } from '../../../github/common/githubPullRequestService.js';
 import { arePullRequestArtifactChecksReady, getPullRequestArtifactChecks, getPullRequestArtifactCheckState, getPullRequestArtifactFailedChecks, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactThreads, gitHubPullRequestArtifactOptions, isPullRequestArtifactCheckExcluded, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
 import { createPullRequestArtifactSnapshot } from './githubPullRequestArtifactTestUtils.js';
 
@@ -173,6 +174,28 @@ suite('GitHub pull request artifact rules', () => {
 			].map(overrides => ({ ...base, mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, ...overrides } } })),
 		];
 		assert.deepStrictEqual([isPullRequestArtifactMergeable(base, true), ...variants.map(snapshot => isPullRequestArtifactMergeable(snapshot, true))], [true, ...variants.map(() => false)]);
+	});
+
+	test('a pull request blocked only by its required merge queue can be added to it, but not one that lacks a required review or check', () => {
+		const base = createPullRequestArtifactSnapshot();
+		// A base branch that requires a merge queue blocks direct merges, so GitHub reports even a ready pull request as blocked.
+		const blocked = (overrides: Partial<PullRequestMergeability>, checks: PullRequestCheck[] = []) => ({
+			...base,
+			checks: { ...base.checks, value: { ...base.checks.value!, checks: [...base.checks.value!.checks, ...checks] } },
+			mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeStateStatus: 'BLOCKED', reviewDecision: 'APPROVED', mergeQueueRequired: true, ...overrides } },
+		});
+		const variants = {
+			ready: blocked({}),
+			reviewsNotRequired: blocked({ reviewDecision: undefined }),
+			reviewRequired: blocked({ reviewDecision: 'REVIEW_REQUIRED' }),
+			requiredCheckFailed: blocked({}, [{ id: 'gate', name: 'PR Gate', type: 'checkRun', required: true, status: 'COMPLETED', conclusion: 'FAILURE' }]),
+			requiredCheckRunning: blocked({}, [{ id: 'gate', name: 'PR Gate', type: 'checkRun', required: true, status: 'IN_PROGRESS' }]),
+			noMergeQueue: blocked({ mergeQueueRequired: false }),
+		};
+		assert.deepStrictEqual(Object.fromEntries(Object.entries(variants).map(([name, snapshot]) => [name, [isPullRequestArtifactMergeable(snapshot, true), isPullRequestArtifactMergeable(snapshot, false)]])), {
+			ready: [true, true], reviewsNotRequired: [true, true], reviewRequired: [false, false],
+			requiredCheckFailed: [false, false], requiredCheckRunning: [false, false], noMergeQueue: [false, false],
+		});
 	});
 
 	test('validates serialized workspace exclusions without accepting malformed values', () => {
