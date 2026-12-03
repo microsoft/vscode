@@ -138,8 +138,6 @@ export interface IMenuOptions {
 	expandDirection?: IMenuDirection;
 	useEventAsContext?: boolean;
 	submenuIds?: Set<string>;
-	/** Shows each action's icon class in the leading column, where checked items show their checkmark. */
-	actionIcons?: boolean;
 }
 
 export interface IMenuStyles {
@@ -226,11 +224,10 @@ export class Menu extends ActionBar {
 		const menuElement = document.createElement('div');
 		menuElement.classList.add('monaco-menu');
 		menuElement.setAttribute('role', 'presentation');
-		const actionIcons = !!options.actionIcons;
 
 		super(menuElement, {
 			orientation: ActionsOrientation.VERTICAL,
-			actionViewItemProvider: action => this.doGetActionViewItem(action, options, this.parentData, actionIcons),
+			actionViewItemProvider: action => this.doGetActionViewItem(action, options, this.parentData),
 			context: options.context,
 			actionRunner: options.actionRunner,
 			ariaLabel: options.ariaLabel,
@@ -641,7 +638,7 @@ export class Menu extends ActionBar {
 		}
 	}
 
-	private doGetActionViewItem(action: IAction, options: IMenuOptions, parentData: ISubMenuData, actionIcons: boolean): BaseActionViewItem {
+	private doGetActionViewItem(action: IAction, options: IMenuOptions, parentData: ISubMenuData): BaseActionViewItem {
 		if (action instanceof Separator) {
 			return new MenuSeparatorActionViewItem(options.context, action, { icon: true }, this.menuStyles);
 		} else if (action instanceof SubmenuAction || action instanceof MenuContentAction) {
@@ -657,7 +654,6 @@ export class Menu extends ActionBar {
 				enableMnemonics: options.enableMnemonics,
 				useEventAsContext: options.useEventAsContext,
 				getKeyBinding: options.getKeyBinding,
-				actionIcon: actionIcons,
 			};
 
 			const menuActionViewItem = new BaseMenuActionViewItem(options.context, action, menuItemOptions, this.menuStyles);
@@ -686,8 +682,6 @@ export class Menu extends ActionBar {
 interface IMenuItemOptions extends IActionViewItemOptions {
 	readonly enableMnemonics?: boolean;
 	readonly getKeyBinding?: IMenuOptions['getKeyBinding'];
-	/** Shows the action's icon class in the leading column, unless the item is checked. */
-	readonly actionIcon?: boolean;
 }
 
 class BaseMenuActionViewItem extends BaseActionViewItem {
@@ -700,7 +694,6 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 	private runOnceToEnableMouseUp: RunOnceScheduler;
 	private label: HTMLElement | undefined;
 	private check: HTMLElement | undefined;
-	private actionIconElement: HTMLElement | undefined;
 	private mnemonic: string | undefined;
 	private cssClass: string;
 	private _displayedAction: IAction;
@@ -925,16 +918,6 @@ class BaseMenuActionViewItem extends BaseActionViewItem {
 	}
 
 	protected override updateClass(): void {
-		if (this.options.actionIcon && this.item) {
-			this.actionIconElement?.remove();
-			this.actionIconElement = undefined;
-			const iconClass = this.action.class;
-			if (iconClass) {
-				this.actionIconElement = $('span.menu-item-icon', { 'aria-hidden': 'true' });
-				this.actionIconElement.classList.add(...iconClass.split(' ').filter(c => !!c));
-				this.item.insertBefore(this.actionIconElement, this.label ?? null);
-			}
-		}
 		if (this.cssClass && this.label) {
 			this.label.classList.remove(...this.cssClass.split(' '));
 		}
@@ -1741,22 +1724,6 @@ ${formatRule(Codicon.menuSubmenu)}
 	display: flex;
 	align-items: center;
 	justify-content: center;
-}
-
-/* An action's icon shares the checkmark's leading column and the row's foreground; a checked item shows its checkmark instead */
-.monaco-menu .monaco-action-bar.vertical .menu-item-icon {
-	position: absolute;
-	width: 2em;
-	height: 100%;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	font-size: var(--vscode-codiconFontSize, 16px);
-	color: inherit;
-}
-
-.monaco-menu .monaco-action-bar.vertical .action-menu-item.checked .menu-item-icon {
-	display: none;
 }
 
 .monaco-menu-container {

@@ -124,7 +124,7 @@ suite('Menu', () => {
 	});
 
 	/** A menu with Change Icon and Change Color content items, like the appearance menu, and a plain action. */
-	function createContentMenu(host: HTMLElement, size = { width: 200, height: 120 }, options: { actionIcons?: boolean } = {}) {
+	function createContentMenu(host: HTMLElement, size = { width: 200, height: 120 }) {
 		const runs: string[] = [];
 		const chosen: string[] = [];
 		const state = { rendered: [] as string[], disposed: [] as string[], panel: undefined as HTMLElement | undefined, input: undefined as HTMLInputElement | undefined, choice: undefined as HTMLButtonElement | undefined };
@@ -142,8 +142,8 @@ suite('Menu', () => {
 				dispose: () => { state.disposed.push(id); panel.remove(); },
 			};
 		}, async () => { runs.push(`fallback ${id}`); }));
-		const actions = [create('icon', 'Change Icon'), create('color', 'Change Color'), toAction({ id: 'plain', label: 'Plain', class: 'codicon codicon-add', run: () => runs.push('plain') })];
-		const menu = disposables.add(new Menu(host, actions, options, unthemedMenuStyles));
+		const actions = [create('icon', 'Change Icon'), create('color', 'Change Color'), toAction({ id: 'plain', label: 'Plain', run: () => runs.push('plain') })];
+		const menu = disposables.add(new Menu(host, actions, {}, unthemedMenuStyles));
 		const rows = Array.from(host.querySelectorAll<HTMLElement>('.action-menu-item'));
 		const content = () => host.querySelector<HTMLElement>('.monaco-menu-content');
 		const open = () => content()?.querySelector('.panel')?.classList[1];
@@ -296,33 +296,6 @@ suite('Menu', () => {
 		await clock.tickAsync(300);
 		assert.deepStrictEqual({ fromContent, fromMenu, back: { open: !!content(), returned: document.activeElement === rows[1] } }, {
 			fromContent: { open: true, focus: true }, fromMenu: { open: true, focus: true }, back: { open: false, returned: true },
-		});
-	});
-
-	test('action icons show in the leading column only for menus that opt in, unless checked', () => {
-		const host = append(document.body, $('div'));
-		disposables.add(toDisposable(() => host.remove()));
-		const iconActions = () => [
-			toAction({ id: 'new', label: 'New Session', class: 'codicon codicon-add', run: () => { } }),
-			toAction({ id: 'checked', label: 'Checked', class: 'codicon codicon-trash', checked: true, run: () => { } }),
-		];
-		const icons = (menuHost: HTMLElement) => Array.from(menuHost.querySelectorAll('.action-menu-item')).map(item => ({
-			icon: item.querySelector('.menu-item-icon')?.className ?? null,
-			labelHasIcon: !!item.querySelector('.action-label.codicon'),
-		}));
-		// Content items alone no longer turn on action icons
-		const contentHost = append(host, $('div'));
-		createContentMenu(contentHost);
-		const plainHost = append(host, $('div'));
-		disposables.add(new Menu(plainHost, iconActions(), {}, unthemedMenuStyles));
-		const optedInHost = append(host, $('div'));
-		disposables.add(new Menu(optedInHost, iconActions(), { actionIcons: true }, unthemedMenuStyles));
-		const visible = (menuHost: HTMLElement) => Array.from(menuHost.querySelectorAll<HTMLElement>('.menu-item-icon')).map(icon => mainWindow.getComputedStyle(icon).display !== 'none');
-		assert.deepStrictEqual({ content: icons(contentHost).at(-1), plain: icons(plainHost), optedIn: icons(optedInHost), optedInVisible: visible(optedInHost) }, {
-			content: { icon: null, labelHasIcon: false },
-			plain: [{ icon: null, labelHasIcon: false }, { icon: null, labelHasIcon: false }],
-			optedIn: [{ icon: 'menu-item-icon codicon codicon-add', labelHasIcon: false }, { icon: 'menu-item-icon codicon codicon-trash', labelHasIcon: false }],
-			optedInVisible: [true, false],
 		});
 	});
 

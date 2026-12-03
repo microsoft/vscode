@@ -27,8 +27,6 @@ import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, IReader, autorun, derived, observableFromEvent, observableSignalFromEvent, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../base/common/types.js';
-import { Codicon } from '../../../../../base/common/codicons.js';
-import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -4886,8 +4884,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return toAction({
 			id: 'sessions.deleteGroupAction',
 			label: localize('deleteGroupAction', "Delete Group"),
-			// Matches the empty group's toolbar Delete Group action
-			class: ThemeIcon.asClassName(Codicon.trash),
 			run: () => this.commandService.executeCommand(DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, groupItem.group.id),
 		});
 	}
@@ -5052,8 +5048,6 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getActions: () => actions,
 			getAnchor: () => anchor,
 			getKeyBinding: action => this.keybindingService.lookupKeybinding(action.id, contextKeyService, menuId === Menus.SessionGroupContext),
-			// Header actions such as New Session, Mark All as Done and Delete Group show their icons
-			actionIcons: true,
 			onHide: () => {
 				if (this._sessionContextMenuDisposables.value === disposables) {
 					this._sessionContextMenuDisposables.clear();

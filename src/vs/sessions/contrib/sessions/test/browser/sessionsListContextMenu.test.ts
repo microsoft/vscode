@@ -17,7 +17,6 @@ import { decodeKeybinding } from '../../../../../base/common/keybindings.js';
 import { isDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, transaction } from '../../../../../base/common/observable.js';
 import { isWeb, OperatingSystem, OS } from '../../../../../base/common/platform.js';
-import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -868,7 +867,6 @@ suite('Sessions list context menus', () => {
 					group: groupsService.getGroup(group.id)?.name,
 					newSession: actions.some(action => action.id === 'sessionsView.newSessionInGroup'),
 					lastAction: actions.at(-1)?.id,
-					actionIcons: contextMenuService.delegate!.actionIcons,
 					disposed,
 					telemetry,
 				}, {
@@ -885,7 +883,6 @@ suite('Sessions list context menus', () => {
 					group: 'Builds',
 					newSession: false,
 					lastAction: grouped ? 'sessions.deleteGroupAction' : 'appearanceCustomization.appearance',
-					actionIcons: true,
 					disposed: ['appearanceCustomization.appearance'],
 					telemetry: [{
 						name: 'appearanceCustomizationApplied',
@@ -993,17 +990,6 @@ suite('Sessions list context menus', () => {
 			assert.strictEqual(results[1][0], NEW_SESSION_ACTION_ID);
 		});
 	}
-
-	test('group context menu New Session and Delete Group carry the toolbar icons', () => {
-		const { header, contextMenuService } = createGroupShortcutsList();
-		dispatchContextMenu(header('Target'));
-		const actions = contextMenuService.delegate!.getActions();
-		contextMenuService.delegate!.onHide?.(false);
-		assert.deepStrictEqual([NEW_SESSION_IN_GROUP_ACTION_ID, 'sessions.deleteGroupAction'].map(id => actions.find(action => action.id === id)?.class), [
-			ThemeIcon.asClassName(Codicon.plus),
-			ThemeIcon.asClassName(Codicon.trash),
-		]);
-	});
 
 	test('group shortcuts execute against the focused header and menu actions against the clicked header', async () => {
 		const { instantiationService, commandService, list, container, header, tree, resolve, contextMenuService } = createGroupShortcutsList();

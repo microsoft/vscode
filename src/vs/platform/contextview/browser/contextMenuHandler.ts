@@ -97,7 +97,6 @@ export class ContextMenuHandler {
 					actionRunner,
 					getKeyBinding: delegate.getKeyBinding ? delegate.getKeyBinding : action => this.keybindingService.lookupKeybinding(action.id),
 					getGroupTitle: getMenuActionGroupTitle,
-					actionIcons: delegate.actionIcons,
 				},
 					defaultMenuStyles
 				);

@@ -49,7 +49,7 @@ Up and Down move between menu items. Right Arrow, Enter or Space on a submenu it
 
 Escape in the hex input only cancels the edit. Escape on the menu closes it and keeps the edits. Alt+F1 opens help and Accessible View reads the current choices, both respecting accessibility verbosity; the help describes the active layout.
 
-With a custom group row focused in either the Agents window or the editor-window Sessions view, F2 starts **Rename...**. In the Agents window, Ctrl+N (Cmd+N on macOS) starts **New Session** in that group when Chat is enabled. The group menu shows the active shortcuts as trailing labels, including user remaps, and keeps the action icons of New Session, Mark All as Done and Delete Group (an explicit `actionIcons` opt-in of that menu; other menus are unchanged). Enter commits a group rename and Escape cancels it, returning focus to the group row; clicking elsewhere commits and leaves focus there.
+With a custom group row focused in either the Agents window or the editor-window Sessions view, F2 starts **Rename...**. In the Agents window, Ctrl+N (Cmd+N on macOS) starts **New Session** in that group when Chat is enabled. The group menu shows the active shortcuts as trailing labels, including user remaps. Enter commits a group rename and Escape cancels it, returning focus to the group row; clicking elsewhere commits and leaves focus there.
 
 Terminal tab rename is unchanged: with one tab selected, F2 on the focused tab (Enter on macOS) starts inline rename; the generic Rename command has no default keybinding. Inside the flyouts, keyboard focus shows the focus border ring on swatches, icon choices, search, the hex header and the hex input.
 
