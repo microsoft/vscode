@@ -24,13 +24,14 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
-import { ChatAskInSideChatAction, ChatQueueMessageAction, ChatSteerWithMessageAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
+import { ChatAskInSideChatAction, ChatDiscardDraftAction, ChatQueueMessageAction, ChatSteerWithMessageAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { ChatRequestQueueKind } from '../../../common/chatService/chatService.js';
+import { IChatDraftRequestService } from '../../../common/sessionObserver/chatSessionObserver.js';
 
 // Register actions once so the keybindings appear in KeybindingsRegistry.
 registerChatQueueActions();
@@ -238,5 +239,22 @@ suite('ChatAskInSideChatAction', () => {
 			asked: [],
 			input: 'what about this?',
 		});
+	});
+});
+
+suite('Suggested draft actions', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('Discard on the draft\'s row reports it dismissed as Escape does', () => {
+		const resolved: unknown[] = [];
+		const instantiationService = new TestInstantiationService();
+		instantiationService.stub(IChatDraftRequestService, upcastPartial<IChatDraftRequestService>({
+			getDraft: id => ({ id, owner: 'nap', session: URI.parse('test://session'), text: 'Run the tests', label: 'Suggested by NAP', createdAt: 0 }),
+			resolveDraft: (...args: unknown[]) => { resolved.push(args); },
+		}));
+		const row = { id: 'd1', message: 'Run the tests', pendingKind: ChatRequestQueueKind.Draft };
+		instantiationService.invokeFunction(accessor => new ChatDiscardDraftAction().run(accessor, row));
+		assert.deepStrictEqual(resolved, [['d1', 'discarded', { reason: 'escape' }]]);
 	});
 });

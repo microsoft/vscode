@@ -449,7 +449,8 @@ export class ChatDiscardDraftAction extends Action2 {
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
 		const d = draftContext(accessor, args);
 		if (d) {
-			accessor.get(IChatDraftRequestService).resolveDraft(d.id, 'discarded');
+			// Discarded with no reason given, as Escape discards it.
+			accessor.get(IChatDraftRequestService).resolveDraft(d.id, 'discarded', { reason: 'escape' });
 		}
 	}
 }
