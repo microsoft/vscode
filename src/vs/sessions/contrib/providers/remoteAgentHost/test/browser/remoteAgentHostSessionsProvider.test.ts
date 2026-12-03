@@ -609,10 +609,12 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const config = { name: 'GitHub environment', automationEnablementSetting: setting };
 		const environment = createProvider(disposables, connection, { configurationService }, config);
 		const direct = createProvider(disposables, connection, { configurationService });
-		const states: { environment: boolean | undefined; direct: boolean | undefined }[] = [];
+		const states: { environment: boolean | undefined; environmentEnabled: boolean | undefined; direct: boolean | undefined; directEnabled: boolean | undefined }[] = [];
 		const snapshot = () => states.push({
 			environment: environment.automations?.canCreateAutomation.get(),
+			environmentEnabled: environment.automations?.enabled?.get(),
 			direct: direct.automations?.canCreateAutomation.get(),
+			directEnabled: direct.automations?.enabled?.get(),
 		});
 		snapshot();
 		for (const [key, value] of [[setting, false], [setting, true], [parent, false]] as const) {
@@ -625,11 +627,12 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			});
 			snapshot();
 		}
+		// An opted-out GitHub environment is left out of aggregates; direct hosts keep their unavailable state.
 		assert.deepStrictEqual(states, [
-			{ environment: true, direct: true },
-			{ environment: false, direct: true },
-			{ environment: true, direct: true },
-			{ environment: false, direct: false },
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: undefined },
+			{ environment: false, environmentEnabled: false, direct: true, directEnabled: undefined },
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: undefined },
+			{ environment: false, environmentEnabled: false, direct: false, directEnabled: undefined },
 		]);
 	});
 

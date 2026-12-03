@@ -70,6 +70,18 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	) {
 		super();
 		this.configurationChanged = observableSignalFromEvent(this, this.configurationService.onDidChangeConfiguration);
+		// A provider behind its own opt-in is left out of aggregates while opted out, rather than reported unavailable.
+		this.enabled = additionalEnablementSetting === undefined ? undefined : derived(this, reader => {
+			this.configurationChanged.read(reader);
+			return this._isEnabled();
+		});
+	}
+
+	readonly enabled: IObservable<boolean> | undefined;
+
+	private _isEnabled(): boolean {
+		return this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true
+			&& (this.additionalEnablementSetting === undefined || this.configurationService.getValue<boolean>(this.additionalEnablementSetting) === true);
 	}
 
 	/**
@@ -85,8 +97,7 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 		this.boundConnection = connection;
 		this.connectionBinding.add(autorun(reader => {
 			this.configurationChanged.read(reader);
-			const enabled = this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true
-				&& (this.additionalEnablementSetting === undefined || this.configurationService.getValue<boolean>(this.additionalEnablementSetting) === true);
+			const enabled = this._isEnabled();
 			const capabilities = connection.initializeResult.read(reader);
 			const current = this.currentStore.read(reader);
 			let state: AutomationConnectionState;
