@@ -235,6 +235,14 @@ function getSlashCommandForTelemetry(request: vscode.ChatRequest, extensionUri: 
 	return getCachedSha256Hash(match.command);
 }
 
+function serializeStandardToolCallCounts(toolCalls: readonly IToolCall[]): string {
+	const toolCounts = new Map<string, number>();
+	for (const call of toolCalls) {
+		toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
+	}
+	return JSON.stringify(getStandardToolCounts(toolCounts));
+}
+
 export class ChatTelemetryBuilder {
 
 	public readonly baseUserTelemetry: ConversationalBaseTelemetryData;
@@ -669,11 +677,7 @@ export class PanelChatTelemetry extends ChatTelemetry<IDocumentContext | undefin
 			}
 		}
 
-		const toolCounts = new Map<string, number>();
-		for (const call of toolCalls) {
-			toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
-		}
-		const standardToolCounts = JSON.stringify(getStandardToolCounts(toolCounts));
+		const standardToolCounts = serializeStandardToolCallCounts(toolCalls);
 
 		const messageTokenCount = await this._endpoint.acquireTokenizer().tokenLength(turn.request.message);
 		const promptTokenCount = await this._endpoint.acquireTokenizer().countMessagesTokens(this._messages);
@@ -898,11 +902,6 @@ export class InlineChatTelemetry extends ChatTelemetry<IDocumentContext> {
 
 	protected override async _sendResponseTelemetryEvent(responseType: ChatFetchResponseType, response: string, interactionOutcome: InteractionOutcome, toolCalls: IToolCall[] = []): Promise<void> {
 
-		const toolCounts = new Map<string, number>();
-		for (const call of toolCalls) {
-			toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
-		}
-
 		/* __GDPR__
 			"inline.request" : {
 				"owner": "digitarald",
@@ -968,7 +967,7 @@ export class InlineChatTelemetry extends ChatTelemetry<IDocumentContext> {
 			diagnosticCodes: this._diagnosticsTelemetryData.fileDiagnosticsTelemetry.diagnosticCodes,
 			selectionDiagnosticCodes: this._diagnosticsTelemetryData.selectionDiagnosticsTelemetry.diagnosticCodes,
 			outcomeAnnotations: interactionOutcome.annotations?.map(a => a.label).join(','),
-			toolCounts: JSON.stringify(getStandardToolCounts(toolCounts)),
+			toolCounts: serializeStandardToolCallCounts(toolCalls),
 		} satisfies RequestInlineTelemetryProperties, {
 			firstTurn: this._firstTurn ? 1 : 0,
 			isNotebook: this._isNotebookDocument,
