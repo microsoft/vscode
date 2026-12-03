@@ -8,8 +8,8 @@ import { isArrayOf, isString } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { ArtifactAutomationOption } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { FragmentState, PullRequestCheck, PullRequestMergeability, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
-import { isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
+import { FragmentState, PullRequestCheck, PullRequestMergeability, PullRequestReview, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
+import { getLatestPullRequestReviews, isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState, PullRequestCheckState, toMissingRequiredCheck, toUnreportedCheckSuiteCheck } from '../../github/common/pullRequestRequiredChecks.js';
 import { deriveGitHubEndpoints } from '../../github/common/githubEndpoints.js';
 
@@ -92,6 +92,19 @@ export function isCurrentPullRequestFragment<T>(fragment: FragmentState<T>, head
 
 export function getPullRequestArtifactThreads(snapshot: PullRequestSnapshot): readonly PullRequestReviewThread[] {
 	return snapshot.reviewThreads.value?.filter(thread => !thread.isResolved && thread.comments.some(comment => isPullRequestFeedbackAuthor(comment.author))) ?? [];
+}
+
+/**
+ * The reviews in effect from collaborators: approvals count only for the pull request's latest commit, while change
+ * requests stay in effect until their reviewer approves or they are dismissed, like on GitHub.
+ */
+export function getPullRequestArtifactReviews(snapshot: PullRequestSnapshot): { readonly approved: readonly PullRequestReview[]; readonly changesRequested: readonly PullRequestReview[] } {
+	const headSha = snapshot.core.value?.headSha;
+	const reviews = getLatestPullRequestReviews(snapshot.submittedReviews.value).filter(review => isPullRequestFeedbackAuthor(review.author));
+	return {
+		approved: reviews.filter(review => review.state.toUpperCase() === 'APPROVED' && !!headSha && review.commitId === headSha),
+		changesRequested: reviews.filter(review => review.state.toUpperCase() === 'CHANGES_REQUESTED'),
+	};
 }
 
 export function getPullRequestArtifactChecks(snapshot: PullRequestSnapshot): readonly PullRequestCheck[] {

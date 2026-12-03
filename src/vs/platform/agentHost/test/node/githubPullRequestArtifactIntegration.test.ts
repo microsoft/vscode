@@ -753,6 +753,36 @@ suite('GitHub pull request artifact integration', () => {
 		});
 	}));
 
+	test('shows approvals of the latest commit, or change requests instead, as the reviews section', () => run(async store => {
+		const base = createPullRequestArtifactSnapshot();
+		const review = (id: string, login: string, association: string, state: string, commitId = 'head', submittedAt = `2026-01-01T00:0${id}:00Z`) => ({ id, author: { login, association }, state, commitId, submittedAt });
+		const approvals = [
+			review('1', 'alice', 'MEMBER', 'APPROVED'),
+			review('2', 'bob', 'COLLABORATOR', 'APPROVED', 'old'),
+			review('3', 'outsider', 'NONE', 'APPROVED'),
+			review('4', 'owner', 'OWNER', 'CHANGES_REQUESTED', 'old'),
+			review('5', 'owner', 'OWNER', 'APPROVED'),
+			review('6', 'alice', 'MEMBER', 'COMMENTED'),
+		];
+		const f = await fixture(store, { ...base, submittedReviews: { status: 'ready', complete: true, value: approvals } });
+		const sections = () => f.model.snapshot.get().contributions[0].view.sections.filter(section => section.id === 'reviews').map(section => [section.icon, section.label, section.detailsId, section.description]);
+		const approved = sections();
+		const changeRequest = review('7', 'carol', 'MEMBER', 'CHANGES_REQUESTED', 'old');
+		f.snapshot.set({ ...f.snapshot.get(), submittedReviews: { status: 'ready', complete: true, value: [...approvals, changeRequest] } }, undefined);
+		const changesRequested = sections();
+		f.snapshot.set({ ...f.snapshot.get(), submittedReviews: { status: 'ready', complete: true, value: [...approvals, changeRequest, review('8', 'carol', 'MEMBER', 'DISMISSED', 'old')] } }, undefined);
+		const dismissed = sections();
+		f.snapshot.set({ ...f.snapshot.get(), core: { ...base.core, value: { ...base.core.value!, headSha: 'pushed' } } }, undefined);
+		const pushed = sections();
+		f.snapshot.set({ ...f.snapshot.get(), core: { ...base.core, value: { ...base.core.value!, state: 'merged' } } }, undefined);
+		assert.deepStrictEqual({ approved, changesRequested, dismissed, pushed, merged: sections() }, {
+			approved: [[{ id: 'check', colorId: 'charts.green' }, '2', 'main', '2 approvals of the latest commit, by alice, owner.']],
+			changesRequested: [[{ id: 'request-changes', colorId: 'errorForeground' }, '1', 'main', 'Changes requested by carol.']],
+			dismissed: [[{ id: 'check', colorId: 'charts.green' }, '2', 'main', '2 approvals of the latest commit, by alice, owner.']],
+			pushed: [], merged: [],
+		});
+	}));
+
 	test('offers only state-relevant actions as a pull request changes between draft, ready, closed and merged', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
 		const repairs = createPullRequestArtifactSnapshot({
