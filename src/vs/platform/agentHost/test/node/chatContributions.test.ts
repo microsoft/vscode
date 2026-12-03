@@ -81,6 +81,7 @@ import { MarkUnreadContribution } from '../../node/chatContributions/markUnread/
 import { QueueDrainContribution } from '../../node/chatContributions/queueDrain/queueDrainContribution.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { SessionWorkspaceConversionContribution } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { SessionTitleContribution } from '../../node/chatContributions/sessionTitle/sessionTitleContribution.js';
@@ -996,6 +997,7 @@ function createBuiltInContributions(disposables: ReturnType<typeof ensureNoDispo
 		updateSessionWorkspace: async () => { observed?.push('sessionWorkspaceConversion'); },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { observed?.push('scheduledChatMoves'); } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	services.set(IAgentHostSessionTitleController, new RecordingTitleController(observed, enableSendInstructions ? 'rename instruction' : undefined));
 	services.set(IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService);
 	const queueAgent = new MockAgent();
@@ -1094,6 +1096,7 @@ function createQueueDrainContributions(disposables: ReturnType<typeof ensureNoDi
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const mockAgent = new MockAgent();
 	let agent: MockAgent | undefined = mockAgent;
 	const pendingMessages: (PendingMessage | undefined)[] = [];

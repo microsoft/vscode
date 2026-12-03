@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IObservable } from '../../../../base/common/observable.js';
+import { localize } from '../../../../nls.js';
 import { isMobile, isWeb } from '../../../../base/common/platform.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -92,6 +93,27 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 		const providerId = target.providerId && (!target.folderUri || isEqual(target.folderUri, folderUri)) ? target.providerId : this.sessionsManagementService.resolveWorkspace(folderUri)?.providerId;
 		this.sessionsPartService.getSessionView(this.mainWindowHost.session.get()?.sessionId)?.selectWorkspace(folderUri, { providerId, selectionOrigin: WorkspaceSelectionOrigin.User, workspaceConfig: workspace });
 
+		this.revealNewSession();
+	}
+
+	/** In the new-session view of the grid, picking `folderUri` as its workspace picker does. */
+	async openNewSessionInFolder(folderUri: URI, providerId: string | undefined): Promise<void> {
+		this.newSessionComposerService.notifyUserWorkspaceSelection();
+		providerId ??= this.sessionsManagementService.resolveWorkspace(folderUri)?.providerId;
+		await this.sessionsService.openNewSession();
+		const result = this.sessionsPartService.getActiveSessionView()?.selectWorkspace(folderUri, { providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
+		if (result !== 'applied') {
+			throw new Error(localize('sessions.newSession.pickFolderQuickPick.failed', "Unable to select the folder for the new session."));
+		}
+	}
+
+	/** In the new-session view of the grid, picking No Workspace, where a quick chat can start. */
+	async openNewQuickChat(): Promise<void> {
+		this.newSessionComposerService.notifyUserNavigation();
+		if (this.sessionsManagementService.isQuickChatTargetAvailable()) {
+			this.sessionsService.unsetNewSession();
+			this.sessionsPartService.getSessionView(undefined)?.selectNoWorkspace();
+		}
 		this.revealNewSession();
 	}
 

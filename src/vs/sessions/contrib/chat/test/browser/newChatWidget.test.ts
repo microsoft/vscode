@@ -25,7 +25,7 @@ import { NullAgentsModeService } from '../../../../../workbench/services/agentsM
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionAgentRef, ISessionFolder, ISessionGitRepository, ISessionWorkspace, ISessionWorkspaceConfig, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
-import { ICreateNewSessionOptions, INewSessionDraftSlot, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsManagementService, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ICreateNewSessionOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsManagementService, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { INewSessionBackgroundSend, INewSessionDraftHost, INewSessionTarget } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
 import { ISessionModelsSnapshot, ISessionsProvider, ISessionsProviderCreateSessionOptions, ISessionWorktreeConfiguration } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { IOpenNewSessionOptions, IOpenNewSessionResult, IOpenSessionOptions } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -385,6 +385,8 @@ interface ISessionOptionsPersistenceHarness {
 }
 
 interface ISendHarness {
+	readonly _store?: { readonly isDisposed: boolean };
+	readonly _detached?: boolean;
 	readonly uriIdentityService?: { readonly extUri: typeof extUri };
 	readonly configurationService?: IConfigurationService;
 	readonly viewsService?: Pick<IViewsService, 'getViewWithId'>;
@@ -415,6 +417,7 @@ interface ISendHarness {
 	readonly agentFeedbackService: { removeFeedback(resource: URI, id: string): void };
 	readonly sessionsManagementService: {
 		readonly onDidSendRequest: Event<ISendRequestSentEvent>;
+		readonly onDidAcceptNewSessionRequest?: Event<INewSessionRequestAcceptedEvent>;
 		readonly onDidReplaceNewDraftSession?: Event<{ readonly from: ISession; readonly to: ISession }>;
 		readonly onDidReplaceSession?: Event<{ readonly from: ISession; readonly to: ISession }>;
 		readonly onDidDispatchNewSessionRequest?: Event<INewSessionRequestDispatchedEvent>;
@@ -6141,50 +6144,53 @@ suite('NewChatWidget', () => {
 		]);
 	});
 
-	test('reports setup failures without clearing context or notifying on cancellation', async () => {
-		const notifications: (string | Error)[] = [];
-		const errors: unknown[] = [];
-		let cleared = 0;
-		let detailsShown = 0;
-		const actionable = createErrorWithActions('Could not start the session', [
-			toAction({ id: 'test.details', label: 'Show Details', run: () => { detailsShown++; } }),
-		]);
-		const session = upcastPartial<ISession>({ sessionId: 'draft' });
-		const results: boolean[] = [];
-		for (const error of [new Error('Container build failed'), actionable, new CancellationError(), new WorkspaceNotTrustedError()]) {
-			const harness: ISendHarness & { send: typeof send } = {
-				send,
-				notificationService: { error: message => notifications.push(message) },
-				_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
-				recentWorkspacesService: { restoreDismissedWorkspace: () => assert.fail('Failed sends must not restore dismissed workspaces') },
-				_session: constObservable(session),
-				_feedbackItems: constObservable([]),
-				_comparisonSelection: { enabled: constObservable(false) },
-				_workspacePicker: { selectedFolderUri: URI.file('/dismissed'), validateSelectedWorkspace: async () => true, clearAttachedContext: () => cleared++, showPicker: () => { } },
-				_isQuickChatComposer: constObservable(false),
-				agentFeedbackService: { removeFeedback: () => { } },
-				newSessionComposerService: { notifyWillSendRequest: () => { } },
-				sessionsManagementService: { onDidSendRequest: Event.None, sendNewChatRequest: async () => { throw error; } },
-				logService: { error: (_message, error) => errors.push(error) },
-				_getWorkspaceRoots: () => [],
-				_reconcileDraftBeforeSend: async (session: ISession) => session,
-				_isCurrentSendTarget: () => true,
-				_hasSelectionFollowedFrom: () => false,
-				_getComparisonIntent: () => undefined,
-			};
-			results.push(await harness.send('hello'));
-		}
-		const shown = notifications[1];
-		assert.ok(isErrorWithActions(shown));
-		await shown.actions[0].run();
-		assert.deepStrictEqual({ results, notifications, detailsShown, cleared, errors: errors.length }, {
-			results: [false, false, false, false],
-			notifications: ['Failed to start session: Container build failed', actionable],
-			detailsShown: 1,
-			cleared: 0,
-			errors: 2,
+	for (const composerGone of [false, true]) {
+		test(`reports setup failures without clearing context or notifying on cancellation, leaving those without actions to the composer once it is gone (gone: ${composerGone})`, async () => {
+			const notifications: (string | Error)[] = [];
+			const errors: unknown[] = [];
+			let cleared = 0;
+			let detailsShown = 0;
+			const actionable = createErrorWithActions('Could not start the session', [
+				toAction({ id: 'test.details', label: 'Show Details', run: () => { detailsShown++; } }),
+			]);
+			const session = upcastPartial<ISession>({ sessionId: 'draft' });
+			const results: (boolean | string)[] = [];
+			for (const error of [new Error('Container build failed'), actionable, new CancellationError(), new WorkspaceNotTrustedError()]) {
+				const harness: ISendHarness & { send: typeof send } = {
+					send,
+					_store: { isDisposed: composerGone },
+					_detached: false,
+					notificationService: { error: message => notifications.push(message) },
+					_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
+					recentWorkspacesService: { restoreDismissedWorkspace: () => assert.fail('Failed sends must not restore dismissed workspaces') },
+					_session: constObservable(session),
+					_feedbackItems: constObservable([]),
+					_comparisonSelection: { enabled: constObservable(false) },
+					_workspacePicker: { selectedFolderUri: URI.file('/dismissed'), validateSelectedWorkspace: async () => true, clearAttachedContext: () => cleared++, showPicker: () => { } },
+					_isQuickChatComposer: constObservable(false),
+					agentFeedbackService: { removeFeedback: () => { } },
+					newSessionComposerService: { notifyWillSendRequest: () => { } },
+					sessionsManagementService: { onDidSendRequest: Event.None, sendNewChatRequest: async () => { throw error; } },
+					logService: { error: (_message, error) => errors.push(error) },
+					_getWorkspaceRoots: () => [],
+					_reconcileDraftBeforeSend: async (session: ISession) => session,
+					_isCurrentSendTarget: () => true,
+					_hasSelectionFollowedFrom: () => false,
+					_getComparisonIntent: () => undefined,
+				};
+				results.push(await harness.send('hello').catch((error: Error) => `rejected: ${error.message}`));
+			}
+			const shown = notifications.find(isErrorWithActions);
+			await shown?.actions[0].run();
+			assert.deepStrictEqual({ results, notifications, detailsShown, cleared, errors: errors.length }, {
+				results: [composerGone ? 'rejected: Container build failed' : false, false, false, false],
+				notifications: composerGone ? [actionable] : ['Failed to start session: Container build failed', actionable],
+				detailsShown: 1,
+				cleared: 0,
+				errors: 2,
+			});
 		});
-	});
+	}
 
 	for (const [backgroundSend, inboxSelected, openFails] of [[false, false, false], [false, true, false], [true, false, false], [false, true, true]]) {
 		test(`notifies background sends and reseeds the workspace, preserving hosted status (always background: ${backgroundSend}, Inbox selected: ${inboxSelected}, open fails: ${openFails})`, async () => {
@@ -6275,6 +6281,7 @@ suite('NewChatWidget', () => {
 			const errors: (string | Error)[] = [];
 			let hasInput = false;
 			const harness: ISendHarness = {
+				_store: { isDisposed: false },
 				_backgroundSend: true,
 				_backgroundSendStatus: status,
 				_newChatInput: { get hasInput() { return hasInput; } },
@@ -6558,6 +6565,7 @@ suite('NewChatWidget', () => {
 				const attachment = upcastPartial<IChatRequestVariableEntry>({ id: 'file', name: 'file' });
 				let trackedWhenSent: number | undefined;
 				const harness: ISendHarness = {
+					_store: { isDisposed: false },
 					_backgroundSend: !requestedInBackground,
 					_draftHost: host(slot, [], tracked),
 					_backgroundSendStatus: status,
@@ -6637,6 +6645,56 @@ suite('NewChatWidget', () => {
 					pending: 0,
 					errors: 1,
 				});
+			});
+		}
+
+		for (const { scenario, letGo, errors } of [
+			{ scenario: 'leaves the failure of an Enter send that the host\'s slot let go of while it was prepared, such as as its chat window closed, to the host, which follows it', letGo: 'sent' as const, errors: [] },
+			{ scenario: 'reports the failure of an Enter send that the host\'s slot kept, also while it let go of other drafts', letGo: 'others' as const, errors: ['Failed to start session: container failed'] },
+		]) {
+			test(scenario, async () => {
+				const accepted = disposables.add(new Emitter<INewSessionRequestAcceptedEvent>());
+				const slot = upcastPartial<INewSessionDraftSlot>({ id: 'slot' });
+				const draft = upcastPartial<ISession>({ sessionId: 'draft' });
+				const reported: string[] = [];
+				const harness: ISendHarness = {
+					// Gone, as a chat window's composer is once its window closed
+					_store: { isDisposed: true },
+					_detached: true,
+					_draftHost: host(slot),
+					_backgroundSendStatus: observableValue<BackgroundSendStatus | undefined>('status', undefined),
+					_newChatInput: { hasInput: false },
+					notificationService: { error: error => reported.push(String(error)) },
+					_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
+					recentWorkspacesService: { restoreDismissedWorkspace: () => { } },
+					newSessionComposerService: { notifyWillSendRequest: () => { } },
+					_session: constObservable(draft),
+					_feedbackItems: constObservable([]),
+					_comparisonSelection: { enabled: constObservable(false) },
+					_workspacePicker: { selectedFolderUri: URI.file('/workspace'), validateSelectedWorkspace: async () => true, clearAttachedContext: () => { }, showPicker: () => { } },
+					_isQuickChatComposer: constObservable(false),
+					agentFeedbackService: { removeFeedback: () => { } },
+					sessionsManagementService: {
+						onDidSendRequest: Event.None,
+						onDidAcceptNewSessionRequest: accepted.event,
+						sendNewChatRequest: async () => {
+							accepted.fire({ session: upcastPartial<ISession>({ sessionId: 'other' }), owner: slot, background: true });
+							accepted.fire({ session: draft, owner: upcastPartial<INewSessionDraftSlot>({ id: 'other' }), background: true });
+							accepted.fire({ session: draft, owner: slot, background: letGo === 'sent' });
+							throw new Error('container failed');
+						},
+					},
+					logService: { error: () => { } },
+					_getWorkspaceRoots: () => [],
+					_reconcileDraftBeforeSend: async (session: ISession) => session,
+					_isCurrentSendTarget: () => true,
+					_hasSelectionFollowedFrom: () => false,
+					_getComparisonIntent: () => undefined,
+				};
+
+				const result = await send.call(harness, 'hello');
+
+				assert.deepStrictEqual({ result, reported }, { result: false, reported: errors });
 			});
 		}
 
@@ -8068,6 +8126,36 @@ suite('NewChatWidget', () => {
 					draft: undefined,
 					windowFolders: ['picked /window', 'draft of /window t', 'picked /window', 'draft of /window'],
 					emptyWindow: ['draft of /recent'],
+				});
+			});
+
+			test('in an editor window whose host offers chats without a workspace, as in Agents mode, a composer aimed at No Workspace selects Chat, in a folder and in an empty window; aimed at no folder only, it works in the window\'s folder', () => {
+				const run = (allowedFolders: URI[], target: INewSessionTarget) => {
+					const agents = createAgents([new ModelProvider(LOCAL_AGENT_HOST_PROVIDER_ID, ['t'])]);
+					const calls: string[] = [];
+					const composer = withWidgetMethods(Object.assign(hostedComposer(agents, observableValue<INewSessionTarget | undefined>('target', undefined)), {
+						_inEditorWindow: true,
+						_reconcileWorkspaceEnvironment: () => { },
+						_createNewSession: async (folderUri: URI) => { calls.push(`draft of ${folderUri.path}`); return undefined; },
+					}), ['_seedRequestedTarget', '_getEditorWindowFolder']);
+					Object.assign(composer._draftHost, { allowedFolders: constObservable(allowedFolders), offersQuickChat: constObservable(true) });
+					Object.assign(composer._workspacePicker, {
+						setSelectedWorkspace: (folderUri: URI) => calls.push(`picked ${folderUri.path}`),
+						selectNoWorkspace: () => calls.push('picked Chat'),
+					});
+					composer._seedRequestedTarget(target);
+					return { calls, quickChat: !!agents.slot.newSession.get()?.isQuickChat?.get() };
+				};
+				const window = [URI.file('/window')];
+
+				assert.deepStrictEqual({
+					folderWindow: run(window, { noWorkspace: true }),
+					emptyWindow: run([], { noWorkspace: true }),
+					folderWindowNoFolder: run(window, {}),
+				}, {
+					folderWindow: { calls: ['picked Chat'], quickChat: true },
+					emptyWindow: { calls: ['picked Chat'], quickChat: true },
+					folderWindowNoFolder: { calls: ['picked /window', 'draft of /window'], quickChat: false },
 				});
 			});
 

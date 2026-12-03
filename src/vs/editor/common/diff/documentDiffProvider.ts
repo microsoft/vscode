@@ -90,9 +90,9 @@ export interface IDocumentDiff {
 
 /**
  * Why a diff from `@vscode/diff` was replaced by one from the built-in algorithm:
- * the package threw, or a sampled verification found its diff invalid.
+ * the package failed to load, threw while computing, or a sampled verification found its diff invalid.
  */
-export type DiffFallbackReason = 'error' | 'invalid';
+export type DiffFallbackReason = 'load' | 'compute' | 'invalid';
 
 
 export const nullDocumentDiff: IDocumentDiff = Object.freeze({

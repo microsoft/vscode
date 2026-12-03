@@ -56,7 +56,7 @@ suite('ChatFoldersContribution', () => {
 		readonly dialog?: DeferredPromise<URI[] | undefined>;
 		/** Holds the trust prompt until the test completes it. */
 		readonly trust?: DeferredPromise<boolean>;
-		readonly untrusted?: URI[];
+		readonly declineTrust?: boolean;
 		readonly refused?: URI[];
 		/** Holds the removal of a folder until the test completes it. */
 		readonly removal?: DeferredPromise<void>;
@@ -65,6 +65,8 @@ suite('ChatFoldersContribution', () => {
 	function setup(options: IOptions = {}) {
 		const calls: string[] = [];
 		const errors: string[] = [];
+		/** The folders each trust dialog asked for. */
+		const trustDialogs: string[][] = [];
 		const createChat = (resource: URI, folders: readonly URI[]) => upcastPartial<IChat>({
 			resource,
 			status: observableValue('chatStatus', options.chatStatus ?? SessionStatus.Completed),
@@ -144,7 +146,10 @@ suite('ChatFoldersContribution', () => {
 			}),
 			upcastPartial<IFileDialogService>({ showOpenDialog: async () => options.dialog ? options.dialog.p : options.picked }),
 			upcastPartial<IWorkspaceTrustRequestService>({
-				requestResourcesTrust: async ({ uri }) => (options.trust ? await options.trust.p : true) && !options.untrusted?.some(untrusted => isEqual(untrusted, uri)),
+				requestResourcesTrust: async ({ uri, uris }) => {
+					trustDialogs.push((uris ?? [uri]).map(folder => folder.path));
+					return (options.trust ? await options.trust.p : true) && !options.declineTrust;
+				},
 			}),
 			upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); return undefined!; } }),
 			instantiationService,
@@ -182,7 +187,7 @@ suite('ChatFoldersContribution', () => {
 		const dropFolderSupport = () => capabilities.set(upcastPartial<ISessionCapabilities>({ supportsChatFolders: false }), undefined);
 		/** Another window changes the chat's folders. */
 		const setFolders = (folders: URI[]) => folderSetter(chatResource).set([primary, ...folders], undefined);
-		return { item: () => item!, widget, session: () => session, replaceSession, dropFolderSupport, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
+		return { item: () => item!, widget, session: () => session, replaceSession, dropFolderSupport, attachments, attachmentsContainer, setFolders, pillElements, calls, errors, trustDialogs, pills, pill, focused, deleteFocusedPill, removePill, showChat, closeWidget, changeSessions, lookups: () => lookups };
 	}
 
 	test('is offered only in a running chat whose session can work in more folders', async () => {
@@ -209,16 +214,23 @@ suite('ChatFoldersContribution', () => {
 		});
 	});
 
-	test('adds the picked folders to the chat, which then show as pills; a folder that is not trusted or is refused does not', async () => {
-		const { item, widget, calls, errors, pills, attachments } = setup({ picked: [alpha, beta, gamma], untrusted: [beta], refused: [gamma] });
+	test('asks to trust the picked folders in one dialog, then adds them to the chat, which then show as pills; a refused folder does not', async () => {
+		const { item, widget, calls, errors, trustDialogs, pills, attachments } = setup({ picked: [alpha, beta, gamma], refused: [gamma] });
 		const attached = await item().asAttachment(widget);
-		assert.deepStrictEqual({ attached, calls, pills: pills(), attachments, errors }, {
+		assert.deepStrictEqual({ attached, trustDialogs, calls, pills: pills(), attachments, errors }, {
 			attached: undefined,
-			calls: ['add /chat-1 /work/alpha', 'add /chat-1 /work/gamma'],
-			pills: ['alpha'],
+			trustDialogs: [['/work/alpha', '/work/beta', '/work/gamma']],
+			calls: ['add /chat-1 /work/alpha', 'add /chat-1 /work/beta', 'add /chat-1 /work/gamma'],
+			pills: ['alpha', 'beta'],
 			attachments: [],
 			errors: ['Could not add the folder \'gamma\' to this chat: The folder could not be changed'],
 		});
+	});
+
+	test('adds none of the picked folders when the user declines to trust them', async () => {
+		const { item, widget, calls, trustDialogs, pills } = setup({ picked: [alpha, beta], declineTrust: true });
+		await item().asAttachment(widget);
+		assert.deepStrictEqual({ trustDialogs, calls, pills: pills() }, { trustDialogs: [['/work/alpha', '/work/beta']], calls: [], pills: [] });
 	});
 
 	test('shows the chat\'s folders besides its primary one as pills that requests do not send', () => {
