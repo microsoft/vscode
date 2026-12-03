@@ -50,7 +50,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusFolderRow' | 'remotePathHover' | 'newTried' | 'newReady';
+type Interaction = 'rest' | 'focusFolderRow' | 'remotePathHover' | 'newTried' | 'newReady' | 'clearName';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -105,6 +105,11 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 	EditCustomColorOtherChosen: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'rest', '#ff8800'),
+	}),
+	// The name cleared: its error under the field, which says that the workspace keeps its saved name
+	EditEmptyName: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'clearName'),
 	}),
 	// A workspace whose file is missing: what is wrong, and how to repair it
 	EditMissingFile: defineComponentFixture({
@@ -261,6 +266,12 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		const enter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
 		Object.defineProperty(enter, 'keyCode', { get: () => 13 });
 		editorHost.querySelector('.monaco-inputbox input')?.dispatchEvent(enter);
+	} else if (interaction === 'clearName') {
+		const name = editorHost.querySelector<HTMLInputElement>('.monaco-inputbox input');
+		if (name) {
+			name.value = '';
+			name.dispatchEvent(new InputEvent('input'));
+		}
 	}
 
 	// As the modal part fits a modal to its content, within the window, centered
@@ -288,7 +299,7 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		return;
 	}
 
-	if (interaction !== 'rest' && interaction !== 'newTried' && interaction !== 'newReady') {
+	if (interaction === 'focusFolderRow') {
 		const list = editorHost.querySelector<HTMLElement>('.session-workspace-editor-folders-table .monaco-list');
 		if (!list) {
 			throw new Error('Expected the folders table to render.');
