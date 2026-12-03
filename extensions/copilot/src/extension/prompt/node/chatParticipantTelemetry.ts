@@ -669,10 +669,11 @@ export class PanelChatTelemetry extends ChatTelemetry<IDocumentContext | undefin
 			}
 		}
 
-		const toolCounts = toolCalls.reduce((acc, call) => {
-			acc[call.name] = (acc[call.name] || 0) + 1;
-			return acc;
-		}, {} as Record<string, number>);
+		const toolCounts = new Map<string, number>();
+		for (const call of toolCalls) {
+			toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
+		}
+		const standardToolCounts = JSON.stringify(getStandardToolCounts(toolCounts));
 
 		const messageTokenCount = await this._endpoint.acquireTokenizer().tokenLength(turn.request.message);
 		const promptTokenCount = await this._endpoint.acquireTokenizer().countMessagesTokens(this._messages);
@@ -710,7 +711,7 @@ export class PanelChatTelemetry extends ChatTelemetry<IDocumentContext | undefin
 				"codeGenInstructionsFilteredCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many code generation instructions were filtered." },
 				"codeGenInstructionFileCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many code generation instruction files were read." },
 				"codeGenInstructionSettingsCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many code generation instructions originated from settings." },
-				"toolCounts": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": false, "comment": "The number of times each tool was used" },
+				"toolCounts": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": false, "comment": "Invocation counts keyed by built-in name or SHA-256 hash of any other name." },
 				"numToolCalls": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "The total number of tool calls" },
 				"availableToolCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How number of tools that were available." },
 				"toolTokenCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many tokens were used by tool definitions." },
@@ -737,7 +738,7 @@ export class PanelChatTelemetry extends ChatTelemetry<IDocumentContext | undefin
 			model: this._endpoint.model,
 			apiType: this._endpoint.apiType,
 			isParticipantDetected: String(this._request.isParticipantDetected),
-			toolCounts: JSON.stringify(toolCounts),
+			toolCounts: standardToolCounts,
 			mode: this._getModeNameForTelemetry(),
 			parentRequestId: this._request.parentRequestId,
 			vscodeRequestId: this._request.id,
@@ -777,7 +778,7 @@ export class PanelChatTelemetry extends ChatTelemetry<IDocumentContext | undefin
 				languageId: this._documentContext?.document.languageId ?? '',
 				model: this._endpoint.model,
 				isParticipantDetected: String(this._request.isParticipantDetected),
-				toolCounts: JSON.stringify(toolCounts),
+				toolCounts: standardToolCounts,
 				mode: modeName,
 				codeBlocks: JSON.stringify(codeBlocks),
 				vscodeRequestId: this._request.id,
@@ -897,10 +898,10 @@ export class InlineChatTelemetry extends ChatTelemetry<IDocumentContext> {
 
 	protected override async _sendResponseTelemetryEvent(responseType: ChatFetchResponseType, response: string, interactionOutcome: InteractionOutcome, toolCalls: IToolCall[] = []): Promise<void> {
 
-		const toolCounts = toolCalls.reduce((acc, call) => {
-			acc[call.name] = (acc[call.name] || 0) + 1;
-			return acc;
-		}, {} as Record<string, number>);
+		const toolCounts = new Map<string, number>();
+		for (const call of toolCalls) {
+			toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
+		}
 
 		/* __GDPR__
 			"inline.request" : {
@@ -944,7 +945,7 @@ export class InlineChatTelemetry extends ChatTelemetry<IDocumentContext> {
 				"codeGenInstructionsFilteredCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many code generation instructions were filtered." },
 				"codeGenInstructionFileCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many code generation instruction files were read." },
 				"codeGenInstructionSettingsCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many code generation instructions originated from settings." },
-				"toolCounts": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": false, "comment": "The number of times each tool was used" },
+				"toolCounts": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": false, "comment": "Invocation counts keyed by built-in name or SHA-256 hash of any other name." },
 				"numToolCalls": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "The total number of tool calls" },
 				"availableToolCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How number of tools that were available." },
 				"toolTokenCount": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "isMeasurement": true, "comment": "How many tokens were used by tool definitions." },
@@ -967,7 +968,7 @@ export class InlineChatTelemetry extends ChatTelemetry<IDocumentContext> {
 			diagnosticCodes: this._diagnosticsTelemetryData.fileDiagnosticsTelemetry.diagnosticCodes,
 			selectionDiagnosticCodes: this._diagnosticsTelemetryData.selectionDiagnosticsTelemetry.diagnosticCodes,
 			outcomeAnnotations: interactionOutcome.annotations?.map(a => a.label).join(','),
-			toolCounts: JSON.stringify(toolCounts),
+			toolCounts: JSON.stringify(getStandardToolCounts(toolCounts)),
 		} satisfies RequestInlineTelemetryProperties, {
 			firstTurn: this._firstTurn ? 1 : 0,
 			isNotebook: this._isNotebookDocument,

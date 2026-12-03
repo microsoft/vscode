@@ -820,10 +820,27 @@ describe('ChatToolCalls (toolCalling.tsx)', () => {
 				conversationId: 'conversation-id',
 				requestId: 'request-id',
 				model: endpoint.model,
-				toolName: 'testTool',
+				toolName: 'sha256:d74733881f91036fcf8deed09485f16fe48e5dc5e7d2e94f14493662b75b274f',
 			},
 			measurements: {
 				tokenCount: expect.any(Number),
+			},
+		});
+
+		sendInvokedToolTelemetry(
+			instantiationService,
+			endpoint as IChatEndpoint,
+			telemetryService,
+			ToolName.ReadFile,
+			new LanguageModelToolResult([new LanguageModelTextPart('ok')]),
+			{ conversationId: 'conversation-id', requestId: 'request-id' },
+		);
+		await new Promise(resolve => setTimeout(resolve, 100));
+
+		const builtInEvent = spyingTelemetryService.getEvents().telemetryServiceEvents.filter(event => event.eventName === 'agent.tool.responseLength').at(-1);
+		expect(builtInEvent).toMatchObject({
+			properties: {
+				toolName: ToolName.ReadFile,
 			},
 		});
 	});
