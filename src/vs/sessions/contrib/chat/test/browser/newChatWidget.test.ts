@@ -4459,6 +4459,20 @@ suite('NewChatWidget', () => {
 		});
 	});
 
+	test('a folder pill that an older build saved with an image count shows no image limit warning, unlike a folder attached as context', () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const claude = upcastPartial<ILanguageModelChatMetadataAndIdentifier>({ identifier: 'claude', metadata: upcastPartial<ILanguageModelChatMetadata>({ family: 'claude-sonnet' }) });
+		const photos = URI.file('/work/photos');
+		const assets = URI.file('/work/assets');
+		const folders: IChatRequestVariableEntry[] = [
+			{ kind: 'directory', id: `session-folder:${photos.toString()}`, name: 'photos', value: photos, imageCount: 4641 },
+			{ kind: 'directory', id: assets.toString(), name: 'assets', value: assets, imageCount: 4641 },
+		];
+		const warnings = folders.map(folder => disposables.add(instantiationService.createInstance(FileAttachmentWidget, folder.value as URI, undefined, folder, undefined, claude, { shouldFocusClearButton: false, supportsDeletion: true }, $('div'), labels)).element.classList.contains('warning'));
+		assert.deepStrictEqual(warnings, [false, true]);
+	});
+
 	test('records the workspace configuration requested for a draft only for a draft created for it, so a failed creation is retried', async () => {
 		const folder = URI.file('/project');
 		const workspaceConfig: ISessionWorkspaceConfig = { uri: URI.file('/product.code-workspace'), name: 'Product', folders: [folder, URI.file('/docs')] };

@@ -321,7 +321,7 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 			});
 
 			// If this is a folder whose contents would exceed the model's per-request image limit, surface a warning.
-			if (attachment.kind === 'directory' && typeof attachment.imageCount === 'number') {
+			if (attachment.kind === 'directory' && !isSessionFolderVariableEntry(attachment) && typeof attachment.imageCount === 'number') {
 				const maxImagesPerRequest = getImageAttachmentLimit(currentLanguageModel?.metadata);
 				if (maxImagesPerRequest !== undefined && attachment.imageCount > maxImagesPerRequest) {
 					this.renderFolderImageLimitWarning(attachment.imageCount, maxImagesPerRequest);
