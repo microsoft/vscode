@@ -1158,7 +1158,8 @@ export class TestContext {
 	 * Checks that the installed Snap command can start through its launcher.
 	 */
 	public verifySnapLauncher() {
-		this.runNoErrors(path.join('/snap/bin', this.getLinuxBinaryName()), '--version');
+		// The CLI requires an explicit user data directory when running as root.
+		this.runNoErrors(path.join('/snap/bin', this.getLinuxBinaryName()), '--user-data-dir', this.createTempDir(), '--version');
 	}
 
 	/**
