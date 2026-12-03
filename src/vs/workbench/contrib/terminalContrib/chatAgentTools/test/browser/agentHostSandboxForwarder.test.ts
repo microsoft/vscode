@@ -832,8 +832,37 @@ suite('AgentHostSandboxForwarder', () => {
 			assert.deepStrictEqual([newerHost.dispatched, legacyHost.dispatched], [[], []]);
 		});
 
+		test('pushes a newer local timestamp even when the content matches, so an older edit from another device cannot win later', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				updatedAt: 300,
+			}]);
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+				updatedAt: 100,
+			}));
+
+			assert.deepStrictEqual(conn.dispatched, [{
+				type: ActionType.RootConfigChanged,
+				config: {
+					[AgentHostSandboxConfigKey.SandboxProfile]: {
+						id: 'strict',
+						name: 'Strict',
+						sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+						updatedAt: 300,
+					},
+				},
+			}]);
+		});
+
 		test('does not push while sandbox profiles are off, and pushes once they are turned on', async () => {
-			const { remote, storageService, configurationService } = setup(disposables, {});
+			const { remote, storageService, configurationService } = setup(disposables, { [AgentSandboxSettingId.AgentSandboxProfilesEnabled]: false });
 			writeSandboxProfiles(storageService, [{
 				id: 'strict',
 				name: 'Strict',

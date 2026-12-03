@@ -132,13 +132,10 @@ export function isSandboxProfileOutOfSync(host: ISandboxProfileAssignment, local
 }
 
 /**
- * Returns whether this machine's local profile should be pushed to a reconnecting host:
- * only when the local copy has a strictly newer `updatedAt` timestamp and its name or settings differ.
+ * Returns whether this machine's local profile should be pushed to a reconnecting host: whenever the local
+ * copy has a strictly newer `updatedAt`, even if its content matches. Pushing an equal copy still records
+ * the newer timestamp on the host, so another device's older edit can't overwrite it later.
  */
 export function shouldPushSandboxProfileToHost(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
-	if (typeof local.updatedAt !== 'number' || local.updatedAt <= (host.updatedAt ?? 0)) {
-		return false;
-	}
-	const converted = toHostSandboxProfile(local);
-	return host.name !== converted.name || !equals(host.sandbox, converted.sandbox);
+	return typeof local.updatedAt === 'number' && local.updatedAt > (host.updatedAt ?? 0);
 }
