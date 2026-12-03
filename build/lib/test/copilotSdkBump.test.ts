@@ -417,7 +417,12 @@ suite('Copilot SDK bump', () => {
 		assert.ok(push.protected_files.includes('package.json') && push.protected_files.includes('pnpm-lock.yaml'));
 		assert.deepEqual(push.allowed_files, ['src/**', 'test/**']);
 		assert.equal(push.target, '${{ needs.prepare.outputs.pr_number }}');
-		assert.equal(config.update_pull_request.target, '${{ needs.prepare.outputs.pr_number }}');
+		// The agent reports in one comment: it can't rewrite the description and the maintainers' checklist.
+		assert.equal(config.update_pull_request, undefined);
+		assert.equal(config.add_comment.target, '${{ needs.prepare.outputs.pr_number }}');
+		assert.deepEqual([config.add_comment.max, config.add_comment.required_labels], [1, ['copilot-sdk-auto-upgrade']]);
 		assert.equal(config.create_pull_request, undefined);
+		// No extra empty commit with a CI-trigger token: CI on agent-written code waits for a maintainer.
+		assert.ok(!readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8').includes('GH_AW_CI_TRIGGER_TOKEN'));
 	});
 });

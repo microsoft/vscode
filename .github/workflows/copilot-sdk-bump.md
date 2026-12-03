@@ -10,7 +10,7 @@ description: >-
 #
 # It uses GITHUB_TOKEN and Copilot requests, and no other credential. The deterministic prepare job, not
 # the agent, changes the SDK pins and lockfiles and opens the draft pull request. The agent can only push
-# commits to that pull request, under src/ and test/, and update its description. Pull requests and pushes
+# commits to that pull request, under src/ and test/, and comment on it once. Pull requests and pushes
 # made with GITHUB_TOKEN start no CI: a maintainer starts it, and queues pipeline 720, before merging.
 on:
     schedule: every 2h
@@ -271,7 +271,8 @@ safe-outputs:
                           || sudo -n find "$dir" -path '*/api-proxy-logs/*' -type f ! -name token-usage.jsonl -print -delete
                   done
     # Only to the draft pull request of this run, and only under src/ and test/. Package manifests,
-    # lockfiles and .github/ stay protected, so only the prepare job changes the SDK pins.
+    # lockfiles and .github/ stay protected, so only the prepare job changes the SDK pins. No extra
+    # empty commit with GH_AW_CI_TRIGGER_TOKEN: CI starts only when a maintainer starts it.
     push-to-pull-request-branch:
         target: ${{ needs.prepare.outputs.pr_number }}
         required-labels: [copilot-sdk-auto-upgrade]
@@ -279,12 +280,15 @@ safe-outputs:
         protected-files: blocked
         allowed-files: ["src/**", "test/**"]
         fallback-as-pull-request: false
-    update-pull-request:
+        github-token-for-extra-empty-commit: none
+    # The agent's report is one comment on that pull request. update-pull-request would let the agent
+    # replace the description and its checklist for maintainers, whatever its default operation.
+    add-comment:
         target: ${{ needs.prepare.outputs.pr_number }}
         required-labels: [copilot-sdk-auto-upgrade]
-        title: false
-        body: true
-        operation: append
+        max: 1
+        issues: false
+        discussions: false
 ---
 
 # Adapt VS Code to a new Copilot SDK
@@ -321,6 +325,6 @@ You have no network except the model, no credentials and no `gh`. For upstream c
 2. Follow skill step 3: compile, adapt callers and test doubles to SDK changes, and account for the upstream changes.
 3. Follow skill step 4: run the Agent Host tests and handle each failure as its table says. Record each command and whether it ended with test totals. When the sandbox can't run a command, record the error and continue.
 4. If you committed changes, call `push_to_pull_request_branch` once.
-5. Call `update_pull_request` once. Its body is the description of skill step 6, without the versions that the pull request already states: every changed file and why, upstream changes that matter to VS Code, each test command and its result, and **Needs human review**, which always lists re-recordings you couldn't do and commands you couldn't run.
+5. Call `add_comment` once. Its body is the description of skill step 6, without the versions that the pull request already states: every changed file and why, upstream changes that matter to VS Code, each test command and its result, and **Needs human review**, which always lists re-recordings you couldn't do and commands you couldn't run.
 
 </instructions>
