@@ -50,7 +50,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusFolderRow' | 'remotePathHover' | 'newTried' | 'newReady' | 'clearName';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'focusFolderRow' | 'remotePathHover' | 'newTried' | 'newReady' | 'clearName';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -78,6 +78,18 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }),
+	}),
+	// The keyboard in the Name field: its focus border
+	EditNameFocused: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'focusName'),
+	}),
+	// The keyboard on the icon button: its own focus indicator
+	EditIconFocused: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'focusIcon'),
 	}),
 	// The keyboard on the second folder row: its focus outline, and its actions, Set as Default and Remove Folder
 	EditFolderRowFocused: defineComponentFixture({
@@ -296,6 +308,16 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		}
 		disposableStore.add(toDisposable(() => instantiationService.get(IHoverService).hideHover(true)));
 		instantiationService.get(IHoverService).showInstantHover({ content, target: remoteLabel, position: { hoverPosition: HoverPosition.BELOW } });
+		return;
+	}
+
+	if (interaction === 'focusName' || interaction === 'focusIcon') {
+		const target = editorHost.querySelector<HTMLElement>(interaction === 'focusName' ? '.monaco-inputbox input' : '.session-workspace-editor-icon');
+		if (!target) {
+			throw new Error('Expected the Name field and the icon button to render.');
+		}
+		target.focus();
+		target.dispatchEvent(new FocusEvent('focus')); // a headless window may have no OS focus to fire it
 		return;
 	}
 
