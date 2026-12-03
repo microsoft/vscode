@@ -97,6 +97,7 @@ export class ContextMenuHandler {
 					actionRunner,
 					getKeyBinding: delegate.getKeyBinding ? delegate.getKeyBinding : action => this.keybindingService.lookupKeybinding(action.id),
 					getGroupTitle: getMenuActionGroupTitle,
+					actionIcons: delegate.actionIcons,
 				},
 					defaultMenuStyles
 				);
@@ -104,7 +105,12 @@ export class ContextMenuHandler {
 				menu.onDidCancel(() => this.contextViewService.hideContextView(true), null, menuDisposables);
 				menu.onDidBlur(() => this.contextViewService.hideContextView(true), null, menuDisposables);
 				const targetWindow = getWindow(container);
-				menuDisposables.add(addDisposableListener(targetWindow, EventType.BLUR, () => this.contextViewService.hideContextView(true)));
+				menuDisposables.add(addDisposableListener(targetWindow, EventType.BLUR, () => {
+					// Content such as a text field may keep the menu open while an operating system picker has focus
+					if (!menu?.retainOnWindowBlur()) {
+						this.contextViewService.hideContextView(true);
+					}
+				}));
 				menuDisposables.add(addDisposableListener(targetWindow, EventType.MOUSE_DOWN, (e: MouseEvent) => {
 					if (e.defaultPrevented) {
 						return;

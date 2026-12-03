@@ -1,0 +1,248 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The color swatches above the color picker */
+
+.appearance-panel .appearance-swatches {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	min-width: 0;
+}
+
+.appearance-choice {
+	box-sizing: border-box;
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	margin: 0;
+	color: var(--vscode-menu-foreground);
+	background: transparent;
+	border: none;
+	width: var(--vscode-spacing-size240, 24px);
+	height: var(--vscode-spacing-size240, 24px);
+	font: inherit;
+	cursor: pointer;
+}
+
+.appearance-choice,
+.appearance-panel .icon-select-box .icon-container {
+	position: relative;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.appearance-swatch-ink {
+	box-sizing: border-box;
+	width: var(--vscode-codiconFontSize, 16px);
+	height: var(--vscode-codiconFontSize, 16px);
+	border: var(--vscode-strokeThickness) solid var(--vscode-descriptionForeground);
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+/* The inner border stays visible alongside the outer hover or keyboard focus outline. */
+.appearance-choice[aria-checked='true']::after,
+.appearance-panel .icon-container.current::after {
+	content: '';
+	position: absolute;
+	inset: var(--vscode-spacing-size20, 2px);
+	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-inputOption-activeBorder);
+	border-radius: inherit;
+	pointer-events: none;
+}
+
+.appearance-choice:is(:hover, .hovered),
+.appearance-panel .icon-container.current:is(:hover, .hovered) {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+/* Detail panels, hosted by the menu like a submenu */
+
+.appearance-panel {
+	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
+	width: 22em;
+	max-width: 100vw;
+	max-height: 100vh;
+	overflow: hidden;
+	padding: var(--vscode-spacing-size80) 0 var(--vscode-spacing-size40);
+	color: var(--vscode-menu-foreground);
+	background: var(--vscode-menu-background);
+	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border);
+	border-radius: var(--vscode-cornerRadius-large);
+	box-shadow: var(--vscode-shadow-lg);
+	font-size: var(--vscode-fontSize-body1);
+	text-align: start;
+	white-space: normal;
+	cursor: default;
+}
+
+.appearance-panel:focus {
+	outline: none;
+}
+
+/* Outrank the context menu's focus reset, including its vertical action bar. Menu rows keep stock focus paint. */
+.appearance-panel :focus-visible:not(.appearance-menu-row),
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel :focus-visible:not(.appearance-menu-row) {
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
+}
+
+.appearance-panel > :not(.appearance-footer, .appearance-icons) {
+	margin-inline: var(--vscode-spacing-size80);
+}
+
+.appearance-panel .appearance-description {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	margin-bottom: var(--vscode-spacing-size60);
+}
+
+.appearance-panel .appearance-picker .colorpicker-widget {
+	height: auto;
+}
+
+/* The header shows the picked color and its hex value; the original color pane would duplicate Reset to Default */
+.appearance-panel .appearance-picker .colorpicker-header {
+	overflow: hidden;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.appearance-panel .appearance-picker .colorpicker-header .picked-color {
+	flex: 1;
+	width: auto;
+	cursor: default;
+}
+
+.appearance-panel .appearance-picker :is(.original-color, .opacity-strip) {
+	display: none;
+}
+
+.appearance-panel .appearance-swatches + .appearance-picker {
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.appearance-panel .appearance-picker .colorpicker-body {
+	padding: var(--vscode-spacing-size80) 0 0;
+}
+
+.appearance-panel .appearance-picker .colorpicker-body .saturation-wrap {
+	min-width: 0;
+}
+
+.appearance-panel .appearance-hex {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.appearance-panel .appearance-hex-input {
+	flex: 1 1 120px;
+	min-width: 0;
+}
+
+.appearance-panel .appearance-field-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+.appearance-panel .monaco-inputbox {
+	box-sizing: border-box;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.appearance-panel .appearance-validation {
+	flex-basis: 100%;
+	margin-top: var(--vscode-spacing-size40);
+	color: var(--vscode-errorForeground);
+	font-size: var(--vscode-fontSize-label1);
+}
+
+/* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */
+.appearance-panel .appearance-icons {
+	min-height: 0;
+	margin-inline: calc(var(--vscode-spacing-size80) - 15px);
+}
+
+.appearance-panel .appearance-footer {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+}
+
+/* Spaced like a separator between the menu's own items: full width, with the menu's separator margin */
+.appearance-panel .appearance-separator {
+	margin: 5px 0;
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
+}
+
+/*
+ * After a separator, the footer rows follow it directly and the panel's bottom padding ends them, as in the menu.
+ * Outranks the menu's own vertical action bar padding, whose stylesheet is added after this one.
+ */
+.appearance-panel .appearance-footer-menu .monaco-action-bar.vertical.appearance-footer-actions {
+	padding-block: 0;
+}
+
+.appearance-panel .appearance-footer-actions > .actions-container > .action-item > button.action-menu-item[hidden] {
+	display: none;
+}
+
+.appearance-panel .appearance-footer-menu {
+	min-width: 0;
+	border: 0;
+	border-radius: 0;
+}
+
+/* Stock menu rows are anchors; reset the native button look so footer rows inherit the menu's colors and alignment */
+.appearance-panel .appearance-menu-row {
+	padding: 0;
+	border: 0;
+	font: inherit;
+	color: inherit;
+	background: none;
+	text-align: inherit;
+	cursor: inherit;
+}
+
+/* The menu styles its own rows with these tokens when they are focused; the panel handles its rows' events itself */
+.appearance-panel .appearance-menu-row:not([aria-disabled='true']):is(:hover, .hovered, :focus-visible) {
+	color: var(--vscode-list-hoverForeground);
+	background-color: var(--vscode-list-hoverBackground);
+}
+
+/* Like the context view's menu, drop the native focus ring; in high contrast the menu's own rule outlines the focused item */
+.appearance-panel .appearance-menu-row:focus {
+	outline: none;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .appearance-menu-row, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+/* Menu rows keep the list hover fill under the outline, as ordinary menu rows do */
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
+	background: transparent;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .icon-select-box .icon-select-icons-container:focus-visible > .icon-container.focused {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+}
+
+
+/* Emoji hint below the icon grid: muted text that keeps its height while the grid shrinks */
+.appearance-panel .appearance-emoji-hint {
+	flex: none;
+}

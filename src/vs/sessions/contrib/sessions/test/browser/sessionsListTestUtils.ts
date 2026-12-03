@@ -495,13 +495,14 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		override readonly onDidChange = appearanceChanges.event;
 		override getSectionAppearance(sectionId: string) { return sectionAppearances.get(sectionId); }
 		override setSectionIcon(sectionId: string, icon: string | undefined) {
-			this.setSectionAppearance(sectionId, { ...sectionAppearances.get(sectionId), icon });
+			this.setSectionAppearance(sectionId, { icon });
 		}
 		override setSectionColor(sectionId: string, color: string | undefined) {
-			this.setSectionAppearance(sectionId, { ...sectionAppearances.get(sectionId), color });
+			this.setSectionAppearance(sectionId, { color });
 		}
-		private setSectionAppearance(sectionId: string, appearance: ISessionGroupAppearance): void {
+		override setSectionAppearance(sectionId: string, patch: ISessionGroupAppearance): void {
 			const previous = sectionAppearances.get(sectionId);
+			const appearance = { ...previous, ...patch };
 			if (previous?.icon === appearance.icon && previous?.color === appearance.color) {
 				return;
 			}

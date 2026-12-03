@@ -3,17 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isKeyboardEvent, isMouseEvent, isPointerEvent, getActiveWindow } from '../../../../base/browser/dom.js';
+import { addDisposableListener, isKeyboardEvent, isMouseEvent, isPointerEvent, getActiveWindow, getActiveElement, isHTMLElement, getWindow } from '../../../../base/browser/dom.js';
 import { Action } from '../../../../base/common/actions.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, dispose, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { isWindows } from '../../../../base/common/platform.js';
-import { dirname } from '../../../../base/common/resources.js';
+import { basename, dirname } from '../../../../base/common/resources.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { hasKey, isObject, isString } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
@@ -29,7 +30,8 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { FileKind } from '../../../../platform/files/common/files.js';
-import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator, IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IListService } from '../../../../platform/list/browser/listService.js';
@@ -37,7 +39,7 @@ import { INotificationService, Severity } from '../../../../platform/notificatio
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalProfile, TerminalExitReason, TerminalIcon, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
+import { ITerminalProfile, TerminalExitReason, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
 import { createProfileSchemaEnums } from '../../../../platform/terminal/common/terminalProfiles.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
@@ -57,13 +59,169 @@ import { TerminalContextKeys } from '../common/terminalContextKey.js';
 import { terminalStrings } from '../common/terminalStrings.js';
 import { Direction, ICreateTerminalOptions, IDetachedTerminalInstance, ITerminalConfigurationService, ITerminalEditorService, ITerminalEditingService, ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService, IXtermTerminal } from './terminal.js';
 import { isAuxiliaryWindow } from '../../../../base/browser/window.js';
-import { InstanceContext } from './terminalContextMenu.js';
+import { InstanceContext, withTerminalAppearanceActions } from './terminalContextMenu.js';
+import { TerminalEditorInput } from './terminalEditorInput.js';
+import { IEditorTabContextMenuActions, IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../browser/parts/editor/editorTabContextMenu.js';
 import { getColorClass, getIconId, getUriClasses } from './terminalIcon.js';
 import { killTerminalIcon, newTerminalIcon } from './terminalIcons.js';
 import { ITerminalQuickPickItem } from './terminalProfileQuickpick.js';
 import { TerminalTabList } from './terminalTabsList.js';
 import { LayoutModeContext, ResourceContextKey } from '../../../common/contextkeys.js';
 import { SeparatorSelectOption } from '../../../../base/browser/ui/selectBox/selectBox.js';
+import { AppearanceCustomization, AppearanceCustomizationControl, AppearanceCustomizationProperty, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { MenuContentAction } from '../../../../base/browser/ui/menu/menu.js';
+import { ansiColorMap } from '../common/terminalColorRegistry.js';
+import { isEditorCommandsContext } from '../../../common/editor.js';
+import { IAnchor } from '../../../../base/browser/ui/contextview/contextview.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logAppearanceCustomizationClosed } from '../../../browser/appearanceCustomization/appearanceCustomizationTelemetry.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+
+const appearanceCustomizationMenuModality: { entryPoint: 'pointerContext' | 'keyboardContext' } = { entryPoint: 'pointerContext' };
+
+export class TerminalAppearanceMenuModality extends Disposable {
+	static readonly ID = 'terminal.appearanceMenuModality';
+	private readonly _menuListeners = this._register(new MutableDisposable<DisposableStore>());
+
+	constructor(@IContextMenuService contextMenuService: IContextMenuService) {
+		super();
+		this._register(contextMenuService.onDidShowContextMenu(() => {
+			appearanceCustomizationMenuModality.entryPoint = 'pointerContext';
+			const listeners = this._menuListeners.value = new DisposableStore();
+			const targetWindow = getActiveWindow();
+			listeners.add(addDisposableListener(targetWindow, 'keydown', event => {
+				if (event.key === 'Enter' || event.key === ' ') {
+					appearanceCustomizationMenuModality.entryPoint = 'keyboardContext';
+				}
+			}, true));
+			listeners.add(addDisposableListener(targetWindow, 'pointerdown', () => {
+				appearanceCustomizationMenuModality.entryPoint = 'pointerContext';
+			}, true));
+		}));
+		this._register(contextMenuService.onDidHideContextMenu(() => this._menuListeners.clear()));
+	}
+}
+
+registerWorkbenchContribution2(TerminalAppearanceMenuModality.ID, TerminalAppearanceMenuModality, WorkbenchPhase.Eventually);
+
+export const ITerminalAppearanceCustomization = createDecorator<ITerminalAppearanceCustomization>('terminalAppearanceCustomization');
+
+export interface ITerminalAppearanceCustomization {
+	readonly _serviceBrand: undefined;
+	/** Change Icon and Change Color items, in that order, replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
+	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[];
+	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu?: boolean): void;
+}
+
+export class TerminalAppearanceCustomization extends Disposable implements ITerminalAppearanceCustomization {
+	declare readonly _serviceBrand: undefined;
+	private readonly _customization: AppearanceCustomization;
+
+	constructor(
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@INotificationService private readonly _notificationService: INotificationService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+	) {
+		super();
+		this._customization = this._register(instantiationService.createInstance(AppearanceCustomization));
+	}
+
+	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[] {
+		return this._customization.createMenuActions(() => ({
+			...this._getOptions(instances, focusTarget, entryPoint, true),
+			anchor: anchor ?? focusTarget,
+		}));
+	}
+
+	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu = false): void {
+		const instance = instances[0];
+		if (!instance) {
+			return;
+		}
+		const targetWindow = getWindow(instance.domElement);
+		// Tab widgets have no public anchor API; resolve the invoked terminal in its own window.
+		const anchor = instance.target === TerminalLocation.Editor
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
+			? targetWindow.document.querySelector<HTMLElement>(`.tab[data-resource-name="${CSS.escape(basename(instance.resource))}"]:has(.terminal-tab)`)
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
+			: targetWindow.document.querySelector<HTMLElement>(`[data-terminal-instance-id="${instance.instanceId}"]`) ?? targetWindow.document.querySelector<HTMLElement>('.single-terminal-tab');
+		const activeElement = getActiveElement();
+		const entryPoint = fromMenu ? appearanceCustomizationMenuModality.entryPoint : 'command';
+		appearanceCustomizationMenuModality.entryPoint = 'pointerContext';
+		this._customization.show({
+			...this._getOptions(instances, anchor ?? (isHTMLElement(activeElement) ? activeElement : instance.domElement), entryPoint),
+			focusTarget: instance.target === TerminalLocation.Editor ? anchor ?? instance.domElement : anchor?.closest<HTMLElement>('.monaco-list') ?? anchor ?? instance.domElement,
+			initialControl,
+		});
+	}
+
+	private _getOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', inContextMenu = false): IAppearanceMenuOptions {
+		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), entryPoint, error => this._notificationService.error(error), summary => {
+			// Rows in a context menu report on every menu close; only report menus where the rows were used.
+			if (!inContextMenu || isAppearanceCustomizationEngaged(summary)) {
+				logAppearanceCustomizationClosed(this._telemetryService, instances[0].target === TerminalLocation.Editor ? 'terminalEditor' : 'terminalPanel', entryPoint, summary);
+			}
+		});
+	}
+}
+
+registerSingleton(ITerminalAppearanceCustomization, TerminalAppearanceCustomization, InstantiationType.Delayed);
+
+export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
+	const instance = instances[0];
+	const commonValue = (values: (string | undefined)[]) => values.every(value => value === values[0]) ? values[0] : mixedAppearanceValue;
+	const iconValue = (terminal: ITerminalInstance) => {
+		const icon = terminal.icon;
+		if (ThemeIcon.isThemeIcon(icon)) {
+			return icon.id === defaultIcon ? undefined : icon.id;
+		}
+		return icon instanceof URI ? icon.toString() : icon ? JSON.stringify(icon) : undefined;
+	};
+	const names = [
+		localize('terminal.color.black', "Black"), localize('terminal.color.red', "Red"),
+		localize('terminal.color.green', "Green"), localize('terminal.color.yellow', "Yellow"),
+		localize('terminal.color.blue', "Blue"), localize('terminal.color.magenta', "Magenta"),
+		localize('terminal.color.cyan', "Cyan"), localize('terminal.color.white', "White"),
+	];
+	const apply = async (patch: { icon?: string; color?: string }, reset: readonly AppearanceCustomizationProperty[] = []) => {
+		await Promise.all(instances.map(async terminal => {
+			if (reset.includes('icon') || patch.icon !== undefined) {
+				await terminal.changeIcon(reset.includes('icon') ? null : ThemeIcon.fromId(patch.icon ?? defaultIcon));
+			}
+			if (reset.includes('color') || patch.color !== undefined) {
+				await terminal.changeColor(reset.includes('color') ? undefined : patch.color, true);
+			}
+		}));
+	};
+	return {
+		anchor,
+		focusTarget: anchor,
+		targetLabel: instance.title,
+		targetCount: instances.length,
+		appearance: {
+			icon: commonValue(instances.map(iconValue)),
+			color: commonValue(instances.map(terminal => terminal.color || undefined)),
+		},
+		// Names are edited with Rename... (F2); terminals take theme colors and codicons only
+		capabilities: { name: false, customColor: false, emoji: false },
+		palette: Object.entries(ansiColorMap).sort((a, b) => a[1].index - b[1].index).map(([id, color]) => ({
+			id, label: color.index < 8 ? names[color.index] : localize('terminal.color.bright', "Bright {0}", names[color.index - 8]),
+		})),
+		// A context menu counts its opening gesture; each choice is counted by the panel itself
+		initialInteractionCount: entryPoint === 'command' ? 0 : 1,
+		apply: patch => { apply(patch).catch(onError); },
+		reset: () => { apply({}, ['icon', 'color']).catch(onError); },
+		resetProperty: property => { apply({}, [property]).catch(onError); },
+		onClose,
+	};
+}
+
+/** Whether the rows of a context menu were used, as opposed to the menu closing for another reason. */
+function isAppearanceCustomizationEngaged(summary: IAppearanceCustomizationSummary): boolean {
+	return summary.hadChanges || summary.pointerInteractionCount + summary.keyboardInteractionCount > 0;
+}
 
 export const switchTerminalShowTabsTitle = localize('showTerminalTabs', "Show Tabs");
 
@@ -291,6 +449,56 @@ function getTerminalServices(accessor: ServicesAccessor): ITerminalServicesColle
 		profileService: accessor.get(ITerminalProfileService),
 		profileResolverService: accessor.get(ITerminalProfileResolverService)
 	};
+}
+
+export function registerTerminalAppearanceActions(): IDisposable {
+	const store = new DisposableStore();
+	for (const [id, activeTabId, title, initialControl] of [
+		[TerminalCommandId.ChangeIcon, TerminalCommandId.ChangeIconActiveTab, terminalStrings.changeIcon, 'icon'],
+		[TerminalCommandId.ChangeColor, TerminalCommandId.ChangeColorActiveTab, terminalStrings.changeColor, 'color'],
+	] as const) {
+		store.add(registerTerminalAction({
+			id, title,
+			precondition: sharedWhenClause.terminalAvailable,
+			run: (c, accessor, args, args2) => {
+				const instance = getResourceOrActiveInstance(c, args);
+				if (instance) {
+					// The editor tab context menu passes the clicked tab, which may be inactive
+					accessor.get(ITerminalAppearanceCustomization).show([instance], initialControl, isEditorCommandsContext(args2));
+				}
+			}
+		}));
+		store.add(registerTerminalAction({
+			id: activeTabId, title, f1: false,
+			precondition: sharedWhenClause.terminalAvailable,
+			run: (c, accessor, args, args2) => {
+				const instances = getSelectedViewInstances2(accessor, args2 ?? args) ?? getSelectedViewInstances(accessor) ?? (c.groupService.activeInstance ? [c.groupService.activeInstance] : []);
+				accessor.get(ITerminalAppearanceCustomization).show(instances, initialControl);
+			}
+		}));
+	}
+	// Editor tab context menus customize the clicked terminal, which may be inactive
+	store.add(registerEditorTabContextMenuAdapter(TerminalEditorInput.ID, TerminalEditorTabContextMenuAdapter));
+	return store;
+}
+
+/**
+ * Substitutes the Change Color and Change Icon items for the clicked terminal editor tab. Without an instance the
+ * menu keeps the Change Color... and Change Icon... commands.
+ */
+class TerminalEditorTabContextMenuAdapter implements IEditorTabContextMenuAdapter {
+	constructor(
+		@ITerminalAppearanceCustomization private readonly _appearanceCustomization: ITerminalAppearanceCustomization,
+	) { }
+
+	adapt({ editor, actions, tab, anchor, fromKeyboard }: IEditorTabContextMenuContext): IEditorTabContextMenuActions | undefined {
+		const instance = editor instanceof TerminalEditorInput ? editor.terminalInstance : undefined;
+		if (!instance) {
+			return undefined;
+		}
+		const items = this._appearanceCustomization.createMenuActions([instance], tab, fromKeyboard ? 'keyboardContext' : 'pointerContext', isHTMLElement(anchor) ? undefined : { x: anchor.posx, y: anchor.posy });
+		return { actions: withTerminalAppearanceActions(actions, items), dispose: () => dispose(items) };
+	}
 }
 
 export function registerTerminalActions() {
@@ -708,60 +916,7 @@ export function registerTerminalActions() {
 		}
 	});
 
-	registerTerminalAction({
-		id: TerminalCommandId.ChangeIcon,
-		title: terminalStrings.changeIcon,
-		precondition: sharedWhenClause.terminalAvailable,
-		run: (c, _, args: unknown) => getResourceOrActiveInstance(c, args)?.changeIcon()
-	});
-
-	registerTerminalAction({
-		id: TerminalCommandId.ChangeIconActiveTab,
-		title: terminalStrings.changeIcon,
-		f1: false,
-		precondition: sharedWhenClause.terminalAvailable_and_singularSelection,
-		run: async (c, accessor, args) => {
-			let icon: TerminalIcon | null | undefined;
-			if (c.groupService.lastAccessedMenu === 'inline-tab') {
-				getResourceOrActiveInstance(c, args)?.changeIcon();
-				return;
-			}
-			for (const terminal of getSelectedViewInstances(accessor) ?? []) {
-				icon = await terminal.changeIcon(icon);
-				if (icon === undefined) {
-					break;
-				}
-			}
-		}
-	});
-
-	registerTerminalAction({
-		id: TerminalCommandId.ChangeColor,
-		title: terminalStrings.changeColor,
-		precondition: sharedWhenClause.terminalAvailable,
-		run: (c, _, args) => getResourceOrActiveInstance(c, args)?.changeColor()
-	});
-
-	registerTerminalAction({
-		id: TerminalCommandId.ChangeColorActiveTab,
-		title: terminalStrings.changeColor,
-		f1: false,
-		precondition: sharedWhenClause.terminalAvailable_and_singularSelection,
-		run: async (c, accessor, args) => {
-			let color: string | undefined;
-			let i = 0;
-			if (c.groupService.lastAccessedMenu === 'inline-tab') {
-				getResourceOrActiveInstance(c, args)?.changeColor();
-				return;
-			}
-			for (const terminal of getSelectedViewInstances(accessor) ?? []) {
-				const skipQuickPick = i !== 0;
-				// Always show the quickpick on the first iteration
-				color = await terminal.changeColor(color, skipQuickPick);
-				i++;
-			}
-		}
-	});
+	registerTerminalAppearanceActions();
 
 	registerTerminalAction({
 		id: TerminalCommandId.Rename,
@@ -1351,7 +1506,7 @@ export function registerTerminalActions() {
 		run: (activeInstance) => activeInstance.setFixedDimensions()
 	});
 
-	registerContextualInstanceAction({
+	registerTerminalAction({
 		id: TerminalCommandId.SizeToContentWidth,
 		title: terminalStrings.toggleSizeToContentWidth,
 		precondition: sharedWhenClause.terminalAvailable_and_opened,
@@ -1360,7 +1515,12 @@ export function registerTerminalActions() {
 			weight: KeybindingWeight.WorkbenchContrib,
 			when: TerminalContextKeys.focus
 		},
-		run: (instance) => instance.toggleSizeToContentWidth()
+		run: (c, accessor, args, args2) => {
+			const instances = getSelectedViewInstances2(accessor, args2 ?? args) ?? [getResourceOrActiveInstance(c, args)];
+			for (const instance of instances) {
+				instance?.toggleSizeToContentWidth();
+			}
+		}
 	});
 
 	registerTerminalAction({

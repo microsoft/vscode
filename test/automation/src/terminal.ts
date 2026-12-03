@@ -109,6 +109,32 @@ export class Terminal {
 	}
 
 	async runCommandWithValue(commandId: TerminalCommandIdWithValue, value?: string, altKey?: boolean): Promise<void> {
+		if (commandId === TerminalCommandIdWithValue.ChangeColor || commandId === TerminalCommandIdWithValue.ChangeIcon) {
+			// The command opens the Color or Icon panel on its own
+			await this.quickaccess.runCommand(commandId);
+			const property = commandId === TerminalCommandIdWithValue.ChangeColor ? 'color' : 'icon';
+			const panel = `.appearance-panel.appearance-${property}-panel`;
+			await this.code.waitForElement(panel);
+			if (!value) {
+				const reset = `${panel} .appearance-footer button.appearance-menu-row`;
+				const element = await this.code.waitForElement(reset);
+				if (!element.className.includes('disabled')) {
+					await this.code.waitAndClick(reset);
+				}
+			} else if (property === 'color') {
+				const label = value.replace(/^terminal\.ansi/, '').replace(/^Bright(?=[A-Z])/, 'Bright ');
+				await this.code.waitAndClick(`${panel} .appearance-swatches .appearance-swatch[aria-label=${JSON.stringify(label)}]`);
+			} else {
+				await this.code.waitForSetValue(`${panel} input[aria-label="Search icons"]`, value);
+				await this.code.waitAndClick(`${panel} [role="option"][aria-label=${JSON.stringify(value)}]`);
+			}
+			// Choosing keeps the panel open; Escape closes it
+			if (await this.code.waitForElement(panel, element => !!element, 10).then(() => true, () => false)) {
+				await this.code.dispatchKeybinding('escape', async () => { });
+			}
+			await this.code.waitForElement(panel, element => !element);
+			return;
+		}
 		const keepOpen = !!value || commandId === TerminalCommandIdWithValue.NewWithProfile || commandId === TerminalCommandIdWithValue.Rename || (commandId === TerminalCommandIdWithValue.SelectDefaultProfile && value !== 'PowerShell');
 		await this.quickaccess.runCommand(commandId, { keepOpen });
 		// Running the command should hide the quick input in the following frame, this next wait

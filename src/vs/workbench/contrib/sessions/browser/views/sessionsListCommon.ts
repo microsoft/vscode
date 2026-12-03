@@ -24,6 +24,8 @@ export const SessionItemOrganizeMenuGroup = '2_organize';
 export const SessionSectionToolbarMenuId = new MenuId('SessionSectionToolbar');
 export const SessionGroupToolbarMenuId = new MenuId('SessionGroupToolbar');
 export const NEW_SESSION_FOR_WORKSPACE_ACTION_ID = 'sessionsView.sectionNewSession';
+export const NEW_SESSION_IN_GROUP_ACTION_ID = 'sessionsView.newSessionInGroup';
+export const RENAME_SESSION_GROUP_ACTION_ID = 'sessions.renameGroupAction';
 /** Starts a new session like a repository section's most recent session in one environment. Arguments: the section and the environment id. */
 export const NEW_SESSION_IN_ENVIRONMENT_ACTION_ID = 'sessionsView.sectionNewSessionInEnvironment';
 
@@ -63,6 +65,7 @@ export const SessionChatItemIsStandaloneContext = new RawContextKey<boolean>('se
 export const SessionChatItemCanMoveUpContext = new RawContextKey<boolean>('sessionChatItem.canMoveUp', false);
 export const SessionChatItemCanMoveDownContext = new RawContextKey<boolean>('sessionChatItem.canMoveDown', false);
 export const SessionsListFocusedChatItemContext = new RawContextKey<boolean>('sessionsList.focusedChatItem', false);
+export const SessionsListFocusedGroupContext = new RawContextKey<boolean>('sessionsList.focusedGroup', false);
 /** Whether the focused session item currently belongs to a user group. */
 export const SessionItemInGroupContext = new RawContextKey<boolean>('sessionItem.inGroup', false);
 export const SessionItemInExternalSectionContext = new RawContextKey<boolean>('sessionItem.inExternalSection', false);

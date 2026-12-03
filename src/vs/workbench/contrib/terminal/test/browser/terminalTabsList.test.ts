@@ -5,7 +5,11 @@
 
 import assert from 'assert';
 import { spy } from 'sinon';
-import { $, append } from '../../../../../base/browser/dom.js';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { $, append, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
+import { IAnchor } from '../../../../../base/browser/ui/contextview/contextview.js';
+import { MenuContentAction } from '../../../../../base/browser/ui/menu/menu.js';
 import { SplitView } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -15,11 +19,16 @@ import { isLinux } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastDeepPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IShellLaunchConfig } from '../../../../../platform/terminal/common/terminal.js';
+import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { ResourceLabels } from '../../../../browser/labels.js';
 import { TestTerminalGroupService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ITerminalChatService, ITerminalConfigurationService, ITerminalEditingService, ITerminalGroup, ITerminalGroupService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
+import { ITerminalAppearanceCustomization } from '../../browser/terminalActions.js';
 import { TerminalTabbedView } from '../../browser/terminalTabbedView.js';
+import { getColorClass, getColorStyleContent, getStandardColors } from '../../browser/terminalIcon.js';
 import { TerminalTabList, TerminalTabsAccessibilityProvider } from '../../browser/terminalTabsList.js';
 import { ITerminalConfiguration } from '../../common/terminal.js';
 import '../../browser/media/terminal.css';
@@ -60,7 +69,28 @@ suite('TerminalTabsAccessibilityProvider', () => {
 suite('TerminalTabbedView', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createTabbedView() {
+	test('generates tab icon styles for every normal and bright ANSI color in the theme', () => {
+		const ids = ['', 'Bright'].flatMap(intensity => ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(color => `terminal.ansi${intensity}${color}`));
+		const theme = new TestColorTheme(Object.fromEntries(ids.map(id => [id, '#123456'])));
+		const styles = [getColorStyleContent(theme), getColorStyleContent(theme, true)];
+		assert.deepStrictEqual({
+			palette: getStandardColors(theme),
+			missingStyles: styles.flatMap(css => ids.filter(id => !css.includes(`.${getColorClass(id)}`))),
+		}, { palette: ids, missingStyles: [] });
+	});
+
+	function createTab(instanceId: number): ITerminalInstance {
+		return new class extends mock<ITerminalInstance>() {
+			override readonly instanceId = instanceId;
+			override readonly title = `Terminal ${instanceId}`;
+			override readonly resource = URI.from({ scheme: Schemas.vscodeTerminal, path: `/${instanceId}` });
+			override readonly icon = Codicon.terminal;
+			override readonly shellLaunchConfig: IShellLaunchConfig = {};
+			override readonly statusList = upcastDeepPartial<ITerminalInstance['statusList']>({ statuses: [] });
+		};
+	}
+
+	function createTabbedView(stubServices?: (instantiationService: TestInstantiationService) => void) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const registeredTerminal = store.add(new Emitter<ITerminalInstance>());
 		const hiddenTerminals: ITerminalInstance[] = [];
@@ -89,11 +119,13 @@ suite('TerminalTabbedView', () => {
 					override readonly terminalInstances = [instance];
 				};
 			}
+			override instanceIsSplit(): boolean { return false; }
 		};
 		instantiationService.stub(ITerminalGroupService, groupService);
 		instantiationService.stub(ITerminalConfigurationService, new class extends mock<ITerminalConfigurationService>() {
 			override readonly config = upcastDeepPartial<ITerminalConfiguration>({ tabs: { enabled: true, hideCondition: 'never', location: 'right' } });
 		});
+		stubServices?.(instantiationService);
 
 		const root = append(document.body, $('.monaco-workbench'));
 		root.style.setProperty('--vscode-spacing-size40', '4px');
@@ -153,14 +185,7 @@ suite('TerminalTabbedView', () => {
 		const tabs = container.querySelector<HTMLElement>('.tabs-container');
 		const listElement = container.querySelector<HTMLElement>('.tabs-list');
 		assert.ok(tabs && listElement);
-		groupService.instances = Array.from({ length: 20 }, (_, index) => new class extends mock<ITerminalInstance>() {
-			override readonly instanceId = index + 1;
-			override readonly title = `Terminal ${index + 1}`;
-			override readonly resource = URI.from({ scheme: Schemas.vscodeTerminal, path: `/${index + 1}` });
-			override readonly icon = Codicon.terminal;
-			override readonly shellLaunchConfig: IShellLaunchConfig = {};
-			override readonly statusList = upcastDeepPartial<ITerminalInstance['statusList']>({ statuses: [] });
-		});
+		groupService.instances = Array.from({ length: 20 }, (_, index) => createTab(index + 1));
 		list.refresh();
 		list.reveal(19);
 		const measure = () => ({
@@ -196,5 +221,46 @@ suite('TerminalTabbedView', () => {
 		list.reveal(19);
 		const lastRowAfterExpansion = listElement.querySelector<HTMLElement>('.monaco-list-row[data-index="19"]');
 		assert.ok(lastRowAfterExpansion && lastRowAfterExpansion.getBoundingClientRect().bottom <= listElement.getBoundingClientRect().bottom);
+	});
+
+	test('Shift+F10 and the ContextMenu key open the context menu of the focused tab once, like a right click', () => {
+		const events: string[] = [];
+		const describeAnchor = (anchor: HTMLElement | StandardMouseEvent | IAnchor | undefined) => isHTMLElement(anchor) ? `row ${anchor.dataset.index}` : anchor instanceof StandardMouseEvent ? 'pointer' : JSON.stringify(anchor);
+		const { groupService, list } = createTabbedView(instantiationService => {
+			instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+				override showContextMenu(delegate: IContextMenuDelegate | IContextMenuMenuDelegate): void {
+					events.push(`menu at ${describeAnchor(delegate.getAnchor())}`);
+					delegate.onHide?.(false);
+				}
+			});
+			instantiationService.stub(ITerminalAppearanceCustomization, new class extends mock<ITerminalAppearanceCustomization>() {
+				override createMenuActions(instances: readonly ITerminalInstance[], _focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[] {
+					events.push(`${entryPoint} rows at ${describeAnchor(anchor)} for ${instances.map(instance => instance.instanceId).join()}`);
+					return [];
+				}
+			});
+		});
+		groupService.instances = [1, 2, 3].map(createTab);
+		list.refresh();
+		list.setSelection([0, 1]);
+		list.setFocus([1]);
+		const press = (key: string, keyCode: number, shiftKey: boolean) => {
+			for (const type of ['keydown', 'keyup']) {
+				list.getHTMLElement().dispatchEvent(new KeyboardEvent(type, { key, keyCode, shiftKey, bubbles: true, cancelable: true }));
+			}
+		};
+
+		press('F10', 121, true);
+		press('ContextMenu', 93, false);
+		list.getHTMLElement().querySelector('.monaco-list-row[data-index="1"]')?.dispatchEvent(new MouseEvent('contextmenu', { button: 2, detail: 1, clientX: 10, clientY: 20, bubbles: true, cancelable: true }));
+		// Without a focused tab, the keyboard keeps opening no menu
+		list.setFocus([]);
+		press('F10', 121, true);
+
+		assert.deepStrictEqual(events, [
+			'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
+			'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
+			'pointerContext rows at {"x":10,"y":20} for 2,1', 'menu at pointer',
+		]);
 	});
 });

@@ -21,7 +21,13 @@
 	border-radius: 5px;
 }
 
-.icon-select-box .icon-select-icons-container > .icon-container.focused {
+/* A text option, such as an emoji, takes the size of a codicon glyph */
+.icon-select-box .icon-select-icons-container > .icon-container > .icon-select-text {
+	font-size: var(--vscode-codiconFontSize, 16px);
+	line-height: 1;
+}
+
+.icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current) {
 	background-color: var(--vscode-list-inactiveSelectionBackground);
 	color: var(--vscode-list-inactiveSelectionForeground);
 }
@@ -31,7 +37,7 @@
 	outline-offset: -1px;
 }
 
-.icon-select-box .icon-select-icons-container > .icon-container:hover:not(.focused) {
+.icon-select-box .icon-select-icons-container > .icon-container:hover:not(.focused, .current) {
 	background-color: var(--vscode-toolbar-hoverBackground);
 	color: var(--vscode-list-hoverForeground)
 }

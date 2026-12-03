@@ -39,33 +39,13 @@ export function getColorClass(terminalOrColorKey: ITerminalInstance | IExtension
 }
 
 export function getStandardColors(colorTheme: IColorTheme): string[] {
-	const standardColors: string[] = [];
-
-	for (const colorKey in ansiColorMap) {
-		const color = colorTheme.getColor(colorKey);
-		if (color && !colorKey.toLowerCase().includes('bright')) {
-			standardColors.push(colorKey);
-		}
-	}
-	return standardColors;
+	return Object.keys(ansiColorMap).filter(colorKey => colorTheme.getColor(colorKey));
 }
 
 export function createColorStyleElement(colorTheme: IColorTheme): IDisposable {
 	const disposable = new DisposableStore();
-	const standardColors = getStandardColors(colorTheme);
 	const styleElement = createStyleSheet(undefined, undefined, disposable);
-	let css = '';
-	for (const colorKey of standardColors) {
-		const colorClass = getColorClass(colorKey);
-		const color = colorTheme.getColor(colorKey);
-		if (color) {
-			css += (
-				`.monaco-workbench .${colorClass} .codicon:first-child:not(.codicon-split-horizontal):not(.codicon-trashcan):not(.file-icon)` +
-				`{ color: ${color} !important; }`
-			);
-		}
-	}
-	styleElement.textContent = css;
+	styleElement.textContent = getColorStyleContent(colorTheme);
 	return disposable;
 }
 

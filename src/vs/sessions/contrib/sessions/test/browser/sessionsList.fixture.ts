@@ -16,6 +16,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { createSessionArchiveTour } from '../../../../../workbench/contrib/sessions/browser/tours/sessionArchiveTour.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { defineSessionsListFixture, ISessionsListFixture, ISessionsListFixtureGroup, ISessionsListFixtureSession, ISessionsListFixtureState } from './sessionsListFixtureUtils.js';
 import { InboxNotificationPriority, InboxTab } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
@@ -839,6 +840,29 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		additionalThemes: ['darkHighContrast'],
 		expectedVisualDescriptions: ['The pointer is over the Release work group header. It shows its hover background, a chevron in place of the group icon, and New Session and Archive All actions on the right.'],
 	}),
+	SessionsList_HeaderAppearance: defineSessionsListFixture({
+		sessions: [
+			{ id: 'build', title: 'Prepare release', workspace: 'engine' },
+			{ id: 'test', title: 'Verify fixes', workspace: 'engine' },
+			{ id: 'docs', title: 'Draft guide', workspace: 'docs-site' },
+			{ id: 'sample', title: 'Update examples', workspace: 'samples' },
+		],
+		groups: [
+			{ id: 'release', name: 'Release work', sessions: ['build'], icon: 'rocket', color: 'terminal.ansiBrightGreen' },
+			{ id: 'triage', name: 'Triage', sessions: ['test'], color: '#aa4582' },
+		],
+		view: { collapsed: 'all', grouping: SessionsGrouping.Workspace, width: 220, height: 116 },
+	}, {
+		labels: { kind: 'screenshot' },
+		themes: ['light'],
+		additionalThemes: ['darkModern', 'darkHighContrast'],
+		expectedVisualDescriptions: ['Release work shows a rocket in bright ANSI green. Triage uses a custom rose tint with a readable label. In high contrast both labels use the theme foreground. The docs-site emoji and the samples fallback folder both leave their names untinted.'],
+		afterRender: ({ instantiationService }) => {
+			const groups = instantiationService.get(ISessionGroupsService);
+			groups.setSectionAppearance('workspace:docs-site', { icon: '📚', color: 'terminal.ansiRed' });
+			groups.setSectionAppearance('workspace:samples', { icon: 'future-icon', color: 'future-tint' });
+		},
+	}),
 	SessionsList_Groups_CustomColors: defineSessionsListFixture({
 		sessions: GROUP_SESSIONS,
 		groups: [{ ...RELEASE_GROUP, color: 'charts.blue' }, TRIAGE_GROUP],
@@ -973,7 +997,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		interaction: { contextMenu: { group: 'hotfixes' } },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Change Icon..., Change Color..., Rename..., and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Color and Icon rows with their current choices, then Rename... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,

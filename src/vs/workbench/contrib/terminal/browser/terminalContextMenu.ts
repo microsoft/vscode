@@ -3,16 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isHTMLElement } from '../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { ActionRunner, IAction } from '../../../../base/common/actions.js';
 import { asArray } from '../../../../base/common/arrays.js';
+import { dispose, IDisposable } from '../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../base/common/marshallingIds.js';
 import { SingleOrMany } from '../../../../base/common/types.js';
 import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IMenu } from '../../../../platform/actions/common/actions.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { ITerminalInstance } from './terminal.js';
-import { ISerializedTerminalInstanceContext } from '../common/terminal.js';
+import { ISerializedTerminalInstanceContext, TerminalCommandId } from '../common/terminal.js';
 
 /**
  * A context that is passed to actions as arguments to represent the terminal instance(s) being
@@ -48,10 +50,32 @@ export class TerminalContextActionRunner extends ActionRunner {
 	}
 }
 
-export function openContextMenu(targetWindow: Window, event: MouseEvent, contextInstances: SingleOrMany<ITerminalInstance> | undefined, menu: IMenu, contextMenuService: IContextMenuService, extraActions?: IAction[]): void {
-	const standardEvent = new StandardMouseEvent(targetWindow, event);
+/**
+ * Replaces the Change Color... and Change Icon... items of a terminal tab or terminal editor tab
+ * context menu, in place, with the Change Color and Change Icon items of {@link ITerminalAppearanceCustomization}.
+ */
+export function withTerminalAppearanceActions(actions: readonly IAction[], [iconItem, colorItem]: readonly IAction[]): IAction[] {
+	return actions.map(action => {
+		if (action.id === TerminalCommandId.ChangeColorActiveTab || action.id === TerminalCommandId.ChangeColor) {
+			return colorItem;
+		}
+		if (action.id === TerminalCommandId.ChangeIconActiveTab || action.id === TerminalCommandId.ChangeIcon) {
+			return iconItem;
+		}
+		return action;
+	});
+}
 
-	const actions = getFlatContextMenuActions(menu.getActions({ shouldForwardArgs: true }));
+/**
+ * @param anchor The mouse event that requested the menu, or the element to show the menu at.
+ * @param appearanceActions The Change Icon and Change Color items to show in place of their menu items. They are
+ * disposed when the menu hides.
+ */
+export function openContextMenu(targetWindow: Window, anchor: MouseEvent | HTMLElement, contextInstances: SingleOrMany<ITerminalInstance> | undefined, menu: IMenu, contextMenuService: IContextMenuService, extraActions?: IAction[], appearanceActions?: readonly (IAction & IDisposable)[]): void {
+	const menuAnchor = isHTMLElement(anchor) ? anchor : new StandardMouseEvent(targetWindow, anchor);
+
+	const menuActions = getFlatContextMenuActions(menu.getActions({ shouldForwardArgs: true }));
+	const actions = appearanceActions ? withTerminalAppearanceActions(menuActions, appearanceActions) : menuActions;
 
 	if (extraActions) {
 		actions.push(...extraActions);
@@ -62,9 +86,12 @@ export function openContextMenu(targetWindow: Window, event: MouseEvent, context
 	const actionRunner = new TerminalContextActionRunner();
 	contextMenuService.showContextMenu({
 		actionRunner,
-		getAnchor: () => standardEvent,
+		getAnchor: () => menuAnchor,
 		getActions: () => actions,
 		getActionsContext: () => context,
-		onHide: () => actionRunner.dispose()
+		onHide: () => {
+			actionRunner.dispose();
+			dispose(appearanceActions ?? []);
+		}
 	});
 }

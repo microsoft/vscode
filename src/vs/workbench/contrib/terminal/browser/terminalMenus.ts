@@ -633,11 +633,13 @@ export function setupTerminalMenus(): void {
 			{
 				id: MenuId.TerminalTabContext,
 				item: {
+					// Panel context menus replace this and Change Icon... with the shared Change Color and Change Icon items
 					command: {
-						id: TerminalCommandId.RenameActiveTab,
-						title: localize('workbench.action.terminal.renameInstance', "Rename...")
+						id: TerminalCommandId.ChangeColorActiveTab,
+						title: localize('workbench.action.terminal.changeColor', "Change Color...")
 					},
-					group: TerminalContextMenuGroup.Edit
+					group: TerminalContextMenuGroup.Edit,
+					order: 1
 				}
 			},
 			{
@@ -647,17 +649,19 @@ export function setupTerminalMenus(): void {
 						id: TerminalCommandId.ChangeIconActiveTab,
 						title: localize('workbench.action.terminal.changeIcon', "Change Icon...")
 					},
-					group: TerminalContextMenuGroup.Edit
+					group: TerminalContextMenuGroup.Edit,
+					order: 2
 				}
 			},
 			{
 				id: MenuId.TerminalTabContext,
 				item: {
 					command: {
-						id: TerminalCommandId.ChangeColorActiveTab,
-						title: localize('workbench.action.terminal.changeColor', "Change Color...")
+						id: TerminalCommandId.RenameActiveTab,
+						title: localize('workbench.action.terminal.renameInstance', "Rename...")
 					},
-					group: TerminalContextMenuGroup.Edit
+					group: TerminalContextMenuGroup.Edit,
+					order: 3
 				}
 			},
 			{
@@ -667,7 +671,8 @@ export function setupTerminalMenus(): void {
 						id: TerminalCommandId.SizeToContentWidth,
 						title: terminalStrings.toggleSizeToContentWidth
 					},
-					group: TerminalContextMenuGroup.Edit
+					group: TerminalContextMenuGroup.Edit,
+					order: 4
 				}
 			},
 			{
@@ -711,34 +716,38 @@ export function setupTerminalMenus(): void {
 			title: terminalStrings.moveToTerminalPanel
 		},
 		when: MoveTerminalEditorToPanelWhen,
-		group: '2_files'
+		group: '2_files',
+		order: 4
 	});
 
-	MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
-		command: {
-			id: TerminalCommandId.Rename,
-			title: terminalStrings.rename
-		},
-		when: ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal),
-		group: '2_files'
-	});
-
+	// The terminal editor tab context menu replaces these commands with the shared Change Color and Change Icon items (see
+	// registerTerminalAppearanceActions); they remain when the tab has no terminal instance.
 	MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
 		command: {
 			id: TerminalCommandId.ChangeColor,
 			title: terminalStrings.changeColor
 		},
 		when: ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal),
-		group: '2_files'
+		group: '2_files',
+		order: 1
 	});
-
 	MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
 		command: {
 			id: TerminalCommandId.ChangeIcon,
 			title: terminalStrings.changeIcon
 		},
 		when: ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal),
-		group: '2_files'
+		group: '2_files',
+		order: 2
+	});
+	MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
+		command: {
+			id: TerminalCommandId.Rename,
+			title: terminalStrings.rename
+		},
+		when: ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal),
+		group: '2_files',
+		order: 3
 	});
 	MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
 		command: {
@@ -746,7 +755,8 @@ export function setupTerminalMenus(): void {
 			title: terminalStrings.toggleSizeToContentWidth
 		},
 		when: ResourceContextKey.Scheme.isEqualTo(Schemas.vscodeTerminal),
-		group: '2_files'
+		group: '2_files',
+		order: 5
 	});
 
 	for (const menuId of [MenuId.EditorTitle, MenuId.CompactWindowEditorTitle]) {
