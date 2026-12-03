@@ -126,6 +126,7 @@ import { createListHarness, createTestSession, IListHarnessOptions, ISortChangeR
 import { MobileSessionsListPresentation } from '../../../mobile/browser/mobileSessionsListPresentation.js';
 import { registerSessionsListActions, SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { SessionsView, SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { SessionsActivityBar } from '../../../../../workbench/contrib/sessions/browser/views/sessionsActivityBar.js';
 import { computePullRequestIcon, GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
 import { OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/customizationsConstants.js';
@@ -290,6 +291,116 @@ suite('Sessions - SessionsList', () => {
 		groupChanges.fire({ groupsChanged: true, membershipChanged: new Set() });
 
 		assert.deepStrictEqual({ afterOtherWindow, afterOwn: retainCalls }, { afterOtherWindow: 0, afterOwn: 1 });
+	});
+
+	test('a docked label scopes the list by session and inherited workspace labels without changing other filters', () => {
+		const team = { id: 'team', name: 'Team' };
+		const docs = { id: 'docs', name: 'Docs' };
+		const sessions = [
+			createFolderSession('inherited', 'repo', 'file:///work/repo'),
+			createFolderSession('own', 'other', 'file:///work/other'),
+			createFolderSession('unlabelled', 'other', 'file:///work/other'),
+		];
+		const harness = createListHarness(disposables, sessions, instantiationService => {
+			instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+				override readonly onDidChange = Event.None;
+				override getLabels() { return [team, docs]; }
+				override getSessionLabels(id: string) { return id === 'own' ? [docs] : []; }
+				override getWorkspaceLabels(key: string) { return URI.parse(key).path === '/work/repo' ? [team] : []; }
+			});
+		});
+		const selectedLabel = observableValue<string | undefined>('dockedLabel', undefined);
+		const container = harness.createContainer(400, 700);
+		const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+			grouping: () => SessionsGrouping.Date, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+			dockedLabels: { selectedLabel, isDocked: () => true, toggle: () => { } },
+		}));
+		list.layout(700, 400);
+		const titles = () => [...container.querySelectorAll('.session-title')].map(element => element.textContent).sort();
+		const all = titles();
+		selectedLabel.set(team.id, undefined);
+		const inherited = titles();
+		selectedLabel.set(docs.id, undefined);
+		const own = titles();
+		list.filters.setLabelSelected(team.id, true);
+		const intersection = titles();
+		selectedLabel.set(undefined, undefined);
+		assert.deepStrictEqual({ all, inherited, own, intersection, restoredFilter: titles() }, {
+			all: ['inherited', 'own', 'unlabelled'], inherited: ['inherited'], own: ['own'], intersection: [], restoredFilter: ['inherited'],
+		});
+	});
+
+	test('docking labels shows the activity bar, restores its selection, and removes deleted labels', async () => {
+		const changes = disposables.add(new Emitter<{ labelsChanged: boolean; sessionsChanged: ReadonlySet<string> }>());
+		const labels = [{ id: 'team', name: 'Team', color: '#e5484d' }, { id: 'docs', name: 'Docs', color: '#e5484d' }];
+		const harness = createListHarness(disposables, [], instantiationService => {
+			instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+				override readonly onDidChange = changes.event;
+				override getLabel(id: string) { return labels.find(label => label.id === id); }
+			});
+		});
+		const container = harness.createContainer(400, 700);
+		const bar = harness.store.add(harness.instantiationService.createInstance(SessionsActivityBar, container, () => { }, () => { }));
+		const initiallyHidden = bar.element.classList.contains('hidden');
+		bar.toggle('team');
+		bar.toggle('docs');
+		const restored = harness.store.add(harness.instantiationService.createInstance(SessionsActivityBar, container, () => { }, () => { }));
+		const restoredSelection = restored.selectedLabel.get();
+		const checked = () => [...bar.element.querySelectorAll('[aria-pressed="true"]')].map(element => element.getAttribute('aria-label'));
+		const selectedBeforeRename = checked();
+		labels[1].name = 'Documentation';
+		changes.fire({ labelsChanged: true, sessionsChanged: new Set() });
+		const renamed = checked();
+		bar.element.querySelector<HTMLElement>('[aria-label="All Sessions"]')!.click();
+		await timeout(0);
+		const all = bar.selectedLabel.get();
+		labels.splice(0, labels.length);
+		changes.fire({ labelsChanged: true, sessionsChanged: new Set() });
+		assert.deepStrictEqual({ initiallyHidden, restoredSelection, selectedBeforeRename, renamed, all, finallyHidden: bar.element.classList.contains('hidden'), selected: bar.selectedLabel.get() }, {
+			initiallyHidden: true, restoredSelection: 'docs', selectedBeforeRename: ['Docs'], renamed: ['Documentation'], all: undefined, finallyHidden: true, selected: undefined,
+		});
+	});
+
+	test('a label header docks its group and its activity entry can be undocked with the keyboard', async () => {
+		const team = { id: 'team', name: 'Team' };
+		const sessions = [createTestSession('Team session').session, createTestSession('Other session').session];
+		let menu: IContextMenuMenuDelegate | undefined;
+		const harness = createListHarness(disposables, sessions, instantiationService => {
+			instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
+				override readonly onDidChange = Event.None;
+				override getLabels() { return [team]; }
+				override getLabel(id: string) { return id === team.id ? team : undefined; }
+				override getSessionLabels(id: string) { return id === sessions[0].sessionId ? [team] : []; }
+				override getWorkspaceLabels() { return []; }
+			});
+			instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+				override showContextMenu(delegate: IContextMenuMenuDelegate): void { menu = delegate; }
+			});
+		});
+		const container = harness.createContainer(400, 700);
+		let listFocused = false;
+		const bar = harness.store.add(harness.instantiationService.createInstance(SessionsActivityBar, container, () => { listFocused = true; }, () => { }));
+		const listContainer = append(container, $('div'));
+		const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+			grouping: () => SessionsGrouping.Label, sorting: () => SessionsSorting.Created, onSessionOpen: () => { },
+			dockedLabels: bar,
+		}));
+		list.layout(700, 400);
+		const header = [...listContainer.querySelectorAll('.session-section-label')].find(label => label.textContent === 'Team')!;
+		header.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+		const dock = menu!.getActions!().find(action => action.id === 'sessions.toggleDockedLabel')!;
+		await dock.run();
+		const docked = {
+			visible: !bar.element.classList.contains('hidden'),
+			titles: [...listContainer.querySelectorAll('.session-title')].map(element => element.textContent),
+		};
+		const entry = bar.element.querySelector<HTMLElement>('[data-label-id="team"] .action-label')!;
+		entry.focus();
+		entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+		await menu!.getActions!().find(action => action.id === 'sessions.undockLabel')!.run();
+		assert.deepStrictEqual({ docked, hidden: bar.element.classList.contains('hidden'), listFocused, selected: bar.selectedLabel.get() }, {
+			docked: { visible: true, titles: ['Team session'] }, hidden: true, listFocused: true, selected: undefined,
+		});
 	});
 
 	test('shows the labels of a session, also of one with a details row, right after its title, under the header of its label without that label', () => {
