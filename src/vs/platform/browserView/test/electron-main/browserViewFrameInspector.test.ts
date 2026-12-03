@@ -106,11 +106,11 @@ suite('BrowserViewFrameInspector element data', () => {
 			const target = { nodeId: 7, backendNodeId: 70, localName: 'button', attributes: ['id', 'target'] };
 			const innerHost = {
 				nodeId: 5, backendNodeId: 50, localName: 'inner-app', attributes: [],
-				...(shadow ? { shadowRoots: [{ nodeId: 6, backendNodeId: 60, localName: '', children: [target] }] } : { children: [target] })
+				...(shadow ? { shadowRoots: [{ nodeId: 6, backendNodeId: 60, localName: '', shadowRootType: 'open', children: [target] }] } : { children: [target] })
 			};
 			const outerHost = {
 				nodeId: 3, backendNodeId: 30, localName: 'example-app', attributes: [],
-				...(shadow ? { shadowRoots: [{ nodeId: 4, backendNodeId: 40, localName: '', children: [innerHost] }] } : { children: [innerHost] })
+				...(shadow ? { shadowRoots: [{ nodeId: 4, backendNodeId: 40, localName: '', shadowRootType: 'open', children: [innerHost] }] } : { children: [innerHost] })
 			};
 			const connection = new class extends mock<ICDPConnection>() {
 				override readonly onEvent = events.event;
@@ -146,14 +146,18 @@ suite('BrowserViewFrameInspector element data', () => {
 			};
 
 			const data = await extractNodeData(connection, { backendNodeId: target.backendNodeId });
+			const element = (tagName: string, id?: string) => ({ tagName, id, classNames: undefined });
+			const shadowRoot = shadow ? [{ tagName: '#shadow-root' }] : [];
 			assert.deepStrictEqual({ outerHTML: data.outerHTML, ancestors: data.ancestors }, {
 				outerHTML: '<button id="target">Pick me</button>',
 				ancestors: [
-					{ tagName: 'html', id: undefined, classNames: undefined },
-					{ tagName: 'body', id: undefined, classNames: undefined },
-					{ tagName: 'example-app', id: undefined, classNames: undefined },
-					{ tagName: 'inner-app', id: undefined, classNames: undefined },
-					{ tagName: 'button', id: 'target', classNames: undefined }
+					element('html'),
+					element('body'),
+					element('example-app'),
+					...shadowRoot,
+					element('inner-app'),
+					...shadowRoot,
+					element('button', 'target')
 				]
 			});
 		});

@@ -36,6 +36,7 @@ interface INode {
 	children?: INode[];
 	pseudoElements?: INode[];
 	shadowRoots?: INode[];
+	shadowRootType?: string;
 }
 
 interface ILayoutMetricsResult {
@@ -472,7 +473,9 @@ export async function extractNodeData(connection: ICDPConnection, id: { backendN
 	const ancestors: IElementAncestor[] = [];
 	let currentNode: INode | undefined = discoveredNodesByNodeId[nodeId] ?? node;
 	while (currentNode) {
-		if (currentNode.localName) {
+		if (currentNode.shadowRootType) {
+			ancestors.unshift({ tagName: '#shadow-root' });
+		} else if (currentNode.localName) {
 			const attributes = attributeArrayToRecord(currentNode.attributes);
 			ancestors.unshift({
 				tagName: currentNode.localName,
