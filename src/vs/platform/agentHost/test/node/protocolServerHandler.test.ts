@@ -2687,8 +2687,8 @@ suite('ProtocolServerHandler', () => {
 		}, { handled: 0, clientRun: AhpErrorCodes.PermissionDenied, runs: 0 });
 	});
 
-	test('scoped relays authorize every Automation route and translate relay configuration', async () => {
-		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+	test('scoped relays authorize every Automation route and keep Automation configuration host-native', async () => {
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {}, targets: { previousSession: {} } };
 		const granted = join(process.cwd(), 'src');
 		const inside = URI.file(join(granted, 'vs')).toString();
 		const outside = URI.file(join(process.cwd(), 'build')).toString();
@@ -2742,6 +2742,7 @@ suite('ProtocolServerHandler', () => {
 		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/previous', definition: definition(inside, undefined, { target: { kind: AutomationTargetKind.PreviousSession } }) });
 		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/other-provider', definition: definition(inside, { provider: 'claude' }) });
 		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/translated', definition: definition(inside, { provider: 'copilotcli', config: { approvalMode: 'allow-all' } }) });
+		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/invalid-config', definition: definition(inside, { config: { approvalMode: 'bogus' } }) });
 		dispatch('ahp-automation-run:/host-only-run', { type: ActionType.AutomationRunCancelRequested });
 		dispatch('ahp-automation-run:/granted-run', { type: ActionType.AutomationRunCancelRequested });
 		owner.simulateMessage(request(10, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true, legacySessions: ['copilot:/unrelated'] }));
@@ -2756,21 +2757,89 @@ suite('ProtocolServerHandler', () => {
 		const configOf = (value: AutomationEntry | undefined) => value?.definition.session.config;
 		const broadcast = owner.sent.flatMap(message => hasKey(message, { method: true }) && message.method === 'action'
 			&& (message.params as ActionEnvelope).action.type === ActionType.AutomationSet ? [(message.params as ActionEnvelope).action] : []);
+		const rejections = owner.sent.flatMap(message => hasKey(message, { method: true }) && message.method === 'action' && (message.params as ActionEnvelope).rejectionReason
+			&& hasKey((message.params as ActionEnvelope).action, { resource: true }) ? [`${((message.params as ActionEnvelope).action as { resource: string }).resource}: ${(message.params as ActionEnvelope).rejectionReason}`] : []);
 		assert.deepStrictEqual({
+			ownerTargets: (result(owner, 1) as InitializeResult).automations?.targets,
 			passiveAutomations: (result(passive, 1) as InitializeResult).automations !== undefined,
 			handled: agentService.handledActions.map(action => `${action.type} ${hasKey(action, { resource: true }) ? action.resource : ''}`),
 			translatedConfig: agentService.handledActions.flatMap(action => action.type === ActionType.AutomationCreateRequested ? [action.definition.session.config] : []),
+			invalidConfig: rejections.filter(rejection => rejection.startsWith('ahp-automation:/invalid-config')),
 			snapshotConfig: configOf((subscribed.snapshot?.state as AutomationState | undefined)?.entries.find(value => value.resource === 'ahp-automation:/granted')),
 			broadcastConfig: broadcast.map(action => action.type === ActionType.AutomationSet ? configOf(action.automation) : undefined),
 			legacyDeletion: result(owner, 10),
 		}, {
+			ownerTargets: {},
 			passiveAutomations: false,
 			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/translated`, `${ActionType.AutomationRunCancelRequested} `],
 			translatedConfig: [{ autoApprove: 'autoApprove' }],
-			snapshotConfig: { approvalMode: 'allow-all' },
-			broadcastConfig: [{ approvalMode: 'manual' }],
+			invalidConfig: ['ahp-automation:/invalid-config: approvalMode must be one of manual, assisted, allow-all'],
+			snapshotConfig: { autoApprove: 'autoApprove' },
+			broadcastConfig: [{ autoApprove: 'default' }],
 			legacyDeletion: AhpErrorCodes.PermissionDenied,
 		});
+	});
+
+	test('scoped relay Automation runs and deletions recheck relay authorization after grant checks', async () => {
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		const inside = URI.file(join(granted, 'vs')).toString();
+		stateManager.setAutomationCatalogState({
+			entries: [{
+				resource: 'ahp-automation:/granted',
+				definition: { title: 'Daily summary', message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } }, session: { workingDirectories: [inside] }, enabled: true, triggers: [] },
+				runs: [], operations: [], createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+			}],
+		});
+		let generation = 0;
+		let expireDuringGrantCheck = false;
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{
+				scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {},
+				relayResourceRoots: () => {
+					if (expireDuringGrantCheck) {
+						generation++;
+					}
+					return [granted];
+				},
+			},
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new class extends MockProtocolTransport {
+			override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+				return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+			}
+		}(AgentHostTransportKind.WebSocket, 'scoped-owner', false));
+		transport.relayCaptureAuthorization = () => {
+			const captured = generation;
+			return () => {
+				if (generation !== captured) {
+					throw new ProtocolError(AHP_AUTH_REQUIRED, 'Relay identity authentication expired');
+				}
+			};
+		};
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'scoped-owner', protocolVersions: [PROTOCOL_VERSION] }));
+		await handler.whenIdle();
+		expireDuringGrantCheck = true;
+		transport.simulateMessage(request(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' }));
+		transport.simulateMessage(request(11, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true }));
+		await handler.whenIdle();
+		const codeOf = (id: number) => {
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.code : 'ok';
+		};
+		assert.deepStrictEqual({
+			responses: [codeOf(10), codeOf(11)],
+			runs: agentService.automationRunRequests.length,
+			deletions: agentService.deletedAutomations.length,
+		}, { responses: [AHP_AUTH_REQUIRED, AHP_AUTH_REQUIRED], runs: 0, deletions: 0 });
 	});
 
 	test('rejects invalid deleteAutomation params before routing', async () => {

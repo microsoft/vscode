@@ -136,7 +136,7 @@ import {
 } from '../common/otlp/otlpLogEmitter.js';
 import { isFileResourceRead } from '../common/resourceReadLogging.js';
 import { getAgentHostAhpLogDirectoryMeta } from '../common/meta/agentHostDebugLogsMeta.js';
-import type { HostEnvironment, Implementation, SubscribeParams } from '../common/state/protocol/common/commands.js';
+import type { AutomationCapabilities, HostEnvironment, Implementation, SubscribeParams } from '../common/state/protocol/common/commands.js';
 import { AGENT_HOST_CLIENT_CONNECTION_HISTORY_RETENTION, IAgentHostClientConnectionService, type IAgentHostClientConnectionSource } from './agentHostClientConnectionService.js';
 import { AgentHostTelemetryReporter } from './agentHostTelemetryReporter.js';
 import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
@@ -1325,7 +1325,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				completionTriggerCharacters: this._config.completionTriggerCharacters ? [...this._config.completionTriggerCharacters] : undefined,
 				terminalCommandPrefix: this._config.terminalCommandPrefix,
 				telemetry: this._config.otlpLogEmitter ? { logs: OTLP_LOGS_CHANNEL_TEMPLATE } : undefined,
-				automations: this._supportsAutomations(transport.relayPassive) ? this._agentService.automationCapabilities : undefined,
+				automations: this._supportsAutomations(transport.relayPassive) ? this._relayAutomationCapabilities() : undefined,
 				...(this._supportsMultipleChatProviders(negotiated) ? { multipleChatProviders: {} } : {}),
 				tcpConnections: this._supportsTcpConnections(transport) ? {} : undefined,
 			};
@@ -3246,8 +3246,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 		}
 		if (!rejection && isAutomationAction(action) && action.type !== ActionType.AutomationSet && this._config.scopedRelayCredentials) {
-			action = this._normalizeRelayAutomationAction(action);
-			rejection = await this._getRelayAutomationRejection(client, action);
+			try {
+				action = this._normalizeRelayAutomationAction(action);
+				rejection = await this._getRelayAutomationRejection(client, action);
+			} catch (error) {
+				if (!(error instanceof ProtocolError)) {
+					throw error;
+				}
+				rejection = error.message;
+			}
 		} else if (!rejection && action.type === ActionType.AutomationRunCancelRequested && this._config.scopedRelayCredentials) {
 			rejection = await this._getRelayAutomationRunRejection(client, params.channel);
 		}
@@ -3666,6 +3673,16 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return !passive && !this._config.relayRoots && (!this._config.scopedRelayCredentials || this._config.relayAutomationsUseHostCredentials === true);
 	}
 
+	/** Scoped relays may only create new sessions, so they are not offered previous-session targets. */
+	private _relayAutomationCapabilities(): AutomationCapabilities | undefined {
+		const capabilities = this._agentService.automationCapabilities;
+		if (!this._config.scopedRelayCredentials || !capabilities?.targets?.previousSession) {
+			return capabilities;
+		}
+		const { previousSession: _previousSession, ...targets } = capabilities.targets;
+		return { ...capabilities, targets };
+	}
+
 	private _checkAutomationClient(client: IConnectedClient): void {
 		if (!this._config.scopedRelayCredentials) {
 			return;
@@ -3679,8 +3696,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	/**
-	 * Relay Automation sessions, like relay sessions, use the host's default directory when none is chosen,
-	 * and their configuration arrives in the relay's vocabulary.
+	 * Relay Automation sessions, like relay sessions, use the host's default directory when none is chosen.
+	 * Their configuration may arrive in the relay's vocabulary; it is stored host-native, which is what
+	 * Automation clients read back.
 	 */
 	private _normalizeRelayAutomationAction(action: ClientAutomationAction): ClientAutomationAction {
 		const directory = this._config.defaultDirectory;
@@ -3697,13 +3715,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return { ...action, changes: { ...action.changes, session: normalize(action.changes.session) } };
 		}
 		return action;
-	}
-
-	/** Translates a stored Automation's host-native configuration for relay clients. */
-	private _toClientAutomationEntry(entry: AutomationEntry): AutomationEntry {
-		const adapter = this._config.sessionConfigAdapter;
-		const config = entry.definition.session?.config;
-		return adapter && config ? { ...entry, definition: { ...entry.definition, session: { ...entry.definition.session, config: adapter.toClientValues(config) } } } : entry;
 	}
 
 	private async _getRelayAutomationRejection(client: IConnectedClient, action: ClientAutomationAction): Promise<string | undefined> {
@@ -3741,11 +3752,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (!this._config.scopedRelayCredentials || typeof automation !== 'string') {
 			return;
 		}
+		const checkAuthorization = this._captureRelayAuthorization(client);
 		const definition = this._getAutomationDefinition(automation);
 		const rejection = definition && await this._getRelayAutomationDefinitionRejection(definition);
 		if (rejection) {
 			throw new ProtocolError(AhpErrorCodes.PermissionDenied, rejection);
 		}
+		// Grant checks await the file system; authorization must still hold before the operation starts.
+		checkAuthorization();
 	}
 
 	private _getAutomationDefinition(resource: string): Partial<AutomationDefinition> | undefined {
@@ -3951,7 +3965,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _projectModelSelections(client: IConnectedClient, snapshot: IStateSnapshot): IStateSnapshot {
 		const vscode = getAgentHostClientType(client.clientInfo) !== AgentHostClientType.Unknown;
 		if (isAhpAutomationCatalogChannel(snapshot.resource) && hasKey(snapshot.state, { entries: true })) {
-			return { ...snapshot, state: { ...snapshot.state, entries: snapshot.state.entries.map(entry => projectCopilotAutomation(this._toClientAutomationEntry(entry), vscode)) } };
+			return { ...snapshot, state: { ...snapshot.state, entries: snapshot.state.entries.map(entry => projectCopilotAutomation(entry, vscode)) } };
 		}
 		if (!this._usesCopilotModelConfig(snapshot.resource) || !hasKey(snapshot.state, { turns: true })) {
 			return snapshot;
@@ -5000,9 +5014,6 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _recordAndBroadcastAction(envelope: ActionEnvelope, listenerOwned = false): void {
 		if (this._config.sessionConfigAdapter && (envelope.action.type === ActionType.SessionConfigChanged || envelope.action.type === ActionType.ChatConfigChanged)) {
 			envelope = { ...envelope, action: this._config.sessionConfigAdapter.toClientAction(envelope.action, !!envelope.rejectionReason) };
-		}
-		if (this._config.sessionConfigAdapter && envelope.action.type === ActionType.AutomationSet) {
-			envelope = { ...envelope, action: { ...envelope.action, automation: this._toClientAutomationEntry(envelope.action.automation) } };
 		}
 		if (this._config.advertisedModelProviders && envelope.action.type === ActionType.RootAgentsChanged) {
 			envelope = { ...envelope, action: { ...envelope.action, agents: this._projectAgentModels(envelope.action.agents) } };
