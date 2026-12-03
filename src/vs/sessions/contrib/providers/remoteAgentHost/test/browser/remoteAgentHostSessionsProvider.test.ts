@@ -43,6 +43,7 @@ import { ResourceType, type ResolveSessionConfigResult } from '../../../../../..
 import { ChatOriginKind, ChangesetStatus, CustomizationType, MessageKind, ResponsePartKind, SessionLifecycle, SessionOriginKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesetFile, type ChangesetState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { buildDefaultChatUri, createActiveTurn, createChatState, isAhpAutomationCatalogChannel, readSessionWorkspaceless, SessionStatus as ProtocolSessionStatus, StateComponents, withSessionEhcliAdoptable, withSessionExternal, type ComponentToState, withFolderScopeGitState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../../../../../platform/agentHost/common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 import { RootStateSubscription, type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -79,7 +80,7 @@ import { getSessionCreationEnvironments } from '../../../../../../workbench/cont
 import { CloudSandboxSessionsProvider } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxSessionsProvider.js';
 import { CloudSandboxTaskSessionsProvider, CLOUD_SANDBOX_TASK_PROVIDER_ID, createCloudSandboxTaskSession } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/cloudSandboxTaskSessionsProvider.js';
 import { CLOUD_SANDBOX_CREATION_PROVIDER_ID, COPILOT_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/common/copilotChatSessions.js';
-import { ProviderAutomationService } from '../../../../automations/browser/providerAutomationService.js';
+import { ProviderAutomationService } from '../../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IGitHubService } from '../../../../../../workbench/contrib/sessions/browser/github/githubService.js';
@@ -99,6 +100,7 @@ import { ISessionsRecentWorkspacesService } from '../../../../../../workbench/co
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { extUri, extUriIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
+import { isLinux } from '../../../../../../base/common/platform.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { isIChatSessionFileChange2 } from '../../../../../../workbench/common/chatSessionFileChange.js';
 import { SessionsManagementService } from '../../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
@@ -403,6 +405,11 @@ function createProvider(disposables: DisposableStore, connection: MockAgentConne
 			}
 			return resource;
 		},
+		unregisterSessionResource: backend => {
+			if (sessionResources.delete(backend)) {
+				sessionResourcesChanged.fire();
+			}
+		},
 		registerSessionResourceAlias: (resource, backend) => {
 			const previous = sessionResources.get(backend);
 			sessionResources.set(backend, resource);
@@ -566,6 +573,28 @@ suite('RemoteAgentHostSessionsProvider', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('preserves a failed protocol handshake as incompatible automation availability', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true });
+		const snapshot = () => ({
+			state: provider.automations!.catalogueState.get(),
+			reason: provider.automations!.unavailableReasonCode!.get(),
+			canCreate: provider.automations!.canCreateAutomation.get(),
+		});
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.incompatible('Protocol version mismatch', ['1']));
+		const failedHandshake = snapshot();
+		provider.clearConnection();
+		const cleared = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.connecting);
+		const retrying = snapshot();
+		provider.setConnectionStatus(RemoteAgentHostConnectionStatus.disconnected);
+		assert.deepStrictEqual({ failedHandshake, cleared, retrying, disconnected: snapshot() }, {
+			failedHandshake: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			cleared: { state: 'unavailable', reason: 'incompatible', canCreate: false },
+			retrying: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+			disconnected: { state: 'unavailable', reason: 'disconnected', canCreate: false },
+		});
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -626,6 +655,34 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			folders: folders.length,
 			changesets: folders.map(folder => session.getRepositoryChangeset?.(folder, BRANCH_CHANGES_CHANGESET_ID)),
 		}, { folders: 2, changesets: [undefined, undefined] });
+	});
+
+	test('matches a folder to the Git state the host recorded for a case-differing folder only when the host folds case', () => {
+		const api = URI.file('/w/api');
+		const repo = URI.file('/w/Repo');
+		const hostFolder = 'file:///w/repo';
+		const sessions = { matchCase: createSession('linux-host', { workingDirectory: api }), ignoreCase: createSession('mac-host', { workingDirectory: api }), lookalike: createSession('lookalike-host', { workingDirectory: api }) };
+		connection.addSession(sessions.matchCase);
+		connection.addSession(sessions.ignoreCase);
+		connection.addSession(sessions.lookalike);
+		const provider = createProvider(disposables, connection);
+		// The host recorded the Git state of a lowercase folder with its own comparer, and not under the client's casing
+		const hostMeta = (policy: 'matchCase' | 'ignoreCase', policyKey = VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY) => ({
+			...withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([hostFolder], policy === 'matchCase' ? extUri : extUriIgnorePathCase), { branchName: 'main' }, [hostFolder]),
+			[policyKey]: policy,
+		});
+		provider.seedSessions([
+			{ ...sessions.matchCase, workingDirectories: [api, repo], _meta: hostMeta('matchCase') },
+			{ ...sessions.ignoreCase, workingDirectories: [api, repo], _meta: hostMeta('ignoreCase') },
+			// Another host's unnamespaced field of the same name, opposite to the client's own casing, must not set the policy: the client keeps its OS-biased keys
+			{ ...sessions.lookalike, workingDirectories: [api, repo], _meta: hostMeta(isLinux ? 'ignoreCase' : 'matchCase', 'workingDirectoryKeyPolicy') },
+		]);
+		const folderBranches = (name: string) => provider.getSessions().find(candidate => candidate.resource.path.endsWith(`/${name}`))?.workspace.get()?.folders.map(folder => folder.gitRepository?.branchName);
+		assert.deepStrictEqual({
+			linuxHost: folderBranches('linux-host'),
+			macOrWindowsHost: folderBranches('mac-host'),
+			unnamespacedLookalike: folderBranches('lookalike-host'),
+		}, { linuxHost: [undefined, undefined], macOrWindowsHost: [undefined, 'main'], unnamespacedLookalike: [undefined, isLinux ? undefined : 'main'] });
 	});
 
 	test('without a listing scope, a provider that lists its sessions its own way finds by lookup exactly the sessions it lists', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {

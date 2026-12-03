@@ -26,6 +26,7 @@ import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUt
 import { AgentHostClientState, AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
 import { IMcpNotification, isFatalAgentHostStartError, toFatalAgentHostStartError } from '../../common/agent.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL } from '../../common/agentHostClientProxyChannel.js';
+import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL } from '../../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from '../../common/agentHostClientByokLmChannel.js';
 import { AgentHostClientType, editorWindowAgentHostClientInfo } from '../../common/agentHostClientInfo.js';
 import { AgentHostStartupTelemetry } from '../../common/agentHostStartupTelemetry.js';
@@ -38,6 +39,8 @@ import { MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common
 import { LocalAgentHostManagementConnection, LocalAgentHostServiceClient, registerAgentHostClientChannels } from '../../electron-browser/localAgentHostService.js';
 import { getConnectionDiagnosticError } from '../../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../common/connectionTelemetry.js';
+import { AgentHostPluginManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import type { IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
 
 class CapturingNotificationService extends TestNotificationService {
 	readonly errors: (string | Error)[] = [];
@@ -75,6 +78,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		configurationService = new TestConfigurationService(),
 		readiness: IAgentHostOTelPolicyReadiness = { isReady: () => true, onDidChange: Event.None },
 		sendOTelPolicy?: (policy: IAgentHostOTelSettings, ready: boolean) => void,
+		protocolOverrides?: Partial<AgentHostProtocolClient>,
 	) {
 		const onDidAction = disposables.add(new Emitter<ActionEnvelope>());
 		const onDidNotification = disposables.add(new Emitter<INotification>());
@@ -85,6 +89,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		const createdChats: { session: URI; chat: URI; options?: IAgentCreateChatRequestOptions }[] = [];
 		const prepareSessionWorktreeCleanup = sinon.stub<[URI], Promise<void>>().resolves();
 		let connectCount = 0;
+		let connectionState = AgentHostClientState.Connecting;
 		const fire = () => {
 			onDidAction.fire(action);
 			onDidNotification.fire(notification);
@@ -92,6 +97,7 @@ suite('LocalAgentHostServiceClient events', () => {
 			onDidReceiveOtlpLogs.fire(otlpLogs);
 		};
 		const protocolClient = {
+			get connectionState() { return connectionState; },
 			connect: async () => { connectCount++; fire(); },
 			onDidAction: onDidAction.event,
 			onDidNotification: onDidNotification.event,
@@ -110,6 +116,7 @@ suite('LocalAgentHostServiceClient events', () => {
 			},
 			prepareSessionWorktreeCleanup,
 			dispose: () => { },
+			...protocolOverrides,
 		};
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
@@ -137,6 +144,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		return {
 			service, received, listen, fire, onDidChangeConnectionState, createdChats, prepareSessionWorktreeCleanup,
 			setConnectionState: (state: AgentHostClientState) => {
+				connectionState = state;
 				connectionAvailable.set(state === AgentHostClientState.Connected, undefined);
 				onDidChangeConnectionState.fire(state);
 			},
@@ -153,6 +161,81 @@ suite('LocalAgentHostServiceClient events', () => {
 		service.startAgentHost();
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
 	});
+
+	test('waits for cold startup and routes all nine plugin operations through AHP', async () => {
+		const calls: unknown[] = [];
+		const management: IAgentHostCustomizationManagementService = {
+			installPlugin: async (...args) => { calls.push(['install', ...args]); },
+			listPluginInstallations: async (...args) => { calls.push(['inventory', ...args]); return []; },
+			uninstallPlugin: async (...args) => { calls.push(['uninstall', ...args]); },
+			setPluginEnabled: async (...args) => { calls.push(['enable', ...args]); },
+			listPluginMarketplaces: async (...args) => { calls.push(['list', ...args]); return []; },
+			addPluginMarketplace: async (...args) => { calls.push(['add', ...args]); return { name: 'test', source: 'repo', managed: false, available: true, isDefault: false }; },
+			browsePluginMarketplace: async (...args) => { calls.push(['browse', ...args]); return []; },
+			removePluginMarketplace: async (...args) => { calls.push(['remove', ...args]); return { removed: true }; },
+			refreshPluginMarketplaces: async (...args) => { calls.push(['refresh', ...args]); return []; },
+		};
+		const { service, setConnectionState, connectCount } = createService(undefined, undefined, undefined, {
+			...management,
+			initializeResult: constObservable({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [], _meta: { [AgentHostPluginManagementCapability]: true } }),
+		});
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').throws(new Error('Plugin operations must not use management IPC'));
+		const session = URI.parse('ahp-session:/opaque');
+		const chat = URI.parse('ahp-chat:/peer');
+		const installing = service.installPlugin('copilotcli', { source: 'sample@test' }, session, chat);
+		const beforeConnected = [...calls];
+		setConnectionState(AgentHostClientState.Connected);
+		await installing;
+		await service.listPluginInstallations('copilotcli', session, chat);
+		await service.uninstallPlugin('copilotcli', { name: 'sample', marketplace: 'test' }, session, chat);
+		await service.setPluginEnabled('copilotcli', 'sample@test', null, 'repository', session, chat);
+		await service.listPluginMarketplaces('copilotcli', session, chat);
+		await service.addPluginMarketplace('copilotcli', session, 'repo', chat);
+		await service.browsePluginMarketplace('copilotcli', session, 'test', chat);
+		await service.removePluginMarketplace('copilotcli', session, 'test', true, chat);
+		await service.refreshPluginMarketplaces('copilotcli', session, 'test', chat);
+		assert.deepStrictEqual({ beforeConnected, connects: connectCount(), calls }, {
+			beforeConnected: [], connects: 1,
+			calls: [
+				['install', 'copilotcli', { source: 'sample@test' }, session, chat],
+				['inventory', 'copilotcli', session, chat],
+				['uninstall', 'copilotcli', { name: 'sample', marketplace: 'test' }, session, chat],
+				['enable', 'copilotcli', 'sample@test', null, 'repository', session, chat],
+				['list', 'copilotcli', session, chat],
+				['add', 'copilotcli', session, 'repo', chat],
+				['browse', 'copilotcli', session, 'test', chat],
+				['remove', 'copilotcli', session, 'test', true, chat],
+				['refresh', 'copilotcli', session, 'test', chat],
+			],
+		});
+	});
+
+	test('local plugin management follows recovery rather than a rejected startup promise', async () => {
+		let installations = 0;
+		const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+			connect: async () => { throw new Error('Transient startup failure'); },
+			initializeResult: constObservable({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [], _meta: { [AgentHostPluginManagementCapability]: true } }),
+			installPlugin: async () => { installations++; },
+		});
+		const installing = service.installPlugin('copilotcli', { source: 'sample@test' });
+		await Promise.resolve();
+		setConnectionState(AgentHostClientState.Reconnecting);
+		setConnectionState(AgentHostClientState.Connected);
+		await installing;
+		assert.strictEqual(installations, 1);
+	});
+
+	for (const state of [AgentHostClientState.Closed, AgentHostClientState.Incompatible, AgentHostClientState.Connected]) {
+		test(`rejects local plugin management without a usable capability (${state})`, async () => {
+			const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+				initializeResult: constObservable({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [] }),
+				installPlugin: async () => assert.fail('Unsupported operation must not run'),
+			});
+			const installing = service.installPlugin('copilotcli', { source: 'sample@test' });
+			setConnectionState(state);
+			await assert.rejects(installing, /does not support plugin management|connection is closed or incompatible/);
+		});
+	}
 
 	test('reads the environment display name from local host management', async () => {
 		const { service } = createService();
@@ -464,10 +547,10 @@ suite('registerAgentHostClientChannels', () => {
 		} as unknown as IInstantiationService;
 	}
 
-	test('registers both channels when the BYOK handler is available', () => {
+	test('registers all channels when the BYOK handler is available', () => {
 		const { server, registered } = fakeChannelServer();
 		registerAgentHostClientChannels(server, fakeInstantiationService(false), new NullLogService());
-		assert.deepStrictEqual(registered, [AGENT_HOST_CLIENT_PROXY_CHANNEL, AGENT_HOST_CLIENT_BYOK_LM_CHANNEL]);
+		assert.deepStrictEqual(registered, [AGENT_HOST_CLIENT_PROXY_CHANNEL, AGENT_HOST_CLIENT_COMMANDS_CHANNEL, AGENT_HOST_CLIENT_BYOK_LM_CHANNEL]);
 	});
 
 	test('classifies only utility process validation errors as fatal', () => {
@@ -583,7 +666,7 @@ suite('registerAgentHostClientChannels', () => {
 	test('registers a null BYOK channel when the handler is missing', () => {
 		const { server, registered } = fakeChannelServer();
 		registerAgentHostClientChannels(server, fakeInstantiationService(true), new NullLogService());
-		assert.deepStrictEqual(registered, [AGENT_HOST_CLIENT_PROXY_CHANNEL, AGENT_HOST_CLIENT_BYOK_LM_CHANNEL]);
+		assert.deepStrictEqual(registered, [AGENT_HOST_CLIENT_PROXY_CHANNEL, AGENT_HOST_CLIENT_COMMANDS_CHANNEL, AGENT_HOST_CLIENT_BYOK_LM_CHANNEL]);
 	});
 });
 

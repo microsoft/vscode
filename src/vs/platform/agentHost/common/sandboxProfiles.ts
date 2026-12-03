@@ -32,10 +32,14 @@ export function readHostSandboxProfile(connection: IAgentConnection): ISandboxPr
  * new sessions use the host's default sandbox values. The last write from any client wins.
  */
 export function assignHostSandboxProfile(connection: IAgentConnection, profile: ISandboxProfile | undefined): void {
+	setHostSandboxProfileAssignment(connection, profile && toHostSandboxProfile(profile));
+}
+
+export function setHostSandboxProfileAssignment(connection: IAgentConnection, assignment: ISandboxProfileAssignment | undefined): void {
 	connection.dispatch(ROOT_STATE_URI, {
 		type: ActionType.RootConfigChanged,
 		// Root config changes merge, so `{}`, not an absent key, clears the assignment.
-		config: { [AgentHostSandboxConfigKey.SandboxProfile]: profile ? toHostSandboxProfile(profile) : {} },
+		config: { [AgentHostSandboxConfigKey.SandboxProfile]: assignment ?? {} },
 	});
 }
 
@@ -96,7 +100,12 @@ export function toHostSandboxProfile(profile: ISandboxProfile): ISandboxProfileA
 			sandbox[key] = value;
 		}
 	}
-	return { id: profile.id, name: profile.name, sandbox: sandbox as ISandboxConfigValue };
+	return {
+		id: profile.id,
+		name: profile.name,
+		sandbox: sandbox as ISandboxConfigValue,
+		...(typeof profile.updatedAt === 'number' ? { updatedAt: profile.updatedAt } : undefined),
+	};
 }
 
 /** Converts a host's assigned profile back to VS Code setting IDs, for saving it to the library. */
@@ -109,5 +118,24 @@ export function fromHostSandboxProfile(assignment: ISandboxProfileAssignment): I
 			settings[setting] = value;
 		}
 	}
-	return { id: assignment.id, name: assignment.name, settings };
+	return {
+		id: assignment.id,
+		name: assignment.name,
+		settings,
+		...(typeof assignment.updatedAt === 'number' ? { updatedAt: assignment.updatedAt } : undefined),
+	};
+}
+
+/** Returns whether a host's copy of a profile differs in sandbox settings from this machine's copy. */
+export function isSandboxProfileOutOfSync(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
+	return !equals(host.sandbox, toHostSandboxProfile(local).sandbox);
+}
+
+/**
+ * Returns whether this machine's local profile should be pushed to a reconnecting host: whenever the local
+ * copy has a strictly newer `updatedAt`, even if its content matches. Pushing an equal copy still records
+ * the newer timestamp on the host, so another device's older edit can't overwrite it later.
+ */
+export function shouldPushSandboxProfileToHost(host: ISandboxProfileAssignment, local: ISandboxProfile): boolean {
+	return typeof local.updatedAt === 'number' && local.updatedAt > (host.updatedAt ?? 0);
 }

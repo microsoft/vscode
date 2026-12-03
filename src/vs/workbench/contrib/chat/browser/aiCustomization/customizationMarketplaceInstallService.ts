@@ -1016,38 +1016,50 @@ export class CustomizationMarketplaceInstallService extends Disposable implement
 		}
 	}
 
+	async uninstallProviderInstallation(session: URI, installationId: string): Promise<void> {
+		const binding = this.providerBinding;
+		const matches = this.providerInstallations.filter(installation => installation.installationId === installationId);
+		if (!binding || !isEqual(binding.session, session) || matches.length !== 1) {
+			throw new Error(localize('customizationMarketplace.providerUninstallIdentityUnavailable', "The installed customization could not be identified in this session. Refresh the inventory and try again."));
+		}
+		await this.doUninstallProviderInstallation(binding, matches[0]);
+	}
+
+	private async doUninstallProviderInstallation(providerBinding: IInstallProviderBinding, providerInstallation: IRecordedCustomizationMarketplaceResource): Promise<void> {
+		if (providerInstallation.state.kind === 'installed' && providerInstallation.state.uninstallUnavailableMessage) {
+			throw new Error(providerInstallation.state.uninstallUnavailableMessage);
+		}
+		const key = providerInstallation.installationId ?? getCustomizationMarketplaceResourceKey(providerInstallation.resource);
+		const pending = this.pendingUninstalls.get(key);
+		if (pending) {
+			return pending;
+		}
+		const operationDisposables = new DisposableStore();
+		const token = cancelOnDispose(operationDisposables);
+		const operation = (async () => {
+			await providerBinding.provider.uninstall(providerBinding.session, providerInstallation, token);
+			if (providerBinding === this.providerBinding) {
+				await this.refreshProviderInstallations(providerBinding);
+			}
+		})();
+		this.pendingUninstalls.set(key, operation);
+		this.emitChange();
+		try {
+			await operation;
+		} finally {
+			operationDisposables.dispose();
+			this.pendingUninstalls.delete(key);
+			this.emitChange();
+		}
+	}
+
 	async uninstall(resource: ICustomizationMarketplaceResource): Promise<void> {
 		const providerBinding = this.getInstallProviderBinding(resource);
 		const providerInstallation = providerBinding
 			? this.findProviderInstallation(resource)
 			: undefined;
 		if (providerBinding && providerInstallation) {
-			if (providerInstallation.state.kind === 'installed' && providerInstallation.state.uninstallUnavailableMessage) {
-				throw new Error(providerInstallation.state.uninstallUnavailableMessage);
-			}
-			const key = providerInstallation.installationId ?? getCustomizationMarketplaceResourceKey(providerInstallation.resource);
-			const pending = this.pendingUninstalls.get(key);
-			if (pending) {
-				return pending;
-			}
-			const operationDisposables = new DisposableStore();
-			const token = cancelOnDispose(operationDisposables);
-			const operation = (async () => {
-				await providerBinding.provider.uninstall(providerBinding.session, providerInstallation, token);
-				if (providerBinding === this.providerBinding) {
-					await this.refreshProviderInstallations(providerBinding);
-				}
-			})();
-			this.pendingUninstalls.set(key, operation);
-			this.emitChange();
-			try {
-				await operation;
-			} finally {
-				operationDisposables.dispose();
-				this.pendingUninstalls.delete(key);
-				this.emitChange();
-			}
-			return;
+			return this.doUninstallProviderInstallation(providerBinding, providerInstallation);
 		}
 		if (providerBinding) {
 			throw new Error(localize('customizationMarketplace.uninstallIdentityUnavailable', "The installed customization could not be identified uniquely. Refresh the plugin inventory and try again."));

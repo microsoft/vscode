@@ -1100,6 +1100,19 @@ export class CommandCenter {
 		return result.stdout.trim();
 	}
 
+	/** The email that git records as the author of new commits in the repository, if an identity is configured. */
+	@command('_git.getAuthorEmail')
+	async getAuthorEmail(repositoryPath: string): Promise<string | undefined> {
+		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
+		const repo = new GitRepository(this.git, repositoryPath, undefined, dotGit, this.logger);
+		try {
+			const result = await repo.exec(['var', 'GIT_AUTHOR_IDENT']);
+			return /<(?<email>[^>]*)>/.exec(result.stdout)?.groups?.email || undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
 	@command('_git.revListCount')
 	async revListCount(repositoryPath: string, fromRef: string, toRef: string): Promise<number> {
 		const dotGit = await this.git.getRepositoryDotGit(repositoryPath);
@@ -1790,8 +1803,8 @@ export class CommandCenter {
 	}
 
 	@command('git.stageSelectedRanges')
-	async stageSelectedChanges(uri?: Uri): Promise<void> {
-		const textEditor = this.getTextEditor(uri);
+	async stageSelectedChanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -1987,8 +2000,8 @@ export class CommandCenter {
 	}
 
 	@command('git.revertSelectedRanges')
-	async revertSelectedRanges(uri?: Uri): Promise<void> {
-		const textEditor = this.getTextEditor(uri);
+	async revertSelectedRanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -2077,8 +2090,8 @@ export class CommandCenter {
 	}
 
 	@command('git.unstageSelectedRanges')
-	async unstageSelectedRanges(uri?: Uri): Promise<void> {
-		const textEditor = this.getTextEditor(uri);
+	async unstageSelectedRanges(uri?: Uri, context?: unknown): Promise<void> {
+		const textEditor = this.getTextEditor(uri, context);
 
 		if (!textEditor) {
 			return;
@@ -2443,8 +2456,11 @@ export class CommandCenter {
 			const canContinueWithoutStaging = (repository.mergeInProgress || repository.rebaseCommit !== undefined)
 				&& repository.workingTreeChanges.every(r => r.type === Status.UNTRACKED);
 
+			// a merge with all conflicts resolved can be committed even if the index matches HEAD
+			const mergeReadyToCommit = repository.mergeInProgress && repository.mergeChanges.length === 0;
+
 			// no changes, and the user has not configured to commit all in this case
-			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging) {
+			if (!noUnstagedChanges && noStagedChanges && !enableSmartCommit && !opts.all && !opts.amend && !canContinueWithoutStaging && !mergeReadyToCommit) {
 				const suggestSmartCommit = config.get<boolean>('suggestSmartCommit') === true;
 
 				if (!suggestSmartCommit) {
@@ -2474,7 +2490,7 @@ export class CommandCenter {
 
 			// smart commit
 			if (enableSmartCommit && !opts.all) {
-				opts = { ...opts, all: noStagedChanges };
+				opts = { ...opts, all: noStagedChanges && !mergeReadyToCommit };
 			}
 		}
 
@@ -5744,17 +5760,24 @@ export class CommandCenter {
 	 * Command Palette pass no URI, so the command runs on the active text editor. Menus
 	 * pass the URI of the diff editor they belong to, which is not necessarily the active
 	 * text editor, for example in the title menu of an editor group that isn't active.
-	 * The API doesn't identify the editor group that invoked a menu, so if the URI is shown
-	 * in more than one editor, the editor is only returned if it can be determined without
-	 * ambiguity. Otherwise a message is shown and `undefined` is returned.
+	 * The editor context menu passes only the URI of the focused editor, while the editor
+	 * title menu also passes the context of its editor group. The API doesn't identify that
+	 * editor group, so if the URI is shown in more than one editor, the editor is only
+	 * returned if it can be determined without ambiguity. Otherwise a message is shown and
+	 * `undefined` is returned.
 	 */
-	private getTextEditor(uri?: Uri): TextEditor | undefined {
+	private getTextEditor(uri?: Uri, context?: unknown): TextEditor | undefined {
 		const activeTextEditor = window.activeTextEditor;
 		if (!(uri instanceof Uri)) {
 			return activeTextEditor;
 		}
 
 		const uriString = uri.toString();
+		const isEditorTitleContext = typeof (context as { groupId?: unknown } | undefined)?.groupId === 'number';
+		if (!isEditorTitleContext && activeTextEditor?.document.uri.toString() === uriString) {
+			return activeTextEditor;
+		}
+
 		let textEditors = window.visibleTextEditors.filter(e => e.document.uri.toString() === uriString);
 
 		if (textEditors.length > 1) {

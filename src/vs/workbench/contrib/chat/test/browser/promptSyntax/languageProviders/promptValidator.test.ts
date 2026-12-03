@@ -1534,6 +1534,18 @@ suite('PromptValidator', () => {
 			assert.deepStrictEqual(markers, [], 'VS Code target should validate normally');
 		});
 
+		test('vscode target agent accepts wildcard tools', async () => {
+			const content = [
+				'---',
+				'description: "VS Code agent"',
+				'target: vscode',
+				`tools: ['*']`,
+				'---',
+				'Body',
+			].join('\n');
+			assert.deepStrictEqual(await validate(content, PromptsType.agent), []);
+		});
+
 		test('vscode target agent marks unknown tools as unnecessary hints', async () => {
 			const content = [
 				'---',
@@ -1816,6 +1828,17 @@ suite('PromptValidator', () => {
 			].join('\n');
 			const markers = await validate(content, PromptsType.agent);
 			assert.deepStrictEqual(markers.map(m => m.message), [], `No warnings about agents attribute when agent tool is in header`);
+		});
+
+		test('wildcard tools include agent tool when agents are specified', async () => {
+			const content = [
+				'---',
+				'description: "Test"',
+				`agents: ['agent', 'Plan']`,
+				`tools: ['*']`,
+				'---',
+			].join('\n');
+			assert.deepStrictEqual(await validate(content, PromptsType.agent), []);
 		});
 
 		test('agents attribute with non-empty value requires agent tool 4', async () => {

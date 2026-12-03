@@ -8,8 +8,8 @@ import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { type AuthenticateParams, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry, type IAgentPluginInstallRequest, type IAgentPluginUninstallRequest } from '../common/agent.js';
-import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
+import { type AuthenticateParams, type IAgentHostShutdownOptions, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry } from '../common/agent.js';
+import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostProviderSessionActivity, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
 import { sealMissionControlCredential } from './missionControl/missionControlAuthentication.js';
 import { MissionControlEnvironment } from './missionControl/missionControlEnvironment.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
@@ -94,6 +94,20 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.manageHostSandboxCertificate!(...args));
 	}
 
+	checkSandboxRequirements(...args: Parameters<IAgentHostManagementService['checkSandboxRequirements']>): ReturnType<IAgentHostManagementService['checkSandboxRequirements']> {
+		if (!this._agentService.checkSandboxRequirements) {
+			throw new Error('Sandbox requirement checks are unavailable');
+		}
+		return this._agentService.checkSandboxRequirements(...args);
+	}
+
+	verifySandboxRequirements(...args: Parameters<IAgentHostManagementService['verifySandboxRequirements']>): ReturnType<IAgentHostManagementService['verifySandboxRequirements']> {
+		if (!this._agentService.verifySandboxRequirements) {
+			throw new Error('Sandbox verification is unavailable');
+		}
+		return this._agentService.verifySandboxRequirements(...args);
+	}
+
 	installSandboxCertificate(chat: string, scopeId: string): Promise<void> {
 		if (!this._agentService.installSandboxCertificate) {
 			throw new Error('Sandbox certificate installation is unavailable');
@@ -157,32 +171,15 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.reconcileDetachedWorktrees!(scope, activeHandles));
 	}
 
+	async willResumeWorkingChatsAfterShutdown(turnIds: readonly string[], restart: boolean): Promise<boolean> {
+		return await this._agentService.willResumeWorkingChatsAfterShutdown?.(turnIds, restart) ?? false;
+	}
+
 	refreshCopilotConnectorSessions(forceConnectorName?: string): Promise<void> {
 		if (!this._agentService.refreshCopilotConnectorSessions) {
 			throw new Error('Copilot Connector session refresh is unavailable');
 		}
 		return this._runMutation(() => this._agentService.refreshCopilotConnectorSessions!(forceConnectorName));
-	}
-
-	uninstallPlugin(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void> {
-		if (!this._agentService.uninstallPlugin) {
-			throw new Error('Agent Host plugin uninstall is unavailable');
-		}
-		return this._runMutation(() => this._agentService.uninstallPlugin!(provider, request, session, chat));
-	}
-
-	listPluginInstallations(provider: AgentProvider, session?: URI, chat?: URI) {
-		if (!this._agentService.listPluginInstallations) {
-			throw new Error('Agent Host plugin installation inventory is unavailable');
-		}
-		return this._agentService.listPluginInstallations(provider, session, chat);
-	}
-
-	setPluginEnabled(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
-		if (!this._agentService.setPluginEnabled) {
-			throw new Error('Agent Host plugin enablement is unavailable');
-		}
-		return this._runMutation(() => this._agentService.setPluginEnabled!(provider, plugin, enabled, scope, session, chat));
 	}
 
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
@@ -220,53 +217,11 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.closeSessionCanvas!(session, request, chat));
 	}
 
-	installPlugin(provider: AgentProvider, request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void> {
-		if (!this._agentService.installPlugin) {
-			throw new Error('Agent Host plugin install is unavailable');
-		}
-		return this._runMutation(() => this._agentService.installPlugin!(provider, request, session, chat));
-	}
-
 	retryManagedPlugins(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]> {
 		if (!this._agentService.retryManagedPlugins) {
 			throw new Error('Agent Host managed plugin retry is unavailable');
 		}
 		return this._runMutation(() => this._agentService.retryManagedPlugins!(provider, session, chat));
-	}
-
-	listPluginMarketplaces(provider: AgentProvider, session?: URI, chat?: URI) {
-		if (!this._agentService.listPluginMarketplaces) {
-			throw new Error('Agent Host plugin marketplace inventory is unavailable');
-		}
-		return this._agentService.listPluginMarketplaces(provider, session, chat);
-	}
-
-	addPluginMarketplace(provider: AgentProvider, session: URI | undefined, source: string, chat?: URI) {
-		if (!this._agentService.addPluginMarketplace) {
-			throw new Error('Agent Host plugin marketplace registration is unavailable');
-		}
-		return this._runMutation(() => this._agentService.addPluginMarketplace!(provider, session, source, chat));
-	}
-
-	browsePluginMarketplace(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI) {
-		if (!this._agentService.browsePluginMarketplace) {
-			throw new Error('Agent Host plugin marketplace browse is unavailable');
-		}
-		return this._agentService.browsePluginMarketplace(provider, session, name, chat);
-	}
-
-	removePluginMarketplace(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI) {
-		if (!this._agentService.removePluginMarketplace) {
-			throw new Error('Agent Host plugin marketplace removal is unavailable');
-		}
-		return this._runMutation(() => this._agentService.removePluginMarketplace!(provider, session, name, force, chat));
-	}
-
-	refreshPluginMarketplaces(provider: AgentProvider, session: URI, name?: string, chat?: URI) {
-		if (!this._agentService.refreshPluginMarketplaces) {
-			throw new Error('Agent Host plugin marketplace refresh is unavailable');
-		}
-		return this._runMutation(() => this._agentService.refreshPluginMarketplaces!(provider, session, name, chat));
 	}
 
 	searchCustomizationMarketplace(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
@@ -326,15 +281,15 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		this._macAccessibilityTrust.reportChange();
 	}
 
-	shutdown(): Promise<void> {
+	shutdown(options?: IAgentHostShutdownOptions): Promise<void> {
 		if (!this._shutdownPromise) {
 			this._shuttingDown = true;
-			this._shutdownPromise = this._doShutdown();
+			this._shutdownPromise = this._doShutdown(options);
 		}
 		return this._shutdownPromise;
 	}
 
-	private async _doShutdown(): Promise<void> {
+	private async _doShutdown(options: IAgentHostShutdownOptions | undefined): Promise<void> {
 		const protocolDrain = raceTimeout(this._shutdownProtocolIngress(), SHUTDOWN_DRAIN_TIMEOUT_MS, () => {
 			this._logService.warn(`Agent Host protocol requests did not finish within ${SHUTDOWN_DRAIN_TIMEOUT_MS}ms during shutdown.`);
 		}).catch(error => this._logService.error('Agent Host protocol shutdown failed.', error));
@@ -343,7 +298,7 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		}).catch(error => this._logService.error('An in-flight Agent Host management operation failed during shutdown.', error));
 		await Promise.all([protocolDrain, managementDrain]);
 		try {
-			await raceTimeout(this._agentService.shutdown(), PROVIDER_SHUTDOWN_TIMEOUT_MS, () => {
+			await raceTimeout(this._agentService.shutdown(options), PROVIDER_SHUTDOWN_TIMEOUT_MS, () => {
 				this._logService.warn(`Agent Host providers did not finish shutting down within ${PROVIDER_SHUTDOWN_TIMEOUT_MS}ms.`);
 			});
 		} catch (error) {
@@ -388,6 +343,10 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 			throw new Error('Agent Host session state files are unavailable');
 		}
 		return this._agentService.getSessionStateFile(session, chat);
+	}
+
+	async getSessionActivity(since?: number): Promise<readonly IAgentHostProviderSessionActivity[]> {
+		return await this._agentService.getSessionActivity?.(since) ?? [];
 	}
 
 	collectDebugLogs(session: URI | undefined, kind: AgentHostDebugLogsArtifactKind, chat?: URI, progressToken?: string): Promise<IAgentHostDebugLogsArtifact> {

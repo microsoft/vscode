@@ -9,7 +9,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
-import { IModelRouter, IModelRouterDiagnostic, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -183,12 +183,111 @@ suite('modelRouter', () => {
 				byteOrderMark: withModelRouterSwitching('\uFEFFswitching: first-turn\nroutes: []\n', 'auto'),
 				read: parseModelRouter(withModelRouterSwitching(valid, 'auto'), 'daily-driver.model-router.yaml').router?.switching,
 			}, {
-				added: '# My routes\ndescription: d\nswitching: auto\nroutes:\n  - model: a\n',
-				changed: 'switching: auto # stay put\r\nroutes: []\r\n',
+				added: '# My routes\ndescription: d\nswitching: true\nroutes:\n  - model: a\n',
+				changed: 'switching: true # stay put\r\nroutes: []\r\n',
+				// The earlier word for `false` already says so.
 				unchanged: withKey,
-				quotedKey: '"switching": auto\n"routes": []\n',
-				byteOrderMark: '\uFEFFswitching: auto\nroutes: []\n',
+				quotedKey: '"switching": true\n"routes": []\n',
+				byteOrderMark: '\uFEFFswitching: true\nroutes: []\n',
 				read: 'auto',
+			});
+		});
+
+		test('writes a changed router over its file, keeping its comments and how unchanged values are written', () => {
+			const file = [
+				'# Keep the quick route cheap',
+				'version: 1',
+				'description: Two routes.',
+				'routes:',
+				'  # The fallback',
+				'  - name: quick',
+				'    model: haiku  # cheap',
+				'    when: Lookups.',
+				'    examples:',
+				'      - What does this regex do?',
+				'  # Gone soon',
+				'  - name: old',
+				'    model: sonnet',
+				'    when: Old work.',
+				'  - name: feature',
+				'    model: opus',
+				'    when: Building.',
+				'    guidance: Plan first.',
+				'',
+			].join('\n');
+			// A router named after its file is written without a name, as the form writes it.
+			const { name, ...read } = parseModelRouter(file, 'daily.model-router.yaml').router!;
+			const [quick, , feature] = read.routes;
+			const edit = (routes: IModelRouterEditRoute[], changes: Partial<IModelRouter> = {}, content = file) => editModelRouter(content, `${name}.model-router.yaml`, { ...read, ...changes, routes });
+			assert.deepStrictEqual({
+				when: edit([{ ...quick, when: 'Lookups and\nsmall edits.', from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }]),
+				routes: edit([
+					{ ...quick, name: undefined, effort: 'low', from: 0 },
+					{ ...feature, mainAgentGuidance: undefined, from: 2 },
+					{ models: ['sol'], when: 'Reviews.', examples: [] },
+				], { displayName: 'Daily Driver', description: 'Three routes.' }),
+				lineEndings: edit([{ ...quick, when: 'Quick.', from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }], {}, `\uFEFF${file.replace(/\n/g, '\r\n')}`),
+				// A display name that is the router's name, which the router is written without.
+				displayName: edit([{ ...quick, from: 0 }, { ...read.routes[1], from: 1 }, { ...feature, from: 2 }], {}, file.replace('version: 1', 'version: 1\ndisplay-name: daily')),
+				// The file is written anew when its routes are reordered.
+				reordered: edit([{ ...feature, from: 2 }, { ...quick, from: 0 }]),
+			}, {
+				when: file.replace('    when: Lookups.', '    when: |\n      Lookups and\n      small edits.'),
+				routes: [
+					'# Keep the quick route cheap',
+					'version: 1',
+					'description: Three routes.',
+					'display-name: Daily Driver',
+					'routes:',
+					'  # The fallback',
+					'  - model: haiku  # cheap',
+					'    when: Lookups.',
+					'    examples:',
+					'      - What does this regex do?',
+					'    effort: low',
+					'  - name: feature',
+					'    model: opus',
+					'    when: Building.',
+					'  - model: sol',
+					'    when: Reviews.',
+					'',
+				].join('\n'),
+				displayName: file,
+				lineEndings: `\uFEFF${file.replace('Lookups.', 'Quick.').replace(/\n/g, '\r\n')}`,
+				reordered: 'version: 1\ndescription: Two routes.\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n    guidance: Plan first.\n  - name: quick\n    model: haiku\n    when: Lookups.\n    examples:\n      - \"What does this regex do?\"\n',
+			});
+		});
+
+		test('keeps a comment on the line of a changed value, whether the value is written on one line, as a block or as a list', () => {
+			const file = [
+				'version: 1',
+				'description: Two routes.',
+				'routes:',
+				'  - model: haiku',
+				'    when: Lookups.  # keep plain',
+				'    examples:  # keep list',
+				'      - one',
+				'  - model: opus',
+				'    when: |  # keep block',
+				'      Building',
+				'      features.',
+				'',
+			].join('\n');
+			const { name, ...read } = parseModelRouter(file, 'daily.model-router.yaml').router!;
+			const [quick, feature] = read.routes;
+			const edit = (quickWhen: string, featureWhen: string) => editModelRouter(file, `${name}.model-router.yaml`, { ...read, routes: [{ ...quick, when: quickWhen, examples: ['two'], from: 0 }, { ...feature, when: featureWhen, from: 1 }] });
+			assert.deepStrictEqual({
+				toBlock: edit('Lookups and\nsmall edits.', 'Building\nand fixing.'),
+				toPlain: edit('Quick.', 'Building.'),
+			}, {
+				toBlock: file
+					.replace('    when: Lookups.  # keep plain', '    when: |  # keep plain\n      Lookups and\n      small edits.')
+					.replace('      - one', '      - two')
+					.replace('      features.', '      and fixing.'),
+				toPlain: file
+					.replace('Lookups.  # keep plain', 'Quick.  # keep plain')
+					.replace('      - one', '      - two')
+					.replace('    when: |  # keep block\n      Building\n      features.', '    when: Building.  # keep block'),
 			});
 		});
 
@@ -213,7 +312,10 @@ suite('modelRouter', () => {
 			assert.deepStrictEqual(errors(withRoutes('  - model: a\n  - model: b\n    when: B.')), ['Route 1 needs `when`: when to use this model.']);
 			assert.deepStrictEqual(errors(withRoutes('  - model: a b\n    when: A.\n  - model: b\n    when: B.')), ['Route 1 needs `model`: a model id like `claude-haiku-5.5` or `anthropic/claude-haiku-4-5`, or a list of them in preference order.']);
 			assert.deepStrictEqual(errors(`effort: auto\n${withRoutes('  - model: a\n    when: A.\n    effort: auto\n  - model: b\n    when: B.')}`), ['Route 1\'s `effort` is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`.']);
-			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `auto` or `first-turn`.']);
+			assert.deepStrictEqual(errors(`switching: sometimes\n${withRoutes(twoRoutes)}`), ['`switching` is `true` or `false`.']);
+			// `auto` and `first-turn` are the earlier words for `true` and `false`, and a missing key is `false`.
+			const read = (line: string) => parseModelRouter(`${line}${withRoutes(twoRoutes)}`, 'r.model-router.yaml').router?.switching;
+			assert.deepStrictEqual(['switching: true\n', 'switching: "True"\n', 'switching: auto\n', 'switching: false\n', 'switching: first-turn\n', ''].map(read), ['auto', 'auto', 'auto', 'first-turn', 'first-turn', 'first-turn']);
 		});
 
 		test('warns about unknown and reserved keys but still loads', () => {

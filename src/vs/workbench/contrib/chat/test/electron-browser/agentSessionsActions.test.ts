@@ -36,6 +36,7 @@ import { CommandService } from '../../../../services/commands/common/commandServ
 import { IExtensionService, NullExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
 import { IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
+import { AgentsModeActive } from '../../browser/agentSessions/agentsModeActions.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY, ChatConfiguration, OPEN_AGENTS_WINDOW_COMMAND_ID, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID } from '../../common/constants.js';
 import { IChatViewModel } from '../../common/model/chatViewModel.js';
@@ -372,6 +373,20 @@ suite('OpenWorkspaceInAgentsWindowTitleBarAction', () => {
 			regularSession: openWorkspace,
 			noSession: openWorkspace,
 		});
+	});
+
+	test('shows the title-bar button also in Agents mode', () => {
+		const menu = new OpenWorkspaceInAgentsWindowTitleBarAction().desc.menu;
+		assert.ok(menu && !Array.isArray(menu));
+		const isShown = (keys: string[]) => {
+			const contextKeyService = disposables.add(new MockContextKeyService());
+			for (const key of [`config.${ChatConfiguration.AgentEnabled}`, `config.${ChatConfiguration.TitleBarOpenInAgentsWindowEnabled}`, ChatContextKeys.enabled.key, ...keys]) {
+				contextKeyService.createKey(key, true);
+			}
+			return menu.when?.evaluate({ getValue: key => contextKeyService.getContextKeyValue(key) });
+		};
+
+		assert.deepStrictEqual({ outsideMode: isShown([]), inMode: isShown([AgentsModeActive.key]) }, { outsideMode: true, inMode: true });
 	});
 
 	test('opens the workspace for the chat title session without logging an experiment trigger', async () => {

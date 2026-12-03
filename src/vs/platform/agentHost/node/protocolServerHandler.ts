@@ -4,8 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createChatUriError } from '../common/agentHostChatMinting.js';
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, addPluginMarketplaceParamsValidator, browsePluginMarketplaceParamsValidator, installPluginParamsValidator, isPluginManagementMethod, pluginManagementScopeValidator, refreshPluginMarketplacesParamsValidator, removePluginMarketplaceParamsValidator, setPluginEnabledParamsValidator, uninstallPluginParamsValidator, type IAgentHostCustomizationManagementCommandMap } from '../common/agentHostCustomizationManagement.js';
+import { AgentHostPluginManagementCapability } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import type { IValidator } from '../../../base/common/validation.js';
 import { sandboxCertificateInstallationCapability, sandboxCertificateRefreshCapability, sandboxCertificateRemovalCapability, sandboxCertificateRotationCapability } from '../common/meta/agentSandboxCertificate.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod, sandboxCertificateParamsValidator } from '../common/sandboxCertificateProtocol.js';
+import { agentHostRestartCapability, CheckSandboxRequirementsExtensionMethod, RestartAgentHostExtensionMethod, sandboxRequirementsCapability, sandboxRequirementsParamsValidator, VerifySandboxRequirementsExtensionMethod } from '../common/sandboxRequirementsProtocol.js';
 import { LoadClientCertificatesExtensionMethod, loadClientCertificatesResultValidator } from '../common/clientCertificatesProtocol.js';
 import { supportsAgentHostClientCertificates } from '../common/meta/agentHostClientCertificatesMeta.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyResultValidator } from '../common/clientProxyProtocol.js';
@@ -73,7 +77,7 @@ import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../com
 import type { CommandMap } from '../common/state/protocol/messages.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
-import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isSessionAction, isTerminalAction } from '../common/state/sessionActions.js';
+import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction } from '../common/state/sessionActions.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
 import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import { agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../common/agentHostChannel.js';
@@ -95,6 +99,7 @@ import {
 	JsonRpcRequest,
 	isJsonRpcNotification,
 	isJsonRpcRequest,
+	isModelSourceAuthenticateTarget,
 	JSON_RPC_INTERNAL_ERROR,
 	JsonRpcErrorCodes,
 	ProtocolError,
@@ -230,6 +235,9 @@ function jsonRpcErrorFrom(id: number, err: unknown): JsonRpcResponse {
 	}
 	if (err instanceof Error && getErrorCode(err) === 'policyResolutionFailed') {
 		return jsonRpcError(id, JSON_RPC_INTERNAL_ERROR, err.message, toPolicyResolutionErrorData());
+	}
+	if (err instanceof Error && getErrorCode(err) === 'modelSourceUnavailable') {
+		return jsonRpcError(id, AhpErrorCodes.ModelSourceUnavailable, err.message);
 	}
 	const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
 	return jsonRpcError(id, JSON_RPC_INTERNAL_ERROR, message);
@@ -672,6 +680,20 @@ export interface IProtocolServerConfig {
 	 * methods such as `vscode/removeSessionArtifact` are always available.
 	 */
 	readonly allowExtensionMethods?: boolean;
+	/** Allows only the plugin-management extension requests when general host-control methods are disabled. */
+	readonly allowPluginManagement?: boolean;
+	/**
+	 * Shuts the host process down so its launcher starts it again. Offered to
+	 * direct clients through `vscode/restartAgentHost` only when set, because
+	 * only the process entry point knows how its launcher handles the exit.
+	 */
+	readonly requestRestart?: () => void;
+	/**
+	 * Whether to serve the Dev Container methods and advertise their capabilities.
+	 * Defaults to {@link allowExtensionMethods}. Unlike host-control methods, they
+	 * only manage Dev Containers and relay to their agent hosts.
+	 */
+	readonly allowDevContainers?: boolean;
 	/** Restricts experimental relay clients to explicitly granted local roots. */
 	readonly relayRoots?: readonly string[];
 	readonly relayRootMeta?: Record<string, unknown>;
@@ -861,7 +883,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			pingIntervalMs: CLIENT_PING_INTERVAL,
 			timeoutMs: CLIENT_LIVENESS_TIMEOUT,
 			loadEstimator: this._config.loadEstimator,
-			canCheck: () => !!client && transport.transportKind !== AgentHostTransportKind.MessagePort,
+			canCheck: () => !!client && transport.transportKind !== AgentHostTransportKind.MessagePort
+				&& client.telemetryContext.connectionKind !== AgentHostClientConnectionKind.RemoteExtensionHost,
 			onPing: () => transport.send({
 				jsonrpc: '2.0', id: ++this._reverseRequestId, method: 'ping', params: { channel: ROOT_STATE_URI },
 			}),
@@ -1258,6 +1281,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						),
 						...(!this._config.relayRoots && !this._config.scopedRelayCredentials && this._agentService.automationsSupportExistingConversation
 							? { [AgentHostScheduledChatExistingConversationCapabilityMetaKey]: true } : {}),
+						...(this._supportsPluginManagement(transport) ? { [AgentHostPluginManagementCapability]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive ? { [AgentHostWorktreeDiskUsageCapabilityMetaKey]: true } : {}),
 						...(servesClientProxy ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
 						...(servesClientForwarding ? { [AgentHostClientForwardingCapabilityMetaKey]: true } : {}),
@@ -1273,6 +1297,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							? { [sandboxCertificateRemovalCapability]: true } : {}),
 						...(this._agentService.refreshSandboxCertificate && transport.relayClientId === undefined && !transport.relayPassive
 							? { [sandboxCertificateRefreshCapability]: true } : {}),
+						...(this._config.allowExtensionMethods !== false && this._agentService.checkSandboxRequirements && this._agentService.verifySandboxRequirements
+							&& transport.relayClientId === undefined && !transport.relayPassive
+							? { [sandboxRequirementsCapability]: true } : {}),
+						...(this._config.allowExtensionMethods !== false && this._config.requestRestart
+							&& transport.relayClientId === undefined && !transport.relayPassive
+							? { [agentHostRestartCapability]: true } : {}),
 						...this._getGitHubEnvironmentMeta(transport),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
@@ -1963,9 +1993,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _handleClientDisconnected(clientId: string): void {
 		const record = this._clients.get(clientId);
 		if (record?.state === 'grace') {
-			record.disconnectTimeouts.set('managed-settings', disposableTimeout(() => {
-				record.disconnectTimeouts.deleteAndDispose('managed-settings');
+			// A client that reconnects within the grace period keeps the managed settings and model sources it contributes.
+			record.disconnectTimeouts.set('contributions', disposableTimeout(() => {
+				record.disconnectTimeouts.deleteAndDispose('contributions');
 				this._managedSettingsService.removeClient(this._managedSettingsContributionId(clientId));
+				this._agentService.removeClientModelSources?.(clientId);
 			}, Math.max(0, CLIENT_TOOL_CALL_DISCONNECT_TIMEOUT - (Date.now() - record.lastSeenAt))));
 		}
 		for (const session of this._stateManager.getSessionUris()) {
@@ -2583,7 +2615,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					...(this._config.scopedRelayCredentials ? { credentials: this._getScopedAuthentication(_client) } : {}),
 				});
 			} catch (err) {
-				if (err instanceof ProtocolError || getErrorCode(err) === 'policyResolutionFailed') {
+				if (err instanceof ProtocolError || getErrorCode(err) === 'policyResolutionFailed' || getErrorCode(err) === 'modelSourceUnavailable') {
 					throw err;
 				}
 				throw new ProtocolError(AHP_PROVIDER_NOT_FOUND, err instanceof Error ? err.message : String(err));
@@ -2849,6 +2881,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return {};
 		},
 		authenticate: async (_client, params) => {
+			// Model sources are shared across the host, so a relay client's key or source would reach other principals.
+			if (isModelSourceAuthenticateTarget(params.target) && (_client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
+				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+			}
 			if (this._config.scopedRelayCredentials) {
 				if (_client.transport.relayPassive && params.resource !== _client.transport.relayAuthentication?.resource) {
 					throw new ProtocolError(AhpErrorCodes.PermissionDenied, readOnlyConnectionMessage);
@@ -3187,6 +3223,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			rejection = readOnlyConnectionMessage;
 		} else if (IS_CLIENT_DISPATCHABLE[action.type] !== true) {
 			rejection = `Server-only action: ${action.type}`;
+		} else if (isClientModelSourceAction(action) && !this._agentService.dispatchModelSourceAction) {
+			rejection = `Unsupported action: ${action.type}`;
+		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
+			// Model sources are shared across the host, so a relay client's source would reach other principals.
+			rejection = 'Model sources are unavailable to relay clients';
 		}
 		if (!rejection && client.transport.relayClientId !== undefined && this._config.relayResourceRoots && action.type === ActionType.SessionWorkingDirectorySet) {
 			try {
@@ -3253,6 +3294,12 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return this._agentService.dispatchAction(params.channel, action, client.clientId, params.clientSeq, client.telemetryContext,
 				this._config.scopedRelayCredentials ? this._getScopedAuthentication(client) : undefined);
+		} else if (isClientModelSourceAction(action)) {
+			if (!isAhpRootChannel(params.channel)) {
+				this._stateManager.rejectClientAction(params.channel, action, origin, 'Model source actions require the root channel.');
+				return;
+			}
+			this._agentService.dispatchModelSourceAction?.(action, client.clientId, params.clientSeq, client.telemetryContext);
 		}
 	}
 
@@ -4138,6 +4185,77 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return chat;
 	}
 
+	private _supportsPluginManagement(transport: IProtocolTransport): boolean {
+		return (this._config.allowPluginManagement ?? this._config.allowExtensionMethods !== false)
+			&& transport.relayClientId === undefined && !transport.relayPassive
+			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
+			&& !!this._agentService.installPlugin && !!this._agentService.listPluginInstallations
+			&& !!this._agentService.uninstallPlugin && !!this._agentService.setPluginEnabled
+			&& !!this._agentService.listPluginMarketplaces && !!this._agentService.addPluginMarketplace
+			&& !!this._agentService.browsePluginMarketplace && !!this._agentService.removePluginMarketplace
+			&& !!this._agentService.refreshPluginMarketplaces;
+	}
+
+	private _validatePluginManagementParams<T extends { provider: string; session?: string; chat?: string }>(validator: IValidator<T>, value: unknown) {
+		const validated = validator.validate(value);
+		if (validated.error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message);
+		}
+		return { params: validated.content, ...this._parseAgentExtensionScope(validated.content) };
+	}
+
+	private async _handlePluginManagementRequest(client: IConnectedClient, method: keyof IAgentHostCustomizationManagementCommandMap, value: unknown): Promise<unknown> {
+		if (client.transport.relayClientId !== undefined || client.transport.relayPassive
+			|| this._config.relayRoots || this._config.relayRootMeta || this._config.scopedRelayCredentials) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidRequest, readOnlyConnectionMessage);
+		}
+		if (!this._supportsPluginManagement(client.transport)) {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Plugin management is unavailable');
+		}
+		switch (method) {
+			case InstallPluginExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(installPluginParamsValidator, value);
+				return this._agentService.installPlugin!(params.provider, { source: params.source }, session, chat);
+			}
+			case ListPluginInstallationsExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(pluginManagementScopeValidator, value);
+				const installations = await this._agentService.listPluginInstallations!(params.provider, session, chat);
+				return installations.map(plugin => ({ ...plugin, ...(plugin.resource ? { resource: plugin.resource.toString() } : {}) }));
+			}
+			case UninstallPluginExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(uninstallPluginParamsValidator, value);
+				return this._agentService.uninstallPlugin!(params.provider, { name: params.name, marketplace: params.marketplace, ...(params.directSourceId ? { directSourceId: params.directSourceId } : {}) }, session, chat);
+			}
+			case SetPluginEnabledExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(setPluginEnabledParamsValidator, value);
+				if (params.scope === 'global' && params.enabled === null || params.scope === 'repository' && !session) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Global enablement requires a boolean; repository enablement requires a session');
+				}
+				return this._agentService.setPluginEnabled!(params.provider, params.plugin, params.enabled, params.scope, session, chat);
+			}
+			case ListPluginMarketplacesExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(pluginManagementScopeValidator, value);
+				return this._agentService.listPluginMarketplaces!(params.provider, session, chat);
+			}
+			case AddPluginMarketplaceExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(addPluginMarketplaceParamsValidator, value);
+				return this._agentService.addPluginMarketplace!(params.provider, session, params.source, chat);
+			}
+			case BrowsePluginMarketplaceExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(browsePluginMarketplaceParamsValidator, value);
+				return this._agentService.browsePluginMarketplace!(params.provider, session, params.name, chat);
+			}
+			case RemovePluginMarketplaceExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(removePluginMarketplaceParamsValidator, value);
+				return this._agentService.removePluginMarketplace!(params.provider, session!, params.name, params.force, chat);
+			}
+			case RefreshPluginMarketplacesExtensionMethod: {
+				const { params, session, chat } = this._validatePluginManagementParams(refreshPluginMarketplacesParamsValidator, value);
+				return this._agentService.refreshPluginMarketplaces!(params.provider, session!, params.name, chat);
+			}
+		}
+	}
+
 	private _parseAgentExtensionScope(params: { readonly session?: string; readonly chat?: string }): { readonly session?: URI; readonly chat?: URI } {
 		if (params.session !== undefined && params.session.length === 0) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'session must be a non-empty URI string');
@@ -4422,10 +4540,17 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === CompleteSavedChatContinuationExtensionMethod) {
 			return this._handleCompleteSavedChatContinuationRequest(client, params);
 		}
+		if (isPluginManagementMethod(method) && this._config.allowPluginManagement === true) {
+			return this._handlePluginManagementRequest(client, method, params);
+		}
 		// A direct client may recheck certificate status without permission to change host trust.
 		const isCertificateStatusCheck = method === RefreshSandboxCertificateExtensionMethod && !this._config.relayRoots && !this._config.relayRootMeta;
 		if (this._config.allowExtensionMethods === false && !isCertificateStatusCheck) {
 			return undefined;
+		}
+
+		if (isPluginManagementMethod(method)) {
+			return this._handlePluginManagementRequest(client, method, params);
 		}
 
 		switch (method) {
@@ -4458,6 +4583,28 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					return Promise.reject(new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'chat and scopeId must be non-empty'));
 				}
 				return this._agentService[operation]!(chat, scopeId);
+			}
+			case CheckSandboxRequirementsExtensionMethod:
+			case VerifySandboxRequirementsExtensionMethod: {
+				const operation = method === CheckSandboxRequirementsExtensionMethod ? 'checkSandboxRequirements' : 'verifySandboxRequirements';
+				if (!this._agentService[operation] || client.transport.relayClientId !== undefined || client.transport.relayPassive) {
+					return undefined;
+				}
+				const validated = sandboxRequirementsParamsValidator.validate(params);
+				if (validated.error) {
+					return Promise.reject(new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message));
+				}
+				return this._agentService[operation]!(validated.content.provider);
+			}
+			case RestartAgentHostExtensionMethod: {
+				const requestRestart = this._config.requestRestart;
+				if (!requestRestart || client.transport.relayClientId !== undefined || client.transport.relayPassive) {
+					return undefined;
+				}
+				this._logService.info(`[ProtocolServerHandler] Client ${client.clientId} requested an agent host restart`);
+				// Answer first: the restart closes this connection.
+				setTimeout(requestRestart, 100);
+				return Promise.resolve();
 			}
 			case 'shutdown':
 				return this._agentService.shutdown();
@@ -4761,7 +4908,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				));
 			}
 		}
-		if (this._config.allowExtensionMethods !== false && this._devContainerService) {
+		if ((this._config.allowDevContainers ?? this._config.allowExtensionMethods !== false) && this._devContainerService) {
 			client.devContainers = client.initializationDisposables.add(new DevContainerAgentHostProtocol(
 				async workspace => {
 					const result = await this._sendReverseRequestToConnection<IAgentHostExtensionServerCommandMap[typeof RequestAgentHostWorkspaceTrustExtensionMethod]['result']>(

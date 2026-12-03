@@ -16,7 +16,7 @@ import { CopilotCliVSCodeAssignmentContextKey } from '../common/copilotCliConfig
 import { logSettingExperimentTrigger } from '../../telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { getSessionRelatedPullRequestUrls, isAhpChatChannel, ISessionGitHubState, ISessionWithDefaultChat, parseSubagentSessionUri, readFolderGitHubState, readFolderScopeGitState, readSessionGitData, readSessionGitHubData, readSessionGitState, readSessionSourceControlState, SessionLifecycle, SessionSourceControlOutcome, withInitialSessionPullRequest, withMostRecentRelatedSessionPullRequest, withMostRecentSessionPullRequest, withFolderGitHubState, withFolderScopeGitState, withSessionGitState, withSessionSourceControlState, type ISessionGitState, type ISessionSourceControlState, type SessionSummaryMeta } from '../common/state/sessionState.js';
-import { IAgentHostGitService } from '../common/agentHostGitService.js';
+import { BaseBranch, IAgentHostGitService } from '../common/agentHostGitService.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
@@ -633,7 +633,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	/**
 	 * Reads the Git state of the directory a key resolves to when the read starts, and publishes what changed.
 	 * @returns Whether the key cools down before its next read; it does not when it resolved to no directory, or when
-	 * the result was dropped because the key moved to another directory during the read.
+	 * the result was dropped because the key moved to another directory or base branch during the read.
 	 */
 	private async _readAndPublishGitState(sessionKey: string, refresh: IPendingGitStateRefresh): Promise<boolean> {
 		const { credentials, force } = refresh;
@@ -651,9 +651,11 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 
 			const baseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const gitState = await this._readGitState(workingDirectoryUri, baseBranchRef, force);
+			// A base branch recorded during the read is published right away, which this read against the previous base must not undo.
+			const currentBaseBranchRef = await this.resolveSessionBaseBranchRef(sessionKey);
 			const currentWorkingDirectory = this._resolveGitStateWorkingDirectory(sessionKey);
-			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory))) {
-				// Not cooling down lets a refresh of the key's new working directory start right away.
+			if (currentWorkingDirectory === undefined || !isEqual(workingDirectoryUri, URI.parse(currentWorkingDirectory)) || currentBaseBranchRef !== baseBranchRef) {
+				// Not cooling down lets a refresh of the key's new working directory or base start right away.
 				return false;
 			}
 			// An `undefined` result is inconclusive: it is returned both when
@@ -1086,8 +1088,9 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	/**
 	 * Lists each folder's own repository (every folder that is in one, also when another folder is in the same repository),
 	 * or, for a folder that is not in one, the repositories in its immediate subfolders, once across the session. Returns
-	 * `undefined` when no folder has such nested repositories, as each folder is then its own repository. See
-	 * {@link _refreshSessionRepositories} for the bounds.
+	 * `undefined` when at most one folder is in a repository, as its own root, and no folder has nested repositories. A
+	 * session of several folders in repositories lists them, also when each is its own, so that clients know once they are
+	 * found which share a repository. See {@link _refreshSessionRepositories} for the bounds.
 	 */
 	private async _discoverRepositories(folders: readonly string[], fresh: boolean, refreshedRoots: ReadonlySet<string>): Promise<Readonly<Record<string, readonly ISessionRepositoryEntry[]>> | undefined> {
 		const result: Record<string, ISessionRepositoryEntry[]> = {};
@@ -1121,7 +1124,14 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 				}
 			}
 		}
-		return nested ? result : undefined;
+		// A folder in a repository whose root is above it, which another folder can share
+		const rootAboveFolder = discovered.some((folder, index) => {
+			const ownRoot = ownRoots[index];
+			return !!ownRoot && getWorkingDirectoryScopeId([ownRoot.toString()]) !== getWorkingDirectoryScopeId([folder]);
+		});
+		// Several folders in repositories: whether they share one is known only from their roots
+		const repositoryFolders = ownRoots.filter(isDefined).length;
+		return nested || rootAboveFolder || repositoryFolders > 1 ? result : undefined;
 	}
 
 	/**
@@ -1654,6 +1664,19 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			const gitData = readSessionGitData(this._stateManager.getSessionState(sessionKey)?._meta);
 			await this._saveSessionState(sessionKey, META_GIT_DATA_STATE, JSON.stringify(Object.fromEntries(gitData)));
 		});
+	}
+
+	async setSessionBaseBranch(sessionKey: string, baseBranch: BaseBranch): Promise<void> {
+		const gitState = this.getSessionGitState(sessionKey);
+		if (!gitState) {
+			return;
+		}
+		const nextGitState: ISessionGitState = { ...gitState, baseBranchRef: baseBranch.ref, baseBranchName: baseBranch.branch };
+		if (isAhpChatChannel(sessionKey)) {
+			await this._setChatGitState(sessionKey, nextGitState);
+		} else {
+			await this._setSessionGitState(sessionKey, nextGitState);
+		}
 	}
 
 	private async _saveSessionState(sessionKey: string, key: string, value: string): Promise<void> {

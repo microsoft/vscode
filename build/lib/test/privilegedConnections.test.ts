@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { test } from 'node:test';
@@ -108,5 +109,30 @@ test('only builds of main and release/* branches get the privileged service conn
 			'product-build-TSA.yml': branches,
 			'product-build.yml': branches,
 		},
+	});
+});
+
+test('the Windows package step gets the job access token only when it signs', async () => {
+	const document = load(await readFile(new URL('../../azure-pipelines/win32/steps/product-build-win32-package.yml', import.meta.url), 'utf8')) as { steps: YamlObject[] };
+	const step = document.steps.find(step => String(step.powershell).includes('win32/package.ts'));
+
+	// Unsigned packaging imports e() from publish.ts, so importing it mustn't need the token
+	const env = { ...process.env };
+	delete env.SYSTEM_ACCESSTOKEN;
+	const publish = new URL('../../azure-pipelines/common/publish.ts', import.meta.url).href;
+	const output = execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(publish)}); console.log('imported');`], { encoding: 'utf8', env });
+
+	assert.deepStrictEqual({ env: step?.env, output: output.trim() }, {
+		env: {
+			BUILT_CLIENT: 'true',
+			BUILT_SERVER: 'true',
+			BUILT_WEB: 'true',
+			CodeSigningFolderPath: '$(Agent.BuildDirectory)/VSCode-win32-$(VSCODE_ARCH),$(Agent.BuildDirectory)/vscode-server-win32-$(VSCODE_ARCH),$(Agent.BuildDirectory)/vscode-server-win32-$(VSCODE_ARCH)-web',
+			[`\${{ if eq(parameters.${parameter}, true) }}`]: {
+				SYSTEM_ACCESSTOKEN: '$(System.AccessToken)',
+				VSCODE_SIGN: 'true',
+			},
+		},
+		output: 'imported',
 	});
 });
