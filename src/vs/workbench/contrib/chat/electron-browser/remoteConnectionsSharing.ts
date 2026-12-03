@@ -129,6 +129,8 @@ interface IRemoteConnectionsSelectionOutcome {
 
 export interface IRemoteConnectionsSelectionFeedback {
 	readonly error?: string;
+	/** The connection method that the choice was applied with, so its log explains an {@link error}. */
+	readonly backend?: Exclude<RemoteConnectionsMethod, 'off'>;
 	readonly canceled?: boolean;
 }
 
@@ -393,6 +395,8 @@ export class RemoteConnectionsSharing extends Disposable {
 
 	private async _applySelection(method: RemoteConnectionsMethod): Promise<IRemoteConnectionsSelectionFeedback | undefined> {
 		const previousMethod = await this._readActiveMethod();
+		// Read once the choice is applied, because an earlier choice can change the connection method while this one waits.
+		const backend = method !== 'off' ? method : this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		const gitHubEnvironments = this.gitHubEnvironmentsAvailability;
 		let outcome: IRemoteConnectionsSelectionOutcome;
 		let errorMessage: string | undefined;
@@ -423,7 +427,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			: outcome.result === 'applied' && method !== 'off' && activeMethod !== method
 				? localize('remoteConnections.notStarted', "See the sharing log for details.")
 				: undefined);
-		return error ? { error } : undefined;
+		return error ? { error, backend } : undefined;
 	}
 
 	/** Reads sharing services directly because the state source can lag or be replaced while a choice waits. */

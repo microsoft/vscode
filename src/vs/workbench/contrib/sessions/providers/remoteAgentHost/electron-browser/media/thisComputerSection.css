@@ -163,6 +163,12 @@
 	color: var(--vscode-focusBorder);
 }
 
+/* The status repeats the sharing name, which can be a long unbroken string. */
+.remotes-this-computer-status-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
 .remotes-this-computer-failure {
 	display: flex;
 	flex-direction: column;

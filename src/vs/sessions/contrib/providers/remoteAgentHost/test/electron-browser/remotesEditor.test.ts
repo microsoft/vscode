@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { AccessibleViewType } from '../../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -35,6 +35,7 @@ import { ModelsManagementEditorInput } from '../../../../../../workbench/contrib
 import { ChatContextKeys } from '../../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../../../workbench/services/editor/common/editorService.js';
+import { showWindowLogActionId } from '../../../../../../workbench/services/log/common/logConstants.js';
 import { IPreferencesService } from '../../../../../../workbench/services/preferences/common/preferences.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { OPEN_REMOTES_EDITOR_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../../../../workbench/contrib/sessions/common/sessionCommands.js';
@@ -121,10 +122,11 @@ suite('RemotesEditor', () => {
 		instantiation.stub(IPreferencesService, {});
 		const tunnel = store.add(new TestRemoteTunnelService());
 		instantiation.stub(IRemoteTunnelService, tunnel);
-		instantiation.stub(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
+		const sharing = new class extends mock<IMissionControlSharingService>() {
 			override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
 			override readonly environmentName = observableValue<string | undefined>(this, undefined);
-		}());
+		}();
+		instantiation.stub(IMissionControlSharingService, sharing);
 		instantiation.stub(IMissionControlAvailabilityService, { available: observableValue('available', true) });
 		instantiation.stub(IAgentHostService, new class extends mock<IAgentHostService>() {
 			override async getMissionControlEnvironmentName() { return 'My Workstation (Code - OSS)'; }
@@ -137,7 +139,7 @@ suite('RemotesEditor', () => {
 		editor.create(container);
 		editor.layout(new dom.Dimension(900, 600));
 		const input = store.add(new RemotesEditorInput());
-		return { editor, model, container, input, configuration, instantiation, tunnel, telemetry };
+		return { editor, model, container, input, configuration, instantiation, tunnel, telemetry, sharing };
 	}
 
 	test('uses an independent singleton input that requires a modal', () => {
@@ -226,10 +228,11 @@ suite('RemotesEditor', () => {
 	});
 
 	suite('This Computer with sharing method descriptions (treatment arm)', () => {
-		const createDescribedEditor = () => createEditor({
+		const createDescribedEditor = (settings: Record<string, unknown> = {}) => createEditor({
 			[REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING]: true,
 			[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: true,
 			[GitHubEnvironmentsEnabledSettingId]: true,
+			...settings,
 		});
 		const options = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.remotes-this-computer-options > .monaco-button')];
 		const option = (container: HTMLElement, method: string) => container.querySelector<HTMLElement>(`.remotes-this-computer-options > [data-sharing-method="${method}"]`)!;
@@ -363,6 +366,35 @@ suite('RemotesEditor', () => {
 				});
 			});
 		}
+
+		test('a failed stop keeps its failure and opens the log of the connection method it stopped', async () => {
+			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
+			const commands: string[] = [];
+			instantiation.stub(INotificationService, 'error', () => { });
+			instantiation.stub(ICommandService, {
+				executeCommand: async (id: string) => {
+					commands.push(id);
+					if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+						// Withdrawing reports the environment as stopped before it fails.
+						sharing.state.set('disabled', undefined);
+						throw new Error('Withdrawal failed');
+					}
+					return undefined;
+				},
+			});
+			sharing.state.set('enabled', undefined);
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			option(container, 'off').click();
+			await timeout(0);
+			const failed = read(container);
+			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ failed, commands }, {
+				failed: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
+				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', showWindowLogActionId],
+			});
+		});
 
 		test('a canceled sign-in keeps sharing off without a failure', async () => {
 			const { editor, container, input, instantiation, configuration } = createDescribedEditor();

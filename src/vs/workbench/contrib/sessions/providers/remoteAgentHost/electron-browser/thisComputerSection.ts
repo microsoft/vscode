@@ -52,6 +52,8 @@ interface ISharingFailure {
 	/** The connection method whose log explains the failure. */
 	readonly logMethod: Exclude<RemoteConnectionsMethod, 'off'>;
 	readonly message: string;
+	/** The method that was active when the failure was reported. */
+	readonly activeMethod: RemoteConnectionsMethod;
 }
 
 /**
@@ -137,7 +139,7 @@ export class ThisComputerSection extends Disposable {
 		// Stays rendered while empty, so screen readers announce later changes.
 		this.status = dom.append(this.domNode, dom.$('p.remotes-this-computer-status', { role: 'status' }));
 		this.statusIcon = dom.append(this.status, dom.$('span.remotes-this-computer-status-icon', { 'aria-hidden': 'true' }));
-		this.statusText = dom.append(this.status, dom.$('span'));
+		this.statusText = dom.append(this.status, dom.$('span.remotes-this-computer-status-text'));
 
 		// Not a live region: the sharing service also reports the error in a notification.
 		this.failure = dom.append(this.domNode, dom.$('.remotes-this-computer-failure', { id: generateUuid() }));
@@ -192,14 +194,18 @@ export class ThisComputerSection extends Disposable {
 
 	private async selectMethod(method: RemoteConnectionsMethod): Promise<void> {
 		const selection = ++this.selections;
-		const logMethod = method !== 'off' ? method : this.sharing.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
 		this.lastFailure = undefined;
 		this.update();
 		const feedback = await this.sharing.selectMethod(method);
 		if (this._store.isDisposed || selection !== this.selections) {
 			return;
 		}
-		this.lastFailure = feedback?.error ? { method, logMethod, message: feedback.error } : undefined;
+		this.lastFailure = feedback?.error ? {
+			method,
+			logMethod: feedback.backend ?? (this.sharing.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel'),
+			message: feedback.error,
+			activeMethod: this.sharing.activeMethod,
+		} : undefined;
 		this.update();
 	}
 
@@ -275,8 +281,9 @@ export class ThisComputerSection extends Disposable {
 		this.status.classList.toggle('has-text', !!text);
 		this.status.classList.toggle('sharing', icon === Codicon.radioTower);
 
-		// A failure no longer applies once its choice is in effect, for example after choosing it in the Remote Connections menu.
-		if (this.lastFailure?.method === active && !pending) {
+		// A failure no longer applies once its choice takes effect later, for example after choosing it in the Remote Connections menu.
+		// A failed stop can already show Off when it is reported, so only a later change clears it.
+		if (this.lastFailure && !pending && active === this.lastFailure.method && active !== this.lastFailure.activeMethod) {
 			this.lastFailure = undefined;
 		}
 		const failure = this.lastFailure;
