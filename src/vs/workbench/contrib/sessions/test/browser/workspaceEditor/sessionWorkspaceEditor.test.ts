@@ -212,6 +212,27 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual(dialogs.map(options => typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic), ['Select']);
 	});
 
+	test('adding folders tells screen readers which were added and which the workspace already has', async () => {
+		const announced = trackAnnouncements();
+		const add = async (folders: URI[]) => {
+			const { widget, button } = createWidget({ kind: 'edit', workspace: agents }, folders);
+			button('Add Folder...').click();
+			await timeout(0);
+			await widget.flush();
+			return announced();
+		};
+
+		assert.deepStrictEqual({
+			added: await add([URI.file('/work/extra')]),
+			had: await add([vscode]),
+			both: await add([docs, URI.file('/work/extra')]),
+		}, {
+			added: 'Added extra',
+			had: 'Already in the workspace: vscode',
+			both: 'Added extra. Already in the workspace: vscode-docs',
+		});
+	});
+
 	test('an existing workspace applies each change as the user makes it, a custom color once picked, and keeps its last folder', async () => {
 		const { container, widget, calls, state } = createWidget({ kind: 'edit', workspace: agents });
 		const initial = state();
