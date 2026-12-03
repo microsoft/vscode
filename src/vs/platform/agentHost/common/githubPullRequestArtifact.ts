@@ -166,7 +166,10 @@ export function isPullRequestArtifactMergeable(snapshot: PullRequestSnapshot, au
 /**
  * Whether GitHub's merge state permits merging the pull request, or adding it to the merge queue its base branch
  * requires. Such a branch blocks direct merges, so GitHub reports a pull request that is ready for the queue as
- * `BLOCKED`, the same as one that still lacks a required review or check. Those are then confirmed directly.
+ * `BLOCKED`, the same as one that still lacks a required review, check or conversation resolution. Those are then
+ * confirmed directly: the checks only once the base branch's required checks are known, since a required check that
+ * never reported is otherwise missed, and every conversation must be resolved, whoever started it, since the branch's
+ * protection may require that without the host being able to read it.
  */
 function isPullRequestArtifactMergeStateReady(snapshot: PullRequestSnapshot, mergeability: PullRequestMergeability): boolean {
 	switch (mergeability.mergeStateStatus) {
@@ -175,7 +178,9 @@ function isPullRequestArtifactMergeStateReady(snapshot: PullRequestSnapshot, mer
 		case 'UNSTABLE':
 			return true;
 		case 'BLOCKED':
-			return mergeability.mergeQueueRequired && mergeability.reviewDecision !== 'REVIEW_REQUIRED' && arePullRequestArtifactChecksReady(snapshot);
+			return mergeability.mergeQueueRequired && mergeability.reviewDecision !== 'REVIEW_REQUIRED'
+				&& arePullRequestArtifactChecksReady(snapshot) && snapshot.checks.value?.requiredContexts !== undefined
+				&& isCurrentPullRequestFragment(snapshot.reviewThreads) && snapshot.reviewThreads.value.every(thread => thread.isResolved);
 		default:
 			return false;
 	}

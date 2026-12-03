@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { PullRequestCheck, PullRequestMergeability } from '../../../github/common/githubPullRequestService.js';
+import { PullRequestCheck, PullRequestMergeability, PullRequestReviewThread } from '../../../github/common/githubPullRequestService.js';
 import { arePullRequestArtifactChecksReady, getPullRequestArtifactChecks, getPullRequestArtifactCheckState, getPullRequestArtifactFailedChecks, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactThreads, gitHubPullRequestArtifactOptions, isPullRequestArtifactCheckExcluded, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
 import { createPullRequestArtifactSnapshot } from './githubPullRequestArtifactTestUtils.js';
 
@@ -176,25 +176,35 @@ suite('GitHub pull request artifact rules', () => {
 		assert.deepStrictEqual([isPullRequestArtifactMergeable(base, true), ...variants.map(snapshot => isPullRequestArtifactMergeable(snapshot, true))], [true, ...variants.map(() => false)]);
 	});
 
-	test('a pull request blocked only by its required merge queue can be added to it, but not one that lacks a required review or check', () => {
+	test('a pull request blocked only by its required merge queue can be added to it, but not one that lacks a required review, check or conversation resolution', () => {
 		const base = createPullRequestArtifactSnapshot();
+		const conversation = (association: string, isResolved: boolean): PullRequestReviewThread => ({
+			id: `${association}-${isResolved}`, isResolved, comments: [{ id: association, author: { login: 'someone', association }, body: 'Question' }],
+		});
 		// A base branch that requires a merge queue blocks direct merges, so GitHub reports even a ready pull request as blocked.
-		const blocked = (overrides: Partial<PullRequestMergeability>, checks: PullRequestCheck[] = []) => ({
+		const blocked = (overrides: Partial<PullRequestMergeability>, { checks = [], requiredContexts = ['Build'], threads = [] }: { checks?: PullRequestCheck[]; requiredContexts?: readonly string[] | null; threads?: PullRequestReviewThread[] } = {}) => ({
 			...base,
-			checks: { ...base.checks, value: { ...base.checks.value!, checks: [...base.checks.value!.checks, ...checks] } },
+			checks: { ...base.checks, value: { ...base.checks.value!, ...requiredContexts ? { requiredContexts } : {}, checks: [...base.checks.value!.checks, ...checks] } },
+			reviewThreads: { ...base.reviewThreads, value: threads },
 			mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeStateStatus: 'BLOCKED', reviewDecision: 'APPROVED', mergeQueueRequired: true, ...overrides } },
 		});
 		const variants = {
 			ready: blocked({}),
 			reviewsNotRequired: blocked({ reviewDecision: undefined }),
+			resolvedConversation: blocked({}, { threads: [conversation('MEMBER', true)] }),
 			reviewRequired: blocked({ reviewDecision: 'REVIEW_REQUIRED' }),
-			requiredCheckFailed: blocked({}, [{ id: 'gate', name: 'PR Gate', type: 'checkRun', required: true, status: 'COMPLETED', conclusion: 'FAILURE' }]),
-			requiredCheckRunning: blocked({}, [{ id: 'gate', name: 'PR Gate', type: 'checkRun', required: true, status: 'IN_PROGRESS' }]),
+			requiredCheckFailed: blocked({}, { checks: [{ id: 'gate', name: 'PR Gate', type: 'checkRun', required: true, status: 'COMPLETED', conclusion: 'FAILURE' }] }),
+			requiredCheckRunning: blocked({}, { checks: [{ id: 'gate', name: 'PR Gate', type: 'checkRun', required: true, status: 'IN_PROGRESS' }] }),
+			// When the branch rules could not be read, a required check that never reported would go unnoticed.
+			requiredChecksUnknown: blocked({}, { requiredContexts: null }),
+			// The branch may require resolving every conversation, including one that is not review feedback.
+			unresolvedContributorConversation: blocked({}, { threads: [conversation('CONTRIBUTOR', false)] }),
 			noMergeQueue: blocked({ mergeQueueRequired: false }),
 		};
 		assert.deepStrictEqual(Object.fromEntries(Object.entries(variants).map(([name, snapshot]) => [name, [isPullRequestArtifactMergeable(snapshot, true), isPullRequestArtifactMergeable(snapshot, false)]])), {
-			ready: [true, true], reviewsNotRequired: [true, true], reviewRequired: [false, false],
-			requiredCheckFailed: [false, false], requiredCheckRunning: [false, false], noMergeQueue: [false, false],
+			ready: [true, true], reviewsNotRequired: [true, true], resolvedConversation: [true, true], reviewRequired: [false, false],
+			requiredCheckFailed: [false, false], requiredCheckRunning: [false, false], requiredChecksUnknown: [false, false],
+			unresolvedContributorConversation: [false, false], noMergeQueue: [false, false],
 		});
 	});
 
