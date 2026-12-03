@@ -143,6 +143,7 @@ import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExec
 import { setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { TestExperimentTriggerTelemetryService } from '../../../telemetry/test/common/experimentTriggerTestUtils.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
+import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { AgentHostSandboxConfigKey, AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
@@ -33277,6 +33278,18 @@ Use the attached image as context.
 				overridesBuiltInTool: true,
 				skipPermission: true,
 			});
+		});
+
+		test('connector tools stay deferred and skip runtime permission, so the client card reports the outcome', async () => {
+			const names = [CopilotConnectorToolName.List, CopilotConnectorToolName.Suggest];
+			const { runtime } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools: names.map(name => ({ name })) },
+			});
+
+			assert.deepStrictEqual(
+				runtime.createClientSdkTools(true).map(({ name, defer, skipPermission }) => ({ name, defer, skipPermission })),
+				names.map(name => ({ name, defer: 'auto', skipPermission: true })),
+			);
 		});
 
 		test('remote session tools defer behind tool search with eager fallback', async () => {
