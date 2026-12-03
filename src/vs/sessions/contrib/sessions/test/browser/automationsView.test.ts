@@ -27,7 +27,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
-import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, ITransaction, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -241,8 +241,8 @@ class FakeAutomationService extends mock<IAutomationService>() {
 		this.runValue.set(value, undefined);
 	}
 
-	setCatalogueState(value: AutomationCatalogueState): void {
-		this.catalogueStateValue.set(value, undefined);
+	setCatalogueState(value: AutomationCatalogueState, tx?: ITransaction): void {
+		this.catalogueStateValue.set(value, tx);
 	}
 
 	setUnavailableProviders(value: readonly IAutomationProviderDescriptor[]): void {
@@ -4404,6 +4404,157 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('late configured remotes show only the centered warning when all seven saved automations are hidden', () => {
+		const entries = Array.from({ length: 6 }, (_, index) => tunnelEntry(`Host ${index}`, `host-${index}`));
+		const ssh: IRemoteAgentHostEntry = { name: 'SSH host', connection: { type: RemoteAgentHostEntryType.SSH, address: 'localhost:1234', hostName: 'ssh-host' } };
+		const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, hiddenDisabledStorage(), {
+			catalogueState: 'unavailable',
+			unavailableProviders: [...entries, ssh].map(entry => ({ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' })),
+			configuredEntries: [],
+		});
+		automationService.setAutomations(Array.from({ length: 7 }, (_, index) => automation({ id: `disabled-${index}`, enabled: false })));
+		remoteAgentHostService.setConnections(entries.slice(0, 2).map(entry => ({ name: entry.name, address: getEntryAddress(entry), status: RemoteAgentHostConnectionStatus.connected })));
+		// Discovery can arrive after the unavailable catalogue and the disabled filter.
+		remoteAgentHostService.setConfiguredEntries([...entries, ssh]);
+		const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+		const centered = widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!;
+		assert.deepStrictEqual({
+			partialVisible: partial.checkVisibility(),
+			centeredVisible: centered.checkVisibility(),
+			counts: [...widget.element.querySelectorAll<HTMLElement>('.automations-manage-remotes-count')].filter(element => element.checkVisibility()).map(element => element.textContent),
+			links: [...widget.element.querySelectorAll<HTMLElement>('.automations-manage-remotes .monaco-link')].filter(element => element.checkVisibility()).length,
+			reason: centered.querySelector('.automations-cards-unavailable-message')?.textContent,
+		}, {
+			partialVisible: false, centeredVisible: true, counts: ['2/6 remotes detected'], links: 1,
+			reason: 'The agent host is disconnected on SSH host.',
+		});
+	});
+
+	test('late remote discovery does not show a partial warning for other-owned shared automations', () => {
+		const entry = tunnelEntry('Host', 'host');
+		const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, undefined, {
+			catalogueState: 'unavailable',
+			unavailableProviders: [{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }],
+			configuredEntries: [],
+		});
+		automationService.setAutomations([automation({ ownership: 'repository', isCreatedByCurrentUser: false })]);
+		remoteAgentHostService.setConfiguredEntries([entry]);
+		assert.deepStrictEqual({
+			partial: widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.checkVisibility(),
+			centered: widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!.checkVisibility(),
+			cards: widget.element.querySelectorAll('.automations-card').length,
+		}, { partial: false, centered: true, cards: 0 });
+	});
+
+	test('warning focus follows the committed filter and catalogue state before the outgoing surface hides', () => {
+		const entry = tunnelEntry('Host', 'host');
+		const { automationService, toggleDisabled, widget } = setup('archive', NullHoverService, undefined, undefined, {
+			catalogueState: 'unavailable',
+			unavailableProviders: [{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }],
+			configuredEntries: [entry],
+		});
+		automationService.setAutomations([automation({ enabled: false })]);
+		const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+		const link = partial.querySelector<HTMLElement>('.monaco-link')!;
+		const centered = widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!;
+		const centeredLink = centered.querySelector<HTMLElement>('.monaco-link')!;
+		const snapshots: { state: AutomationCatalogueState; partial: boolean; centered: boolean; error: boolean; focusedVisible: boolean; message: string | null; errorStyle: boolean }[] = [];
+		// Focus must leave while the outgoing warning is still visible, not after display:none.
+		const outgoingVisibility: boolean[] = [];
+		for (const target of [widget.element, centeredLink, widget.element.querySelector<HTMLElement>('.automations-cards-error .automations-cards-state-create-button')!]) {
+			const focus = target.focus.bind(target);
+			const focusStub = stub(target, 'focus').callsFake(() => {
+				if (document.activeElement === link) {
+					outgoingVisibility.push(partial.checkVisibility());
+				}
+				focus();
+			});
+			disposables.add(toDisposable(() => focusStub.restore()));
+		}
+		const snapshot = () => snapshots.push({
+			state: automationService.catalogueState.get(), partial: partial.checkVisibility(),
+			centered: widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!.checkVisibility(),
+			error: widget.element.querySelector<HTMLElement>('.automations-cards-error')!.checkVisibility(),
+			focusedVisible: document.activeElement instanceof HTMLElement && document.activeElement !== document.body && document.activeElement.checkVisibility(),
+			message: partial.querySelector('.automations-cards-partial-state-message')!.textContent,
+			errorStyle: partial.classList.contains('automations-cards-partial-state-error'),
+		});
+		link.focus();
+		assert.strictEqual(document.activeElement, link);
+		toggleDisabled();
+		const centeredHandoff = { focused: document.activeElement === centeredLink, partial: partial.checkVisibility(), centered: centered.checkVisibility() };
+		toggleDisabled();
+		link.focus();
+		transaction(tx => {
+			automationService.setCatalogueState('error', tx);
+			toggleDisabled();
+		});
+		snapshot();
+		automationService.setCatalogueState('ready');
+		snapshot();
+		transaction(tx => {
+			automationService.setCatalogueState('unavailable', tx);
+			toggleDisabled();
+		});
+		link.focus();
+		assert.ok(partial.checkVisibility());
+		assert.strictEqual(document.activeElement, link);
+		automationService.setCatalogueState('error');
+		snapshot();
+		automationService.setCatalogueState('ready');
+		snapshot();
+		automationService.setCatalogueState('loading');
+		snapshot();
+		assert.deepStrictEqual({ snapshots, outgoingVisibility, centeredHandoff, roles: [partial.getAttribute('role'), partial.getAttribute('aria-live'), widget.element.querySelector('.automations-cards-error')!.getAttribute('role')] }, {
+			snapshots: [
+				{ state: 'error', partial: false, centered: false, error: true, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: true },
+				{ state: 'ready', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
+				{ state: 'error', partial: true, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: true },
+				{ state: 'ready', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
+				{ state: 'loading', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
+			],
+			outgoingVisibility: [true, true, true], centeredHandoff: { focused: true, partial: false, centered: true }, roles: ['status', 'polite', 'alert'],
+		});
+	});
+
+	test('connection-only events preserve unchanged status DOM, card DOM and focus', () => {
+		const entries = [tunnelEntry('Host 1', 'host-1'), tunnelEntry('Host 2', 'host-2')];
+		const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, undefined, {
+			catalogueState: 'unavailable',
+			unavailableProviders: [
+				{ id: providerId(entries[0]), label: entries[0].name, unavailableReasonCode: 'disconnected' },
+				{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' },
+				{ id: 'unsupported', label: 'Unsupported host', unavailableReasonCode: 'unsupported' },
+			],
+			configuredEntries: entries,
+		});
+		automationService.setAutomations([automation()]);
+		const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+		const link = partial.querySelector<HTMLElement>('.monaco-link')!;
+		const count = partial.querySelector<HTMLElement>('.automations-manage-remotes-count')!;
+		const message = partial.querySelector<HTMLElement>('.automations-cards-partial-state-message')!;
+		const grid = widget.element.querySelector<HTMLElement>('.automations-cards-grid')!;
+		const observer = new MutationObserver(() => { });
+		disposables.add(toDisposable(() => observer.disconnect()));
+		for (const target of [message, grid, count, link]) {
+			observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true });
+		}
+		link.focus();
+		remoteAgentHostService.setConnections([]);
+		const unchangedMutations = observer.takeRecords().length;
+		remoteAgentHostService.setConnections([{ name: entries[0].name, address: getEntryAddress(entries[0]), status: RemoteAgentHostConnectionStatus.connected }]);
+		const changed = observer.takeRecords();
+		assert.deepStrictEqual({
+			unchangedMutations,
+			messageOrGridMutations: changed.filter(record => message.contains(record.target) || grid.contains(record.target)).length,
+			count: count.textContent, ariaLabel: link.getAttribute('aria-label'), focused: document.activeElement === link,
+			reasons: [...message.querySelectorAll('li')].map(element => element.textContent),
+		}, {
+			unchangedMutations: 0, messageOrGridMutations: 0, count: '1/2 remotes detected', ariaLabel: '1/2 remotes detected, Manage Remotes', focused: true,
+			reasons: ['The agent host is disconnected on This Computer.', 'Automations are not supported on Unsupported host.'],
+		});
+	});
+
 	test('restores the partial warning message when a disconnected catalogue becomes an error', async () => {
 		const { automationService, configurationService, remoteAgentHostService, widget } = setup();
 		for (const setting of [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]) {
@@ -4628,9 +4779,16 @@ suite('AutomationsCardsWidget', () => {
 		const accessibleView = AccessibleViewRegistry.getImplementations().find(implementation => implementation.name === 'sessions-automations-view')!;
 		const accessibleProvider = disposables.add(instantiationService.invokeFunction(accessor => accessibleView.getProvider(accessor))!);
 		const accessibleContent = accessibleProvider.provideContent();
+		await configurationService.setUserConfiguration(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, false);
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]),
+			change: { keys: [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING], overrides: [] },
+			affectsConfiguration: key => key === ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING,
+		});
 
 		assert.deepStrictEqual({
-			emptyState, savedState, accessible: {
+			emptyState, savedState, suppressedWithoutRemoteManagement: !widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.checkVisibility(), accessible: {
 				includesEnvironment: accessibleContent.includes(environment.name),
 				includesUnavailable: accessibleContent.includes('Some automations are unavailable.'),
 			}
@@ -4644,6 +4802,7 @@ suite('AutomationsCardsWidget', () => {
 				bannerDisplay: 'none',
 				warningDisplay: 'none',
 			},
+			suppressedWithoutRemoteManagement: true,
 			accessible: {
 				includesEnvironment: false,
 				includesUnavailable: false,

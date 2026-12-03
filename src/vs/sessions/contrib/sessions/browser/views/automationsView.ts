@@ -376,11 +376,11 @@ class AutomationCardsSection extends Disposable {
 	private readonly unavailableDescription: HTMLElement;
 	private readonly errorCreateButton: IButton;
 	private visibleContainer: HTMLElement | undefined;
-	private partialState: AutomationCatalogueState = 'ready';
-	private partialUnavailableProviders: readonly IAutomationProviderDescriptor[] = [];
-	private manageRemotesVisible = false;
-	private managedDisconnectedProviderIds: ReadonlySet<string> = new Set();
-	private ignoredGitHubEnvironmentProviderIds: ReadonlySet<string> = new Set();
+	private readonly renderedCatalogue = observableValue<{
+		readonly showsCards: boolean;
+		readonly catalogueState: AutomationCatalogueState;
+		readonly unavailableProviders: readonly IAutomationProviderDescriptor[];
+	}>(this, { showsCards: false, catalogueState: 'ready', unavailableProviders: [] });
 	private pendingFocusAutomationId: string | undefined;
 	private focusRequestGeneration = 0;
 
@@ -440,8 +440,8 @@ class AutomationCardsSection extends Disposable {
 		const unavailableState = this.renderUnavailableState();
 		this.unavailableCreateButton = unavailableState.createButton;
 		this.unavailableDescription = unavailableState.description;
-		this.renderManageRemotesLink(partialStateContent);
-		this.renderManageRemotesLink(unavailableState.manageRemotesTarget);
+		const partialManageRemotes = this.renderManageRemotesLink(partialStateContent);
+		const unavailableManageRemotes = this.renderManageRemotesLink(unavailableState.manageRemotesTarget);
 		this.errorContainer = DOM.append(parent, $('.automations-cards-state.automations-cards-error'));
 		this.errorContainer.style.display = 'none';
 		this.errorCreateButton = this.renderErrorState();
@@ -470,6 +470,77 @@ class AutomationCardsSection extends Disposable {
 				section.section.remove();
 			}
 			this.ownershipSections.clear();
+		}));
+		const configurationChanged = observableSignalFromEvent(this, this.configurationService.onDidChangeConfiguration);
+		const remoteHostsChanged = observableSignalFromEvent(this, Event.any(
+			this.remoteAgentHostService.onDidChangeConnections,
+			this.remoteAgentHostService.onDidChangeConfiguredEntries,
+		));
+		this._register(autorun(reader => {
+			const { showsCards, catalogueState, unavailableProviders } = this.renderedCatalogue.read(reader);
+			configurationChanged.read(reader);
+			remoteHostsChanged.read(reader);
+			const remoteManagementEnabled = catalogueState === 'unavailable'
+				&& this.configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
+				&& this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
+				&& this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
+			const presentation = getAutomationRemoteStatusPresentation(
+				unavailableProviders,
+				this.remoteAgentHostService.configuredEntries,
+				this.missionControlEnvironmentService.hosts.read(reader).map(host => host.id),
+				remoteManagementEnabled,
+			);
+			const manageRemotesVisible = catalogueState === 'unavailable' && presentation.replacedTunnelProviderIds.size > 0;
+			const connectedCount = getConnectedAutomationRemoteCount(presentation.tunnelEntries, this.remoteAgentHostService.connections);
+			const countLabel = localize('automationsDetectedRemotes', "{0}/{1} remotes detected", connectedCount, presentation.tunnelEntries.length);
+			const linkLabel = localize('automationsManageRemotesWithCount', "{0}, Manage Remotes", countLabel);
+			for (const { count, link } of [partialManageRemotes, unavailableManageRemotes]) {
+				if (count.textContent !== countLabel) {
+					count.textContent = countLabel;
+				}
+				if (link.getAttribute('aria-label') !== linkLabel) {
+					link.setAttribute('aria-label', linkLabel);
+				}
+			}
+			if (catalogueState === 'unavailable') {
+				const reasons = getUnavailableAutomationsReasons(presentation.visibleUnavailableProviders);
+				this.renderUnavailableMessage(this.unavailableDescription, reasons, presentation.suppressedAllReasons);
+				this.renderUnavailableMessage(this.partialStateMessage, reasons, presentation.suppressedAllReasons);
+			} else if (catalogueState === 'error') {
+				const message = localize('automationsPartialLoadError', "Some automations could not be loaded.");
+				if (this.partialStateMessage.textContent !== message) {
+					this.partialStateMessage.textContent = message;
+				}
+				this.partialStateMessage.style.display = '';
+			}
+			this.partialStateContainer.classList.toggle('automations-cards-partial-state-error', catalogueState === 'error');
+			const showPartialState = showsCards && (catalogueState === 'error'
+				|| catalogueState === 'unavailable' && (!presentation.suppressedAllReasons || manageRemotesVisible));
+			if (showPartialState) {
+				this.partialStateContainer.style.display = '';
+			}
+			if (manageRemotesVisible) {
+				partialManageRemotes.container.style.display = '';
+				unavailableManageRemotes.container.style.display = '';
+			}
+			const activeElement = DOM.getActiveElement();
+			if (partialManageRemotes.container.contains(activeElement) && (!showPartialState || !manageRemotesVisible)
+				|| unavailableManageRemotes.container.contains(activeElement) && (showsCards || catalogueState !== 'unavailable' || !manageRemotesVisible)) {
+				if (manageRemotesVisible) {
+					(showsCards ? partialManageRemotes : unavailableManageRemotes).link.focus();
+				} else if (showsCards) {
+					this.focusRoot.focus();
+				} else {
+					this.focusVisibleState([], catalogueState);
+				}
+			}
+			if (!manageRemotesVisible) {
+				partialManageRemotes.container.style.display = 'none';
+				unavailableManageRemotes.container.style.display = 'none';
+			}
+			if (!showPartialState) {
+				this.partialStateContainer.style.display = 'none';
+			}
 		}));
 	}
 
@@ -583,7 +654,6 @@ class AutomationCardsSection extends Disposable {
 		const showTemplateSections = templates.some(template => template.source || showBuiltInTemplates && this.builtInTemplatesSection?.parentElement === this.templatesContainer);
 		this.templatesContainer.style.display = showTemplateSections ? '' : 'none';
 
-		this.renderUnavailableMessage(this.unavailableDescription, unavailableProviders);
 		const nextContainer = visibleAutomations.length === 0 ? this.getEmptyStateContainer(catalogueState) : this.container;
 		for (const button of [this.emptyCreateButton, this.loadingCreateButton, this.unavailableCreateButton, this.errorCreateButton]) {
 			if (hiddenDisabledDescription && visibleAutomations.length === 0) {
@@ -597,7 +667,6 @@ class AutomationCardsSection extends Disposable {
 			nextContainer.style.display = '';
 			this.visibleContainer = nextContainer;
 		}
-		this.renderPartialState(visibleAutomations.length > 0 ? catalogueState : 'ready', unavailableProviders);
 
 		// Move focus before hiding its previous container.
 		if (!this.focusPendingAutomation() && !movedEmptyStateFocus && contentOwnedFocus && DOM.isHTMLElement(activeElement)) {
@@ -617,6 +686,8 @@ class AutomationCardsSection extends Disposable {
 		if (previousContainer && previousContainer !== nextContainer) {
 			previousContainer.style.display = 'none';
 		}
+		// Publish only after the destination and its focus targets have been laid out.
+		this.renderedCatalogue.set({ showsCards: visibleAutomations.length > 0, catalogueState, unavailableProviders }, undefined);
 	}
 
 	private renderOwnershipSection(ownership: string, label: string, description?: string): IAutomationOwnershipSection {
@@ -1229,8 +1300,9 @@ class AutomationCardsSection extends Disposable {
 		return { createButton: this.renderStateCreateButton(this.unavailableContainer), description, manageRemotesTarget };
 	}
 
-	private renderManageRemotesLink(parent: HTMLElement): void {
+	private renderManageRemotesLink(parent: HTMLElement): { readonly container: HTMLElement; readonly count: HTMLElement; readonly link: HTMLAnchorElement } {
 		const container = DOM.append(parent, $('span.automations-manage-remotes'));
+		container.style.display = 'none';
 		const count = DOM.append(container, $('span.automations-manage-remotes-count'));
 		count.setAttribute('aria-hidden', 'true');
 		this._register(this.instantiationService.createInstance(Link, container, {
@@ -1244,56 +1316,7 @@ class AutomationCardsSection extends Disposable {
 				});
 			},
 		}));
-		const link = container.lastElementChild as HTMLAnchorElement;
-		const configurationChanged = observableSignalFromEvent(this, this.configurationService.onDidChangeConfiguration);
-		const remoteHostsChanged = observableSignalFromEvent(this, Event.any(
-			this.remoteAgentHostService.onDidChangeConnections,
-			this.remoteAgentHostService.onDidChangeConfiguredEntries,
-		));
-		this._register(autorun(reader => {
-			configurationChanged.read(reader);
-			remoteHostsChanged.read(reader);
-			const catalogueState = this.automationService.catalogueState.read(reader);
-			const automations = this.automationService.automations.read(reader);
-			const unavailableProviders = this.automationService.unavailableProviders.read(reader);
-			const configuredEntries = this.remoteAgentHostService.configuredEntries;
-			const remoteManagementEnabled = this.configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
-				&& this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
-				&& this.configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
-			const presentation = getAutomationRemoteStatusPresentation(
-				unavailableProviders,
-				configuredEntries,
-				this.missionControlEnvironmentService.hosts.read(reader).map(host => host.id),
-				remoteManagementEnabled,
-			);
-			const managedDisconnectedProviderIds = presentation.replacedTunnelProviderIds;
-			const ignoredGitHubEnvironmentProviderIds = presentation.ignoredGitHubEnvironmentProviderIds;
-			const visible = catalogueState === 'unavailable' && managedDisconnectedProviderIds.size > 0;
-			const connectedCount = getConnectedAutomationRemoteCount(presentation.tunnelEntries, this.remoteAgentHostService.connections);
-			const countLabel = localize('automationsDetectedRemotes', "{0}/{1} remotes detected", connectedCount, presentation.tunnelEntries.length);
-			count.textContent = countLabel;
-			link.setAttribute('aria-label', localize('automationsManageRemotesWithCount', "{0}, Manage Remotes", countLabel));
-			if (!visible && container.contains(DOM.getActiveElement())) {
-				this.focusRoot.focus();
-			}
-			container.style.display = visible ? '' : 'none';
-			const managedProvidersChanged = managedDisconnectedProviderIds.size !== this.managedDisconnectedProviderIds.size
-				|| [...managedDisconnectedProviderIds].some(id => !this.managedDisconnectedProviderIds.has(id));
-			const ignoredProvidersChanged = ignoredGitHubEnvironmentProviderIds.size !== this.ignoredGitHubEnvironmentProviderIds.size
-				|| [...ignoredGitHubEnvironmentProviderIds].some(id => !this.ignoredGitHubEnvironmentProviderIds.has(id));
-			if (this.manageRemotesVisible !== visible || managedProvidersChanged || ignoredProvidersChanged) {
-				this.manageRemotesVisible = visible;
-				this.managedDisconnectedProviderIds = managedDisconnectedProviderIds;
-				this.ignoredGitHubEnvironmentProviderIds = ignoredGitHubEnvironmentProviderIds;
-				if (catalogueState === 'unavailable') {
-					this.renderUnavailableMessage(this.unavailableDescription, unavailableProviders);
-					const hasPartialMessage = this.renderUnavailableMessage(this.partialStateMessage, unavailableProviders);
-					if (automations.length > 0) {
-						this.partialStateContainer.style.display = hasPartialMessage || visible ? '' : 'none';
-					}
-				}
-			}
-		}));
+		return { container, count, link: container.lastElementChild as HTMLAnchorElement };
 	}
 
 	private renderErrorState(): IButton {
@@ -1312,52 +1335,22 @@ class AutomationCardsSection extends Disposable {
 		return this.renderCreateWithAgentButton(container, this.stateDisposables, 'automations-cards-state-create-button');
 	}
 
-	private renderPartialState(catalogueState: AutomationCatalogueState, unavailableProviders: readonly IAutomationProviderDescriptor[]): void {
-		const unavailableProvidersChanged = catalogueState === 'unavailable'
-			&& (unavailableProviders.length !== this.partialUnavailableProviders.length
-				|| unavailableProviders.some((provider, index) => provider.id !== this.partialUnavailableProviders[index].id
-					|| provider.label !== this.partialUnavailableProviders[index].label
-					|| provider.unavailableReasonCode !== this.partialUnavailableProviders[index].unavailableReasonCode
-					|| provider.unavailableReason !== this.partialUnavailableProviders[index].unavailableReason
-					|| provider.unavailableMessage !== this.partialUnavailableProviders[index].unavailableMessage));
-		if (this.partialState === catalogueState && !unavailableProvidersChanged) {
-			return;
+	private renderUnavailableMessage(container: HTMLElement, reasons: readonly string[], suppressedAllReasons: boolean): void {
+		const display = suppressedAllReasons ? 'none' : '';
+		if (container.style.display !== display) {
+			container.style.display = display;
 		}
-		this.partialState = catalogueState;
-		this.partialUnavailableProviders = catalogueState === 'unavailable' ? [...unavailableProviders] : [];
-		if (catalogueState === 'ready' || catalogueState === 'loading') {
-			this.partialStateContainer.style.display = 'none';
-			return;
-		}
-		const isError = catalogueState === 'error';
-		this.partialStateContainer.style.display = '';
-		this.partialStateContainer.classList.toggle('automations-cards-partial-state-error', isError);
-		if (catalogueState === 'unavailable') {
-			const hasMessage = this.renderUnavailableMessage(this.partialStateMessage, unavailableProviders);
-			this.partialStateContainer.style.display = hasMessage || this.manageRemotesVisible ? '' : 'none';
+		const list = container.firstElementChild;
+		if (reasons.length > 1) {
+			if (!list || !equals([...list.children].map(item => item.textContent), reasons)) {
+				DOM.reset(container, $('ul.automations-unavailable-reasons', undefined, ...reasons.map(reason => $('li', undefined, reason))));
+			}
 		} else {
-			this.partialStateMessage.style.display = '';
-			this.partialStateMessage.textContent = localize('automationsPartialLoadError', "Some automations could not be loaded.");
+			const message = suppressedAllReasons ? '' : reasons[0] ?? localize('automationsPartialUnavailable', "Some automations are unavailable.");
+			if (list || container.textContent !== message) {
+				container.textContent = message;
+			}
 		}
-	}
-
-	private renderUnavailableMessage(container: HTMLElement, unavailableProviders: readonly IAutomationProviderDescriptor[]): boolean {
-		const visibleProviders = unavailableProviders.filter(provider =>
-			!this.ignoredGitHubEnvironmentProviderIds.has(provider.id)
-			&& (!this.manageRemotesVisible || !this.managedDisconnectedProviderIds.has(provider.id)));
-		const reasons = getUnavailableAutomationsReasons(visibleProviders);
-		const suppressedAllReasons = unavailableProviders.length > 0 && visibleProviders.length === 0;
-		container.style.display = suppressedAllReasons ? 'none' : '';
-		if (reasons.length === 1) {
-			container.textContent = reasons[0];
-		} else if (reasons.length > 1) {
-			DOM.reset(container, $('ul.automations-unavailable-reasons', undefined, ...reasons.map(reason => $('li', undefined, reason))));
-		} else if (!suppressedAllReasons) {
-			container.textContent = localize('automationsPartialUnavailable', "Some automations are unavailable.");
-		} else {
-			DOM.clearNode(container);
-		}
-		return !suppressedAllReasons;
 	}
 
 	private renderTemplateCard(container: HTMLElement, template: IAutomationTemplate): void {
