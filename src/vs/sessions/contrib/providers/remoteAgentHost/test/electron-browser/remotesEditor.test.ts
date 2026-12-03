@@ -52,6 +52,7 @@ import { ICustomizationRemote, IRemotesModel, IRemoteTroubleshootingInfo, Remote
 import { RemotesEditor } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/remotesEditor.js';
 import { RemoteTunnelCommandIds } from '../../../../../../workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_SETUP_SETTING, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING } from '../../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { AgentsWindowMenus } from '../../../../../browser/agentsWindowMenus.js';
 import '../../electron-browser/remotes.contribution.js';
 
 class TestRemotesModel extends Disposable implements IRemotesModel {
@@ -212,8 +213,8 @@ suite('RemotesEditor', () => {
 		}, { runBehavior: true, runBehaviorExplained: true, removalActions: true, connectionFailures: true, oldGroupSettings: false });
 	});
 
-	test('offers the open command in the Command Palette and Sessions overflow only with management, Environment picker, AI and remote gates', () => {
-		const menuIds = [MenuId.CommandPalette, Menus.SidebarSessionsHeader];
+	test('offers the open command in the Command Palette, Sessions overflow and Automations view options only with management, Environment picker, AI and remote gates', () => {
+		const menuIds = [MenuId.CommandPalette, Menus.SidebarSessionsHeader, AgentsWindowMenus.AutomationsMoreActions];
 		const items = menuIds.map(menu => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).filter(item => item.command.id === OPEN_REMOTES_EDITOR_COMMAND_ID));
 		const enabled: Record<string, boolean> = {
 			[ChatContextKeys.enabled.key]: true,
@@ -233,15 +234,15 @@ suite('RemotesEditor', () => {
 				const title = entries[0]?.command.title;
 				return typeof title === 'string' ? title : title?.value;
 			}),
-			overflowGroup: items[1][0]?.group,
+			groups: items.slice(1).map(entries => entries[0]?.group),
 			visibility: scenarios.map(values => items.map(entries => entries[0]?.when?.evaluate({
 				getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined,
 			}))),
 		}, {
-			counts: [1, 1],
-			titles: ['Manage Remote Environments', 'Manage Remote Environments'],
-			overflowGroup: '2_manage',
-			visibility: [[true, true], [false, false], [false, false], [false, false], [false, false], [true, false], [false, false]],
+			counts: [1, 1, 1],
+			titles: ['Manage Remote Environments', 'Manage Remote Environments', 'Manage Remote Environments'],
+			groups: ['2_manage', '4_manage'],
+			visibility: [[true, true, true], [false, false, false], [false, false, false], [false, false, false], [false, false, false], [true, false, true], [false, false, false]],
 		});
 	});
 
