@@ -247,9 +247,17 @@ export class ThisComputerSection extends Disposable {
 		this.name.textContent = name ?? '';
 		this.rename.enabled = !!name && !state.isConnecting;
 
+		// A failure no longer applies once its choice takes effect later, for example after choosing it in the Remote Connections menu.
+		// A failed stop can already show Off when it is reported, so only a later change clears it.
+		if (this.lastFailure && !pending && active === this.lastFailure.method && active !== this.lastFailure.activeMethod) {
+			this.lastFailure = undefined;
+		}
+		const failure = this.lastFailure;
+
 		const starting = (method: RemoteConnectionsMethod) => localize('thisComputer.starting', "Starting sharing via {0}...", methodLabels[method]);
 		let icon: ThemeIcon | undefined;
 		let text = '';
+		let invitation = false;
 		if (pending && pending !== active) {
 			icon = ThemeIcon.modify(Codicon.loading, 'spin');
 			text = pending === 'off' ? localize('thisComputer.stopping', "Stopping sharing...") : starting(pending);
@@ -266,6 +274,9 @@ export class ThisComputerSection extends Disposable {
 				: name
 					? localize('thisComputer.sharingDevTunnel', "Sharing as {0}. On another device, sign in with the same account and choose {0}.", name)
 					: localize('thisComputer.sharingDevTunnelUnnamed', "Sharing this computer. On another device, sign in with the same account and choose this computer.");
+		} else if (!failure && methods.length > 1) {
+			invitation = true;
+			text = localize('thisComputer.invitation', "Share this computer to use its agents and folders from your other devices.");
 		}
 		dom.clearNode(this.statusIcon);
 		if (icon) {
@@ -273,13 +284,8 @@ export class ThisComputerSection extends Disposable {
 		}
 		this.statusText.textContent = text;
 		this.status.classList.toggle('sharing', icon === Codicon.radioTower);
+		this.status.classList.toggle('invitation', invitation);
 
-		// A failure no longer applies once its choice takes effect later, for example after choosing it in the Remote Connections menu.
-		// A failed stop can already show Off when it is reported, so only a later change clears it.
-		if (this.lastFailure && !pending && active === this.lastFailure.method && active !== this.lastFailure.activeMethod) {
-			this.lastFailure = undefined;
-		}
-		const failure = this.lastFailure;
 		this.failure.hidden = !failure;
 		// The failure takes the place of an empty status, so it doesn't leave a blank line above it.
 		this.status.classList.toggle('replaced', !text && !!failure);

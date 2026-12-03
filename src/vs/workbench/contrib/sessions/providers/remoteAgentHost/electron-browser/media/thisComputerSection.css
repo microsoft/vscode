@@ -160,6 +160,14 @@
 	flex-shrink: 0;
 }
 
+.remotes-this-computer-status-icon:empty {
+	display: none;
+}
+
+.remotes-this-computer-status.invitation {
+	color: var(--vscode-descriptionForeground);
+}
+
 .remotes-this-computer-status.sharing .remotes-this-computer-status-icon {
 	color: var(--vscode-focusBorder);
 }

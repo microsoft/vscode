@@ -249,6 +249,7 @@ suite('RemotesEditor', () => {
 		});
 		const options = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.remotes-this-computer-options > .monaco-button')];
 		const option = (container: HTMLElement, method: string) => container.querySelector<HTMLElement>(`.remotes-this-computer-options > [data-sharing-method="${method}"]`)!;
+		const invitation = 'Share this computer to use its agents and folders from your other devices.';
 		const read = (container: HTMLElement) => {
 			const failure = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
 			return {
@@ -297,7 +298,7 @@ suite('RemotesEditor', () => {
 			heights.push(section.offsetHeight);
 			assert.deepStrictEqual({ before, starting, after: read(container), steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
 				before: {
-					selected: 'off', status: '', failure: undefined, name: 'my-workstation',
+					selected: 'off', status: invitation, failure: undefined, name: 'my-workstation',
 					label: 'Connect from other devices', labelsOptions: true,
 					options: [['Off', 'Only this computer'], ['GitHub Environment', 'Preview', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
 					optionNames: ['Off: Only this computer', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
@@ -411,7 +412,7 @@ suite('RemotesEditor', () => {
 			await timeout(0);
 			assert.deepStrictEqual({ failed, retried: read(container), commands, withdrawals: sharing.enabledCalls }, {
 				failed: { selected: 'off', status: '', failure: ['Sharing didn\'t stop.', 'Withdrawal failed'] },
-				retried: { selected: 'off', status: '', failure: undefined },
+				retried: { selected: 'off', status: invitation, failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', showWindowLogActionId],
 				withdrawals: [false],
 			});
@@ -424,7 +425,7 @@ suite('RemotesEditor', () => {
 			await timeout(0);
 			option(container, 'devTunnel').click();
 			await timeout(0);
-			assert.deepStrictEqual({ ...read(container), name: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, { selected: 'off', status: '', failure: undefined, name: undefined });
+			assert.deepStrictEqual({ ...read(container), name: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, { selected: 'off', status: invitation, failure: undefined, name: undefined });
 		});
 
 		test('the pencil renames the sharing name', async () => {
@@ -489,12 +490,18 @@ suite('RemotesEditor', () => {
 			});
 		});
 
-		test('offers Dev Tunnel only when the product configures Remote Tunnel Access', async () => {
-			const { editor, container, input, instantiation } = createDescribedEditor();
-			instantiation.stub(IProductService, { ...TestProductService, tunnelApplicationConfig: undefined });
-			await editor.setInput(input, undefined, {}, CancellationToken.None);
-			await timeout(0);
-			assert.deepStrictEqual(options(container).map(button => button.dataset.sharingMethod), ['off', 'githubEnvironment']);
+		test('offers Dev Tunnel only when the product configures Remote Tunnel Access, and invites sharing only with a method to choose', async () => {
+			const render = async (settings: Record<string, unknown>) => {
+				const { editor, container, input, instantiation } = createDescribedEditor(settings);
+				instantiation.stub(IProductService, { ...TestProductService, tunnelApplicationConfig: undefined });
+				await editor.setInput(input, undefined, {}, CancellationToken.None);
+				await timeout(0);
+				return { options: options(container).map(button => button.dataset.sharingMethod), status: read(container).status };
+			};
+			assert.deepStrictEqual([await render({}), await render({ [GitHubEnvironmentsEnabledSettingId]: false })], [
+				{ options: ['off', 'githubEnvironment'], status: invitation },
+				{ options: ['off'], status: '' },
+			]);
 		});
 
 		test('keeps the connection methods on one row when wide and stacks them when narrow', async () => {
