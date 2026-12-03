@@ -53,6 +53,9 @@ export function validateSharingName(method: Exclude<RemoteConnectionsMethod, 'of
 /** Shows the Remote Connections menu's methods as single lines, with their explanations on hover. */
 export const RemoteConnectionsCompactMenuSettingId = 'chat.remoteConnections.compactMenu';
 
+/** Shows how many other devices are connected on the Remote Connections button while this computer is shared. */
+export const RemoteConnectionsShowConnectedDevicesSettingId = 'chat.remoteConnections.showConnectedDevices';
+
 /** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
 export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'unavailable';
 
