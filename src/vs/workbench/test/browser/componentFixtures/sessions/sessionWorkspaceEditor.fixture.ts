@@ -266,10 +266,6 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	// Titled by its input, as the modal is
 	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
 	titleLabel.textContent = input.getName();
-	disposableStore.add(widget.onDidChangeName(name => {
-		input.setName(name);
-		titleLabel.textContent = input.getName();
-	}));
 	if (interaction === 'newReady') {
 		editorHost.querySelector<HTMLElement>('.session-workspace-editor-add-folder .monaco-button')?.click();
 		await new Promise(resolve => setTimeout(resolve, 0));

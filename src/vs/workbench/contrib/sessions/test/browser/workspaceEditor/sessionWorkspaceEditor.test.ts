@@ -164,10 +164,7 @@ suite('SessionWorkspaceEditor', () => {
 		disposables.add(toDisposable(() => container.remove()));
 		const widget = disposables.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, container, target));
 		widget.layout(new Dimension(640, 600));
-		const names: string[] = [target.kind === 'edit' ? target.workspace.name : target.kind === 'group' ? target.group.name : ''];
-		disposables.add(widget.onDidChangeName(name => names.push(name)));
 		const state = () => ({
-			title: names.at(-1) || 'New Workspace',
 			folders: Array.from(container.querySelectorAll('.monaco-list-row'), row => `${posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)}${(row.querySelector('.session-workspace-editor-default-tag') as HTMLElement).hidden ? '' : ' (default)'}`),
 			message: container.querySelector('.session-workspace-editor-message')?.textContent,
 		});
@@ -224,8 +221,8 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({ initial, tried, callsBeforeCreate, calls, closes }, {
-			initial: { title: 'New Workspace', folders: [], message: '', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
-			tried: { title: 'New Workspace', folders: [], message: 'Add a folder: a workspace needs at least one.', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
+			initial: { folders: [], message: '', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
+			tried: { folders: [], message: 'Add a folder: a workspace needs at least one.', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
 			callsBeforeCreate: [],
 			calls: ['create {"name":"Agents","folders":["/work/vscode"]}'],
 			closes: 1,
@@ -287,9 +284,9 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({ initial, defaultSet, lastFolder, footer: !!container.querySelector('.session-workspace-editor-footer'), calls }, {
-			initial: { title: 'Agents', folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`], message: '' },
-			defaultSet: { title: 'Agents', folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`], message: '' },
-			lastFolder: { title: 'Agents', folders: [`${home}/work/vscode`], message: '', remove: 'Remove Folder (a workspace needs at least one folder) (disabled)' },
+			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`], message: '' },
+			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`], message: '' },
+			lastFolder: { folders: [`${home}/work/vscode`], message: '', remove: 'Remove Folder (a workspace needs at least one folder) (disabled)' },
 			footer: false,
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
@@ -322,8 +319,8 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({ followed, final: view(), calls }, {
-			followed: { title: 'Agents Team', folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
-			final: { title: 'Agents Mine', folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
+			followed: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
+			final: { folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode","/work/extra"]}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}',
@@ -402,7 +399,7 @@ suite('SessionWorkspaceEditor', () => {
 		action(created.container, 'Set as Default').click();
 		await created.widget.flush();
 		const nameInput = created.container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-		const named = { title: created.state().title, name: nameInput.value };
+		const named = nameInput.value;
 		created.button('Create').click();
 		await created.widget.flush();
 
@@ -429,7 +426,7 @@ suite('SessionWorkspaceEditor', () => {
 		};
 
 		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, preset: preset.calls, presetShown }, {
-			named: { title: 'vscode-docs', name: 'vscode-docs' },
+			named: 'vscode-docs',
 			created: ['create {"name":"vscode-docs","folders":["/work/vscode-docs","/work/vscode"]}'],
 			edited: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
@@ -761,7 +758,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('the input is a modal fitted to its content, titled by the name, and matches its workspace across renames', () => {
+	test('the input is a modal fitted to its content, titled Edit Workspace once it created its workspace, and matches its workspace across renames', () => {
 		const renamed: IRecentSessionWorkspace = { ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri] };
 		const input = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
 		const newName = input.getName();
@@ -776,7 +773,7 @@ suite('SessionWorkspaceEditor', () => {
 			// Workspace files compare as the workspaces service compares them, here without case
 			matchesOtherCase: disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: { ...agents, uri: URI.file('/USER/AgentsWorkspaces/Agents.code-workspace') } }, extUriIgnorePathCase)).matches(input), newMatchesNew: fresh.matches(disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase))),
 		}, {
-			newName: 'New Workspace', name: 'Agents', modal: true,
+			newName: 'New Workspace', name: 'Edit Workspace', modal: true,
 			options: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true },
 			matchesRenamed: true, matchesOther: false, matchesOtherCase: true, newMatchesNew: false,
 		});

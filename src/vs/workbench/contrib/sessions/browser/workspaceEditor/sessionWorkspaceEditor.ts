@@ -254,9 +254,6 @@ class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderA
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
-	private readonly _onDidChangeName = this._register(new Emitter<string>());
-	readonly onDidChangeName = this._onDidChangeName.event;
-
 	private readonly _onDidChangeContentHeight = this._register(new Emitter<void>());
 	/** Fires when the content's height, which {@link contentHeight} measures, may have changed, such as with its folders. */
 	readonly onDidChangeContentHeight = this._onDidChangeContentHeight.event;
@@ -404,7 +401,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
 				this.model.setName(value);
-				this.fireName();
 				this.validateName();
 				this.updateCreateButton();
 				this.nameApply.schedule();
@@ -531,7 +527,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 
 		this._register(this.themeService.onDidColorThemeChange(() => this.renderIconButton()));
-		this.fireName();
 		this.renderIconButton();
 		this.renderFolders();
 		this.renderMissing();
@@ -733,7 +728,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Shows each field as the draft has it, after a change that the user did not make in the editor. */
 	private renderDraft(): void {
 		this.nameInput.value = this.model.name;
-		this.fireName();
 		this.validateName();
 		this.renderIconButton();
 		this.updateColors();
@@ -792,11 +786,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				this.notificationService.error(error instanceof SessionWorkspaceError ? error.message : localize('workspaceEditor.recreateFailed', "Could not recreate the workspace file of '{0}'. See the log for details.", workspace.name));
 			}
 		});
-	}
-
-	/** The modal's title shows the name. */
-	private fireName(): void {
-		this._onDidChangeName.fire(this.model.name.trim());
 	}
 
 	/** The color the editor shows: the one the system's color panel previews, else the workspace's. */
@@ -1084,7 +1073,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private syncName(): void {
 		if (!this.model.nameEdited && this.nameInput.value !== this.model.name) {
 			this.nameInput.value = this.model.name;
-			this.fireName();
 			this.validateName();
 		}
 	}
@@ -1267,7 +1255,6 @@ export class SessionWorkspaceEditor extends EditorPane {
 		this.isGroup?.set(input.target.kind === 'group' || input.target.kind === 'newGroup');
 		const bindings = new DisposableStore();
 		const widget = this.instantiationService.createInstance(SessionWorkspaceEditorWidget, this.container, input.target);
-		bindings.add(widget.onDidChangeName(name => input.setName(name)));
 		bindings.add(widget.onDidApply(workspace => input.didApply(workspace)));
 		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
