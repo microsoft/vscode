@@ -578,6 +578,14 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		return [...[...this._bridges.values()].map(bridge => bridge.snapshot()), ...this._released.values()];
 	}
 
+	/** The user turned Next Action Prediction off: a released chat no longer asks for it, as its resume won't. */
+	stopServingReleased(): void {
+		for (const [chat, released] of [...this._released]) {
+			this._released.delete(chat);
+			this._onDidChange.fire({ ...released, served: false, seq: ++publishSeq });
+		}
+	}
+
 	/** The chat was deleted: it isn't served any more, and a bridge still registered for it leaves no released entry. */
 	forgetChat(chat: URI): void {
 		this._bridges.delete(chat);

@@ -238,6 +238,21 @@ suite('CopilotNextActionPrediction', () => {
 		assert.strictEqual((await hub.get(CHAT))?.served, true);
 	});
 
+	test('a released chat is no longer served once the user turns Next Action Prediction off', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const { bridge } = createBridge(new FakeSession());
+		bridge.start();
+		hub.register(bridge).dispose();
+		const published: IAgentNextActionPredictionChange[] = [];
+		store.add(hub.onDidChange(c => published.push(c)));
+		hub.stopServingReleased();
+		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, served: c.served })), [{ chat: CHAT.toString(), served: false }]);
+		assert.deepStrictEqual(hub.snapshots(), []);
+		hub.stopServingReleased();
+		assert.strictEqual(published.length, 1);
+	});
+
 	test('the notifier falls back to the most recently focused window', async () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());
