@@ -15,10 +15,20 @@ import { createTelemetryWithId, formatModelMessageTextForTelemetry, getModeNameF
 
 test('standard tool counts preserve built-in names and counts but hash custom names', () => {
 	const privateTool = 'mcp_private_lookup';
-	const counts = new Map([['read_file', 1], ['copilot_readFile', 3], [privateTool, 2]]);
+	const counts = new Map([
+		['read_file', 1],
+		['copilot_readFile', 3],
+		['task_complete', 1],
+		['vscode_renameSymbol', 1],
+		['vscode_listCodeUsages', 1],
+		[privateTool, 2],
+	]);
 	expect(getStandardToolCounts(counts)).toEqual({
 		read_file: 1,
 		copilot_readFile: 3,
+		task_complete: 1,
+		vscode_renameSymbol: 1,
+		vscode_listCodeUsages: 1,
 		[`sha256:${createHash('sha256').update(privateTool).digest('hex')}`]: 2,
 	});
 });
