@@ -1660,7 +1660,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			TGREP: plan.workspace?.kind !== 'virtual',
 			CONTENT_EXCLUSION: true,
 			// The runtime defaults this on, enrolling each session's repository in Blackbird's semantic index.
-			// Keep it off until Blackbird is ready for that load: https://github.com/github/blackbird/issues/17904
+			// Keep it off until Blackbird is ready for that load.
 			BLACKBIRD_AUTO_INDEX: false,
 			// Attached long-lived services prevent the runtime from reaching session idle.
 			DETACH_LONG_LIVED_SERVICES: true,
