@@ -2941,10 +2941,27 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return { key, name: sessionWorkspaceLabel(session), uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace };
 	}
 
-	/** The labels a session's row shows: its own, its primary label first, also under the header of a label. */
+	/**
+	 * The labels a session's row shows: its own, its primary label first, but for the label of the section of Group by Label
+	 * it lists in, which the section's header names.
+	 */
 	private getRowLabels(session: ISession, reader: IReader | undefined): readonly ISessionLabel[] {
 		this._labelsChanged.read(reader);
-		return this._sessionLabelsService.getSessionLabels(session.sessionId);
+		return this.withoutEnclosingLabel(session, this._sessionLabelsService.getSessionLabels(session.sessionId));
+	}
+
+	/** `labels` without the label of the section of Group by Label that `element` lists in, at any depth. */
+	private withoutEnclosingLabel(element: ISession | ISessionSection, labels: readonly ISessionLabel[]): readonly ISessionLabel[] {
+		if (labels.length === 0 || !this.tree.hasElement(element)) {
+			return labels;
+		}
+		for (let parent = this.tree.getParentElement(element); parent; parent = this.tree.getParentElement(parent)) {
+			if (isSessionSection(parent) && parent.sessionLabel) {
+				const enclosing = parent.sessionLabel;
+				return labels.filter(label => label.id !== enclosing.id);
+			}
+		}
+		return labels;
 	}
 
 	/**
@@ -2986,11 +3003,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return keys.size === 1 ? key : undefined;
 	}
 
-	/** The labels a section's header shows: those of the workspace it lists. */
+	/** The labels a section's header shows: those of the workspace it lists, but for the label of the section it lists in under Group by Label. */
 	private getSectionLabels(section: ISessionSection, reader: IReader | undefined): readonly ISessionLabel[] {
 		this._labelsChanged.read(reader);
 		const workspaceKey = this.getSectionWorkspaceLabelKey(section);
-		return workspaceKey ? this._sessionLabelsService.getWorkspaceLabels(workspaceKey) : [];
+		return workspaceKey ? this.withoutEnclosingLabel(section, this._sessionLabelsService.getWorkspaceLabels(workspaceKey)) : [];
 	}
 
 	/**

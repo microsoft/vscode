@@ -292,16 +292,17 @@ suite('Sessions - SessionsList', () => {
 		assert.deepStrictEqual({ afterOtherWindow, afterOwn: retainCalls }, { afterOtherWindow: 0, afterOwn: 1 });
 	});
 
-	test('shows the labels of a session in its details row, also under the header of its label, and of a compact chat, which has none, next to its title', () => {
+	test('shows the labels of a session in its details row, under the header of its label without that label, and of a compact chat, which has none, next to its title', () => {
 		const session = createTestSession('Session', { workspaceLabel: 'vscode' }).session;
 		const chat = createTestSession('Hello World', { isQuickChat: true }).session;
 		const label = { id: 'private', name: 'Private', color: '#e5484d' };
+		const work = { id: 'work', name: 'Work' };
 		const render = (grouping: SessionsGrouping) => {
 			const harness = createListHarness(disposables, [session, chat], instantiationService => {
 				instantiationService.stub(ISessionLabelsService, new class extends mock<ISessionLabelsService>() {
 					override readonly onDidChange = Event.None;
-					override getLabels() { return [label]; }
-					override getSessionLabels() { return [label]; }
+					override getLabels() { return [label, work]; }
+					override getSessionLabels() { return [label, work]; }
 					override getWorkspaceLabels() { return []; }
 				});
 			});
@@ -320,11 +321,11 @@ suite('Sessions - SessionsList', () => {
 			return { session: labelsOf('Session'), chat: labelsOf('Hello World') };
 		};
 
-		const expected = {
-			session: { details: ['Private'], title: [] },
-			chat: { details: [], title: ['Private'] },
-		};
-		assert.deepStrictEqual({ time: render(SessionsGrouping.Date), label: render(SessionsGrouping.Label) }, { time: expected, label: expected });
+		// Under the header of their primary label, rows leave that label out
+		assert.deepStrictEqual({ time: render(SessionsGrouping.Date), label: render(SessionsGrouping.Label) }, {
+			time: { session: { details: ['Private', 'Work'], title: [] }, chat: { details: [], title: ['Private', 'Work'] } },
+			label: { session: { details: ['Work'], title: [] }, chat: { details: [], title: ['Work'] } },
+		});
 	});
 
 	test('a session has the labels of its workspace after its own: the label filter shows all sessions of a labelled workspace, Group by Label lists those without a label of their own under its node, and its header shows them', () => {
@@ -342,7 +343,7 @@ suite('Sessions - SessionsList', () => {
 					override readonly onDidChange = Event.None;
 					override getLabels() { return [docs, team]; }
 					override getSessionLabels(sessionId: string) { return sessionId === 'second' || sessionId === 'documented' ? [docs] : []; }
-					override getWorkspaceLabels(workspaceKey: string) { return URI.parse(workspaceKey).path === '/work/repo' ? [team] : []; }
+					override getWorkspaceLabels(workspaceKey: string) { return URI.parse(workspaceKey).path === '/work/repo' ? [team, docs] : []; }
 				});
 			});
 			const container = harness.createContainer(400, 700);
@@ -375,7 +376,7 @@ suite('Sessions - SessionsList', () => {
 		}, {
 			workspace: {
 				placements: ['other (other, documented)', 'repo (first, second)'],
-				headers: { other: { depth: '0', labels: [] }, repo: { depth: '0', labels: ['Team'] } },
+				headers: { other: { depth: '0', labels: [] }, repo: { depth: '0', labels: ['Team', 'Docs'] } },
 			},
 			filtered: ['repo (first, second)'],
 			label: {
@@ -383,7 +384,8 @@ suite('Sessions - SessionsList', () => {
 				headers: {
 					Docs: { depth: '0', labels: [] },
 					Team: { depth: '0', labels: [] },
-					repo: { depth: '1', labels: ['Team'] },
+					// The node leaves out the label of its section
+					repo: { depth: '1', labels: ['Docs'] },
 					'No Label': { depth: '0', labels: [] },
 				},
 				rows: {
