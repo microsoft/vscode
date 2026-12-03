@@ -59,8 +59,8 @@ export function openSessionWhenListed(resource: URI, sessionsManagementService: 
 }
 
 /**
- * Opens the session the page was opened for, such as from Open on > Web in a desktop window. Cloud tasks are listed after
- * sign-in, so this waits for them.
+ * Opens the session the page was opened for, such as from Continue on > Web in a desktop window. Cloud tasks are listed
+ * after sign-in, and the sessions of a GitHub environment once the page is connected to it, so this waits for them.
  */
 export class OpenSessionFromPageUrlContribution extends Disposable implements IWorkbenchContribution {
 
