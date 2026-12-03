@@ -11618,6 +11618,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._chatConfigSubscriptions.clearAndDisposeAll();
 		this._failedChatConfigs.clear();
 		this._onDidChangeChatConfigSubscriptions.trigger(undefined);
+		// Draft agent followers subscribe chats of this connection; they follow again once the new connection's session states arrive.
+		this._draftAgentFollowers.clearAndDisposeAll();
+		this._draftAgentFollowersConnection = connection;
+		store.add(toDisposable(() => {
+			this._draftAgentFollowers.clearAndDisposeAll();
+			this._draftAgentFollowersConnection = undefined;
+		}));
 		for (const sessionId of this._sessionChatDetailsReferences.activeSessionIds) {
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._sessionStateIdleTimers.deleteAndDispose(sessionId);
