@@ -14,6 +14,7 @@ import { ROOT_STATE_URI } from '../../../../../platform/agentHost/common/state/s
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { readSandboxProfiles } from '../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { readAgentHostSandboxValues, SANDBOX_SETTING_KEYS } from '../common/sandboxSettingsReader.js';
@@ -58,6 +59,12 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key))) {
 				this._desired = undefined;
 				this._pushToAllConnections();
+			} else if (e.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled)) {
+				for (const info of this._connectionsService.connections) {
+					if (info.connection) {
+						this._trySyncAssignedProfile(info.connection);
+					}
+				}
 			}
 		}));
 
@@ -141,6 +148,10 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 	}
 
 	private _trySyncAssignedProfile(connection: IAgentConnection): void {
+		// While sandbox profiles are off, hosts keep applying their assigned profile but don't receive this machine's edits.
+		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxProfilesEnabled) !== true) {
+			return;
+		}
 		const hostProfile = readHostSandboxProfile(connection);
 		if (!hostProfile) {
 			return;

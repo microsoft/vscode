@@ -760,8 +760,10 @@ suite('AgentHostSandboxForwarder', () => {
 	});
 
 	suite('sandbox profile sync on reconnect', () => {
+		const profilesEnabled = { [AgentSandboxSettingId.AgentSandboxProfilesEnabled]: true };
+
 		test('pushes a newer local sandbox profile when a host reconnects', () => {
-			const { remote, storageService } = setup(disposables, {});
+			const { remote, storageService } = setup(disposables, profilesEnabled);
 			writeSandboxProfiles(storageService, [{
 				id: 'strict',
 				name: 'Strict',
@@ -797,7 +799,7 @@ suite('AgentHostSandboxForwarder', () => {
 		});
 
 		test('does not overwrite a host whose profile is newer or when local profile has no timestamp', () => {
-			const { remote, storageService } = setup(disposables, {});
+			const { remote, storageService } = setup(disposables, profilesEnabled);
 			writeSandboxProfiles(storageService, [
 				{
 					id: 'strict',
@@ -828,6 +830,47 @@ suite('AgentHostSandboxForwarder', () => {
 			}));
 
 			assert.deepStrictEqual([newerHost.dispatched, legacyHost.dispatched], [[], []]);
+		});
+
+		test('does not push while sandbox profiles are off, and pushes once they are turned on', async () => {
+			const { remote, storageService, configurationService } = setup(disposables, {});
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				updatedAt: 200,
+			}]);
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+				updatedAt: 100,
+			}));
+			const whileOff = [...conn.dispatched];
+
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectsConfiguration: (key: string) => key === AgentSandboxSettingId.AgentSandboxProfilesEnabled,
+				affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxProfilesEnabled]),
+				change: { keys: [AgentSandboxSettingId.AgentSandboxProfilesEnabled], overrides: [] },
+			});
+
+			assert.deepStrictEqual({ whileOff, afterTurningOn: conn.dispatched }, {
+				whileOff: [],
+				afterTurningOn: [{
+					type: ActionType.RootConfigChanged,
+					config: {
+						[AgentHostSandboxConfigKey.SandboxProfile]: {
+							id: 'strict',
+							name: 'Strict',
+							sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+							updatedAt: 200,
+						},
+					},
+				}],
+			});
 		});
 	});
 });
