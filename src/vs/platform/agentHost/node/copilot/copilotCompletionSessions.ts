@@ -91,11 +91,6 @@ export class CopilotCompletionSessions extends Disposable {
 		super();
 	}
 
-	/** Whether a completion's session isn't deleted yet. */
-	get isBusy(): boolean {
-		return this._running.size > 0;
-	}
-
 	/** Whether `sessionId` is a completion's session, which no chat owns. */
 	isCompletionSession(sessionId: string): boolean {
 		return [...this._running].some(completion => completion.sessionId === sessionId);
@@ -282,7 +277,10 @@ export class CopilotCompletionSessions extends Disposable {
 		return new AgentModelSourceUnavailableError(localize('copilot.modelSourceCompletionWithdrawn', "The model {0} is no longer available.", modelId));
 	}
 
-	/** Deletes a completion's session without delaying its response. */
+	/**
+	 * Deletes a completion's session without delaying its response. A client restart ends a running completion, so
+	 * its session is then deleted with the client that replaced it; until then it stays hidden from the agent's chats.
+	 */
 	private _release(client: ICompletionClient | undefined, completion: IRunningCompletion, session: ICompletionSession | undefined): void {
 		void (async () => {
 			if (!client || !session) {
@@ -290,8 +288,13 @@ export class CopilotCompletionSessions extends Disposable {
 			}
 			try {
 				await session.disconnect();
-			} finally {
 				await client.deleteSession(completion.sessionId);
+			} catch (error) {
+				const current = await this._getClient();
+				if (current === client) {
+					throw error;
+				}
+				await current.deleteSession(completion.sessionId);
 			}
 		})().catch(error => {
 			this._logService.warn(`[Copilot] Failed to delete a completion's session: ${error instanceof Error ? error.message : String(error)}`);

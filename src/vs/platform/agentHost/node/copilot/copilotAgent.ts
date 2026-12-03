@@ -1915,11 +1915,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 		// A completion already running may finish on a draining source, as a running turn does.
 		this._completionSessions = this._register(this._instantiationService.createInstance(CopilotCompletionSessions, () => this._ensureClient(), id => this._modelSourceModels.find(candidate => candidate.servable && candidate.id === id), this._copilotHomeService.home.fsPath));
-		// A completion holds off client restarts and the removal of its model's source until its session is deleted.
-		this._register(this._completionSessions.onDidSettle(() => {
-			this._settleModelSourceIdleWaiters();
-			this._applyPendingClientRestart().catch(err => this._logService.error('[Copilot] Failed to apply a pending client restart', err));
-		}));
+		// A completion holds off the removal of its model's source until its session is deleted. It doesn't hold off a
+		// client restart, which ends it: a restart can carry a managed policy change that the next turn must get.
+		this._register(this._completionSessions.onDidSettle(() => this._settleModelSourceIdleWaiters()));
 
 		// `COPILOT_GH_HOST` is a subprocess env var (applied in `_ensureClient`) the
 		// CLI reads only at spawn time. When the configured GitHub Enterprise host
@@ -2554,10 +2552,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._logService.info(`[Copilot] Deferring CopilotClient restart (${reason}) until ${busyChats} chat(s) finish their in-flight turns and subagents`);
 			return true;
 		}
-		if (this._completionSessions.isBusy) {
-			this._logService.info(`[Copilot] Deferring CopilotClient restart (${reason}) until completions finish`);
-			return true;
-		}
 		await this._applyPendingClientRestart();
 		return true;
 	}
@@ -2568,7 +2562,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * chat to go idle drives this again.
 	 */
 	private async _applyPendingClientRestart(): Promise<void> {
-		if (this._pendingClientRestartReasons.size === 0 || this._shutdownPromise || !this._client || this._updatingGitHubCredentials || this._chatsWithInFlightWork() > 0 || this._completionSessions.isBusy) {
+		if (this._pendingClientRestartReasons.size === 0 || this._shutdownPromise || !this._client || this._updatingGitHubCredentials || this._chatsWithInFlightWork() > 0) {
 			return;
 		}
 		const reason = [...this._pendingClientRestartReasons].join('; ');

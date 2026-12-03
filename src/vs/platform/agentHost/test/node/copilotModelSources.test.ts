@@ -110,11 +110,14 @@ suite('CopilotCompletionSessions', () => {
 		readonly clientStarted?: Promise<void>;
 		/** The models the Copilot account lists with its utility models. */
 		readonly accountModels?: readonly { readonly id: string; readonly utility?: boolean }[];
+		/** Whether the client restarts while the session serves the prompt, which ends its runtime. */
+		readonly restartDuringRun?: boolean;
 	}
 
 	function setup(run: IRun) {
 		const calls: string[] = [];
 		let config: CreateSessionOptions | undefined;
+		let restarted = false;
 		const handlers = new Set<SessionEventHandler>();
 		const sent = new DeferredPromise<void>();
 		const aborted = new DeferredPromise<void>();
@@ -129,6 +132,10 @@ suite('CopilotCompletionSessions', () => {
 				for (const event of run.events ?? []) {
 					handlers.forEach(handler => handler(event as SessionEvent));
 				}
+				if (run.restartDuringRun) {
+					restarted = true;
+					throw new Error('Connection closed');
+				}
 				if (run.hang) {
 					await aborted.p;
 					throw new Error('The requested run was aborted before completion.');
@@ -142,7 +149,12 @@ suite('CopilotCompletionSessions', () => {
 				calls.push('abort');
 				aborted.complete();
 			},
-			async disconnect() { calls.push('disconnect'); },
+			async disconnect() {
+				if (restarted) {
+					throw new Error('Connection closed');
+				}
+				calls.push('disconnect');
+			},
 		};
 		const client = {
 			async createSession(options: CreateSessionOptions) {
@@ -151,6 +163,9 @@ suite('CopilotCompletionSessions', () => {
 				return session;
 			},
 			async deleteSession(sessionId: string) {
+				if (restarted) {
+					throw new Error('Connection closed');
+				}
 				calls.push(`delete ${sessionId === config?.sessionId ? 'the session' : sessionId}`);
 			},
 			rpc: {
@@ -167,7 +182,13 @@ suite('CopilotCompletionSessions', () => {
 			const registration = registrations.length > 1 ? registrations.shift() : registrations[0];
 			return registration?.id === id ? registration : undefined;
 		};
-		const completions = disposables.add(new CopilotCompletionSessions(async () => { await run.clientStarted; return client; }, resolveModel, '/copilot-home', new NullLogService()));
+		const replacement = {
+			...client,
+			async deleteSession(sessionId: string) {
+				calls.push(`delete ${sessionId === config?.sessionId ? 'the session' : sessionId} with the replacement client`);
+			},
+		};
+		const completions = disposables.add(new CopilotCompletionSessions(async () => { await run.clientStarted; return restarted ? replacement : client; }, resolveModel, '/copilot-home', new NullLogService()));
 		const settled = Event.toPromise(completions.onDidSettle);
 		return { completions, calls, settled, sent: sent.p, config: () => config };
 	}
@@ -178,7 +199,7 @@ suite('CopilotCompletionSessions', () => {
 		const { sessionId, ...options } = config()!;
 		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && completions.usesModel(new Set([model.id]));
 		await settled;
-		assert.deepStrictEqual({ result, options, hiddenWhileAlive, calls, busy: completions.isBusy, hiddenAfterDeletion: completions.isCompletionSession(sessionId!) }, {
+		assert.deepStrictEqual({ result, options, hiddenWhileAlive, calls, hiddenAfterDeletion: completions.isCompletionSession(sessionId!) }, {
 			result: { text: 'reply', usage: { inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } },
 			options: {
 				clientName: AGENT_HOST_COPILOT_CLIENT_NAME,
@@ -206,7 +227,6 @@ suite('CopilotCompletionSessions', () => {
 			},
 			hiddenWhileAlive: true,
 			calls: ['create', 'send: request', 'disconnect', 'delete the session'],
-			busy: false,
 			hiddenAfterDeletion: false,
 		});
 	});
@@ -241,10 +261,23 @@ suite('CopilotCompletionSessions', () => {
 		const outcome = await completion;
 		await settled;
 		cts.dispose();
-		assert.deepStrictEqual({ outcome, calls, busy: completions.isBusy }, {
+		assert.deepStrictEqual({ outcome, calls }, {
 			outcome: 'Canceled',
 			calls: ['create', 'send: request', 'abort', 'disconnect', 'delete the session'],
-			busy: false,
+		});
+	});
+
+	test('a client restart ends a running completion, whose session is deleted with the client that replaced it', async () => {
+		const { completions, calls, settled, config } = setup({ restartDuringRun: true });
+		const error = await completions.completeWithModelSource(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected')).then(() => undefined, err => err.message);
+		const sessionId = config()!.sessionId!;
+		const hiddenUntilDeleted = completions.isCompletionSession(sessionId);
+		await settled;
+		assert.deepStrictEqual({ error, calls, hiddenUntilDeleted, hiddenAfterDeletion: completions.isCompletionSession(sessionId) }, {
+			error: 'Connection closed',
+			calls: ['create', 'send: request', 'delete the session with the replacement client'],
+			hiddenUntilDeleted: true,
+			hiddenAfterDeletion: false,
 		});
 	});
 
@@ -260,7 +293,7 @@ suite('CopilotCompletionSessions', () => {
 			const clientStarted = new DeferredPromise<void>();
 			const { completions, calls, settled } = setup({ registrations, clientStarted: clientStarted.p });
 			const completion = completions.completeWithModelSource(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected'));
-			const runningWhileClientStarts = completions.isBusy && completions.usesModel(new Set([model.id]));
+			const runningWhileClientStarts = completions.usesModel(new Set([model.id]));
 			clientStarted.complete();
 			const error = await completion.then(() => undefined, err => err.code);
 			await settled;
