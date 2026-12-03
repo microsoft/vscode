@@ -861,6 +861,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const radios = () => shownCustomColor() ? all : fixed;
 
 		const update = () => {
+			// A custom color the workspace has, also one set elsewhere, is the custom swatch's
+			if (this.model.color && isCustomSessionWorkspaceColor(this.model.color)) {
+				customColor = this.model.color;
+			}
 			const choices = radios();
 			// Without a custom color, only the palette shows
 			const shown = shownCustomColor();
