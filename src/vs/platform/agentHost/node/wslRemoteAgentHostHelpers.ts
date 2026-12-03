@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as cp from 'child_process';
+import { Readable } from 'stream';
 import { join } from '../../../base/common/path.js';
 import { TelemetryConfiguration } from '../../telemetry/common/telemetry.js';
 import { AgentHostTelemetryLevelEnvKey } from '../common/agentHostTelemetryEnv.js';
@@ -14,8 +15,11 @@ import {
 	DETECT_MUSL_COMMAND,
 	extractAgentHostWebSocketURL,
 	getRemoteCLIBin,
+	getRemoteCLIDataDir,
 	getRemoteCLIInstallRoot,
+	shellEscape,
 	validateAgentHostTelemetryLevel,
+	validateCommit,
 	validateShellToken,
 } from './sshRemoteAgentHostHelpers.js';
 
@@ -55,8 +59,8 @@ export async function isWSLSupported(): Promise<boolean> {
 export interface IRunWslCommandOptions {
 	readonly timeout?: number;
 	readonly distro?: string;
-	/** Bytes written to the command's stdin, which is closed afterwards. */
-	readonly input?: Uint8Array;
+	/** Bytes or a readable stream written to the command's stdin, which is closed afterwards. */
+	readonly input?: Uint8Array | Readable;
 }
 
 export interface IRunWslCommandResult {
@@ -77,31 +81,51 @@ export interface IRunWslCommandResult {
 export function runWslCommand(args: readonly string[], options?: IRunWslCommandOptions): Promise<IRunWslCommandResult> {
 	return new Promise((resolve, reject) => {
 		const fullArgs = options?.distro ? ['-d', options.distro, ...args] : [...args];
+		const inputStream = options?.input
+			? (options.input instanceof Uint8Array ? Readable.from([options.input]) : options.input)
+			: undefined;
 		const child = cp.spawn(getWslExePath(), fullArgs, {
 			env: { ...process.env, WSL_UTF8: '1' },
 			windowsHide: true,
-			stdio: [options?.input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+			stdio: [inputStream ? 'pipe' : 'ignore', 'pipe', 'pipe'],
 		});
-		if (options?.input) {
-			// The exit code reports why a command stopped reading its input early.
-			child.stdin?.on('error', () => { });
-			child.stdin?.end(options.input);
-		}
 
 		const stdoutChunks: Buffer[] = [];
 		const stderrChunks: Buffer[] = [];
 		let settled = false;
+
+		const cleanupInput = () => inputStream?.destroy();
 
 		const timeout = setTimeout(() => {
 			if (settled) {
 				return;
 			}
 			settled = true;
+			cleanupInput();
 			try {
 				child.kill('SIGKILL');
 			} catch { /* ignore */ }
 			reject(new Error(`wsl.exe ${fullArgs.join(' ')} timed out after ${options?.timeout ?? 30_000}ms`));
 		}, options?.timeout ?? 30_000);
+
+		if (inputStream) {
+			// The exit code reports why a command stopped reading its input early (e.g. target already existed).
+			child.stdin?.on('error', cleanupInput);
+			inputStream.on('error', err => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				clearTimeout(timeout);
+				try {
+					child.kill('SIGKILL');
+				} catch { /* ignore */ }
+				reject(err);
+			});
+			if (child.stdin) {
+				inputStream.pipe(child.stdin);
+			}
+		}
 
 		child.stdout?.on('data', chunk => stdoutChunks.push(chunk));
 		child.stderr?.on('data', chunk => stderrChunks.push(chunk));
@@ -112,6 +136,7 @@ export function runWslCommand(args: readonly string[], options?: IRunWslCommandO
 			}
 			settled = true;
 			clearTimeout(timeout);
+			cleanupInput();
 			reject(err);
 		});
 
@@ -121,6 +146,7 @@ export function runWslCommand(args: readonly string[], options?: IRunWslCommandO
 			}
 			settled = true;
 			clearTimeout(timeout);
+			cleanupInput();
 			resolve({
 				stdout: decodeWslOutput(Buffer.concat(stdoutChunks)),
 				stderr: decodeWslOutput(Buffer.concat(stderrChunks)),
@@ -266,30 +292,49 @@ export interface IWSLDistroProbe {
 	readonly missingLibraries: readonly string[];
 	/** Whether the distribution has Alpine's `apk` package manager, which can install missing libraries. */
 	readonly hasApk: boolean;
+	/** Whether the `flock` executable is available for safe host-side server pre-install. */
+	readonly hasFlock: boolean;
+	/** Whether a non-musl distro also has a musl loader installed (CLI PreReqChecker may select Alpine if glibc is too old). */
+	readonly hasMuslLoaderOnGnu: boolean;
+	/** Whether `VSCODE_CLI_UPDATE_URL` is set in the distro's environment. */
+	readonly hasCustomUpdateUrl: boolean;
+	/** Server cache folder names (e.g. `Insiders-<commit>`) extracted and indexed in `lru.json` under `<cliDataDir>/servers`. */
+	readonly installedServers: readonly string[];
 }
 
 /**
  * Compose the POSIX `sh` script that reports, one `key=value` per line, the
- * platform for picking the CLI build, whether the CLI at `cliBin` runs (a CLI
- * of the wrong platform or libc doesn't and is replaced), and which libraries
- * the server needs are missing on musl and whether `apk` can install them.
+ * platform for picking the CLI and server builds, whether the CLI at `cliBin`
+ * runs (a CLI of the wrong platform or libc doesn't and is replaced), which
+ * libraries the server needs are missing on musl and whether `apk` can install
+ * them, whether host server pre-install prerequisites (`flock`, unambiguous
+ * ABI, default update endpoint) hold, and which server versions are already
+ * installed and indexed in the CLI server cache.
  */
-export function composeDistroProbeScript(cliBin: string): string {
-	return [
+export function composeDistroProbeScript(cliBin: string, serverDataFolderName?: string): string {
+	const commands = [
 		'printf \'os=%s\\n\' "$(uname -s)"',
 		'printf \'arch=%s\\n\' "$(uname -m)"',
 		`libc=$(${DETECT_MUSL_COMMAND})`,
 		'printf \'libc=%s\\n\' "$libc"',
-		`if [ "$libc" = musl ]; then for lib in ${WSL_MUSL_SERVER_LIBRARIES.join(' ')}; do [ -e "/usr/lib/$lib" ] || [ -e "/lib/$lib" ] || printf 'missing=%s\\n' "$lib"; done; fi`,
+		`if [ "$libc" = musl ]; then for lib in ${WSL_MUSL_SERVER_LIBRARIES.join(' ')}; do [ -e "/usr/lib/$lib" ] || [ -e "/lib/$lib" ] || printf 'missing=%s\\n' "$lib"; done; elif [ -e /lib/ld-musl-x86_64.so.1 ] || [ -e /lib/ld-musl-aarch64.so.1 ]; then echo musl_loader=yes; fi`,
 		'if command -v apk >/dev/null 2>&1; then echo apk=yes; fi',
+		'if command -v flock >/dev/null 2>&1; then echo flock=yes; fi',
+		'if [ -n "${VSCODE_CLI_UPDATE_URL:-}" ]; then echo custom_update_url=yes; fi',
 		`if ${cliBin} --version >/dev/null 2>&1; then echo cli=ok; fi`,
-	].join('; ');
+	];
+	if (serverDataFolderName) {
+		const serversDir = `${getRemoteCLIDataDir(serverDataFolderName)}/servers`;
+		commands.push(`for d in ${serversDir}/*; do case "$d" in *.staging-*) continue ;; esac; name="\${d##*/}"; if [ -d "$d/server" ] && grep -qF "\\"$name\\"" ${serversDir}/lru.json 2>/dev/null; then printf 'server=%s\\n' "$name"; fi; done`);
+	}
+	return commands.join('; ');
 }
 
 /** Parse the output of {@link composeDistroProbeScript}. */
 export function parseDistroProbe(output: string): IWSLDistroProbe {
 	const values = new Map<string, string>();
 	const missingLibraries: string[] = [];
+	const installedServers: string[] = [];
 	for (const line of output.split(/\r\n|\r|\n/)) {
 		const separator = line.indexOf('=');
 		if (separator <= 0) {
@@ -299,6 +344,8 @@ export function parseDistroProbe(output: string): IWSLDistroProbe {
 		const value = line.slice(separator + 1).trim();
 		if (key === 'missing') {
 			missingLibraries.push(value);
+		} else if (key === 'server' && value) {
+			installedServers.push(value);
 		} else {
 			values.set(key, value);
 		}
@@ -310,7 +357,115 @@ export function parseDistroProbe(output: string): IWSLDistroProbe {
 		cliRunnable: values.get('cli') === 'ok',
 		missingLibraries,
 		hasApk: values.get('apk') === 'yes',
+		hasFlock: values.get('flock') === 'yes',
+		hasMuslLoaderOnGnu: values.get('musl_loader') === 'yes',
+		hasCustomUpdateUrl: values.get('custom_update_url') === 'yes',
+		installedServers,
 	};
+}
+
+/**
+ * Returns the update-service headless server artifact segment for a Linux/Alpine
+ * platform, matching `cli/src/update_service.rs::Platform::headless`. Returns
+ * `undefined` for unsupported architectures (such as `armhf`).
+ */
+export function getServerDownloadArtifact(os: string, arch: string): string | undefined {
+	if (os === 'linux' && arch === 'x64') {
+		return 'server-linux-x64';
+	}
+	if (os === 'linux' && arch === 'arm64') {
+		return 'server-linux-arm64';
+	}
+	if (os === 'alpine' && arch === 'x64') {
+		return 'server-linux-alpine';
+	}
+	if (os === 'alpine' && arch === 'arm64') {
+		return 'server-alpine-arm64';
+	}
+	return undefined;
+}
+
+/** URL of the commit-pinned headless server archive on the VS Code update service. */
+export function buildServerDownloadUrl(artifact: string, quality: string, commit: string): string {
+	const base = 'https://update.code.visualstudio.com';
+	const a = validateShellToken(artifact, 'artifact');
+	const q = validateShellToken(quality, 'quality');
+	const c = validateCommit(commit);
+	return `${base}/commit:${c}/${a}/${q}`;
+}
+
+/** URL that resolves the latest server commit JSON for a headless server artifact. */
+export function buildLatestServerVersionUrl(artifact: string, quality: string): string {
+	const base = 'https://update.code.visualstudio.com';
+	const a = validateShellToken(artifact, 'artifact');
+	const q = validateShellToken(quality, 'quality');
+	return `${base}/api/latest/${a}/${q}`;
+}
+
+/**
+ * Folder name used by the VS Code CLI's `DownloadCache` under
+ * `<cliDataDir>/servers/`, matching `cli/src/tunnels/paths.rs::get_server_folder_name`
+ * and `cli/src/options.rs::Quality::get_capitalized_name`.
+ */
+export function getRemoteServerCacheFolderName(quality: string, commit: string): string {
+	const q = validateShellToken(quality, 'quality').toLowerCase();
+	const c = validateCommit(commit);
+	switch (q) {
+		case 'stable': return `Stable-${c}`;
+		case 'exploration': return `Exploration-${c}`;
+		default: return `Insiders-${c}`;
+	}
+}
+
+/**
+ * Compose the POSIX `sh` script that installs a headless VS Code Server from
+ * the `.tar.gz` archive on its stdin into the CLI's server cache
+ * (`<cliDataDir>/servers/<Quality>-<commit>/server`). Uses the same per-entry
+ * `flock` path as `cli/src/download_cache.rs` so concurrent installs never race,
+ * unwraps the archive's single top-level directory without relying on GNU tar's
+ * `--strip-components`, and records the entry in `lru.json` so offline launches
+ * still find it.
+ */
+export function composeServerInstallScript(serverDataFolderName: string, quality: string, commit: string): string {
+	const serversDir = `${getRemoteCLIDataDir(serverDataFolderName)}/servers`;
+	const cacheName = getRemoteServerCacheFolderName(quality, commit);
+	return [
+		'set -eu',
+		`servers_dir=${serversDir}`,
+		`cache_name=${shellEscape(cacheName)}`,
+		'target="$servers_dir/$cache_name"',
+		'ensure_lru() {',
+		'  lru="$servers_dir/lru.json"',
+		'  (',
+		'    if [ ! -s "$lru" ]; then',
+		'      printf \'["%s"]\' "$cache_name" > "$lru.tmp.$$" && mv -f "$lru.tmp.$$" "$lru"',
+		'    elif ! grep -qF "\\"$cache_name\\"" "$lru" 2>/dev/null; then',
+		'      content=$(cat "$lru")',
+		'      case "$content" in',
+		'        \'[]\') printf \'["%s"]\' "$cache_name" > "$lru.tmp.$$" && mv -f "$lru.tmp.$$" "$lru" ;;',
+		'        \'[\'*\']\') printf \'["%s",%s\' "$cache_name" "${content#\\[}" > "$lru.tmp.$$" && mv -f "$lru.tmp.$$" "$lru" ;;',
+		'      esac',
+		'    fi',
+		'  ) 2>/dev/null || true',
+		'}',
+		'command -v flock >/dev/null 2>&1 || { echo "Server pre-install requires flock" >&2; exit 1; }',
+		'mkdir -p "$servers_dir/.locks"',
+		'exec 9>>"$servers_dir/.locks/$cache_name"',
+		'flock 9',
+		'if [ -d "$target/server" ]; then ensure_lru; exit 0; fi',
+		// Matches cli/src/download_cache.rs staging naming so either side cleans orphaned attempts under the lock.
+		'rm -rf -- "$servers_dir/$cache_name.staging-"*',
+		'staging=$(mktemp -d "$servers_dir/$cache_name.staging-XXXXXX")',
+		'trap \'rm -rf -- "$staging"\' EXIT',
+		'mkdir -p "$staging/extract"',
+		'tar -xzf - -C "$staging/extract"',
+		'set -- "$staging/extract"/*',
+		'if [ "$#" -eq 1 ] && [ -d "$1" ]; then mv "$1" "$staging/server"; rmdir "$staging/extract"; else mv "$staging/extract" "$staging/server"; fi',
+		'test -d "$staging/server/bin"',
+		'if [ -e "$target" ]; then if [ -d "$target/server" ]; then ensure_lru; exit 0; fi; rm -rf -- "$target"; fi',
+		'mv -T "$staging" "$target"',
+		'ensure_lru',
+	].join('\n');
 }
 
 /**

@@ -7,8 +7,14 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { TelemetryConfiguration } from '../../../telemetry/common/telemetry.js';
 import {
+	buildLatestServerVersionUrl,
+	buildServerDownloadUrl,
 	composeAgentHostBootstrapScript,
+	composeDistroProbeScript,
+	composeServerInstallScript,
 	decodeWslOutput,
+	getRemoteServerCacheFolderName,
+	getServerDownloadArtifact,
 	parseDistroProbe,
 	parseRunningDistros,
 	parseWslListVerbose,
@@ -106,14 +112,68 @@ suite('WSL Remote Agent Host Helpers', () => {
 	});
 
 	suite('parseDistroProbe', () => {
-		test('parses musl, missing libraries and a CLI that does not run, ignoring unrelated output', () => {
+		test('parses musl, missing libraries, pre-install capabilities, installed servers and a CLI that does not run, ignoring unrelated output', () => {
 			assert.deepStrictEqual({
-				alpine: parseDistroProbe('os=Linux\r\narch=x86_64\nlibc=musl\nmissing=libstdc++.so.6\nmissing=libgcc_s.so.1\napk=yes\n'),
-				ubuntu: parseDistroProbe('note: profile output\nos=Linux\narch=aarch64\nlibc=\ncli=ok\n'),
+				alpine: parseDistroProbe('os=Linux\r\narch=x86_64\nlibc=musl\nmissing=libstdc++.so.6\nmissing=libgcc_s.so.1\napk=yes\nflock=yes\n'),
+				ubuntu: parseDistroProbe('note: profile output\nos=Linux\narch=aarch64\nlibc=\nmusl_loader=yes\ncustom_update_url=yes\ncli=ok\nserver=Insiders-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'),
 			}, {
-				alpine: { unameS: 'Linux', unameM: 'x86_64', libc: 'musl', cliRunnable: false, missingLibraries: ['libstdc++.so.6', 'libgcc_s.so.1'], hasApk: true },
-				ubuntu: { unameS: 'Linux', unameM: 'aarch64', libc: '', cliRunnable: true, missingLibraries: [], hasApk: false },
+				alpine: { unameS: 'Linux', unameM: 'x86_64', libc: 'musl', cliRunnable: false, missingLibraries: ['libstdc++.so.6', 'libgcc_s.so.1'], hasApk: true, hasFlock: true, hasMuslLoaderOnGnu: false, hasCustomUpdateUrl: false, installedServers: [] },
+				ubuntu: { unameS: 'Linux', unameM: 'aarch64', libc: '', cliRunnable: true, missingLibraries: [], hasApk: false, hasFlock: false, hasMuslLoaderOnGnu: true, hasCustomUpdateUrl: true, installedServers: ['Insiders-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
 			});
+		});
+	});
+
+	suite('server download and install helpers', () => {
+		test('maps Linux and Alpine platforms to update-service headless server artifacts', () => {
+			assert.deepStrictEqual({
+				linuxX64: getServerDownloadArtifact('linux', 'x64'),
+				linuxArm64: getServerDownloadArtifact('linux', 'arm64'),
+				alpineX64: getServerDownloadArtifact('alpine', 'x64'),
+				alpineArm64: getServerDownloadArtifact('alpine', 'arm64'),
+				armhf: getServerDownloadArtifact('linux', 'armhf'),
+			}, {
+				linuxX64: 'server-linux-x64',
+				linuxArm64: 'server-linux-arm64',
+				alpineX64: 'server-linux-alpine',
+				alpineArm64: 'server-alpine-arm64',
+				armhf: undefined,
+			});
+		});
+
+		test('builds server download URLs, latest version URLs, and CLI cache folder names', () => {
+			const commit = 'a'.repeat(40);
+			assert.deepStrictEqual({
+				downloadUrl: buildServerDownloadUrl('server-linux-x64', 'stable', commit),
+				latestUrl: buildLatestServerVersionUrl('server-linux-alpine', 'insider'),
+				stableFolder: getRemoteServerCacheFolderName('stable', commit),
+				insiderFolder: getRemoteServerCacheFolderName('insider', commit),
+				explorationFolder: getRemoteServerCacheFolderName('exploration', commit),
+			}, {
+				downloadUrl: `https://update.code.visualstudio.com/commit:${commit}/server-linux-x64/stable`,
+				latestUrl: 'https://update.code.visualstudio.com/api/latest/server-linux-alpine/insider',
+				stableFolder: `Stable-${commit}`,
+				insiderFolder: `Insiders-${commit}`,
+				explorationFolder: `Exploration-${commit}`,
+			});
+		});
+
+		test('composes distro probe and server install scripts targeting the CLI server cache', () => {
+			const commit = 'b'.repeat(40);
+			const probeScript = composeDistroProbeScript(`~/.vscode-server/code-${commit}`, '.vscode-server');
+			const installScript = composeServerInstallScript('.vscode-server', 'stable', commit);
+
+			assert.ok(probeScript.includes('case "$d" in *.staging-*) continue ;; esac'));
+			assert.ok(probeScript.includes('grep -qF "\\"$name\\"" ~/.vscode-server/cli/servers/lru.json'));
+			assert.ok(probeScript.includes('if command -v flock >/dev/null 2>&1; then echo flock=yes; fi'));
+			assert.ok(probeScript.includes('if [ -n "${VSCODE_CLI_UPDATE_URL:-}" ]; then echo custom_update_url=yes; fi'));
+			assert.ok(installScript.includes('servers_dir=~/.vscode-server/cli/servers'));
+			assert.ok(installScript.includes(`cache_name='Stable-${commit}'`));
+			assert.ok(installScript.includes('command -v flock >/dev/null 2>&1'));
+			assert.ok(installScript.includes('rm -rf -- "$servers_dir/$cache_name.staging-"*'));
+			assert.ok(installScript.includes('staging=$(mktemp -d "$servers_dir/$cache_name.staging-XXXXXX")'));
+			assert.ok(installScript.includes('if [ -d "$target/server" ]; then ensure_lru; exit 0; fi'));
+			assert.ok(installScript.includes('mv -T "$staging" "$target"'));
+			assert.ok(installScript.includes(`'['*']')`));
 		});
 	});
 
