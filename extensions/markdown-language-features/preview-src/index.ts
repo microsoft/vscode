@@ -572,7 +572,14 @@ function revealDiffChange(line: number, lineCount: number): void {
 			clearTimeout(scrollDisabledTimer);
 		}
 		scrollDisabledTimer = window.setTimeout(() => { scrollDisabledCount = 0; }, 100);
-		revealSourceLine(line, documentVersion);
+		const targetElement = getDiffChangeElement(line, lineCount);
+		if (targetElement) {
+			const margin = Math.round(window.innerHeight / 4);
+			const scrollTop = Math.max(0, window.scrollY + targetElement.getBoundingClientRect().top - margin);
+			window.scroll(window.scrollX, scrollTop);
+		} else {
+			revealSourceLine(line, documentVersion);
+		}
 		highlightDiffChange(line, lineCount);
 	});
 }
@@ -586,9 +593,7 @@ function highlightDiffChange(line: number, lineCount: number): void {
 	currentDiffChangeElement?.classList.remove('code-line-diff-current');
 	currentDiffChangeElement = undefined;
 
-	const [targetElement] = lineCount > 0
-		? getModificationChangeElements(line, lineCount)
-		: getDeletionChangeElements(line);
+	const targetElement = getDiffChangeElement(line, lineCount);
 	if (!targetElement) {
 		return;
 	}
@@ -600,6 +605,13 @@ function highlightDiffChange(line: number, lineCount: number): void {
 		currentDiffChangeElement = undefined;
 		currentDiffChangeTimer = undefined;
 	}, 1500);
+}
+
+function getDiffChangeElement(line: number, lineCount: number): HTMLElement | undefined {
+	const [targetElement] = lineCount > 0
+		? getModificationChangeElements(line, lineCount)
+		: getDeletionChangeElements(line);
+	return targetElement;
 }
 
 function getModificationChangeElements(modifiedLine: number, modifiedLineCount: number): readonly HTMLElement[] {
