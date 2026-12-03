@@ -26,7 +26,7 @@ import { registerAutomationHistoryFixtureMenus, setupModalHistoryServices, table
 
 registerAutomationHistoryFixtureMenus();
 
-type FeedbackState = 'catalogue' | 'all' | 'failedSession' | 'ranOnce' | 'neverRan';
+type FeedbackState = 'catalogue' | 'all' | 'failedSession' | 'ranOnce' | 'neverRan' | 'ended';
 
 const hour = 60 * 60 * 1000;
 const schedule = (interval: IAutomationSchedule['interval'], overrides: Partial<IAutomationSchedule> = {}): IAutomationSchedule => ({ interval, scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1, ...overrides });
@@ -53,6 +53,8 @@ function feedbackData(now: number) {
 		tableAutomation('flaky-sweep', 'Weekend flaky-test sweep', { schedule: schedule('cron', { cronExpression: '0 */3 * * 0,6', cronTimeZone: 'America/Los_Angeles' }), enabled: false }),
 		tableAutomation('docs', 'Docs link checker', { schedule: schedule('manual') }),
 		tableAutomation('audit', 'Dependency audit', { schedule: schedule('weekly', { scheduleDay: 1 }), target: devBox, createdAt: ago(30), updatedAt: ago(30) }),
+		// Still saved as on: its end date passed while Dev Box was unreachable, so the host hasn't reported turning it off.
+		tableAutomation('freeze', 'Code freeze reminder', { schedule: schedule('weekdays', { scheduleHour: 17 }), target: devBox, disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate, date: ago(48) }] }),
 		tableAutomation('cleanup', 'Stale branch cleanup', { enabled: false, disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate, date: ago(72) }] }),
 	];
 	const runs: IAutomationRun[] = [
@@ -63,6 +65,7 @@ function feedbackData(now: number) {
 		{ id: 'run-tag-preview', automationId: 'tag-preview', status: 'failed', trigger: 'schedule', startedAt: ago(5), completedAt: ago(4.9) },
 		{ id: 'run-flaky-sweep', automationId: 'flaky-sweep', status: 'failed', trigger: 'schedule', startedAt: ago(80), completedAt: ago(79.9) },
 		{ id: 'run-docs', automationId: 'docs', status: 'completed', trigger: 'manual', startedAt: ago(24), completedAt: ago(23.8) },
+		{ id: 'run-freeze', automationId: 'freeze', status: 'completed', trigger: 'schedule', startedAt: ago(60), completedAt: ago(59.9) },
 	];
 	return { automations, runs };
 }
@@ -75,10 +78,10 @@ async function render(ctx: ComponentFixtureContext, state: FeedbackState): Promi
 	automations.automations.set(catalogue, undefined);
 	automations.unavailableProviders.set([{ id: 'devbox', label: 'Dev Box', unavailableReasonCode: 'disconnected' }], undefined);
 	// The host removes Update from one-time automations after their run, and a disconnected host accepts nothing.
-	for (const id of ['cut-branch', 'tag-preview', 'audit']) {
+	for (const id of ['cut-branch', 'tag-preview', 'audit', 'freeze']) {
 		automations.locked.add(id);
 	}
-	automations.unrunnable.add('audit');
+	automations.unrunnable.add('audit').add('freeze');
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
 		additionalServices: reg => {
@@ -127,6 +130,11 @@ async function render(ctx: ComponentFixtureContext, state: FeedbackState): Promi
 		select('Dependency audit');
 		await waitForFixtureDomCondition(ctx.container, () => ctx.container.querySelector('.automations-modal-detail:not([hidden]) .automations-modal-panel-title')?.textContent === 'Dependency audit', ctx.disposableStore);
 		focusTable();
+	} else if (state === 'ended') {
+		select('Code freeze reminder');
+		await waitForFixtureDomCondition(ctx.container, () => ctx.container.querySelector('.automations-modal-detail:not([hidden]) .automations-modal-panel-title')?.textContent === 'Code freeze reminder'
+			&& !!ctx.container.querySelector('.automations-modal-history .session-title'), ctx.disposableStore);
+		focusTable();
 	}
 	widget.layout();
 }
@@ -137,4 +145,5 @@ export default defineThemedFixtureGroup({ path: 'sessions/automations/modalFeedb
 	FailedSession: defineComponentFixture({ additionalThemes: ['darkHighContrast', 'lightHighContrast'], render: ctx => render(ctx, 'failedSession') }),
 	RanOnce: defineComponentFixture({ render: ctx => render(ctx, 'ranOnce') }),
 	NeverRan: defineComponentFixture({ render: ctx => render(ctx, 'neverRan') }),
+	Ended: defineComponentFixture({ render: ctx => render(ctx, 'ended') }),
 });

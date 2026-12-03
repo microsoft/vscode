@@ -35,10 +35,10 @@ export interface AutomationRow {
 	readonly target: string;
 	readonly lastRun: string;
 	readonly lastRunTime: string;
-	/** On, Off or Ran once. */
+	/** On, Off, Ended or Ran once. */
 	readonly enabled: string;
 	readonly activity: AutomationActivity;
-	/** The On control shows the real state but cannot be changed right now. */
+	/** The On control shows the saved state but cannot be changed right now. */
 	readonly locked: boolean;
 	/** Why the On control looks as it does. */
 	readonly enablementReason: string | undefined;

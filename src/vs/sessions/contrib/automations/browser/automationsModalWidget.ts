@@ -14,7 +14,7 @@ import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scro
 import { IVerticalSashLayoutProvider, Orientation, Sash, SashState } from '../../../../base/browser/ui/sash/sash.js';
 import { Switch } from '../../../../base/browser/ui/toggle/switch.js';
 import { ActionRunner } from '../../../../base/common/actions.js';
-import { disposableTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
+import { disposableTimeout, IntervalTimer, RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
@@ -84,7 +84,7 @@ import './media/automationsModal.css';
 
 type AutomationsModalPage = 'automations' | 'runs' | 'templates';
 
-/** Enabled shows automations that can still run, Disabled those that are off, ended or already ran once. */
+/** Enabled shows automations that are on and haven't ended, Disabled those that are off, ended or already ran once. */
 type AutomationStateFilter = 'enabled' | 'disabled' | 'all';
 
 interface IAutomationsModalStatusItem {
@@ -178,7 +178,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private userRefresh: Promise<void> | undefined;
 	private readonly refreshing = observableValue(this, false);
 	private readonly refreshError = observableValue<string | undefined>(this, undefined);
-	/** Recomputes times that depend on the clock, such as computed next runs. */
+	/** Recomputes what depends on the clock, such as computed next runs and passed end dates. */
 	private readonly clock = observableSignal(this);
 	private remoteStatus: {
 		readonly managementEnabled: boolean;
@@ -341,7 +341,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		this.topbar = dom.append(this.main, dom.$('.automations-modal-topbar', { role: 'toolbar', 'aria-label': localize('automations.modal.filters', "Automation filters") }));
 		this.segmentsContainer = dom.append(this.topbar, dom.$('.automations-modal-segments', { role: 'radiogroup', 'aria-label': localize('automations.modal.filter', "Filter automations by state") }));
 		const segments: readonly [AutomationStateFilter, string, string][] = [
-			['enabled', localize('automations.modal.onlyEnabled', "Enabled"), localize('automations.modal.onlyEnabledDescription', "Automations that are on and can still run, including ones on a host that is offline right now")],
+			['enabled', localize('automations.modal.onlyEnabled', "Enabled"), localize('automations.modal.onlyEnabledDescription', "Automations that are on and haven't ended, including ones on a host VS Code can't reach right now")],
 			['disabled', localize('automations.modal.onlyDisabled', "Disabled"), localize('automations.modal.onlyDisabledDescription', "Automations that are off, have ended, or ran once and won't run again")],
 			['all', localize('automations.modal.anyState', "All"), localize('automations.modal.anyStateDescription', "Every automation")],
 		];
@@ -643,10 +643,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				this.renderTemplates(plugins);
 			}
 		}));
-		const refreshScheduler = this._register(new RunOnceScheduler(() => {
-			this.clock.trigger(undefined);
-			void refresh();
-		}, 60_000));
+		const refreshScheduler = this._register(new RunOnceScheduler(() => void refresh(), 60_000));
 		const refresh = async (): Promise<void> => {
 			refreshScheduler.cancel();
 			await this.refresh();
@@ -661,6 +658,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				refreshScheduler.schedule();
 			}
 		}));
+		// The clock keeps the same cadence on its own, so end dates pass on time even while a refresh is stuck.
+		this._register(new IntervalTimer()).cancelAndSet(() => this.clock.trigger(undefined), 60_000, dom.getWindow(this.domNode));
 		this.showPage('automations');
 		void refresh();
 	}
@@ -975,7 +974,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				text: unavailable.length === 1 ? this.shortProviderStatus(unavailable[0]) : localize('automations.modal.status.hosts', "{0} hosts are unavailable", unavailable.length),
 				details: [
 					...getUnavailableAutomationsReasons(unavailable),
-					...(unreachable ? [localize('automations.modal.status.keepRunning', "Automations that are on keep running on a host while VS Code can't reach it.")] : []),
+					...(unreachable ? [localize('automations.modal.status.unreachable', "Enabled schedules can continue on a host VS Code can't reach, as long as the host is running. Reconnect to see their current state.")] : []),
 					recover,
 				].join('\n'),
 			});
@@ -984,7 +983,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			items.push({
 				severity: 'warning',
 				text: localize('automations.modal.status.remotes', "{0}/{1} remotes connected", connected, tunnels),
-				details: localize('automations.modal.status.remotesDetails', "Automations on remotes that aren't connected keep running there. Reconnect them in Manage Remotes to see their latest state and change them."),
+				details: localize('automations.modal.status.remotesDetails', "Enabled automations on remotes that aren't connected can continue there while the remote is running. Reconnect them in Manage Remotes to see their current state and change them."),
 			});
 		}
 		if (cloudDisabled && this.category === 'cloud') {
@@ -1602,13 +1601,14 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		const endDate = getAutomationAfterDate(automation.disableConditions);
 		const nextRun = row.activity === 'completed' ? localize('automations.modal.factRanOnce', "Already ran, so it won't run again")
 			: row.activity === 'inactive' ? localize('automations.modal.factOff', "Off, so it won't run")
-				: row.nextRunTime !== undefined ? formatAutomationFullDateTime(row.nextRunTime)
-					: automation.schedule.interval === 'manual' ? localize('automations.modal.factManual', "Only when you run it") : undefined;
+				: row.activity === 'ended' && automation.schedule.interval !== 'manual' ? localize('automations.modal.factEndedNoRuns', "Ended, so it won't run on its schedule")
+					: row.nextRunTime !== undefined ? formatAutomationFullDateTime(row.nextRunTime)
+						: automation.schedule.interval === 'manual' ? localize('automations.modal.factManual', "Only when you run it") : undefined;
 		const facts: [string, string | undefined][] = [
 			[localize('automations.modal.factSchedule', "Schedule"), row.schedule],
 			[localize('automations.modal.factRunsOn', "Runs on"), row.target],
 			[localize('automations.modal.factNextRun', "Next run"), nextRun],
-			[endDate && Date.parse(endDate) < Date.now() ? localize('automations.modal.factEnded', "Turned off") : localize('automations.modal.factEnds', "Turns off"), endDate ? new Date(endDate).toLocaleDateString() : undefined],
+			[row.activity === 'ended' ? localize('automations.modal.factEndedOn', "Ended") : localize('automations.modal.factEnds', "Turns off"), endDate ? new Date(endDate).toLocaleDateString() : undefined],
 			[localize('automations.modal.factCreated', "Created"), automation.createdAt ? new Date(automation.createdAt).toLocaleDateString() : undefined],
 		];
 		for (const [index, [label, value]] of facts.entries()) {

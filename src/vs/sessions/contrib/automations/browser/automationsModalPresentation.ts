@@ -7,25 +7,33 @@ import { safeIntl } from '../../../../base/common/date.js';
 import { language } from '../../../../base/common/platform.js';
 import { localize } from '../../../../nls.js';
 import { describeAutomationCron, nextAutomationCronOccurrence } from '../../../../platform/agentHost/common/automationCron.js';
-import { getAutomationAfterDate } from '../../../../platform/agentHost/common/automationDisableConditions.js';
+import { getAutomationAfterDate, isAutomationAfterDateExpired } from '../../../../platform/agentHost/common/automationDisableConditions.js';
 import { IAutomationDescriptor, IAutomationRun, IAutomationSchedule } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationCatalogueState, IAutomationProviderDescriptor } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { automationTriggerSummary, hasAutomationEventTrigger } from '../../../../workbench/contrib/chat/common/automations/automationTriggers.js';
 import { automationScheduleToLocal, DAYS_OF_WEEK } from '../../../../workbench/contrib/chat/common/automations/schedule.js';
 
 /**
- * Whether an automation is switched on and can still run, switched off, or a one-time automation
- * whose single run the host has already admitted. A host that cannot be reached does not change it.
+ * What the saved definition and the clock say about an automation: switched on, switched off, past its end
+ * date, or a one-time automation whose single run the host has already admitted. A host that VS Code cannot
+ * reach does not change it, and a passed end date counts even before the host publishes that it turned the
+ * automation off.
  */
-export type AutomationActivity = 'active' | 'inactive' | 'completed';
+export type AutomationActivity = 'active' | 'inactive' | 'ended' | 'completed';
 
 /** A one-time automation keeps its enabled flag after its run is admitted, but never runs again. */
 export function isConsumedOneTimeAutomation(automation: IAutomationDescriptor): boolean {
 	return automation.schedule.interval === 'once' && automation.oneTimeRunId !== undefined;
 }
 
-export function getAutomationActivity(automation: IAutomationDescriptor): AutomationActivity {
-	return isConsumedOneTimeAutomation(automation) ? 'completed' : automation.enabled ? 'active' : 'inactive';
+export function getAutomationActivity(automation: IAutomationDescriptor, now = Date.now()): AutomationActivity {
+	if (isConsumedOneTimeAutomation(automation)) {
+		return 'completed';
+	}
+	if (isAutomationAfterDateExpired(automation.disableConditions, now)) {
+		return 'ended';
+	}
+	return automation.enabled ? 'active' : 'inactive';
 }
 
 const shortDateTime = safeIntl.DateTimeFormat(language, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -84,11 +92,11 @@ function computeNextRun(schedule: IAutomationSchedule, now: number): number | un
 
 /**
  * When an automation will next run on its own: the host's reported time, the one-time instant, or, for
- * schedules with an explicit time zone, the computed occurrence. Undefined when it is off, already ran
- * once, runs only manually, or would run after its end date.
+ * schedules with an explicit time zone, the computed occurrence. Undefined when it is off, has ended,
+ * already ran once, runs only manually, or would run after its end date.
  */
 export function getAutomationNextRun(automation: IAutomationDescriptor, now = Date.now()): number | undefined {
-	if (getAutomationActivity(automation) !== 'active') {
+	if (getAutomationActivity(automation, now) !== 'active') {
 		return undefined;
 	}
 	const schedule = automation.schedule;
@@ -170,17 +178,21 @@ export function getAutomationScheduleSummary(automation: IAutomationDescriptor, 
 	} else if (schedule.interval === 'daily' || schedule.interval === 'weekdays' || schedule.interval === 'weekly') {
 		lines.push(localize('automations.modal.schedule.hostLocal', "Uses the time zone of the computer that runs it."));
 	}
-	const activity = getAutomationActivity(automation);
-	if (activity === 'inactive' && schedule.interval !== 'manual') {
-		lines.push(localize('automations.modal.schedule.off', "Off, so it won't run on its schedule."));
-	} else if (nextRun !== undefined && schedule.interval !== 'once') {
-		lines.push(localize('automations.modal.schedule.next', "Next run: {0}", formatAutomationFullDateTime(nextRun)));
-	}
+	const activity = getAutomationActivity(automation, now);
 	const endDate = parseTime(getAutomationAfterDate(automation.disableConditions));
-	if (endDate !== undefined) {
-		lines.push(endDate <= now
+	if (activity === 'ended' && endDate !== undefined) {
+		lines.push(schedule.interval === 'manual'
 			? localize('automations.modal.schedule.ended', "Its end date passed on {0}.", shortDate.value.format(endDate))
-			: localize('automations.modal.schedule.ends', "Turns off after {0}.", shortDate.value.format(endDate)));
+			: localize('automations.modal.schedule.endedNoRuns', "Its end date passed on {0}, so it won't run on its schedule.", shortDate.value.format(endDate)));
+	} else {
+		if (activity === 'inactive' && schedule.interval !== 'manual') {
+			lines.push(localize('automations.modal.schedule.off', "Off, so it won't run on its schedule."));
+		} else if (nextRun !== undefined && schedule.interval !== 'once') {
+			lines.push(localize('automations.modal.schedule.next', "Next run: {0}", formatAutomationFullDateTime(nextRun)));
+		}
+		if (endDate !== undefined) {
+			lines.push(localize('automations.modal.schedule.ends', "Turns off after {0}.", shortDate.value.format(endDate)));
+		}
 	}
 	return { label, details: lines.join('\n'), nextRun };
 }
@@ -200,23 +212,31 @@ export interface IAutomationEnablementPresentation {
 	readonly activity: AutomationActivity;
 	/** The automation exists, but its On control cannot be changed right now. */
 	readonly locked: boolean;
-	/** On, Off or Ran once. */
+	/** On, Off, Ended or Ran once. */
 	readonly state: string;
 	/** Why the control looks as it does, for hovers and accessible text. */
 	readonly reason: string | undefined;
 }
 
+/**
+ * Why a host's automation can't be changed. While VS Code can't reach a host it knows only the saved
+ * state, not whether the host is running it, so this never calls an automation off for that reason.
+ */
 function describeUnavailableProvider(provider: IAutomationProviderDescriptor, activity: AutomationActivity): string {
 	const host = provider.label;
 	switch (provider.unavailableReasonCode) {
 		case 'disconnected':
 			return activity === 'active'
-				? localize('automations.modal.lock.disconnectedOn', "It keeps running on {0}. You can change it when {0} reconnects.", host)
-				: localize('automations.modal.lock.disconnectedOff', "You can turn it on when {0} reconnects.", host);
+				? localize('automations.modal.lock.disconnectedOn', "It is still enabled on {0}. Reconnect to see its current state or change it.", host)
+				: activity === 'inactive'
+					? localize('automations.modal.lock.disconnectedOff', "Reconnect to {0} to see its current state or turn it on.", host)
+					: localize('automations.modal.lock.disconnectedEnded', "Reconnect to {0} to see its current state or change it.", host);
 		case 'initializing':
 			return activity === 'active'
-				? localize('automations.modal.lock.connectingOn', "It keeps running on {0}. You can change it when {0} finishes connecting.", host)
-				: localize('automations.modal.lock.connectingOff', "You can turn it on when {0} finishes connecting.", host);
+				? localize('automations.modal.lock.connectingOn', "It is still enabled on {0}. You can see its current state or change it once {0} finishes connecting.", host)
+				: activity === 'inactive'
+					? localize('automations.modal.lock.connectingOff', "You can see its current state or turn it on once {0} finishes connecting.", host)
+					: localize('automations.modal.lock.connectingEnded', "You can see its current state or change it once {0} finishes connecting.", host);
 		case 'disabled':
 			return localize('automations.modal.lock.disabled', "Automations are turned off on {0}, so it doesn't run there until they're turned back on.", host);
 		case 'unsupported':
@@ -231,13 +251,13 @@ function describeUnavailableProvider(provider: IAutomationProviderDescriptor, ac
 }
 
 /**
- * Explains the On control: a one-time automation that already ran has nothing to switch, and a locked
- * control keeps showing the automation's real state, because a host that VS Code cannot reach keeps
- * running its enabled automations.
+ * Explains the On control: a one-time automation that already ran has nothing to switch, an automation
+ * whose end date passed reads Ended whatever its saved state, and a locked control keeps showing the saved
+ * state, which is all VS Code knows while it can't change it.
  */
 export function getAutomationEnablement(automation: IAutomationDescriptor, context: IAutomationEnablementContext): IAutomationEnablementPresentation {
-	const activity = getAutomationActivity(automation);
 	const now = context.now ?? Date.now();
+	const activity = getAutomationActivity(automation, now);
 	if (activity === 'completed') {
 		const ranAt = parseTime(context.oneTimeRun?.startedAt) ?? parseTime(automation.schedule.runAt);
 		return {
@@ -248,15 +268,18 @@ export function getAutomationEnablement(automation: IAutomationDescriptor, conte
 				: localize('automations.modal.enablement.completedAt', "This one-time automation already ran on {0} and won't run again, so there's nothing to turn on or off.", formatAutomationShortDateTime(ranAt, now)),
 		};
 	}
-	const state = activity === 'active' ? localize('automations.modal.state.on', "On") : localize('automations.modal.state.off', "Off");
+	const state = activity === 'active' ? localize('automations.modal.state.on', "On")
+		: activity === 'ended' ? localize('automations.modal.state.ended', "Ended")
+			: localize('automations.modal.state.off', "Off");
 	const endDate = parseTime(getAutomationAfterDate(automation.disableConditions));
+	const endedOn = activity === 'ended' ? endDate : undefined;
+	const ended = endedOn !== undefined
+		? localize('automations.modal.enablement.endedOn', "Its end date passed on {0}, so it no longer runs on its schedule.", shortDate.value.format(endedOn))
+		: undefined;
 	if (context.canUpdate) {
-		const reason = endDate === undefined ? undefined
-			: endDate <= now
-				? (activity === 'inactive'
-					? localize('automations.modal.enablement.ended', "It turned off when its end date passed on {0}. Turning it on removes the end date.", shortDate.value.format(endDate))
-					: localize('automations.modal.enablement.endedOn', "Its end date passed on {0}, so its host turns it off.", shortDate.value.format(endDate)))
-				: localize('automations.modal.enablement.ends', "Turns off after {0}.", shortDate.value.format(endDate));
+		const reason = endedOn !== undefined
+			? (automation.enabled ? ended : localize('automations.modal.enablement.ended', "It turned off when its end date passed on {0}. Turning it on removes the end date.", shortDate.value.format(endedOn)))
+			: endDate !== undefined ? localize('automations.modal.enablement.ends', "Turns off after {0}.", shortDate.value.format(endDate)) : undefined;
 		return { activity, locked: false, state, reason };
 	}
 	let reason: string;
@@ -273,7 +296,7 @@ export function getAutomationEnablement(automation: IAutomationDescriptor, conte
 	} else {
 		reason = localize('automations.modal.lock.other', "It can't be changed right now.");
 	}
-	return { activity, locked: true, state, reason };
+	return { activity, locked: true, state, reason: ended !== undefined ? localize('automations.modal.enablement.endedLocked', "{0} {1}", ended, reason) : reason };
 }
 
 export type AutomationSortColumn = 'name' | 'schedule' | 'target' | 'lastRun' | 'enabled';
@@ -361,14 +384,15 @@ function compareOptionalTimes(a: number | undefined, b: number | undefined, desc
 	return descending ? b - a : a - b;
 }
 
-const onFirstRank: Record<AutomationActivity, number> = { active: 0, inactive: 1, completed: 2 };
-const offFirstRank: Record<AutomationActivity, number> = { inactive: 0, completed: 1, active: 2 };
+const onFirstRank: Record<AutomationActivity, number> = { active: 0, inactive: 1, ended: 2, completed: 3 };
+const offFirstRank: Record<AutomationActivity, number> = { inactive: 0, ended: 1, completed: 2, active: 3 };
 
 /**
  * Orders the catalogue by a column. Schedule sorts by the next run and Last run by the latest run, with
- * rows that have neither last in both directions. On groups automations that are on, off, and one-time
- * automations that already ran (reversed groups for Off first), most recently run first within a group.
- * Every comparison ends with the name and the identity, so the order is deterministic.
+ * rows that have neither last in both directions. On first lists automations that are on, off, ended, then
+ * one-time automations that already ran; Off first lists off, ended, ran once, then on. Within a group the
+ * most recently run comes first. Every comparison ends with the name and the identity, so the order is
+ * deterministic.
  */
 export function compareAutomationSortItems(a: IAutomationSortItem, b: IAutomationSortItem, column: AutomationSortColumn, descending: boolean): number {
 	let order = 0;

@@ -919,9 +919,48 @@ suite('Automations modal table', () => {
 				runNow: container.querySelector<HTMLElement>('.automations-modal-detail-actions .monaco-button')?.classList.contains('disabled'),
 			},
 		}, {
-			remote: { checked: 'true', disabled: true, label: 'Automation Remote daily. On. It keeps running on Dev Box. You can change it when Dev Box reconnects.' },
+			remote: { checked: 'true', disabled: true, label: 'Automation Remote daily. On. It is still enabled on Dev Box. Reconnect to see its current state or change it.' },
 			once: { switches: 0, shown: '\u2014', schedule: true, summary: true, panelSwitchHidden: true, runNow: true },
 		});
+	});
+
+	test('an automation past its end date reads Ended and counts as Disabled while saved as on with its host unreachable, and moves there when its end date passes', async () => {
+		const clock = useFakeTimers({ now: Date.parse('2026-05-14T12:00:00Z'), toFake: ['Date', 'setInterval', 'clearInterval'] });
+		try {
+			const ends = (date: string) => [{ kind: AutomationDisableConditionKind.AfterDate, date }] as const;
+			const { container, automations, widget, names, filter, commands, updates } = setup(false, [
+				tableAutomation('on', 'On daily'),
+				tableAutomation('expired', 'Expired remote', { target: remoteTarget, disableConditions: ends('2026-05-12T12:00:00Z') }),
+				tableAutomation('expiring', 'Expiring daily', { disableConditions: ends('2026-05-14T12:00:30Z') }),
+			]);
+			automations.locked.add('expired');
+			automations.unavailableProviders.set([{ id: 'remote', label: 'Dev Box', unavailableReasonCode: 'disconnected' }], undefined);
+			const view = () => {
+				filter('enabled');
+				const enabled = names();
+				filter('disabled');
+				const disabled = names();
+				filter('all');
+				return { segments: [...container.querySelectorAll('.automations-modal-segment')].map(segment => segment.textContent), enabled, disabled };
+			};
+			const before = view();
+			const expired = [...container.querySelectorAll<HTMLElement>('.automations-modal-table .monaco-list-row')].find(row => row.querySelector('.automations-modal-cell')?.textContent === 'Expired remote');
+			const expiredSwitch = expired?.querySelector<HTMLElement>('[role="switch"]');
+			const saved = { checked: expiredSwitch?.getAttribute('aria-checked'), disabled: expiredSwitch?.hasAttribute('disabled'), label: expiredSwitch?.getAttribute('aria-label') };
+			// The other end date passes while the modal stays open; the clock's next tick moves it.
+			await clock.tickAsync(60_000);
+			const after = view();
+			widget.dispose();
+			assert.deepStrictEqual({ before, saved, after, definitions: automations.automations.get().map(automation => `${automation.id}:${automation.enabled}`), mutations: [...commands.map(command => command.id), ...updates.map(update => update.id)] }, {
+				before: { segments: ['Enabled2', 'Disabled1', 'All3'], enabled: ['Expiring daily', 'On daily'], disabled: ['Expired remote'] },
+				saved: { checked: 'true', disabled: true, label: 'Automation Expired remote. Ended. Its end date passed on May 12, 2026, so it no longer runs on its schedule. Reconnect to Dev Box to see its current state or change it.' },
+				after: { segments: ['Enabled1', 'Disabled2', 'All3'], enabled: ['On daily'], disabled: ['Expired remote', 'Expiring daily'] },
+				definitions: ['on:true', 'expired:true', 'expiring:true'],
+				mutations: [],
+			});
+		} finally {
+			clock.restore();
+		}
 	});
 
 	test('column headers sort with a visible direction, aria-sort and arrow keys', () => {
