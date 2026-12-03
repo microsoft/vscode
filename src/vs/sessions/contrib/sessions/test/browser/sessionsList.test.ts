@@ -334,7 +334,7 @@ suite('Sessions - SessionsList', () => {
 		});
 	});
 
-	test('a session has the labels of its workspace after its own: the label filter shows all sessions of a labelled workspace, Group by Label lists those without a label of their own under its node, and its header shows them', () => {
+	test('a session has the labels of its workspace after its own: the label filter shows all sessions of a labelled workspace, Group by Label lists sessions under the node of their workspace, and its header shows its labels', () => {
 		const team = { id: 'team', name: 'Team', color: '#e5484d' };
 		const docs = { id: 'docs', name: 'Docs' };
 		const sessions = [
@@ -362,10 +362,10 @@ suite('Sessions - SessionsList', () => {
 			}
 			const describe = (node: SessionsListSnapshotNode): string => node.type === 'session' ? node.session.title.get() : `${node.label} (${node.children.map(describe).join(', ')})`;
 			const depth = (element: HTMLElement) => element.style.getPropertyValue('--session-group-depth') || '0';
-			const headers = Object.fromEntries([...container.querySelectorAll<HTMLElement>('.session-section')].map(header => [
-				header.querySelector('.session-section-label')?.textContent,
-				{ depth: depth(header), labels: [...header.querySelectorAll('.session-section-labels .session-label-badge')].map(badge => badge.textContent) },
-			]));
+			// In the order they show, as a workspace's node can show in the sections of several labels
+			const headers = [...container.querySelectorAll<HTMLElement>('.session-section')]
+				.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+				.map(header => `${header.querySelector('.session-section-label')?.textContent} (depth ${depth(header)}): ${[...header.querySelectorAll('.session-section-labels .session-label-badge')].map(badge => badge.textContent).join(', ')}`);
 			const rows = Object.fromEntries([...container.querySelectorAll<HTMLElement>('.session-item')].map(row => [
 				row.querySelector('.session-title')?.textContent,
 				{ depth: depth(row), workspace: row.querySelector('.session-details-row .session-badge')?.textContent },
@@ -382,21 +382,24 @@ suite('Sessions - SessionsList', () => {
 		}, {
 			workspace: {
 				placements: ['other (other, documented)', 'repo (first, second)'],
-				headers: { other: { depth: '0', labels: [] }, repo: { depth: '0', labels: ['Team', 'Docs'] } },
+				headers: ['other (depth 0): ', 'repo (depth 0): Team, Docs'],
 			},
 			filtered: ['repo (first, second)'],
 			label: {
-				placements: ['Docs (second, documented)', 'Team (repo (first))', 'No Label (other)'],
-				headers: {
-					Docs: { depth: '0', labels: [] },
-					Team: { depth: '0', labels: [] },
-					// The node leaves out the label of its section
-					repo: { depth: '1', labels: ['Docs'] },
-					'No Label': { depth: '0', labels: [] },
-				},
+				placements: ['Docs (other (documented), repo (second))', 'Team (repo (first))', 'No Label (other (other))'],
+				// A node leaves out the label of its section
+				headers: [
+					'Docs (depth 0): ',
+					'other (depth 1): ',
+					'repo (depth 1): Team',
+					'Team (depth 0): ',
+					'repo (depth 1): Docs',
+					'No Label (depth 0): ',
+					'other (depth 1): ',
+				],
 				rows: {
 					first: { depth: '1', workspace: undefined },
-					second: { depth: '0', workspace: 'repo' },
+					second: { depth: '1', workspace: undefined },
 				},
 			},
 		});

@@ -122,7 +122,7 @@ export interface ISessionSection {
 	readonly environment?: ISessionEnvironment;
 	/** The label of a section of Group by Label. */
 	readonly sessionLabel?: ISessionLabel;
-	/** The nodes of the workspaces whose sessions a section of Group by Label lists by the workspace's label, before its own sessions. */
+	/** The nodes of the workspaces whose sessions a section of Group by Label lists, before the sessions without a workspace. */
 	readonly subsections?: readonly ISessionSection[];
 	/** The pinned canvas a navigation row opens. */
 	readonly pinnedCanvas?: IPinnedCanvas;

@@ -292,7 +292,7 @@ export interface ISessionsListModelInput {
 	readonly getProviderEnvironmentId: (providerId: string) => string | undefined;
 	/** The label that places a session under Group by Label. */
 	readonly getPrimaryLabel: (session: ISession) => ISessionLabel | undefined;
-	/** The workspace that a session has its primary label of, as it has none of its own: it lists under the workspace's node. */
+	/** The workspace whose node a session lists under in the section of its label; none for one that lists in the section itself. */
 	readonly getLabelWorkspace?: (session: ISession) => ISessionLabelWorkspace | undefined;
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;

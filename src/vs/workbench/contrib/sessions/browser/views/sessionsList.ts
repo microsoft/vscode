@@ -2921,24 +2921,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return this.getEffectiveLabels(session)[0];
 	}
 
-	/**
-	 * The workspace that a session has its primary label of, as it has no label of its own: under Group by Label, it lists
-	 * under the workspace's node in that label's section.
-	 */
+	/** The workspace whose node a session lists under in the section of its label, under Group by Label; none for a chat. */
 	private getLabelWorkspace(session: ISession): ISessionLabelWorkspace | undefined {
-		if (this._sessionLabelsService.getSessionLabels(session.sessionId).length > 0) {
-			return undefined;
-		}
-		const uri = getSessionWorkspaceUri(session);
+		const uri = isQuickChatSession(session) ? undefined : getSessionWorkspaceUri(session);
 		if (!uri) {
 			return undefined;
 		}
-		const key = this.getWorkspaceLabelKey(uri);
-		if (this._sessionLabelsService.getWorkspaceLabels(key).length === 0) {
-			return undefined;
-		}
 		const workspace = this.workspacesService.getWorkspace(uri);
-		return { key, name: sessionWorkspaceLabel(session), uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace };
+		return { key: this.getWorkspaceLabelKey(uri), name: sessionWorkspaceLabel(session), uri: workspace?.uri ?? uri, icon: workspace?.icon, color: workspace?.color, known: !!workspace };
 	}
 
 	/**
