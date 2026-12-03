@@ -423,7 +423,8 @@ class AutomationCardsSection extends Disposable {
 		this.container.style.display = 'none';
 		this.partialStateContainer = DOM.append(parent, $('.automations-cards-partial-state'));
 		this.partialStateContainer.setAttribute('role', 'status');
-		this.partialStateContainer.setAttribute('aria-live', 'polite');
+		// The permanently exposed status() region owns announcements, including repeated warnings.
+		this.partialStateContainer.setAttribute('aria-live', 'off');
 		this.partialStateContainer.style.display = 'none';
 		this.partialErrorIcon = DOM.append(this.partialStateContainer, $('span.automations-cards-partial-state-icon'));
 		this.partialErrorIcon.classList.add(...ThemeIcon.asClassNameArray(Codicon.warning));
@@ -476,6 +477,7 @@ class AutomationCardsSection extends Disposable {
 			this.remoteAgentHostService.onDidChangeConnections,
 			this.remoteAgentHostService.onDidChangeConfiguredEntries,
 		));
+		let announcedPartialWarning: string | undefined;
 		this._register(autorun(reader => {
 			const { showsCards, catalogueState, unavailableProviders } = this.renderedCatalogue.read(reader);
 			configurationChanged.read(reader);
@@ -502,12 +504,17 @@ class AutomationCardsSection extends Disposable {
 					link.setAttribute('aria-label', linkLabel);
 				}
 			}
+			let warningMessage = '';
 			if (catalogueState === 'unavailable') {
 				const reasons = getUnavailableAutomationsReasons(presentation.visibleUnavailableProviders);
 				this.renderUnavailableMessage(this.unavailableDescription, reasons, presentation.suppressedAllReasons);
 				this.renderUnavailableMessage(this.partialStateMessage, reasons, presentation.suppressedAllReasons);
+				warningMessage = presentation.suppressedAllReasons ? '' : reasons.length > 0
+					? reasons.join('\n')
+					: localize('automationsPartialUnavailable', "Some automations are unavailable.");
 			} else if (catalogueState === 'error') {
 				const message = localize('automationsPartialLoadError', "Some automations could not be loaded.");
+				warningMessage = message;
 				if (this.partialStateMessage.textContent !== message) {
 					this.partialStateMessage.textContent = message;
 				}
@@ -541,6 +548,13 @@ class AutomationCardsSection extends Disposable {
 			if (!showPartialState) {
 				this.partialStateContainer.style.display = 'none';
 			}
+			const partialWarning = showPartialState
+				? [warningMessage || localize('automationsPartialUnavailable', "Some automations are unavailable."), manageRemotesVisible ? localize('automationsManageRemotes', "Manage Remotes") : ''].filter(Boolean).join('\n')
+				: undefined;
+			if (partialWarning && partialWarning !== announcedPartialWarning) {
+				status(partialWarning);
+			}
+			announcedPartialWarning = partialWarning;
 		}));
 	}
 
@@ -551,7 +565,7 @@ class AutomationCardsSection extends Disposable {
 
 	render(automations: readonly IAutomationDescriptor[], catalogueState: AutomationCatalogueState, unavailableProviders: readonly IAutomationProviderDescriptor[], templates: readonly IAutomationTemplate[], showDisabled: boolean): void {
 		const activeElement = DOM.getActiveElement();
-		const contentOwnedFocus = DOM.isHTMLElement(activeElement) && (
+		const contentOwnedFocus = DOM.isHTMLElement(activeElement) && !activeElement.closest('.automations-manage-remotes') && (
 			this.visibleContainer?.contains(activeElement) || this.templatesContainer.contains(activeElement)
 		);
 		let movedEmptyStateFocus = false;
@@ -667,6 +681,8 @@ class AutomationCardsSection extends Disposable {
 			nextContainer.style.display = '';
 			this.visibleContainer = nextContainer;
 		}
+		// Hand warning links to their laid-out destination before generic repair or hiding the old surface.
+		this.renderedCatalogue.set({ showsCards: visibleAutomations.length > 0, catalogueState, unavailableProviders }, undefined);
 
 		// Move focus before hiding its previous container.
 		if (!this.focusPendingAutomation() && !movedEmptyStateFocus && contentOwnedFocus && DOM.isHTMLElement(activeElement)) {
@@ -686,8 +702,6 @@ class AutomationCardsSection extends Disposable {
 		if (previousContainer && previousContainer !== nextContainer) {
 			previousContainer.style.display = 'none';
 		}
-		// Publish only after the destination and its focus targets have been laid out.
-		this.renderedCatalogue.set({ showsCards: visibleAutomations.length > 0, catalogueState, unavailableProviders }, undefined);
 	}
 
 	private renderOwnershipSection(ownership: string, label: string, description?: string): IAutomationOwnershipSection {

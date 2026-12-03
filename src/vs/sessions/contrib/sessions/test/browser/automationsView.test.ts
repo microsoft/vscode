@@ -4513,9 +4513,92 @@ suite('AutomationsCardsWidget', () => {
 				{ state: 'ready', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
 				{ state: 'loading', partial: false, centered: false, error: false, focusedVisible: true, message: 'Some automations could not be loaded.', errorStyle: false },
 			],
-			outgoingVisibility: [true, true, true], centeredHandoff: { focused: true, partial: false, centered: true }, roles: ['status', 'polite', 'alert'],
+			outgoingVisibility: [true, true, true], centeredHandoff: { focused: true, partial: false, centered: true }, roles: ['status', 'off', 'alert'],
 		});
 	});
+
+	for (const state of ['unavailable', 'error'] as const) {
+		test(`exposes one polite announcement when a partial ${state} warning appears or reappears`, () => {
+			const ariaHost = document.body.appendChild(document.createElement('div'));
+			disposables.add(toDisposable(() => ariaHost.remove()));
+			setARIAContainer(ariaHost);
+			const entry = tunnelEntry('Host', 'host');
+			const { automationService, remoteAgentHostService, widget } = setup('archive', NullHoverService, undefined, undefined, {
+				catalogueState: 'ready',
+				unavailableProviders: [
+					{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' },
+					{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' },
+				],
+				configuredEntries: [entry],
+			});
+			automationService.setAutomations([automation()]);
+			const observer = new MutationObserver(() => { });
+			disposables.add(toDisposable(() => observer.disconnect()));
+			observer.observe(ariaHost, { childList: true, subtree: true });
+			const announcements = () => observer.takeRecords().flatMap(record => [...record.addedNodes].map(node => node.textContent)).filter(Boolean);
+			const snapshots: (string | null)[][] = [];
+			automationService.setCatalogueState(state);
+			snapshots.push(announcements());
+			automationService.setUnavailableProviders([...automationService.unavailableProviders.get()]);
+			remoteAgentHostService.setConnections([{ name: entry.name, address: getEntryAddress(entry), status: RemoteAgentHostConnectionStatus.connected }]);
+			snapshots.push(announcements());
+			automationService.setCatalogueState('ready');
+			snapshots.push(announcements());
+			automationService.setCatalogueState(state);
+			snapshots.push(announcements());
+			automationService.setUnavailableProviders([{ id: 'local', label: 'This Computer', unavailableReasonCode: 'unsupported' }]);
+			snapshots.push(announcements());
+			automationService.setUnavailableProviders([{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }]);
+			snapshots.push(announcements());
+			const warning = state === 'error' ? 'Some automations could not be loaded.' : 'The agent host is disconnected on This Computer.\nManage Remotes';
+			assert.deepStrictEqual({
+				snapshots,
+				localLive: widget.element.querySelector('.automations-cards-partial-state')!.getAttribute('aria-live'),
+				exposedPoliteRegions: [...ariaHost.querySelectorAll<HTMLElement>('[aria-live="polite"]')].every(element => element.checkVisibility()),
+			}, {
+				snapshots: [[warning], [], [], [warning], state === 'error' ? [] : ['Automations are not supported on This Computer.'], state === 'error' ? [] : ['Some automations are unavailable.\nManage Remotes']],
+				localLive: 'off', exposedPoliteRegions: true,
+			});
+		});
+	}
+
+	for (const revealDisabled of [false, true]) {
+		test(`centered Manage Remotes transfers focus before hiding when ${revealDisabled ? 'the filter reveals a card' : 'a background catalogue adds a card'}`, () => {
+			const entry = tunnelEntry('Host', 'host');
+			const { automationService, widget, toggleDisabled } = setup('archive', NullHoverService, undefined, revealDisabled ? hiddenDisabledStorage() : undefined, {
+				catalogueState: 'unavailable',
+				unavailableProviders: [{ id: providerId(entry), label: entry.name, unavailableReasonCode: 'disconnected' }],
+				configuredEntries: [entry],
+			});
+			if (revealDisabled) {
+				automationService.setAutomations([automation({ enabled: false })]);
+			}
+			const centered = widget.element.querySelector<HTMLElement>('.automations-cards-unavailable')!;
+			const centeredLink = centered.querySelector<HTMLElement>('.monaco-link')!;
+			const partial = widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!;
+			const partialLink = partial.querySelector<HTMLElement>('.monaco-link')!;
+			const handoffs: { outgoingFocused: boolean; outgoingVisible: boolean; destinationVisible: boolean }[] = [];
+			const focus = partialLink.focus.bind(partialLink);
+			const focusStub = stub(partialLink, 'focus').callsFake(() => {
+				handoffs.push({ outgoingFocused: document.activeElement === centeredLink, outgoingVisible: centered.checkVisibility(), destinationVisible: partial.checkVisibility() });
+				focus();
+			});
+			disposables.add(toDisposable(() => focusStub.restore()));
+			centeredLink.focus();
+			if (revealDisabled) {
+				toggleDisabled();
+			} else {
+				automationService.setAutomations([automation()]);
+			}
+			assert.deepStrictEqual({
+				handoffs, focused: document.activeElement === partialLink,
+				centered: centered.checkVisibility(), partial: partial.checkVisibility(),
+			}, {
+				handoffs: [{ outgoingFocused: true, outgoingVisible: true, destinationVisible: true }],
+				focused: true, centered: false, partial: true,
+			});
+		});
+	}
 
 	test('connection-only events preserve unchanged status DOM, card DOM and focus', () => {
 		const entries = [tunnelEntry('Host 1', 'host-1'), tunnelEntry('Host 2', 'host-2')];
