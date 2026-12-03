@@ -70,9 +70,10 @@ perf.mark('code/didGetUserDataPath');
 if (process.platform === 'linux') {
 	const snapName = process.env['SNAP_INSTANCE_NAME'];
 	const installedDesktopName = product.linuxDesktopName && `/usr/share/applications/${product.linuxDesktopName}.desktop`;
+	const isDebOrRpmInstall = path.dirname(process.execPath) === `/usr/share/${product.applicationName}`;
 	if (snapName) {
 		app.setDesktopName(`${snapName}_${product.applicationName}.desktop`);
-	} else if (installedDesktopName && fs.existsSync(installedDesktopName)) {
+	} else if (isDebOrRpmInstall && installedDesktopName && fs.existsSync(installedDesktopName)) {
 		app.setDesktopName(`${product.linuxDesktopName}.desktop`);
 	}
 }
