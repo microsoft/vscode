@@ -20,7 +20,7 @@ import { BrowserViewSharingState, IBrowserViewModel, IBrowserViewWorkbenchCreate
 import { OpenBrowserTool } from '../../../electron-browser/tools/openBrowserTool.js';
 import { BrowserEditorInput } from '../../../common/browserEditorInput.js';
 import { BrowserViewStorageScope, IBrowserViewEditorOpenOptions, IBrowserViewNetwork } from '../../../../../../platform/browserView/common/browserView.js';
-import { IToolInvocation, ToolProgress } from '../../../../chat/common/tools/languageModelToolsService.js';
+import { IToolInvocation, IToolResult, ToolProgress } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { Tunnel, TunnelModel } from '../../../../../services/remote/common/tunnelModel.js';
 
@@ -210,6 +210,72 @@ suite('OpenBrowserTool', () => {
 		}, {
 			createCount: 0,
 			error: networkFilterService.formatError(URI.parse('https://blocked-tunnel.example/private')),
+		});
+	});
+
+	test('blocks reserved localhost subdomains before creating or reading browser pages', async () => {
+		const configService = new TestConfigurationService();
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, true);
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, []);
+		configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, ['localhost', '127.0.0.1', '[::1]', '::1']);
+		const networkFilterService = disposables.add(new AgentNetworkFilterService(configService));
+		const openedUrls: (string | undefined)[] = [];
+		const summarizedUrls: string[] = [];
+		const tool = new OpenBrowserTool(
+			upcastPartial<IPlaywrightService>({
+				waitForPageAndGetSummary: async (_sessionId, _pageId, url) => {
+					summarizedUrls.push(url);
+					return 'Allowed page';
+				},
+			}),
+			upcastPartial<IEditorService>({}),
+			upcastPartial<IBrowserViewWorkbenchService>({
+				resolveNetwork: () => undefined,
+				createBrowserView: async options => {
+					openedUrls.push(options.initialUrl);
+					return upcastPartial<BrowserEditorInput>({ id: 'page-id' });
+				},
+			}),
+			upcastPartial<IRemoteExplorerService>({
+				tunnelModel: upcastPartial<TunnelModel>({
+					forwarded: new Map(),
+					detected: new Map(),
+				}),
+			}),
+			networkFilterService,
+			upcastPartial<IChatService>({}),
+			configService,
+			upcastPartial<ILogService>({}),
+			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+		);
+		const blockedUrls = [
+			'http://localhost:3000/',
+			'http://attacker.localhost:3000/',
+			'http://a.b.localhost:3000/',
+			'http://127.0.0.1.localhost:3000/',
+			'http://localhost.localhost:3000/',
+			'http://EVIL.LOCALHOST:3000/',
+			'http://evil.LOCALHOST.:3000/',
+		];
+		const allowedUrl = 'https://example.com/';
+		const errors: IToolResult['toolResultError'][] = [];
+		for (const url of [...blockedUrls, allowedUrl]) {
+			const result = await tool.invoke(
+				upcastPartial<IToolInvocation>({
+					parameters: { url, forceNew: true },
+					context: { sessionResource: URI.parse('agent-host-copilotcli:/test') },
+				}),
+				async () => 0,
+				upcastPartial<ToolProgress>({ report: () => { } }),
+				CancellationToken.None,
+			);
+			errors.push(result.toolResultError);
+		}
+
+		assert.deepStrictEqual({ errors, openedUrls, summarizedUrls }, {
+			errors: [...blockedUrls.map(url => networkFilterService.formatError(URI.parse(url))), undefined],
+			openedUrls: [allowedUrl],
+			summarizedUrls: [allowedUrl],
 		});
 	});
 
