@@ -3696,18 +3696,16 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	/**
-	 * Relay Automation sessions, like relay sessions, use the host's default directory when none is chosen.
-	 * Their configuration may arrive in the relay's vocabulary; it is stored host-native, which is what
-	 * Automation clients read back.
+	 * Relay Automation configuration may arrive in the relay's vocabulary; it is stored host-native, which is what
+	 * Automation clients read back. A workspace-less target is kept as submitted, so grant checks reject it instead
+	 * of saving a different target in the host's default folder.
 	 */
 	private _normalizeRelayAutomationAction(action: ClientAutomationAction): ClientAutomationAction {
-		const directory = this._config.defaultDirectory;
 		const adapter = this._config.sessionConfigAdapter;
-		const normalize = (session: AutomationSessionTemplate): AutomationSessionTemplate => ({
-			...session,
-			...(directory && !session.workingDirectories?.length ? { workingDirectories: [directory] } : {}),
-			...(adapter && session.config ? { config: adapter.fromClientValues(session.config) } : {}),
-		});
+		if (!adapter) {
+			return action;
+		}
+		const normalize = (session: AutomationSessionTemplate): AutomationSessionTemplate => session.config ? { ...session, config: adapter.fromClientValues(session.config) } : session;
 		if (action.type === ActionType.AutomationCreateRequested) {
 			return { ...action, definition: { ...action.definition, session: normalize(action.definition.session) } };
 		}

@@ -2565,14 +2565,13 @@ suite('ProtocolServerHandler', () => {
 			advertised: initialize && hasKey(initialize, { result: true }) ? (initialize.result as InitializeResult).automations : undefined,
 			autonomous: initialize && hasKey(initialize, { result: true }) ? supportsAgentHostAutonomousAutomations(initialize.result as InitializeResult) : undefined,
 			handled: agentService.handledActions.map(action => `${action.type} ${hasKey(action, { resource: true }) ? action.resource : ''}`),
-			folderlessDirectories: agentService.handledActions.flatMap(action => action.type === ActionType.AutomationCreateRequested && action.resource === 'ahp-automation:/folderless' ? action.definition.session.workingDirectories ?? [] : []),
 			runs: [responseOf(owner, 10), responseOf(owner, 11), responseOf(anonymous, 14)],
 			deletions: [responseOf(owner, 12), responseOf(owner, 13)],
 		}, {
 			advertised: { create: {}, schedules: {}, runCancellation: {} },
 			autonomous: true,
-			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/inside`, `${ActionType.AutomationCreateRequested} ahp-automation:/folderless`, `${ActionType.AutomationUpdateRequested} ahp-automation:/granted`],
-			folderlessDirectories: [URI.file(inside).toString()],
+			// A workspace-less target is not silently saved as the host's default folder.
+			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/inside`, `${ActionType.AutomationUpdateRequested} ahp-automation:/granted`],
 			runs: ['ok', AhpErrorCodes.PermissionDenied, AHP_AUTH_REQUIRED],
 			deletions: ['ok', AhpErrorCodes.PermissionDenied],
 		});
