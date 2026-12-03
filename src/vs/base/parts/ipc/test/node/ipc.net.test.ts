@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { createHash } from 'crypto';
 import { EventEmitter } from 'events';
 import { AddressInfo, connect, createServer, Server, Socket } from 'net';
 import { tmpdir } from 'os';
@@ -644,17 +645,25 @@ flakySuite('IPC, create handle', () => {
 		return testIPCHandle(createStaticIPCHandle(tmpdir(), 'test', '1.64.0'));
 	});
 
-	test('createStaticIPCHandle uses XDG_RUNTIME_DIR when the portable path is too long', () => {
-		if (process.platform !== 'linux' || !XDG_RUNTIME_DIR) {
-			return;
+	test('createStaticIPCHandle uses XDG_RUNTIME_DIR when the portable path is too long', function () {
+		const runtimeDir = XDG_RUNTIME_DIR;
+		if (process.platform !== 'linux' || !runtimeDir) {
+			this.skip();
 		}
 
+		const short = '/portable/user-data';
+		const exactLimit = '/' + 'a'.repeat(91); // 107-byte handle
+		const long = '/' + 'a'.repeat(92);
+		const multibyte = '/' + '\u00e9'.repeat(50);
+		const runtimeHandle = (dir: string) => join(runtimeDir, `vscode-${createHash('sha256').update(dir).digest('hex').substr(0, 8)}-1.64-test.sock`);
+
 		const portable = process.env['VSCODE_PORTABLE'];
-		process.env['VSCODE_PORTABLE'] = tmpdir();
+		process.env['VSCODE_PORTABLE'] = '/portable';
 		try {
-			assert.ok(createStaticIPCHandle(tmpdir(), 'test', '1.64.0').startsWith(tmpdir()));
-			assert.ok(createStaticIPCHandle(join(tmpdir(), 'a'.repeat(120)), 'test', '1.64.0').startsWith(XDG_RUNTIME_DIR));
-			assert.ok(createStaticIPCHandle(join(tmpdir(), '\u00e9'.repeat(50)), 'test', '1.64.0').startsWith(XDG_RUNTIME_DIR));
+			assert.deepStrictEqual(
+				[short, exactLimit, long, multibyte].map(dir => createStaticIPCHandle(dir, 'test', '1.64.0')),
+				[join(short, '1.64-test.sock'), join(exactLimit, '1.64-test.sock'), runtimeHandle(long), runtimeHandle(multibyte)]
+			);
 		} finally {
 			if (portable === undefined) {
 				delete process.env['VSCODE_PORTABLE'];

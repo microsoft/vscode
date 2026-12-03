@@ -790,7 +790,7 @@ export function createStaticIPCHandle(directoryPath: string, type: string, versi
 
 	const userDataHandle = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
 	const limit = safeIpcPathLengths[platform];
-	const userDataHandleTooLong = typeof limit === 'number' && VSBuffer.byteLength(userDataHandle) >= limit;
+	const userDataHandleTooLong = typeof limit === 'number' && VSBuffer.byteLength(userDataHandle) > limit;
 
 	let result: string;
 	if (process.platform !== 'darwin' && XDG_RUNTIME_DIR && (!process.env['VSCODE_PORTABLE'] || userDataHandleTooLong)) {
