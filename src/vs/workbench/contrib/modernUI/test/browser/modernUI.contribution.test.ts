@@ -53,6 +53,8 @@ import '../../../../browser/parts/media/paneCompositePart.css';
 import '../../../../browser/parts/sidebar/media/sidebarpart.css';
 import '../../../../browser/parts/auxiliarybar/media/auxiliaryBarPart.css';
 import '../../../chat/browser/widget/media/chatViewWelcome.css';
+import '../../../chat/browser/widget/media/chat.css';
+import '../../../sessions/browser/chat/media/chatView.css';
 import '../../browser/media/sidebarColors.css';
 import '../../../../browser/parts/statusbar/media/statusbarpart.css';
 import '../../../../browser/parts/titlebar/media/menubarControl.css';
@@ -3334,6 +3336,54 @@ suite('ModernUIContribution', () => {
 			const getStyle = (element: HTMLElement) => getWindow(element).getComputedStyle(element);
 			return [getStyle(title).backgroundColor, getStyle(title).color, getStyle(header).backgroundColor, getStyle(header).color, getStyle(sticky).backgroundColor];
 		}), Array.from({ length: 2 }, () => ['rgb(238, 238, 238)', 'rgb(34, 34, 34)', 'rgb(238, 238, 238)', 'rgb(51, 51, 51)', 'rgb(221, 221, 221)']));
+	});
+
+	test('matches Agents window chat input bottom spacing without changing side bar inputs', () => {
+		const root = appendElement(document.body, 'monaco-workbench modern-ui');
+		root.style.setProperty('--vscode-spacing-size40', '4px');
+		store.add(toDisposable(() => root.remove()));
+
+		const agentsRoot = appendElement(document.body, 'monaco-workbench agent-sessions-workbench modern-ui');
+		agentsRoot.style.setProperty('--vscode-spacing-size40', '4px');
+		agentsRoot.style.setProperty('--vscode-spacing-size240', '24px');
+		store.add(toDisposable(() => agentsRoot.remove()));
+
+		const inputs = ['chat-editor-relative', 'part auxiliarybar'].map(className => {
+			const host = appendElement(root, className);
+			const session = appendElement(host, 'interactive-session');
+			const input = appendElement(session, 'interactive-input-part');
+			appendElement(input, 'chat-input-container').style.height = '100px';
+			return input;
+		});
+		const agentsSession = appendElement(appendElement(agentsRoot, 'part sessionspart'), 'interactive-session');
+		const agentsInput = appendElement(agentsSession, 'interactive-input-part');
+		appendElement(agentsInput, 'chat-input-container').style.height = '100px';
+		inputs.push(agentsInput);
+		const inlineContainer = appendElement(appendElement(appendElement(inputs[0].parentElement!, 'interactive-list'), 'interactive-request'), 'chat-edit-input-container');
+		const inlineInput = appendElement(inlineContainer, 'interactive-input-part');
+		appendElement(inlineInput, 'chat-input-container').style.height = '100px';
+		inputs.push(inlineInput);
+		const read = () => inputs.map(input => ({
+			paddingBottom: getWindow(input).getComputedStyle(input).paddingBottom,
+			bottomGap: input.getBoundingClientRect().bottom - input.firstElementChild!.getBoundingClientRect().bottom,
+		}));
+		const modern = read();
+		root.classList.remove('modern-ui');
+
+		assert.deepStrictEqual({ modern, classic: read() }, {
+			modern: [
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '0px', bottomGap: 0 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '0px', bottomGap: 0 },
+			],
+			classic: [
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+			],
+		});
 	});
 
 	test('preserves inherited header colors and themes chat welcome titles in side bars', () => {
