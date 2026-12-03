@@ -979,6 +979,8 @@ export interface IAgentHostAdapterOptions {
 	readonly externalSessionState?: (resource: URI, store: DisposableStore) => IObservable<boolean>;
 	/** Uses the session title for the main conversation instead of the host's default chat label. */
 	readonly useSessionTitleForDefaultChat?: boolean;
+	/** The web page of the session with the given resource, where it can be followed and steered; see {@link ISession.webUrl}. */
+	readonly webUrl?: (resource: URI) => URI | undefined;
 	/** Identifies provider placeholders that must not replace an existing display title. */
 	readonly isSessionTitlePlaceholder?: (title: string, session: URI) => boolean;
 	/**
@@ -1469,6 +1471,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	readonly isAutomation = derived(this, reader => this._origin.read(reader)?.kind === SessionOriginKind.Automation);
 	readonly isScheduledChat = derived(this, reader => isAgentHostScheduledChatOrigin(this._origin.read(reader)));
 	readonly isExternal: IObservable<boolean>;
+	readonly webUrl: IObservable<URI | undefined> | undefined;
 	readonly remoteConnectionStatus: IObservable<SessionRemoteConnectionStatus> | undefined;
 	readonly createdBySession: IObservable<ISessionCreationReference | undefined>;
 	/** See {@link ISession.worktreePending}. */
@@ -1755,6 +1758,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		});
 		this.isExternal = _options.externalSessionState?.(this.resource, this._store)
 			?? derived(this, reader => readSessionExternal(this._metaObs.read(reader)));
+		const webUrl = _options.webUrl?.(this.resource);
+		this.webUrl = webUrl && constObservable(webUrl);
 		this._legacyInitiator = getLegacySessionInitiator(this.harness, this.isExternal.get());
 		this.application = derivedOpts<ISessionApplication>({ owner: this, equalsFn: structuralEquals }, reader => {
 			const initiator = readSessionInitiator({ _meta: this._metaObs.read(reader) }) ?? this._legacyInitiator;

@@ -31,7 +31,7 @@ import { ISessionsRecentWorkspacesService } from './sessionsRecentWorkspacesServ
 
 const STORAGE_KEY_WORKSPACES = 'sessions.workspaces';
 const STORAGE_KEY_FORGOTTEN_WORKSPACE_FILES = 'sessions.forgottenRecentWorkspaceFiles';
-const MAX_MANAGED_WORKSPACES = 50;
+const MAX_UNOWNED_WORKSPACES = 50;
 const MAX_RECENT_WORKSPACE_FILES = 20;
 const MAX_WORKSPACE_FILE_SIZE = 1024 * 1024;
 const MAX_CONCURRENT_READS = 4;
@@ -48,6 +48,15 @@ interface IStoredWorkspace {
 	/** The icon and color kept on this computer: for a standalone folder, or when they could not be written to the file. */
 	readonly local?: ISessionWorkspaceAppearance;
 	readonly previousUris?: readonly UriComponents[];
+}
+
+/**
+ * Keeps every workspace that the Agents window owns, since only Delete removes one and its file, and drops the least
+ * recently used of the others past {@link MAX_UNOWNED_WORKSPACES}.
+ */
+function capUnownedWorkspaces(workspaces: readonly IRecentSessionWorkspace[]): IRecentSessionWorkspace[] {
+	let unowned = 0;
+	return workspaces.filter(workspace => workspace.owned || ++unowned <= MAX_UNOWNED_WORKSPACES);
 }
 
 export class SessionWorkspacesService extends Disposable implements ISessionWorkspacesService {
@@ -725,7 +734,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			this._movedUris.set(previousKey, workspace.uri);
 			this._movedUris.delete(extUri.getComparisonKey(workspace.uri));
 		}
-		this._persist(workspaces.slice(0, MAX_MANAGED_WORKSPACES));
+		this._persist(capUnownedWorkspaces(workspaces));
 	}
 
 	/** Whether a workspace with one of `uris` was removed after `removals` was read. */
@@ -744,7 +753,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	private _upsert(workspace: IRecentSessionWorkspace): void {
 		const extUri = this.uriIdentityService.extUri;
 		const workspaces = [workspace, ...this._managedWorkspaces.get().filter(candidate => !extUri.isEqual(candidate.uri, workspace.uri))];
-		this._persist(workspaces.slice(0, MAX_MANAGED_WORKSPACES));
+		this._persist(capUnownedWorkspaces(workspaces));
 	}
 
 	private _persist(workspaces: readonly IRecentSessionWorkspace[]): void {

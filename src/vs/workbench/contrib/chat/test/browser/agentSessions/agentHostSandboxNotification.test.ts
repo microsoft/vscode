@@ -1914,8 +1914,10 @@ suite('AgentHostSandboxNotification', () => {
 		assignHostSandboxProfile(host, profile);
 		const storage = store.add(new InMemoryStorageService());
 		instantiationService.stub(IStorageService, storage);
+		// This machine's copy has a change the host's copy doesn't have yet.
+		const local = { ...profile, settings: { ...profile.settings, [AgentSandboxSettingId.AgentSandboxAllowDevToolAccess]: true } };
 		if (saved) {
-			writeSandboxProfiles(storage, [profile]);
+			writeSandboxProfiles(storage, [local]);
 		}
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue();
@@ -1932,9 +1934,12 @@ suite('AgentHostSandboxNotification', () => {
 		assert.strictEqual(readHostSandboxProfile(host)?.sandbox.allowLocalNetwork, undefined);
 		confirmation = Promise.resolve({ confirmed: true });
 		await run();
-		assert.deepStrictEqual({ host: readHostSandboxProfile(host)?.sandbox, library: readSandboxProfiles(storage), writes: write.args }, {
-			host: { allowNetwork: false, allowLocalNetwork: true },
-			library: saved ? [{ ...profile, settings: { ...profile.settings, [key]: true } }] : [],
+		const hostProfile = readHostSandboxProfile(host);
+		// A saved profile is sent whole, so the host also catches up with this machine's other change.
+		assert.deepStrictEqual({ host: hostProfile?.sandbox, hasUpdatedAt: typeof hostProfile?.updatedAt === 'number', library: readSandboxProfiles(storage), writes: write.args }, {
+			host: saved ? { allowNetwork: false, allowDevToolAccess: true, allowLocalNetwork: true } : { allowNetwork: false, allowLocalNetwork: true },
+			hasUpdatedAt: true,
+			library: saved ? [{ ...local, settings: { ...local.settings, [key]: true }, updatedAt: hostProfile?.updatedAt }] : [],
 			writes: [],
 		});
 		const pending = new DeferredPromise<{ confirmed: boolean }>();

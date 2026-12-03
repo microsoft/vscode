@@ -168,6 +168,9 @@ export const AgentHostComputerUseEnabledSettingId = 'chat.agentHost.computerUse.
 /** Configuration key offering GitHub's Browser Use plugin to local agent-host Copilot sessions. */
 export const AgentHostBrowserUseEnabledSettingId = 'chat.agentHost.browserUse.enabled';
 
+/** Configuration key offering to continue agent sessions on the web and in GitHub Mobile, currently cloud sessions. */
+export const AgentHostOpenOnWebAndMobileSettingId = 'chat.agentHost.openOnWebAndMobile.enabled';
+
 /** Configuration key selecting the automatic session and chat title generation strategy. */
 export const AgentHostTitleGenerationSettingId = 'chat.agentHost.experimental.titleGeneration';
 
@@ -882,6 +885,12 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+
+	/** See {@link IAgentHostManagementService.getRemoteDeviceCount}. */
+	getRemoteDeviceCount(): Promise<number>;
+
 	/** Resolves after the WebSocket listener configured at process startup is bound. */
 	waitForConfiguredWebSocketServer(): Promise<void>;
 
@@ -964,6 +973,14 @@ export interface IAgentHostManagementService {
 	sealMissionControlCredential(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId(): Promise<string | undefined>;
 	getMissionControlEnvironmentName(): Promise<string | undefined>;
+	/** Fires with {@link getRemoteDeviceCount} when it changes. */
+	readonly onDidChangeRemoteDeviceCount: Event<number>;
+	/**
+	 * The number of other devices connected through a GitHub environment or a Dev Tunnel. Clients that report the same
+	 * machine count once. Clients do not announce leaving a GitHub environment, so one that has gone counts until its
+	 * relay lane times out.
+	 */
+	getRemoteDeviceCount(): Promise<number>;
 
 	/**
 	 * Local-only compatibility path for session fields not yet represented by
@@ -999,11 +1016,6 @@ export interface IAgentHostManagementService {
 	 * host. `restart` tells whether the shutdown is followed by a start right away, e.g. to install an update.
 	 */
 	willResumeWorkingChatsAfterShutdown(turnIds: readonly string[], restart: boolean): Promise<boolean>;
-	/** Local-only bridge for provider-owned persisted plugin inventory. */
-	listPluginInstallations(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
-	/** Local-only bridge for provider-owned plugin uninstall transactions. */
-	uninstallPlugin(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
-	setPluginEnabled(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory>;
 	setAgentExtensionEnabled(extensionId: string, enabled: boolean, session?: URI, chat?: URI): Promise<void>;
 	/** Returns `undefined` while the provider registry is unsettled; the provider must publish a canvas change after it settles. */
@@ -1011,15 +1023,8 @@ export interface IAgentHostManagementService {
 	/** Opens a canvas, or continues one that returned `consentRequired` with the user's answer. */
 	openSessionCanvas(session: URI, request: IAgentCanvasOpenRequest, chat: URI, answer?: AgentCanvasOpenAnswer): Promise<AgentCanvasOpenResult>;
 	closeSessionCanvas(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
-	/** Local-only bridge for provider-owned plugin install transactions. */
-	installPlugin(provider: AgentProvider, request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void>;
 	/** Local-only bridge for retrying the plugins a live chat's managed settings require. */
 	retryManagedPlugins(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]>;
-	listPluginMarketplaces(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginMarketplace[]>;
-	addPluginMarketplace(provider: AgentProvider, session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace>;
-	browsePluginMarketplace(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]>;
-	removePluginMarketplace(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
-	refreshPluginMarketplaces(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
 	searchCustomizationMarketplace(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 	listCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
 	/** The local window's installation path; records are owned by the management owner for the exact backend session. */
@@ -1772,6 +1777,11 @@ export interface IAgentHostService extends IAgentConnection {
 	getMissionControlEnvironmentId?(): Promise<string | undefined>;
 	getMissionControlEnvironmentName?(): Promise<string | undefined>;
 	/**
+	 * The number of other devices connected to this computer through Remote Connections, `0` while the Agent Host is
+	 * not connected. Available only through the local native Agent Host management connection.
+	 */
+	readonly remoteDeviceCount?: IObservable<number>;
+	/**
 	 * Whether {@link createSession} can seed `importConversation` history
 	 * (supported by the local management connection and by AHP connections that
 	 * advertise `vscode.createSessionImport`).
@@ -1806,11 +1816,11 @@ export interface IAgentHostService extends IAgentConnection {
 	 */
 	willResumeWorkingChatsAfterShutdown?(turnIds: readonly string[], restart: boolean): Promise<boolean>;
 
-	/** Uninstall a plugin through its local Agent Host provider. */
+	/** Lists persisted plugins through the owning Agent Host provider. */
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
 	uninstallPlugin?(provider: AgentProvider, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void>;
 	setPluginEnabled?(provider: AgentProvider, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void>;
-	/** Install a plugin through its local Agent Host provider. */
+	/** Installs a plugin through the owning Agent Host provider. */
 	installPlugin?(provider: AgentProvider, request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void>;
 	/** Retry the plugins a live chat's managed settings require through its local Agent Host provider. */
 	retryManagedPlugins?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]>;

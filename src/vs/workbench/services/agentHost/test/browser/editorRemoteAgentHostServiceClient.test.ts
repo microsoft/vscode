@@ -129,6 +129,43 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 		return disposables.add(instantiationService.createInstance(EditorRemoteAgentHostServiceClient));
 	}
 
+	test('routes customization management through the AHP client without a second IPC service', async () => {
+		const calls: unknown[] = [];
+		const session = URI.parse('vendor-session:/opaque');
+		const chat = URI.parse('vendor-chat:/peer');
+		const service = createService({
+			installPlugin: async (...args) => { calls.push(['install', ...args]); },
+			listPluginInstallations: async (...args) => { calls.push(['inventory', ...args]); return []; },
+			uninstallPlugin: async (...args) => { calls.push(['uninstall', ...args]); },
+			setPluginEnabled: async (...args) => { calls.push(['enable', ...args]); },
+			listPluginMarketplaces: async (...args) => { calls.push(['list', ...args]); return []; },
+			addPluginMarketplace: async (...args) => { calls.push(['add', ...args]); return { name: 'test', source: 'repo', managed: false, available: true, isDefault: false }; },
+			browsePluginMarketplace: async (...args) => { calls.push(['browse', ...args]); return []; },
+			removePluginMarketplace: async (...args) => { calls.push(['remove', ...args]); return { removed: true }; },
+			refreshPluginMarketplaces: async (...args) => { calls.push(['refresh', ...args]); return []; },
+		}, 'wsl+test');
+		await service.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat);
+		await service.listPluginInstallations!('copilotcli', session, chat);
+		await service.uninstallPlugin!('copilotcli', { name: 'sample', marketplace: 'test' }, session, chat);
+		await service.setPluginEnabled!('copilotcli', 'sample@test', null, 'repository', session, chat);
+		await service.listPluginMarketplaces!('copilotcli', session, chat);
+		await service.addPluginMarketplace!('copilotcli', session, 'repo', chat);
+		await service.browsePluginMarketplace!('copilotcli', session, 'test', chat);
+		await service.removePluginMarketplace!('copilotcli', session, 'test', true, chat);
+		await service.refreshPluginMarketplaces!('copilotcli', session, 'test', chat);
+		assert.deepStrictEqual(calls, [
+			['install', 'copilotcli', { source: 'sample@test' }, session, chat],
+			['inventory', 'copilotcli', session, chat],
+			['uninstall', 'copilotcli', { name: 'sample', marketplace: 'test' }, session, chat],
+			['enable', 'copilotcli', 'sample@test', null, 'repository', session, chat],
+			['list', 'copilotcli', session, chat],
+			['add', 'copilotcli', session, 'repo', chat],
+			['browse', 'copilotcli', session, 'test', chat],
+			['remove', 'copilotcli', session, 'test', true, chat],
+			['refresh', 'copilotcli', session, 'test', chat],
+		]);
+	});
+
 	function createTransportFactory(channel: IChannel, resolveAuthority: IRemoteAuthorityResolverService['resolveAuthority'], isSessionsWindow = false, logService = new NullLogService(), certificates?: { useHostProxy: boolean; systemCertificates: boolean; authority?: string }, onOptions?: (options: IAgentHostProtocolClientOptions) => void, remoteAuthority = 'codespaces+test', getPreference: IRemoteAgentHostLocationPreferenceService['getPreference'] = () => undefined): () => IClientTransport {
 		const remoteAgentService = new DeferredRemoteAgentService(disposables.add(new TestRemoteAgentConnection(channel, certificates ? certificates.authority ?? 'wsl+test' : remoteAuthority)));
 		remoteAgentService.environmentReady.complete(upcastPartial<IRemoteAgentEnvironment>({ useHostProxy: certificates?.useHostProxy ?? false }));

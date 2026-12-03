@@ -15,10 +15,10 @@ import { IObservable, IReader, autorun, derived, observableSignalFromEvent, obse
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { ArtifactAction, ArtifactActionRejectedError, ArtifactAuthenticationRequest, ArtifactAuthenticationRequiredError, ArtifactAvailability, ArtifactContributionView, ArtifactDetails, ArtifactDetailsItem, ArtifactGroupPresentation, ArtifactIcon, ArtifactJsonValue, ArtifactPreparation, ArtifactPrompt, ArtifactRecord, ArtifactResourceMatch, ArtifactRun, IArtifactActionContext, IArtifactAutomationContext, IArtifactBindingContext, IArtifactDetailsModel, IArtifactIntegration, IArtifactIntegrationBinding, IArtifactResourceContext, isArtifactOptionEnabled, isArtifactRunSettled } from '../../../artifactIntegrations/common/artifactIntegration.js';
+import { ArtifactAction, ArtifactActionRejectedError, ArtifactAuthenticationRequest, ArtifactAuthenticationRequiredError, ArtifactAvailability, ArtifactContributionView, ArtifactDetails, ArtifactDetailsItem, ArtifactGroupPresentation, ArtifactIcon, ArtifactJsonValue, ArtifactPreparation, ArtifactPrompt, ArtifactRecord, ArtifactResourceMatch, ArtifactRun, ArtifactSectionPresentation, IArtifactActionContext, IArtifactAutomationContext, IArtifactBindingContext, IArtifactDetailsModel, IArtifactIntegration, IArtifactIntegrationBinding, IArtifactResourceContext, isArtifactOptionEnabled, isArtifactRunSettled } from '../../../artifactIntegrations/common/artifactIntegration.js';
 import { ArtifactConfigurationConflictError, ArtifactRetryLimitError } from '../../../artifactIntegrations/common/artifactIntegrationStore.js';
 import { IGitHubAccountClient } from '../../../github/common/account/account.js';
-import { FragmentState, GitHubFragmentError, PullRequestCheck, PullRequestCore, PullRequestMergeability, PullRequestMergeQueueRemoval, PullRequestRef, PullRequestReviewThread, PullRequestSnapshot, PullRequestSubscription, firstCredentialFailure } from '../../../github/common/githubPullRequestService.js';
+import { FragmentState, GitHubFragmentError, PullRequestCheck, PullRequestCore, PullRequestMergeability, PullRequestMergeQueueRemoval, PullRequestRef, PullRequestReview, PullRequestReviewThread, PullRequestSnapshot, PullRequestSubscription, firstCredentialFailure } from '../../../github/common/githubPullRequestService.js';
 import { IGitHubClient } from '../../../github/common/githubService.js';
 import { GitHubRequestError, isSamlEnforcementError } from '../../../github/common/githubTransport.js';
 import { ApiRequestError, MutationUncertainError } from '../../../github/common/missionControl/missionControlClient.js';
@@ -28,7 +28,7 @@ import { IAgentHostCredentialSource, getCapturedCredentialSourceKey, isAuthRequi
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
-import { GitHubPullRequestArtifactTarget, getPullRequestArtifactCheckState, getPullRequestArtifactChecks, getPullRequestArtifactFailedChecks, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactThreads, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactOptions, gitHubPullRequestArtifactWorkspaceSettingsKey, isArtifactDataObject, isCurrentPullRequestFragment, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
+import { GitHubPullRequestArtifactTarget, getPullRequestArtifactCheckState, getPullRequestArtifactChecks, getPullRequestArtifactFailedChecks, getPullRequestArtifactMissingRequiredChecks, getPullRequestArtifactReviews, getPullRequestArtifactThreads, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactOptions, gitHubPullRequestArtifactWorkspaceSettingsKey, isArtifactDataObject, isCurrentPullRequestFragment, isPullRequestArtifactMergeable, isPullRequestArtifactReadyForReview, parseGitHubPullRequestArtifact, readGitHubPullRequestArtifactWorkspaceSettings } from '../../common/githubPullRequestArtifact.js';
 import { ActionType, AuthRequiredReason } from '../../common/state/sessionActions.js';
 import { getPullRequestRepairActivityLabel } from '../../common/systemTurnActivity.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
@@ -38,10 +38,12 @@ import { resolveRepoInfoRemote } from '../agentHostRepoInfoTelemetry.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { AgentHostArtifactEventService, IAgentHostArtifactEventService } from './agentHostArtifactRuntime.js';
 
-const pullRequestFragments = ['core', 'reviewThreads', 'checks', 'mergeability'] as const;
+const pullRequestFragments = ['core', 'submittedReviews', 'reviewThreads', 'checks', 'mergeability'] as const;
 const caller = 'agentHost.pullRequest';
 const resolvedThreadReadLag = 30_000;
 const reviewThreadIcon: ArtifactIcon = { id: 'comment-discussion', colorId: 'editorWarning.foreground' };
+const approvedIcon: ArtifactIcon = { id: 'check', colorId: 'charts.green' };
+const changesRequestedIcon: ArtifactIcon = { id: 'request-changes', colorId: 'errorForeground' };
 const checkStateOrder = { pending: 0, failed: 1, skipped: 2, passed: 3 };
 const automationPollInterval = 60_000;
 /** How long a checkout probe stands when no Git state refresh reports a change, for a chat whose folder nobody watches. */
@@ -173,7 +175,7 @@ class GitHubPullRequestArtifactResource extends Disposable {
 		return {
 			priority: this.detailsLeases ? 'interactive' as const : 'background' as const,
 			core: true as const,
-			conversation: { reviewThreads: true, includeBodies: true },
+			conversation: { submittedReviews: true, reviewThreads: true, includeBodies: true },
 			checks: { required: true, includeOptional: true },
 			mergeability: true as const,
 		};
@@ -463,6 +465,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 			const checks = hasCore && open && hasPresentationData(snapshot.checks, core.headSha) && snapshot.checks.value.headSha === core.headSha
 				? getPullRequestArtifactChecks(snapshot) : [];
 			const threads = hasCore && hasPresentationData(snapshot.reviewThreads, core?.headSha) ? this.threads(snapshot, reader) : [];
+			const reviews = hasCore && open && hasPresentationData(snapshot.submittedReviews) ? getPullRequestArtifactReviews(snapshot) : undefined;
 			const checkStates = checks.map(checkPresentationState);
 			const failed = checkStates.filter(state => state === 'failed').length;
 			const passed = checkStates.filter(state => state === 'passed').length;
@@ -509,6 +512,7 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 						label: localize('prArtifact.conflicts', "Conflicts"),
 						description: localize('prArtifact.conflictsSummary', "This pull request has merge conflicts."),
 					}] : []),
+					...(reviews ? getReviewsPresentation(reviews) : []),
 					...(threads.length ? [{
 						id: 'comments', detailsId: 'comments', icon: reviewThreadIcon, label: String(threads.length),
 						description: localize('prArtifact.commentsSummary', "{0} unresolved review threads.", threads.length),
@@ -1414,6 +1418,27 @@ class GitHubPullRequestArtifactBinding extends Disposable implements IArtifactIn
 function hasPresentationData<T>(fragment: FragmentState<T>, headSha?: string): fragment is FragmentState<T> & { readonly value: T } {
 	return fragment.value !== undefined && !fragment.error && (fragment.status === 'ready' || fragment.status === 'loading' || fragment.status === 'stale')
 		&& (headSha === undefined || fragment.headSha === headSha);
+}
+
+/** The review state section: change requests block merging, so they take the place of approvals while any remain. */
+function getReviewsPresentation(reviews: ReturnType<typeof getPullRequestArtifactReviews>): ArtifactSectionPresentation[] {
+	const reviewers = (list: readonly PullRequestReview[]) => list.flatMap(review => review.author ? [review.author.login] : []).join(', ');
+	const { approved, changesRequested } = reviews;
+	if (changesRequested.length) {
+		return [{
+			id: 'reviews', detailsId: 'main', icon: changesRequestedIcon, label: String(changesRequested.length),
+			description: localize('prArtifact.changesRequestedSummary', "Changes requested by {0}.", reviewers(changesRequested)),
+		}];
+	}
+	if (approved.length) {
+		return [{
+			id: 'reviews', detailsId: 'main', icon: approvedIcon, label: String(approved.length),
+			description: approved.length === 1
+				? localize('prArtifact.approvalSummary', "1 approval of the latest commit, by {0}.", reviewers(approved))
+				: localize('prArtifact.approvalsSummary', "{0} approvals of the latest commit, by {1}.", approved.length, reviewers(approved)),
+		}];
+	}
+	return [];
 }
 
 /**
