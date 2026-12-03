@@ -20,6 +20,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { mnemonicButtonLabel } from '../../../../../base/common/labels.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../base/common/observable.js';
@@ -899,7 +900,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private async addFolders(): Promise<void> {
 		const folders = await this.fileDialogService.showOpenDialog({
 			title: localize('workspaceEditor.addFolderTitle', "Add Folder to Workspace"),
-			openLabel: localize({ key: 'workspaceEditor.select', comment: ['&& denotes a mnemonic'] }, "&&Select"),
+			openLabel: mnemonicButtonLabel(localize({ key: 'workspaceEditor.select', comment: ['&& denotes a mnemonic'] }, "&&Select")),
 			canSelectFiles: false,
 			canSelectFolders: true,
 			canSelectMany: true,
