@@ -21,6 +21,8 @@ import { IMarkdownRendererService, MarkdownRendererService } from '../../../../.
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { ContextViewService } from '../../../../../platform/contextview/browser/contextViewService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
@@ -50,7 +52,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -86,6 +88,12 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'focusIcon'),
 	}),
+	// The colors, open under the color button in the Name field, with the keyboard on the selected one
+	EditColorsOpen: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors'),
+	}),
 	// The keyboard on the second folder row: its focus outline, and its actions, Set as Default and Remove Folder
 	EditFolderRowFocused: defineComponentFixture({
 		labels: { kind: 'screenshot' },
@@ -102,16 +110,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, folders: [vscode, docs, remote, ...['vscode-python', 'vscode-js-debug', 'vscode-pull-request-github'].map(name => URI.file(`/Users/me/work/${name}`))] } }),
 	}),
-	// A custom color: one more swatch, selected, and the icon in it
+	// A custom color: the icon and the color button in it, and in the open colors one more swatch, selected
 	EditCustomColor: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, color: '#ff8800' } }),
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, color: '#ff8800' } }, 'openColors'),
 	}),
 	// A theme color chosen: the custom swatch keeps the last custom color picked, which one click chooses again
 	EditCustomColorOtherChosen: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'rest', '#ff8800'),
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'openColors', '#ff8800'),
 	}),
 	// The name cleared: its error under the field, which says that the workspace keeps its saved name
 	EditEmptyName: defineComponentFixture({
@@ -247,6 +255,8 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			registration.define(IListService, ListService);
 			// The icon picker is a quick pick, which the fixtures do not open
 			registration.definePartialInstance(IQuickInputService, {});
+			// The colors open in a context view under the color button
+			registration.define(IContextViewService, ContextViewService);
 			registration.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() {
 				declare readonly _serviceBrand: undefined;
 				override readonly extUri = extUri;
@@ -295,6 +305,15 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 		}
 		disposableStore.add(toDisposable(() => instantiationService.get(IHoverService).hideHover(true)));
 		instantiationService.get(IHoverService).showInstantHover({ content, target: remoteLabel, position: { hoverPosition: HoverPosition.BELOW } });
+		return;
+	}
+
+	if (interaction === 'openColors') {
+		const colorButton = editorHost.querySelector<HTMLElement>('.session-workspace-editor-color-button');
+		if (!colorButton) {
+			throw new Error('Expected the color button in the Name field.');
+		}
+		colorButton.click();
 		return;
 	}
 

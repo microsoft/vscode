@@ -33,6 +33,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -55,7 +56,7 @@ import { IEditorGroup } from '../../../../services/editor/common/editorGroupsSer
 import { IconPicker } from '../../../../services/userDataProfile/browser/iconPicker.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
-import { SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
+import { SessionWorkspaceEditorColorsVisibleContext, SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, SESSION_WORKSPACE_COLORS } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
@@ -249,8 +250,8 @@ class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderA
 }
 
 /**
- * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon at the
- * start of the Name field, Color and Folders. Changes to an existing workspace apply as the user makes them, while it is
+ * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon and Color
+ * at the start of the Name field, and Folders. Changes to an existing workspace apply as the user makes them, while it is
  * valid: it has a name and a folder. A new workspace is created once the user chooses Create.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
@@ -312,6 +313,15 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** What the name still needs, under the Name field. */
 	private readonly nameMessage: HTMLElement;
 	private readonly iconButton: HTMLElement;
+	/** The color button, after the icon in the Name field, which opens the colors. */
+	private readonly colorButton: HTMLElement;
+	/** The colors, which show in a popup under the color button while it is open. */
+	private readonly colors: HTMLElement;
+	private colorsPopup: IOpenContextView | undefined;
+	/** Whether the colors show, which takes Escape from the editor's modal. */
+	private readonly colorsVisible: IContextKey<boolean>;
+	/** Moves the keyboard to the selected color. */
+	private focusColor: () => void = () => { };
 	private readonly foldersTable: WorkbenchTable<IFolderRow>;
 	private readonly addFolderButton: Button;
 	private readonly foldersMessage: HTMLElement;
@@ -338,8 +348,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@ICommandService private readonly commandService: ICommandService,
+		@IContextViewService private readonly contextViewService: IContextViewService,
+		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
 		super();
+		this.colorsVisible = SessionWorkspaceEditorColorsVisibleContext.bindTo(contextKeyService);
 		const isEqual = (a: URI, b: URI) => uriIdentityService.extUri.isEqual(a, b);
 		const initial: ISessionWorkspaceDraft = target.kind === 'edit'
 			? toDraft(target.workspace)
@@ -381,7 +394,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}));
 
 		// Name: its error shows under it, as the Folders' does, rather than in a popup shown only while it has focus
-		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"), undefined, this.isNew);
+		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"), this.isNew);
 		this.nameInput = this._register(new InputBox(nameRow, undefined, {
 			inputBoxStyles: defaultInputBoxStyles,
 			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
@@ -432,11 +445,35 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			}
 		}));
 
-		// Color
-		this.renderColors(this.renderRow(body, localize('workspaceEditor.color', "Color"), 'session-workspace-editor-color-label'));
+		// Color: a button after the icon, which opens the colors in a popup under it
+		const colorAnchor = DOM.$('.session-workspace-editor-color-anchor');
+		this.iconButton.after(colorAnchor);
+		this.colorButton = DOM.append(colorAnchor, DOM.$('.session-workspace-editor-color-button', { role: 'button', tabindex: '0', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }));
+		this._register(this.hoverService.setupDelayedHover(this.colorButton, { content: localize('workspaceEditor.changeColor', "Change Color"), style: HoverStyle.Pointer }));
+		// A click on the button toggles the colors. Pressing it takes the keyboard from the open colors, which closes them,
+		// so whether they were open is noted on the press
+		let openOnPress = false;
+		this._register(DOM.addDisposableListener(this.colorButton, DOM.EventType.POINTER_DOWN, () => openOnPress = !!this.colorsPopup));
+		this._register(DOM.addDisposableListener(this.colorButton, DOM.EventType.CLICK, () => {
+			if (openOnPress || this.colorsPopup) {
+				this.hideColors();
+			} else {
+				this.showColors(colorAnchor);
+			}
+			openOnPress = false;
+		}));
+		this._register(DOM.addStandardDisposableListener(this.colorButton, DOM.EventType.KEY_DOWN, event => {
+			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
+				DOM.EventHelper.stop(event, true);
+				this.showColors(colorAnchor);
+			}
+		}));
+		this.colors = DOM.$('.session-workspace-editor-colors', { role: 'dialog', 'aria-label': this.isGroup ? localize('workspaceEditor.groupColors', "Group Color") : localize('workspaceEditor.workspaceColors', "Workspace Color") });
+		this.renderColors(this.colors, nameRow);
+		this._register(toDisposable(() => this.hideColors()));
 
 		// Folders
-		const foldersRow = this.renderRow(body, localize('workspaceEditor.folders', "Folders"), undefined, this.isNew);
+		const foldersRow = this.renderRow(body, localize('workspaceEditor.folders', "Folders"), this.isNew);
 		// A group has no folders
 		foldersRow.hidden = this.isGroup;
 		DOM.append(foldersRow, DOM.$('.session-workspace-editor-description', undefined, localize('workspaceEditor.foldersDescription', "Sessions of this workspace work in its folders, starting in its default folder.")));
@@ -572,9 +609,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			: localize('workspaceEditor.nameAriaWithHelpCommand', "{0}, run the command Open Accessibility Help for accessibility help", label);
 	}
 
-	private renderRow(body: HTMLElement, label: string, labelId?: string, required?: boolean): HTMLElement {
+	private renderRow(body: HTMLElement, label: string, required?: boolean): HTMLElement {
 		const row = DOM.append(body, DOM.$('.session-workspace-editor-row'));
-		const labelElement = DOM.append(row, DOM.$('.session-workspace-editor-label', labelId ? { id: labelId } : undefined, label));
+		const labelElement = DOM.append(row, DOM.$('.session-workspace-editor-label', undefined, label));
 		if (required) {
 			// The controls say they are required to screen readers
 			DOM.append(labelElement, DOM.$('span.session-workspace-editor-required', { 'aria-hidden': 'true' }, '*'));
@@ -773,17 +810,87 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		element.setAttribute('aria-hidden', 'true');
 		element.style.color = getSessionWorkspaceCssColor(this.shownColor, this.themeService.getColorTheme()) ?? '';
 		this.iconButton.setAttribute('aria-label', this.isGroup ? localize('workspaceEditor.groupIconAria', "Group Icon: {0}", icon.id) : localize('workspaceEditor.iconAria', "Workspace Icon: {0}", icon.id));
+
+		// The color itself, as its swatch shows it, which the icon may not when the color is hard to read: a dot, a ringed dot
+		// for a custom color so that any color shows, or a ring for the default color, which is the text's
+		const color = this.shownColor;
+		DOM.clearNode(this.colorButton);
+		if (color && isCustomSessionWorkspaceColor(color)) {
+			DOM.append(this.colorButton, DOM.$('span.session-workspace-editor-custom-dot', { 'aria-hidden': 'true' })).style.backgroundColor = color;
+		} else {
+			const dot = DOM.append(this.colorButton, renderIcon(color ? Codicon.circleFilled : Codicon.circle));
+			dot.setAttribute('aria-hidden', 'true');
+			dot.style.color = color ? asCssVariable(color) : '';
+		}
+		const colorName = !color
+			? localize('workspaceEditor.defaultColor', "Default")
+			: SESSION_WORKSPACE_COLORS.find(choice => choice.id === color)?.label ?? localize('workspaceEditor.customColorSet', "Custom Color, {0}", color);
+		this.colorButton.setAttribute('aria-label', this.isGroup ? localize('workspaceEditor.groupColorAria', "Group Color: {0}", colorName) : localize('workspaceEditor.colorAria', "Workspace Color: {0}", colorName));
 	}
 
 	/**
-	 * The Color row: Default, the colors a workspace's icon can have, and its custom color, as a radio group that arrow
-	 * keys move and select in, as native radio buttons do, with Tab reaching the selected one. The custom color is a split
-	 * button: its dot, a swatch of the radio group once there is one, and the palette, a button of its own that picks
-	 * another through the system's color panel. The last custom color picked stays, as the editor stores it.
+	 * Shows the colors in a popup under the color button, with the keyboard on the selected one. The popup is a popover in
+	 * the color button's container, which a press outside it closes. Escape closes it too, and not the editor's modal,
+	 * through a keybinding of {@link SessionWorkspaceEditorColorsVisibleContext} that outranks the modal's.
 	 */
-	private renderColors(row: HTMLElement): void {
-		const line = DOM.append(row, DOM.$('.session-workspace-editor-color'));
-		const group = DOM.append(line, DOM.$('.session-workspace-editor-swatches', { role: 'radiogroup', 'aria-labelledby': 'session-workspace-editor-color-label' }));
+	private showColors(owner: HTMLElement): void {
+		if (this.colorsPopup) {
+			this.focusColor();
+			return;
+		}
+		// The popup gives the keyboard back to the button that opened it
+		this.colorButton.focus();
+		this.colorsPopup = this.contextViewService.showContextView({
+			hostAsPopover: true,
+			getAnchor: () => this.colorButton,
+			render: container => {
+				container.appendChild(this.colors);
+				const store = new DisposableStore();
+				store.add(DOM.addStandardDisposableListener(this.colors, DOM.EventType.KEY_DOWN, event => {
+					if (event.equals(KeyCode.Escape)) {
+						DOM.EventHelper.stop(event, true);
+						this.hideColors();
+					}
+				}));
+				// Tab out of the popup closes it; the system's color panel taking the focus from the window does not
+				store.add(DOM.addDisposableListener(this.colors, DOM.EventType.FOCUS_OUT, (e: FocusEvent) => {
+					if (DOM.isHTMLElement(e.relatedTarget) && !this.colors.contains(e.relatedTarget)) {
+						this.hideColors();
+					}
+				}));
+				store.add(toDisposable(() => this.colors.remove()));
+				return store;
+			},
+			onHide: () => {
+				this.colorsPopup = undefined;
+				this.colorsVisible.reset();
+				this.colorButton.setAttribute('aria-expanded', 'false');
+			},
+		}, owner);
+		this.colorsVisible.set(true);
+		this.colorButton.setAttribute('aria-expanded', 'true');
+		this.focusColor();
+	}
+
+	private hideColors(): void {
+		const popup = this.colorsPopup;
+		this.colorsPopup = undefined;
+		popup?.close();
+	}
+
+	/**
+	 * The colors: Default, the colors a workspace's icon can have, and its custom color, as a radio group that arrow keys
+	 * move and select in, as native radio buttons do, with Tab reaching the selected one. A click, Enter or Space on a
+	 * color also closes the colors' popup. The custom color is a split button: its dot, a swatch of the radio group once
+	 * there is one, and the palette, a button of its own that picks another through the system's color panel. The last
+	 * custom color picked stays, as the editor stores it.
+	 *
+	 * @param inputHost where the color input that opens the system's color panel stays, outside the popup, which can close
+	 *   while the panel is open
+	 */
+	private renderColors(content: HTMLElement, inputHost: HTMLElement): void {
+		const line = DOM.append(content, DOM.$('.session-workspace-editor-color'));
+		const group = DOM.append(line, DOM.$('.session-workspace-editor-swatches', { role: 'radiogroup', 'aria-label': localize('workspaceEditor.color', "Color") }));
 		const renderSwatch = (label: string) => {
 			const element = DOM.append(group, DOM.$('.session-workspace-editor-swatch', { role: 'radio', 'aria-label': label }));
 			this._register(this.hoverService.setupDelayedHover(element, () => ({ content: element.getAttribute('aria-label') ?? label })));
@@ -846,6 +953,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this.renderIconButton();
 		};
 		this.updateColors = update;
+		this.focusColor = () => radios().find(choice => choice.element.tabIndex === 0)?.element.focus();
 		const pickCustomColor = (color: string) => {
 			customColor = color;
 			this.storageService.store(LAST_CUSTOM_COLOR_STORAGE_KEY, color, StorageScope.PROFILE, StorageTarget.USER);
@@ -865,7 +973,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		};
 
 		// The system's color panel, through a native color input
-		const inputContainer = DOM.append(line, DOM.$('.session-workspace-editor-color-input-container'));
+		const inputContainer = DOM.append(inputHost, DOM.$('.session-workspace-editor-color-input-container'));
 		const input = DOM.append(inputContainer, DOM.$<HTMLInputElement>('input.session-workspace-editor-color-input', { type: 'color', tabindex: '-1', 'aria-hidden': 'true' }));
 		const openColorPanel = () => {
 			input.value = customColor ?? '#3794ff';
@@ -899,7 +1007,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 		for (const choice of all) {
 			const indexOf = () => radios().indexOf(choice);
-			this._register(DOM.addDisposableListener(choice.element, DOM.EventType.CLICK, () => select(indexOf())));
+			this._register(DOM.addDisposableListener(choice.element, DOM.EventType.CLICK, () => {
+				select(indexOf());
+				this.hideColors();
+			}));
 			this._register(DOM.addDisposableListener(choice.element, DOM.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 				const event = new StandardKeyboardEvent(e);
 				const index = indexOf();
@@ -907,15 +1018,19 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 					return;
 				}
 				const count = radios().length;
+				const picked = event.equals(KeyCode.Space) || event.equals(KeyCode.Enter);
 				const next = event.equals(KeyCode.RightArrow) || event.equals(KeyCode.DownArrow) ? (index + 1) % count
 					: event.equals(KeyCode.LeftArrow) || event.equals(KeyCode.UpArrow) ? (index - 1 + count) % count
 						: event.equals(KeyCode.Home) ? 0
 							: event.equals(KeyCode.End) ? count - 1
-								: event.equals(KeyCode.Space) || event.equals(KeyCode.Enter) ? index
+								: picked ? index
 									: undefined;
 				if (next !== undefined) {
 					DOM.EventHelper.stop(event, true);
 					select(next);
+					if (picked) {
+						this.hideColors();
+					}
 				}
 			}));
 		}
