@@ -349,7 +349,9 @@ suite('Copilot SDK bump', () => {
 	});
 
 	test('the compiled workflow keeps the agent away from the manifests, the token and other pull requests', () => {
-		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { jobs: Record<string, { permissions?: Record<string, string>; steps?: { name?: string; uses?: string; env?: Record<string, string> }[] }> };
+		const lock = load(readFileSync(path.join(root, '.github/workflows/copilot-sdk-bump.lock.yml'), 'utf8')) as { permissions: Record<string, string>; jobs: Record<string, { permissions?: Record<string, string>; steps?: { id?: string; name?: string; uses?: string; if?: string; env?: Record<string, string> }[] }> };
+		// A job without its own permissions gets none, rather than the repository's default token permissions.
+		assert.deepEqual(lock.permissions, {});
 		for (const [name, write] of Object.entries(lock.jobs).map(([name, job]) => [name, Object.entries(job.permissions ?? {}).filter(([, access]) => access === 'write').map(([scope]) => scope)] as const)) {
 			// gh-aw's activation job, which runs no repository or agent code, mints OIDC tokens for its own checks.
 			assert.ok(write.every(scope => scope === 'copilot-requests' || (scope === 'id-token' && name === 'activation')) || ['prepare', 'safe_outputs', 'conclusion'].includes(name), `${name} has ${write.join(', ')} write`);
@@ -358,6 +360,11 @@ suite('Copilot SDK bump', () => {
 		const guard = agentSteps.findIndex(step => step.name === 'Check that the bump branch is the verified commit');
 		assert.ok(guard !== -1 && guard < agentSteps.findIndex(step => step.uses?.startsWith('./')));
 		assert.equal(agentSteps[guard].env!.EXPECTED_SHA, '${{ needs.prepare.outputs.head_sha }}');
+		// The agent's logs and transcripts are public artifacts: they upload only after gh-aw redacted the token from them.
+		const redact = agentSteps.find(step => step.id === 'redact_secrets');
+		assert.ok(redact?.env!.GH_AW_SECRET_NAMES.split(',').includes('GITHUB_TOKEN'));
+		const uploads = agentSteps.filter(step => step.uses?.startsWith('actions/upload-artifact@'));
+		assert.ok(uploads.length > 0 && uploads.every(step => step.if?.includes('steps.redact_secrets.outcome == \'success\'')));
 		const config = JSON.parse(lock.jobs.safe_outputs.steps!.find(step => step.name === 'Process Safe Outputs')!.env!.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
 		const push = config.push_to_pull_request_branch;
 		assert.equal(push.protected_files_policy, 'blocked');
