@@ -455,6 +455,7 @@ export class ChatListWidget extends Disposable {
 	/** How far the rows are moved to be on whole device pixels, see {@link getScrollDevicePixelAlignment}. */
 	private _scrollAlignment = 0;
 	private readonly _lastItemIdContextKey: IContextKey<string[]>;
+	private readonly _lastResponseIdContextKey: IContextKey<string[]>;
 
 	private readonly _location: ChatAgentLocation | undefined;
 	private readonly _getSelectedModelRequestOptions: (() => Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>) | undefined;
@@ -575,6 +576,7 @@ export class ChatListWidget extends Disposable {
 		this._paddingBottom = options.paddingBottom ?? 0;
 		this._effectivePaddingBottom = this._paddingBottom;
 		this._lastItemIdContextKey = ChatContextKeys.lastItemId.bindTo(this.contextKeyService);
+		this._lastResponseIdContextKey = ChatContextKeys.lastResponseId.bindTo(this.contextKeyService);
 		this._container = container;
 		this._scrollDownButtonPositionScheduler = this._register(new dom.AnimationFrameScheduler(this._container, () => this.updateScrollDownButtonPosition()));
 
@@ -1152,6 +1154,7 @@ export class ChatListWidget extends Disposable {
 			this._lastItem = undefined;
 			this._renderedState = undefined;
 			this._lastItemIdContextKey.set([]);
+			this._lastResponseIdContextKey.set([]);
 			return;
 		}
 
@@ -1163,6 +1166,8 @@ export class ChatListWidget extends Disposable {
 		const consecutiveRequestIds = new Set(items.flatMap((item, index) => isRequestVM(item) && isRequestVM(items[index - 1]) ? [item.id] : []));
 		this._lastItem = items.at(-1);
 		this._lastItemIdContextKey.set(this._lastItem ? [this._lastItem.id] : []);
+		const lastResponse = items.findLast(isResponseVM);
+		this._lastResponseIdContextKey.set(lastResponse ? [lastResponse.id] : []);
 
 		const treeItems = this._useTreeHierarchy
 			? this.createRequestTreeItems(items)

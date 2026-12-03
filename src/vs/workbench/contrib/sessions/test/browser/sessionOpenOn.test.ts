@@ -42,7 +42,7 @@ suite('Continue on', () => {
 		// Whether the window is a web page is a constant of the platform, and a web page has no local sessions.
 		const local = (more: string, session: string) => isWeb ? '' : ` || chatIsEnabled && config.chat.agentHost.githubEnvironments.enabled && config.chat.agentHost.openOnWebAndMobile.enabled && config.chat.remoteAgentHostsEnabled && githubEnvironmentsAvailable${more} && remoteName == '' && ${session}`;
 		const localSession = `sessionProviderId == 'local-agent-host'`;
-		const lastResponse = (more: string) => `chatIsEnabled && chatResponse && config.chat.agentHost.openOnWebAndMobile.enabled${more} && chatSessionType == 'cloud-sandbox-task' && chatItemId in 'chatLastItemId'${isWeb ? '' : ` || chatIsEnabled && chatResponse && config.chat.agentHost.githubEnvironments.enabled && config.chat.agentHost.openOnWebAndMobile.enabled && config.chat.remoteAgentHostsEnabled && githubEnvironmentsAvailable${more} && remoteName == '' && chatSessionType =~ /^agent-host-./ && chatItemId in 'chatLastItemId'`}`;
+		const lastResponse = (more: string) => `chatIsEnabled && chatResponse && config.chat.agentHost.openOnWebAndMobile.enabled${more} && chatSessionType == 'cloud-sandbox-task' && chatItemId in 'chatLastResponseId'${isWeb ? '' : ` || chatIsEnabled && chatResponse && config.chat.agentHost.githubEnvironments.enabled && config.chat.agentHost.openOnWebAndMobile.enabled && config.chat.remoteAgentHostsEnabled && githubEnvironmentsAvailable${more} && remoteName == '' && chatSessionType =~ /^agent-host-./ && chatItemId in 'chatLastResponseId'`}`;
 		assert.deepStrictEqual({ placements, items, footer }, {
 			placements: [
 				`SessionItemContextMenu Continue on navigation 2 ${enabled} && sessionHasWebUrl${local('', localSession)}`,

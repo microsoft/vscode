@@ -156,8 +156,8 @@ const ContinuableChatSessionTypeContext = ContextKeyExpr.or(
 	ChatContextKeys.agentSessionType.isEqualTo(CLOUD_SANDBOX_TASK_SCHEME),
 	ContextKeyExpr.and(ContextKeyExpr.regex(ChatContextKeys.agentSessionType.key, LocalAgentHostSchemePattern), LocalSessionsContext),
 );
-/** The last response of a chat that can be continued elsewhere, whose toolbar ends the transcript. */
-const LastContinuableResponseContext = ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.isResponse, ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastItemId.key), ContinuableChatSessionTypeContext);
+/** The last response of a chat that can be continued elsewhere, also when scheduled or pending messages follow it. */
+const LastContinuableResponseContext = ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.isResponse, ContextKeyExpr.in(ChatContextKeys.itemId.key, ChatContextKeys.lastResponseId.key), ContinuableChatSessionTypeContext);
 
 registerAction2(class OpenSessionOnWebAction extends Action2 {
 	constructor() {

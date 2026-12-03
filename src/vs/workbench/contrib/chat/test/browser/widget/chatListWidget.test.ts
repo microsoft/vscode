@@ -180,6 +180,21 @@ suite('ChatListWidget', () => {
 		});
 	});
 
+	test('tracks the last response apart from the scheduled messages that follow it', () => {
+		const { model, viewModel, widget, contextKeyService } = createWidget();
+		model.addRequest({ text: 'Hello', parts: [] }, { variables: [] }, 0).response!.complete();
+		viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [] }]);
+		widget.refresh();
+
+		assert.deepStrictEqual({
+			lastItemId: contextKeyService.getContextKeyValue(ChatContextKeys.lastItemId.key),
+			lastResponseId: contextKeyService.getContextKeyValue(ChatContextKeys.lastResponseId.key),
+		}, {
+			lastItemId: ['scheduled:later'],
+			lastResponseId: [viewModel.getItems().find(isResponseVM)?.id],
+		});
+	});
+
 	test('scheduled messages expose their inline actions in the context menu', async () => {
 		let contextMenuDelegate: IContextMenuDelegate | IContextMenuMenuDelegate | undefined;
 		const contextMenuService: IContextMenuService = {
