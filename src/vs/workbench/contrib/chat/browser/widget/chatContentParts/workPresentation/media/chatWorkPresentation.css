@@ -1,0 +1,906 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * A work presentation in a chat response: a framed, visual hand-off of an agent's work that leads
+ * with what the user needs to decide. Text follows the chat type scale and every color is a theme
+ * token; status is always paired with an icon and a label, never conveyed by color alone.
+ */
+
+.chat-work-presentation:focus-visible,
+.monaco-workbench .chat-work-presentation[tabindex="0"]:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: var(--vscode-spacing-size40);
+	border-radius: var(--vscode-cornerRadius-large);
+}
+
+.monaco-workbench .chat-work-presentation[tabindex="0"]:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.chat-work-presentation {
+	margin: var(--vscode-spacing-size80) 0;
+}
+
+.chat-wp-notice {
+	padding-bottom: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size160);
+	border: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder, var(--vscode-widget-border));
+	border-radius: var(--vscode-cornerRadius-large);
+	background-color: var(--vscode-editorWidget-background);
+	color: var(--vscode-foreground);
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.chat-wp > *,
+.chat-wp-columns > * {
+	min-width: 0;
+}
+
+/* Icons: outrank the chat Markdown rules for inline codicons. */
+.interactive-item-container .value .rendered-markdown .chat-wp .codicon,
+.chat-wp .codicon {
+	position: static;
+	flex-shrink: 0;
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+/* Header */
+
+.chat-wp-header {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--vscode-spacing-size120);
+	flex-wrap: wrap;
+}
+
+.chat-wp-heading {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size60);
+	min-width: 0;
+	flex: 1 1 16em;
+}
+
+.chat-wp-kind {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	font-size: var(--vscode-chat-font-size-body-xs);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.interactive-item-container .value .rendered-markdown .chat-wp-kind .codicon,
+.chat-wp-kind .codicon {
+	color: inherit;
+}
+
+.chat-wp-title {
+	font-size: var(--vscode-chat-font-size-body-xl);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.3;
+}
+
+.chat-wp-issue {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+	text-decoration: none;
+}
+
+a.chat-wp-issue {
+	color: var(--vscode-textLink-foreground);
+	cursor: pointer;
+}
+
+a.chat-wp-issue:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+.chat-wp-tab,
+.chat-wp-icon-button,
+.chat-wp-timeline-add {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: none;
+	color: var(--vscode-descriptionForeground);
+	font-family: inherit;
+	font-size: var(--vscode-chat-font-size-body-s);
+	cursor: pointer;
+}
+
+.chat-wp-tab:hover,
+.chat-wp-icon-button:hover,
+.chat-wp-timeline-add:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	color: var(--vscode-foreground);
+}
+
+.chat-wp-tab[aria-selected="true"] {
+	background-color: var(--vscode-inputOption-activeBackground);
+	border-color: var(--vscode-inputOption-activeBorder, transparent);
+	color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground));
+}
+
+.chat-wp-tab:focus-visible,
+.chat-wp-icon-button:focus-visible,
+.chat-wp-timeline-add:focus-visible,
+.chat-wp-timeline-marker:focus-visible,
+.chat-wp-timeline-submit:focus-visible,
+.chat-wp-timeline-cancel:focus-visible,
+.chat-wp-option:focus-visible,
+.chat-wp-issue:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(var(--vscode-strokeThickness) * -1);
+}
+
+/* Summary: the problem and the change, one line of plain language each. */
+
+.chat-wp-summary {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: var(--vscode-spacing-size60) var(--vscode-spacing-size120);
+	font-size: var(--vscode-chat-font-size-body-m);
+	line-height: 1.5;
+}
+
+.chat-wp-summary-row {
+	display: contents;
+}
+
+.chat-wp-summary-label {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	height: 1.5em;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-summary-row.problem .codicon {
+	color: var(--vscode-charts-red);
+}
+
+.chat-wp-summary-row.solution .codicon {
+	color: var(--vscode-charts-green);
+}
+
+/* Tabs */
+
+.chat-wp-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size40);
+	margin-bottom: var(--vscode-spacing-size80);
+}
+
+.chat-wp-tab {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+}
+
+.chat-wp-role-dot {
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: var(--vscode-cornerRadius-circle);
+	flex-shrink: 0;
+}
+
+.chat-wp-role-dot.before {
+	background-color: var(--vscode-charts-red);
+}
+
+.chat-wp-role-dot.after {
+	background-color: var(--vscode-charts-green);
+}
+
+/* Media */
+
+.chat-wp-media {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size60);
+	min-width: 0;
+}
+
+.chat-wp-media[hidden] {
+	display: none;
+}
+
+.chat-wp-media-label {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	font-size: var(--vscode-chat-font-size-body-s);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-media-frame {
+	position: relative;
+	max-width: 100%;
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-editor-background);
+	overflow: hidden;
+}
+
+.chat-wp-media-stage {
+	display: flex;
+	justify-content: center;
+	min-height: 48px;
+}
+
+/* A screenshot or recording keeps its aspect ratio and the frame hugs it, so it never letterboxes. */
+.chat-wp-media:is([data-type="image"], [data-type="video"]) > .chat-wp-media-frame {
+	align-self: center;
+}
+
+.chat-wp-image,
+.chat-wp-video {
+	display: block;
+	max-width: 100%;
+	max-height: 380px;
+}
+
+.chat-wp-columns .chat-wp-media:is([data-type="image"], [data-type="video"]) > .chat-wp-media-frame {
+	align-self: stretch;
+}
+
+.chat-wp-columns .chat-wp-image,
+.chat-wp-columns .chat-wp-video {
+	width: 100%;
+	max-height: 320px;
+	object-fit: contain;
+}
+
+.chat-wp-image {
+	cursor: crosshair;
+}
+
+.chat-wp-webview {
+	width: 100%;
+	min-height: 48px;
+}
+
+.chat-wp-source {
+	margin: 0;
+	padding: var(--vscode-spacing-size120);
+	width: 100%;
+	box-sizing: border-box;
+	overflow: auto;
+	font-family: var(--monaco-monospace-font);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-media-error {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	padding: var(--vscode-spacing-size120);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-media-error .codicon {
+	color: var(--vscode-charts-yellow);
+}
+
+.chat-wp-media-caption {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-media-toolbar {
+	position: absolute;
+	top: var(--vscode-spacing-size60);
+	right: var(--vscode-spacing-size60);
+	display: flex;
+	gap: var(--vscode-spacing-size20);
+	padding: var(--vscode-spacing-size20);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-editorWidget-background);
+	box-shadow: var(--vscode-shadow-sm);
+	opacity: 0;
+	transition: opacity 0.1s ease-out;
+}
+
+.chat-wp-media-frame:hover .chat-wp-media-toolbar,
+.chat-wp-media-frame:focus-within .chat-wp-media-toolbar {
+	opacity: 1;
+}
+
+.chat-wp-icon-button {
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	color: var(--vscode-foreground);
+}
+
+/* Metrics */
+
+.chat-wp-metrics {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 10em), 1fr));
+	gap: var(--vscode-spacing-size120);
+}
+
+.chat-wp-metric {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size20);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-editor-background);
+}
+
+.chat-wp-metric-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-metric-value {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size60);
+}
+
+.chat-wp-metric-before {
+	color: var(--vscode-descriptionForeground);
+	text-decoration: line-through;
+}
+
+.chat-wp-metric-after {
+	font-size: var(--vscode-chat-font-size-body-l);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-metric-arrow {
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-wp-tone.positive {
+	color: var(--vscode-charts-green);
+}
+
+.chat-wp-tone.negative {
+	color: var(--vscode-charts-red);
+}
+
+/* Lists and disclosures */
+
+.chat-wp-list {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size200);
+	font-size: var(--vscode-chat-font-size-body-m);
+	line-height: 1.5;
+}
+
+.chat-wp-disclosures {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+}
+
+.chat-wp-disclosures:empty {
+	display: none;
+}
+
+.chat-wp-disclosure > summary {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+	cursor: pointer;
+	list-style: none;
+}
+
+.chat-wp-disclosure > summary::-webkit-details-marker {
+	display: none;
+}
+
+.chat-wp-disclosure[open] .chat-wp-disclosure-chevron {
+	transform: rotate(90deg);
+}
+
+.chat-wp-disclosure > .chat-wp-list {
+	margin-top: var(--vscode-spacing-size60);
+}
+
+/* Open items: what the agent left for the user to decide, each with its own options. */
+
+.chat-wp-open-items {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-editor-background);
+}
+
+.chat-wp-open-items-heading {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-open-items-heading .codicon {
+	color: var(--vscode-charts-yellow);
+}
+
+.chat-wp-open-item-list {
+	margin: 0;
+	padding-left: var(--vscode-spacing-size200);
+}
+
+.chat-wp-open-item {
+	padding: var(--vscode-spacing-size80) 0;
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+}
+
+.chat-wp-open-item:first-child {
+	border-top: none;
+}
+
+.chat-wp-open-item::marker {
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-wp-open-item-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+}
+
+.chat-wp-open-item-text {
+	display: flex;
+	flex: 1 1 14em;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size20);
+	min-width: 0;
+}
+
+.chat-wp-open-item-detail,
+.chat-wp-open-item-undecided,
+.chat-wp-open-items-status {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-open-item-options {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+}
+
+.chat-wp-option {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	font-family: inherit;
+	font-size: var(--vscode-chat-font-size-body-s);
+	cursor: pointer;
+}
+
+.chat-wp-option:not([aria-pressed="true"]) .codicon {
+	display: none;
+}
+
+.chat-wp-option:hover:enabled {
+	background-color: var(--vscode-button-secondaryHoverBackground);
+}
+
+.chat-wp-option[aria-pressed="true"] {
+	border-color: var(--vscode-contrastActiveBorder, var(--vscode-button-border, transparent));
+	background-color: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.chat-wp-option[aria-pressed="true"]:hover:enabled {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.chat-wp-option:disabled {
+	cursor: default;
+}
+
+.chat-wp-option:disabled:not([aria-pressed="true"]) {
+	opacity: 0.5;
+}
+
+.chat-wp-open-items-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+}
+
+/* Columns: before and after, or one per variant. They stack when the chat is narrow. */
+
+.chat-wp-columns {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14em), 1fr));
+	gap: var(--vscode-spacing-size120);
+	align-items: start;
+}
+
+.chat-wp-columns.auto {
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr));
+}
+
+.chat-wp-compare-column,
+.chat-wp-variant {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+}
+
+.chat-wp-variant {
+	/* Cards in a row share their height, so their actions line up at the bottom. */
+	align-self: stretch;
+	padding: var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-editor-background);
+}
+
+.chat-wp-compare-header,
+.chat-wp-variant-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-variant-id {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 20px;
+	height: 20px;
+	padding: 0 var(--vscode-spacing-size40);
+	box-sizing: border-box;
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-badge-background);
+	color: var(--vscode-badge-foreground);
+	font-size: var(--vscode-chat-font-size-body-xs);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-variant-summary {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-variant-panel {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+}
+
+.chat-wp-variant-actions {
+	display: flex;
+	margin-top: auto;
+}
+
+.chat-wp-play-together {
+	display: flex;
+	justify-content: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.chat-wp-play-together .monaco-button,
+.chat-wp-open-items-footer .monaco-button,
+.chat-wp-variant-actions .monaco-button,
+.chat-wp-actions .monaco-button {
+	width: auto;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+}
+
+.chat-wp-variant-actions .monaco-button {
+	flex: 1;
+}
+
+/* Timeline: comments at points of a recording. */
+
+.chat-wp-timeline {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+}
+
+.chat-wp-timeline-track {
+	position: relative;
+	flex: 1;
+	height: 4px;
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-widget-border, var(--vscode-descriptionForeground));
+}
+
+.chat-wp-timeline-progress {
+	position: absolute;
+	inset: 0 auto 0 0;
+	border-radius: inherit;
+	background-color: var(--vscode-descriptionForeground);
+}
+
+.chat-wp-timeline-marker {
+	position: absolute;
+	top: 50%;
+	width: 12px;
+	height: 12px;
+	margin: 0;
+	padding: 0;
+	border: 2px solid var(--vscode-editorWidget-background);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-charts-yellow);
+	transform: translate(-50%, -50%);
+	cursor: pointer;
+}
+
+.chat-wp-timeline-add {
+	flex-shrink: 0;
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+	font-variant-numeric: tabular-nums;
+}
+
+.chat-wp-timeline-composer {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+}
+
+.chat-wp-timeline-composer[hidden] {
+	display: none;
+}
+
+.chat-wp-timeline-input {
+	flex: 1;
+	min-width: 0;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font-family: inherit;
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-timeline-input:focus {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(var(--vscode-strokeThickness) * -1);
+}
+
+.chat-wp-timeline-submit,
+.chat-wp-timeline-cancel {
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	font-family: inherit;
+	font-size: var(--vscode-chat-font-size-body-s);
+	cursor: pointer;
+}
+
+.chat-wp-timeline-submit {
+	background-color: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+}
+
+.chat-wp-timeline-submit:hover {
+	background-color: var(--vscode-button-hoverBackground);
+}
+
+.chat-wp-timeline-cancel {
+	background-color: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+}
+
+.chat-wp-timeline-cancel:hover {
+	background-color: var(--vscode-button-secondaryHoverBackground);
+}
+
+/* Footer: the decision. */
+
+.chat-wp-footer {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	padding-top: var(--vscode-spacing-size120);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+}
+
+.chat-wp-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size80);
+}
+
+.chat-wp-hint {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-chat-font-size-body-s);
+}
+
+.chat-wp-decision {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	font-size: var(--vscode-chat-font-size-body-m);
+}
+
+.chat-wp-decision .codicon-check {
+	color: var(--vscode-charts-green);
+}
+
+/* Annotator: a modal surface over the window for drawing on a still image. Stacks like a dialog. */
+
+.chat-wp-annotator {
+	position: fixed;
+	inset: 0;
+	z-index: 2575;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: var(--vscode-spacing-size240);
+	background-color: rgba(0, 0, 0, 0.5);
+}
+
+.chat-wp-annotator-dialog:focus {
+	/* Focus rests here while drawing; the controls inside show their own focus. */
+	outline: none;
+}
+
+.chat-wp-annotator-dialog {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size120);
+	max-width: 100%;
+	max-height: 100%;
+	padding: var(--vscode-spacing-size160);
+	box-sizing: border-box;
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-large);
+	background-color: var(--vscode-editorWidget-background);
+	color: var(--vscode-foreground);
+	box-shadow: var(--vscode-shadow-xl);
+}
+
+.chat-wp-annotator-header {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+}
+
+.chat-wp-annotator-title {
+	flex: 1;
+	margin: 0;
+	font-size: var(--vscode-chat-font-size-body-l);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-wp-annotator-tools {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+}
+
+.chat-wp-annotator-tools .chat-wp-icon-button[aria-pressed="true"] {
+	background-color: var(--vscode-inputOption-activeBackground);
+	border-color: var(--vscode-inputOption-activeBorder, transparent);
+}
+
+.chat-wp-annotator-separator {
+	width: var(--vscode-strokeThickness);
+	height: 16px;
+	margin: 0 var(--vscode-spacing-size60);
+	background-color: var(--vscode-widget-border, var(--vscode-descriptionForeground));
+}
+
+.chat-wp-annotator-swatch {
+	width: 20px;
+	height: 20px;
+	margin: 0 var(--vscode-spacing-size20);
+	padding: 0;
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--chat-wp-swatch);
+	cursor: pointer;
+}
+
+.chat-wp-annotator-swatch[aria-pressed="true"] {
+	outline: 2px solid var(--vscode-foreground);
+	outline-offset: 2px;
+}
+
+.chat-wp-annotator-swatch:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.chat-wp-annotator-stage {
+	display: flex;
+	justify-content: center;
+	min-height: 0;
+	overflow: auto;
+}
+
+.chat-wp-annotator-canvas {
+	max-width: 100%;
+	max-height: calc(100vh - 260px);
+	object-fit: contain;
+	border-radius: var(--vscode-cornerRadius-medium);
+	cursor: crosshair;
+	touch-action: none;
+}
+
+.chat-wp-annotator-footer {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--vscode-spacing-size120);
+}
+
+.chat-wp-annotator-note {
+	flex: 1;
+	resize: none;
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font-family: inherit;
+	font-size: var(--vscode-chat-font-size-body-m);
+}
+
+.chat-wp-annotator-note:focus {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(var(--vscode-strokeThickness) * -1);
+}
+
+.chat-wp-annotator-buttons {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+}
+
+.chat-wp-annotator-buttons .monaco-button {
+	width: auto;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+}

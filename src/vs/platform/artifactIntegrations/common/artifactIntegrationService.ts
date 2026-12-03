@@ -38,6 +38,8 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 	readonly ledger: ArtifactIntegrationStore;
 	private readonly executor: ArtifactExecutionService;
 	private readonly models = new Map<string, IModelEntry>();
+	/** Whether sessions are archived, as read before restoring their bindings or as the runtime reported since. */
+	private readonly archivedSessions = new Map<string, boolean>();
 	private readonly lifetimeToken = this._register(new CancellationTokenSource());
 	private initialization: Promise<void> | undefined;
 
@@ -58,7 +60,13 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 			}
 		}));
 		if (runtime.onDidDeleteSession) {
-			this._register(runtime.onDidDeleteSession(session => void this.forgetSession(session)));
+			this._register(runtime.onDidDeleteSession(session => {
+				this.archivedSessions.delete(session);
+				void this.forgetSession(session);
+			}));
+		}
+		if (runtime.onDidChangeSessionArchived) {
+			this._register(runtime.onDidChangeSessionArchived(({ session, archived }) => this.onDidChangeSessionArchived(session, archived)));
 		}
 	}
 
@@ -111,18 +119,51 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 		await initialUpdate;
 	}
 
-	private async restoreBindings(): Promise<void> {
-		const retained = new Map(this.ledger.state.get().bindings.filter(binding => this.retains(binding.session, binding.artifact.id)).map(binding => [JSON.stringify([binding.session, binding.artifact.id]), binding]));
+	private async restoreBindings(session?: string): Promise<void> {
+		const retained = new Map(this.ledger.state.get().bindings
+			.filter(binding => (session === undefined || binding.session === session) && this.retains(binding.session, binding.artifact.id))
+			.map(binding => [JSON.stringify([binding.session, binding.artifact.id]), binding]));
 		for (const binding of retained.values()) {
 			if (this._store.isDisposed || this.runtime.enabled?.get() === false) {
 				return;
 			}
 			try {
+				// Acquiring loads the session, which a binding of an archived session would hold without automating anything.
+				await this.readSessionArchived(binding.session);
+				if (!this.retains(binding.session, binding.artifact.id)) {
+					continue;
+				}
 				const reference = await this.acquire(binding.session, binding.artifact.id);
 				reference.dispose();
 			} catch (error) {
 				this.logService.error('[ArtifactIntegrations] Could not restore artifact automation', error);
 			}
+		}
+	}
+
+	private async readSessionArchived(session: string): Promise<void> {
+		if (this.archivedSessions.has(session) || !this.runtime.isSessionArchived) {
+			return;
+		}
+		const archived = await this.runtime.isSessionArchived(session);
+		// A change reported while reading is newer.
+		if (!this.archivedSessions.has(session)) {
+			this.archivedSessions.set(session, archived);
+		}
+	}
+
+	/** Releases the bindings an archived session pauses, and restores them once it is unarchived. */
+	private onDidChangeSessionArchived(session: string, archived: boolean): void {
+		this.archivedSessions.set(session, archived);
+		if (archived) {
+			for (const [key, entry] of this.models) {
+				if (entry.session === session) {
+					this.releaseUnused(key, entry);
+				}
+			}
+		} else if (this.initialization) {
+			// Initialization reports its own failure, and restoring reports each binding's.
+			void this.initialization.then(() => this.restoreBindings(session), () => { });
 		}
 	}
 
@@ -257,8 +298,10 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 	private retains(session: string, artifactId: string): boolean {
 		const state = this.ledger.state.get();
 		const enabled = this.runtime.enabled?.get() !== false;
+		// Automation is paused in an archived session, so only its runs keep its bindings.
+		const automating = enabled && this.archivedSessions.get(session) !== true;
 		return state.bindings.some(binding => binding.session === session && binding.artifact.id === artifactId
-			&& ((enabled && binding.options.some(option => isArtifactOptionEnabled(option, binding.configuration.values[option.id])))
+			&& ((automating && binding.options.some(option => isArtifactOptionEnabled(option, binding.configuration.values[option.id])))
 				|| state.runs.some(run => run.bindingId === binding.id && (!isArtifactRunSettled(run) || (enabled && run.indeterminate)))));
 	}
 

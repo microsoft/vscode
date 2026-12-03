@@ -261,6 +261,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 	}
 
 	private _bind(pane: ISessionGridPane | undefined, session: ISession | undefined, chat: IObservable<IChat | undefined> | undefined, state: IPaneViewState | undefined, options: ISessionViewOptions): void {
+		const previous = this._bound?.session;
 		const bound = this._bound = { pane, session };
 		options = { ...options, hostVisible: this._isVisibleObs, session: this._sessionObs, chat: this._paneChat };
 		// Closing closes this view's pane of the grid, while the view still shows this content: a content kept past a rebind,
@@ -287,10 +288,13 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		this._openSessionDisposables.add(this._handleContextKeys(content));
 
 		this._header.setSession(content);
+		// The composer that sends the previous draft's first request stays with that request, which goes on when its pane
+		// shows another draft, or none, and gives the prompt back if it fails: the pane gets a composer of its own.
+		const previousSending = !!previous && previous !== session && !isSessionCreated(previous) && !!previous.isNewSessionRequestInProgress?.get();
 		if (session && content && !isSessionCreated(session)) {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view || view.kind !== 'newSession') {
+			if (!view || view.kind !== 'newSession' || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}
@@ -348,7 +352,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		} else {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view?.preserveOnSessionClear) {
+			if (!view?.preserveOnSessionClear || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}

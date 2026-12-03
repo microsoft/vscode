@@ -18,13 +18,15 @@ import { IAgentHostCheckpointService } from '../common/agentHostCheckpointServic
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
-import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, platformSessionSchema, AgentHostArtifactIntegrationsConfigKey, AgentHostAutoReplyEnabledConfigKey } from '../common/agentHostSchema.js';
+import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, platformSessionSchema, AgentHostArtifactIntegrationsConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostWorkPresentationConfigKey } from '../common/agentHostSchema.js';
+import { IFileService } from '../../files/common/files.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, ResponsePartKind } from '../common/state/sessionState.js';
 import { CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AgentProvider, type IAgent } from '../common/agent.js';
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { toAgentSystemNotificationMeta } from '../common/meta/agentSystemNotificationMeta.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
+import { createAgentChatContext } from './agentChatContext.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
 import { AgentHostChangesetCoordinator } from './agentHostChangesetCoordinator.js';
@@ -55,6 +57,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { FolderIsolationService, IFolderIsolationService } from './chatContributions/folderIsolation/folderIsolation.js';
 import { ISessionWorkspaceConversionService, SessionWorkspaceConversionService } from './chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { AgentHostScheduledChatMoves, IAgentHostScheduledChatMoves } from './chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { AgentHostResumeAfterRestart, IAgentHostResumeAfterRestart } from './chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { ChatMoveConfigKey, chatMoveRootConfigSchema } from '../common/agentHostChatMove.js';
 import { IAgentHostArchivedChatWorkspaceService } from './chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { IAgentHostTurnTracker } from './agentHostTurnTracker.js';
@@ -154,6 +157,7 @@ export function createAgentServiceComposition(
 			: undefined;
 		const { callbackAdapter, stateManager, configurationService, authenticationService, gitHubEndpointService } = foundation;
 		const providerService = accessor.get(IAgentHostProviderService);
+		const fileService = accessor.get(IFileService);
 		const sessionRegistry = accessor.get(IAgentSessionRegistry);
 		const core: IAgentServiceCore = {
 			disposables: owned,
@@ -225,6 +229,7 @@ export function createAgentServiceComposition(
 		// The artifact runtime is created after the server-tool host, so its tools bind it late.
 		const hostArtifactIntegrations: { value: IArtifactIntegrationAccess | undefined } = { value: undefined };
 		const isArtifactIntegrationsEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostArtifactIntegrationsConfigKey) === true;
+		const isWorkPresentationEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostWorkPresentationConfigKey) === true;
 		const acquireIntegratedArtifact = (session: string, artifactId: string, chat: string, _turnId: string | undefined) => {
 			if (!hostArtifactIntegrations.value || !isArtifactIntegrationsEnabled()) {
 				throw new Error('Artifact integrations are unavailable in this host.');
@@ -241,6 +246,24 @@ export function createAgentServiceComposition(
 			applyChatMove: move => callbackAdapter.sessionServerToolAccessor.applyChatMove(move),
 		}));
 		services.set(IAgentHostScheduledChatMoves, scheduledChatMoves);
+		const resumeAfterRestart = owned.add(instantiationService.createInstance(AgentHostResumeAfterRestart, {
+			acquireChat: async (chat, clientId) => {
+				if (!agentService) {
+					throw new Error('The agent service is not available yet.');
+				}
+				const service = agentService;
+				await service.subscribe(chat, clientId);
+				return toDisposable(() => service.unsubscribe(chat, clientId));
+			},
+			dispatchAction: (chat, action, clientId, clientSeq) => {
+				if (!agentService) {
+					throw new Error('The agent service is not available yet.');
+				}
+				return agentService.dispatchAction(chat, action, clientId, clientSeq);
+			},
+			getChatModel: (session, chat) => providerService.getProviderForChat(session, chat)?.chats.getModel?.(URI.parse(chat), createAgentChatContext(stateManager, authenticationService, session, chat, stateManager.resolveChatStorageResource(session, chat), sessionStateStore.peek(URI.parse(session)))),
+		}));
+		services.set(IAgentHostResumeAfterRestart, resumeAfterRestart);
 		const sessionServerToolAccessor: ISessionServerToolAccessor = {
 			...callbackAdapter.sessionServerToolAccessor,
 			getChatOwner: chat => chatOwnership.getChatOwner(chat),
@@ -313,17 +336,24 @@ export function createAgentServiceComposition(
 					getIntegrations: () => artifactIntegrationDirectory.integrations.get(),
 					acquireArtifact: acquireIntegratedArtifact,
 				},
+				{
+					isEnabled: isWorkPresentationEnabled,
+					exists: resource => fileService.exists(resource),
+				},
 			),
 		);
 		services.set(IAgentHostServerToolService, serverToolHost);
 		let chatMovesEnabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 		let artifactIntegrationsEnabled = isArtifactIntegrationsEnabled();
+		let workPresentationEnabled = isWorkPresentationEnabled();
 		owned.add(configurationService.onDidRootConfigChange(() => {
 			const enabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 			const integrationsEnabled = isArtifactIntegrationsEnabled();
-			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled) {
+			const presentationEnabled = isWorkPresentationEnabled();
+			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled || presentationEnabled !== workPresentationEnabled) {
 				chatMovesEnabled = enabled;
 				artifactIntegrationsEnabled = integrationsEnabled;
+				workPresentationEnabled = presentationEnabled;
 				for (const session of stateManager.getSessionUris()) {
 					serverToolHost.advertise(session);
 				}
@@ -356,6 +386,7 @@ export function createAgentServiceComposition(
 				postNotice: (chat, part, merge) => callbackAdapter.value.postChatNotice(chat, part, merge),
 				// Unloading a session is not deletion; only deleting its data removes its artifact bindings.
 				onDidDeleteSession: Event.map(sessionDataService.onWillDeleteSessionData, event => event.session.toString()),
+				isSessionArchived: session => agentService!.isSessionArchived(session),
 				acquire: async (resource, owner) => {
 					await agentService!.subscribe(resource, owner);
 					return toDisposable(() => agentService!.unsubscribe(resource, owner));
@@ -389,6 +420,7 @@ export function createAgentServiceComposition(
 		hostArtifactIntegrations.value = artifactRuntime.integrations;
 		services.set(IAgentHostPullRequestAutopilotService, new AgentHostPullRequestAutopilotService(artifactRuntime.integrations, isArtifactIntegrationsEnabled));
 		const collaborators: IAgentServiceCollaborators = {
+			resumeAfterRestart,
 			artifactIntegrations: artifactRuntime.integrations,
 			artifactIntegrationClients: artifactIntegrationDirectory,
 			gitHubEndpointService,

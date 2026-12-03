@@ -33,6 +33,7 @@ export const SessionUsesExperimentalComposerLayoutContext = new RawContextKey<bo
 export const SessionSupportsRenameContext = new RawContextKey<boolean>('sessionSupportsRename', false, localize('sessionSupportsRename', "Whether the session can be renamed"));
 export const SessionSupportsDeleteContext = new RawContextKey<boolean>('sessionSupportsDelete', false, localize('sessionSupportsDelete', "Whether the session can be deleted"));
 export const SessionItemIsMultiSelectionContext = new RawContextKey<boolean>('sessionItem.isMultiSelection', false, localize('sessionItem.isMultiSelection', "Whether multiple sessions are selected in the sessions list"));
+export const SessionItemIsHighPriorityContext = new RawContextKey<boolean>('sessionItem.isHighPriority', false, localize('sessionItem.isHighPriority', "Whether all selected sessions are marked as high priority"));
 
 //#endregion
 

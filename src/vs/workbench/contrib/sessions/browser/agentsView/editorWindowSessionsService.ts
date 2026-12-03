@@ -266,8 +266,8 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 			// A new composer supersedes an open still resolving, which would otherwise show its session in place of it. It
 			// is aimed at exactly what is asked for, also without a folder; with nothing asked for, its picker keeps its own
 			this._open.start();
-			const { folderUri, providerId, sessionTypeId, modelId, modeId, requireDevContainer } = options;
-			const target = folderUri || providerId || sessionTypeId || modelId || modeId || requireDevContainer ? this._getComposerTarget(options, folderUri) : undefined;
+			const { folderUri, providerId, sessionTypeId, modelId, modeId, requireDevContainer, noWorkspace } = options;
+			const target = folderUri || providerId || sessionTypeId || modelId || modeId || requireDevContainer || noWorkspace ? this._getComposerTarget(options, folderUri) : undefined;
 			await this._presenter.openComposer(target, { sideBySide: options.toSide, newComposer: true });
 			return { session: undefined, trustDeclined: false };
 		}
@@ -318,7 +318,7 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 
 	/** What a composer is aimed at in `folderUri`, also none, with the agent, model, mode and Dev Container requirement asked for. */
 	private _getComposerTarget(options: IOpenNewSessionOptions | IOpenNewComposerOptions | undefined, folderUri: URI | undefined): INewSessionTarget {
-		return { folderUri, providerId: options?.providerId, sessionTypeId: options?.sessionTypeId, modelId: options?.modelId, modeId: options?.modeId, requireDevContainer: options?.requireDevContainer };
+		return { folderUri, providerId: options?.providerId, sessionTypeId: options?.sessionTypeId, modelId: options?.modelId, modeId: options?.modeId, requireDevContainer: options?.requireDevContainer, ...(options?.newComposer && options.noWorkspace ? { noWorkspace: true } : {}) };
 	}
 
 	openQuickChat(options?: ICreateNewSessionOptions): ISession | undefined {

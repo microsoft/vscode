@@ -116,6 +116,7 @@ export const devContainerConnectFailureValidator = vObj({
 	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout', 'host'),
 	// Unknown causes from newer hosts are reported as `other` rather than dropping the stage.
 	cause: vOptionalProp(vString()),
+	engineErrorCode: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
 	connectionId: vString(),
