@@ -7,6 +7,7 @@ import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions,
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
+import { getPageColors } from './pageColors';
 
 type ExtensionMessage =
 	| { readonly type: 'load'; readonly data: Uint8Array }
@@ -33,7 +34,12 @@ const workerStarted = fetch(`${assets}pdf.worker.min.mjs`).then(response => resp
 
 const eventBus = new EventBus();
 const linkService = new PDFLinkService({ eventBus });
-const style = getComputedStyle(document.documentElement);
+function readPageColors() {
+	const style = getComputedStyle(document.documentElement);
+	return getPageColors(document.body.classList, style.getPropertyValue('--vscode-editor-background'), style.getPropertyValue('--vscode-editor-foreground'));
+}
+
+let pageColors = readPageColors();
 const viewer = new PDFViewer({
 	container,
 	eventBus,
@@ -43,9 +49,7 @@ const viewer = new PDFViewer({
 	annotationEditorMode: AnnotationEditorType.DISABLE,
 	imageResourcesPath: new URL('images/', import.meta.url).href,
 	// Show documents in the colors of high contrast themes, like other editors
-	pageColors: document.body.className.includes('vscode-high-contrast')
-		? { background: style.getPropertyValue('--vscode-editor-background'), foreground: style.getPropertyValue('--vscode-editor-foreground') }
-		: undefined,
+	pageColors,
 });
 linkService.setViewer(viewer);
 
@@ -54,6 +58,57 @@ let loads = Promise.resolve();
 let latestLoad = 0;
 let sectionDestinations: Destination[] = [];
 let setPassword: ((password: string) => void) | undefined;
+let pageLabels: string[] | null = null;
+let render = 0;
+
+function renderDocument(pdfDocument: PDFDocumentProxy, id: number): void {
+	const location = vscode.getState()?.location;
+	const currentRender = ++render;
+	const restore = () => {
+		viewer.currentScaleValue = 'auto';
+		if (location) {
+			// The new version of the file may have fewer pages
+			linkService.setHash(location.replace(/^page=\d+/, page => `page=${Math.min(Number(page.slice(5)), pdfDocument.numPages)}`));
+		}
+	};
+	const onPagesInit = () => {
+		eventBus.off('pagesinit', onPagesInit);
+		if (currentRender !== render || id !== latestLoad) {
+			return;
+		}
+		viewer.setPageLabels(pageLabels);
+		restore();
+		// Until all pages are known, pages have the size of the first one, so like the viewer of
+		// pdf.js, restore the position again when some pages have another size
+		void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && currentRender === render && id === latestLoad && restore());
+	};
+	eventBus.on('pagesinit', onPagesInit, { once: true });
+	viewer.setDocument(pdfDocument);
+}
+
+function updatePageColors(): void {
+	const colors = readPageColors();
+	if (colors?.background === pageColors?.background && colors?.foreground === pageColors?.foreground) {
+		return;
+	}
+	// Wait for an in-progress initialization before setting the same document again.
+	if (viewer.pdfDocument && (!viewer.pagesCount || loadingTask?.destroyed)) {
+		return;
+	}
+	pageColors = colors;
+	viewer.pageColors = colors ?? null;
+	if (viewer.pdfDocument) {
+		if (!colors) {
+			(viewer.viewer as HTMLElement).style.removeProperty('--page-bg-color');
+		}
+		renderDocument(viewer.pdfDocument, latestLoad);
+	}
+}
+
+const themeObserver = new MutationObserver(updatePageColors);
+themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+eventBus.on('pagesinit', () => queueMicrotask(updatePageColors));
 
 async function load(data: Uint8Array, id: number): Promise<void> {
 	await workerStarted;
@@ -79,25 +134,16 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 	try {
 		const pdfDocument = await task.promise;
 		// Restore the position after a reload or after the editor was hidden
-		const location = vscode.getState()?.location;
-		const restore = () => {
-			viewer.currentScaleValue = 'auto';
-			if (location) {
-				// The new version of the file may have fewer pages
-				linkService.setHash(location.replace(/^page=\d+/, page => `page=${Math.min(Number(page.slice(5)), pdfDocument.numPages)}`));
-			}
-		};
-		eventBus.on('pagesinit', () => {
-			restore();
-			// Until all pages are known, pages have the size of the first one, so like the viewer of
-			// pdf.js, restore the position again when some pages have another size
-			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && restore());
-		}, { once: true });
-		viewer.setDocument(pdfDocument);
+		pageLabels = null;
+		renderDocument(pdfDocument, id);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
 
-		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
+		const [labels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
+		if (id !== latestLoad) {
+			return;
+		}
+		pageLabels = labels;
 		viewer.setPageLabels(pageLabels);
 		sectionDestinations = sections.map(section => section.destination);
 		vscode.postMessage({ type: 'loaded', pageCount: pdfDocument.numPages, pageLabels, outline: sections.map(({ title, level, page }) => ({ title, level, page })) });

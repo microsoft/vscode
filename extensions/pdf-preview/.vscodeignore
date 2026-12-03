@@ -1,5 +1,6 @@
 src/**
 preview-src/**
+test/**
 tsconfig*.json
 **/*.tsbuildinfo
 out/**
