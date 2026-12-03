@@ -776,8 +776,8 @@ function convertResponseApiInputForLogging<T>(body: OpenAI.Responses.ResponseCre
 	const inputItems = typeof body.input === 'string' ? [{ role: 'user' as const, content: body.input, type: 'message' as const }] : (body.input ?? []);
 
 	for (const item of inputItems) {
-		// Handle message items with roles
-		if ('role' in item) {
+		// Input messages can omit the type. Some providers also include a role on reasoning items.
+		if (item.type === 'message' || (item.type === undefined && 'role' in item)) {
 			switch (item.role) {
 				case 'user':
 					flushPendingFunctionCalls();
@@ -810,7 +810,6 @@ function convertResponseApiInputForLogging<T>(body: OpenAI.Responses.ResponseCre
 					break;
 			}
 		} else if ('type' in item) {
-			// Handle other item types without roles
 			switch (item.type) {
 				case 'function_call':
 					// Collect function calls to be grouped with the next assistant message
@@ -841,7 +840,7 @@ function convertResponseApiInputForLogging<T>(body: OpenAI.Responses.ResponseCre
 						role: Raw.ChatRole.Assistant,
 						content: [{
 							type: Raw.ChatCompletionContentPartKind.Text,
-							text: `Reasoning summary: ${item.summary.map(s => s.text).join('\n\n')}`
+							text: `Reasoning summary: ${(item.summary ?? []).map(s => s.text).join('\n\n')}`
 						}]
 					}, item);
 					break;
