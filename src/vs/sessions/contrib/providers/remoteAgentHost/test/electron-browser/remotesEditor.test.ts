@@ -299,7 +299,7 @@ suite('RemotesEditor', () => {
 			assert.deepStrictEqual({ before, starting, after: read(container), steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
 				before: {
 					selected: 'off', status: invitation, failure: undefined, name: 'my-workstation',
-					label: 'Connect from other devices', labelsOptions: true,
+					label: 'Share with other devices', labelsOptions: true,
 					options: [['Off', 'Only this computer'], ['GitHub Environment', 'Preview', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
 					optionNames: ['Off: Only this computer', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
 					arrowKeyFocus: 'githubEnvironment',
@@ -312,7 +312,7 @@ suite('RemotesEditor', () => {
 				accessible: [
 					'This computer',
 					'Sharing name: my-workstation',
-					'Connect from other devices',
+					'Share with other devices',
 					'Off: Only this computer',
 					'GitHub Environment, Preview: VS Code, browser, and Copilot apps',
 					'Dev Tunnel: VS Code and browser (selected)',
@@ -664,7 +664,7 @@ suite('RemotesEditor', () => {
 				return {
 					segmented: container.querySelectorAll('.remotes-segmented-this-computer').length,
 					described: container.querySelectorAll('.remotes-this-computer').length,
-					help: { allowConnections: content.includes('Allow Connections Here'), connectFromOtherDevices: content.includes('Connect from other devices'), encryption: content.includes('encrypted') },
+					help: { allowConnections: content.includes('Allow Connections Here'), shareWithOtherDevices: content.includes('Share with other devices'), encryption: content.includes('encrypted') },
 				};
 			};
 			const setDescribeMethods = async (enabled: boolean) => {
@@ -681,9 +681,9 @@ suite('RemotesEditor', () => {
 			const treatment = read();
 			await setDescribeMethods(false);
 			assert.deepStrictEqual({ control, treatment, restored: read() }, {
-				control: { segmented: 1, described: 0, help: { allowConnections: true, connectFromOtherDevices: false, encryption: false } },
-				treatment: { segmented: 0, described: 1, help: { allowConnections: false, connectFromOtherDevices: true, encryption: false } },
-				restored: { segmented: 1, described: 0, help: { allowConnections: true, connectFromOtherDevices: false, encryption: false } },
+				control: { segmented: 1, described: 0, help: { allowConnections: true, shareWithOtherDevices: false, encryption: false } },
+				treatment: { segmented: 0, described: 1, help: { allowConnections: false, shareWithOtherDevices: true, encryption: false } },
+				restored: { segmented: 1, described: 0, help: { allowConnections: true, shareWithOtherDevices: false, encryption: false } },
 			});
 		});
 	});

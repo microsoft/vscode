@@ -79,7 +79,7 @@ export class ThisComputerSection extends Disposable {
 	private readonly failureTitle: HTMLElement;
 	private readonly failureDetail: HTMLElement;
 	private readonly devTunnelAvailable: boolean;
-	private readonly connectLabel = localize('thisComputer.connectFromOtherDevices', "Connect from other devices");
+	private readonly shareLabel = localize('thisComputer.shareWithOtherDevices', "Share with other devices");
 	private readonly policyText = localize('thisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
@@ -121,7 +121,7 @@ export class ThisComputerSection extends Disposable {
 		toolbar.setActions([this.rename]);
 
 		const labelId = generateUuid();
-		dom.append(this.domNode, dom.$('.remotes-this-computer-label', { id: labelId }, this.connectLabel));
+		dom.append(this.domNode, dom.$('.remotes-this-computer-label', { id: labelId }, this.shareLabel));
 		// Choosing a method starts or stops sharing, so arrow keys only move focus.
 		this.radio = this._register(new Radio({ items: [], arrowKeyBehavior: 'focus' }));
 		this.radio.domNode.classList.add('remotes-this-computer-options');
@@ -174,7 +174,7 @@ export class ThisComputerSection extends Disposable {
 		return [
 			localize('thisComputer.title', "This computer"),
 			...(name ? [localize('thisComputer.sharingName', "Sharing name: {0}", name)] : []),
-			this.connectLabel,
+			this.shareLabel,
 			...this.methods.map(method => method === this.shownMethod
 				? localize('thisComputer.selectedOption', "{0} (selected)", getOptionLabel(method))
 				: getOptionLabel(method)),
