@@ -14,7 +14,6 @@ import { IRequestContext, IRequestOptions } from '../../../../../base/parts/requ
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { AgentHostCopilotM365EnabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Configuration, ConfigurationChangeEvent } from '../../../../../platform/configuration/common/configurationModels.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -31,6 +30,8 @@ import { IRequestService } from '../../../../../platform/request/common/request.
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IAuthenticationAccessService } from '../../../authentication/browser/authenticationAccessService.js';
+import { IAuthenticationUsageService } from '../../../authentication/browser/authenticationUsageService.js';
 import { AuthenticationSession, AuthenticationSessionsChangeEvent, IAuthenticationExtensionsService, IAuthenticationProvider, IAuthenticationService } from '../../../authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
@@ -2098,7 +2099,6 @@ suite('DefaultAccountProvider', () => {
 			hasFocus: true,
 			onDidChangeFocus: Event.None,
 		});
-		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(INativeManagedSettingsService, {
 			_serviceBrand: undefined,
 			managedSettings: nativeManagedSettings,
@@ -2203,7 +2203,6 @@ suite('DefaultAccountProvider sign in scopes', () => {
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		instantiationService.stub(IHostService, { hasFocus: true, onDidChangeFocus: Event.None });
-		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(INativeManagedSettingsService, new NullNativeManagedSettingsService());
 		instantiationService.stub(IFileManagedSettingsService, new NullFileManagedSettingsService());
 
@@ -2289,6 +2288,10 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		readonly lookups: string[];
 		readonly requests: string[];
 		readonly createdSessions: { providerId: string; scopes: readonly string[] }[];
+		/** The steps of a sign-out in order: a session removal started and finished, an account's usage and access cleared. */
+		readonly signOutSteps: string[];
+		/** The id of a session whose removal rejects. */
+		failRemovalOf: string | undefined;
 		readonly preferenceLabels: Map<string, string>;
 		readonly preferenceChanges: Emitter<{ extensionIds: string[]; providerId: string }>;
 		readonly sessionChanges: Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>;
@@ -2364,6 +2367,8 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			lookups: [],
 			requests: [],
 			createdSessions: [],
+			signOutSteps: [],
+			failRemovalOf: undefined,
 			preferenceLabels: preferences,
 			preferenceChanges: disposables.add(new Emitter()),
 			sessionChanges: disposables.add(new Emitter()),
@@ -2415,6 +2420,14 @@ suite('DefaultAccountProvider Microsoft account', () => {
 				}
 				return world.githubSessions;
 			},
+			removeSession: async (providerId: string, sessionId: string) => {
+				world.signOutSteps.push(`remove ${providerId} ${sessionId}`);
+				await timeout(0);
+				if (sessionId === world.failRemovalOf) {
+					throw new Error('Removal failed');
+				}
+				world.signOutSteps.push(`removed ${providerId} ${sessionId}`);
+			},
 			getProvider: () => ({ label: 'Microsoft' } as IAuthenticationProvider),
 			onDidChangeDeclaredProviders: Event.None,
 			onDidChangeSessions: world.sessionChanges.event,
@@ -2444,7 +2457,8 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IHostService, { hasFocus: true, onDidChangeFocus: Event.None });
-		instantiationService.stub(ICommandService, {});
+		instantiationService.stub(IAuthenticationUsageService, { removeAccountUsage: (providerId: string, accountName: string) => { world.signOutSteps.push(`usage ${providerId} ${accountName}`); } });
+		instantiationService.stub(IAuthenticationAccessService, { removeAllowedExtensions: (providerId: string, accountName: string) => { world.signOutSteps.push(`access ${providerId} ${accountName}`); } });
 		instantiationService.stub(INativeManagedSettingsService, {
 			_serviceBrand: undefined,
 			get managedSettings() { return world.nativeManagedSettings; },
@@ -3127,6 +3141,46 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			copilotTokenInfo: null,
 			freshness: { state: ManagedSettingsFreshnessState.Blocked, source: 'nativeMdm', failure: ManagedSettingsFreshnessFailure.NoToken },
 		});
+	});
+
+	test('signing out of a Microsoft account signs its linked GitHub account out first and waits for it', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]), githubSessions: [githubSession('octocat'), githubSession('hubot')] });
+
+		await provider.signOut();
+
+		assert.deepStrictEqual(world.signOutSteps, [
+			'remove github github-octocat', 'removed github github-octocat', 'usage github octocat', 'access github octocat',
+			'remove microsoft s1', 'removed microsoft s1', 'usage microsoft alice', 'access microsoft alice',
+		]);
+	});
+
+	test('signing out of a default account without a linked GitHub account signs out only that account', async () => {
+		const worlds = {
+			github: { githubSessions: [githubSession('octocat'), githubSession('hubot')] },
+			microsoftWithoutLink: { ...linkedAccountOptions, githubSessions: [githubSession('hubot')] },
+			noDefaultAccount: { githubSessions: [] },
+		};
+		const outcome: Record<string, string[]> = {};
+		for (const [name, options] of Object.entries(worlds)) {
+			const { world, provider } = await createWorld(options);
+			await provider.signOut();
+			outcome[name] = world.signOutSteps;
+		}
+
+		assert.deepStrictEqual(outcome, {
+			github: ['remove github github-octocat', 'removed github github-octocat', 'usage github octocat', 'access github octocat'],
+			microsoftWithoutLink: ['remove microsoft s1', 'removed microsoft s1', 'usage microsoft alice', 'access microsoft alice'],
+			noDefaultAccount: [],
+		});
+	});
+
+	test('a linked GitHub account whose removal fails leaves the Microsoft account signed in', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]), githubSessions: [githubSession('octocat')] });
+		world.failRemovalOf = 'github-octocat';
+
+		const failure = await provider.signOut().then(() => 'no failure', (error: Error) => error.message);
+
+		assert.deepStrictEqual({ failure, steps: world.signOutSteps }, { failure: 'Removal failed', steps: ['remove github github-octocat'] });
 	});
 });
 
