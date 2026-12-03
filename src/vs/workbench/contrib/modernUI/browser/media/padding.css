@@ -347,7 +347,7 @@
 	padding-bottom: 0;
 }
 
-.modern-ui.monaco-workbench .chat-editor-relative .interactive-session > .interactive-input-part {
+.modern-ui.modern-ui-compact.monaco-workbench .chat-editor-relative .interactive-session > .interactive-input-part {
 	padding-bottom: var(--vscode-spacing-size40);
 }
 

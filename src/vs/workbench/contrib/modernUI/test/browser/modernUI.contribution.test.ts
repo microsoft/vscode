@@ -3338,7 +3338,7 @@ suite('ModernUIContribution', () => {
 		}), Array.from({ length: 2 }, () => ['rgb(238, 238, 238)', 'rgb(34, 34, 34)', 'rgb(238, 238, 238)', 'rgb(51, 51, 51)', 'rgb(221, 221, 221)']));
 	});
 
-	test('matches Agents window chat input bottom spacing without changing side bar inputs', () => {
+	test('matches Agents window chat input bottom spacing only in compact density', () => {
 		const root = appendElement(document.body, 'monaco-workbench modern-ui');
 		root.style.setProperty('--vscode-spacing-size40', '4px');
 		store.add(toDisposable(() => root.remove()));
@@ -3367,11 +3367,20 @@ suite('ModernUIContribution', () => {
 			paddingBottom: getWindow(input).getComputedStyle(input).paddingBottom,
 			bottomGap: input.getBoundingClientRect().bottom - input.firstElementChild!.getBoundingClientRect().bottom,
 		}));
-		const modern = read();
+		const defaultDensity = read();
+		root.classList.add('modern-ui-compact');
+		const compactDensity = read();
+		root.classList.remove('modern-ui-compact');
 		root.classList.remove('modern-ui');
 
-		assert.deepStrictEqual({ modern, classic: read() }, {
-			modern: [
+		assert.deepStrictEqual({ defaultDensity, compactDensity, classic: read() }, {
+			defaultDensity: [
+				{ paddingBottom: '0px', bottomGap: 0 },
+				{ paddingBottom: '0px', bottomGap: 0 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '0px', bottomGap: 0 },
+			],
+			compactDensity: [
 				{ paddingBottom: '4px', bottomGap: 4 },
 				{ paddingBottom: '0px', bottomGap: 0 },
 				{ paddingBottom: '4px', bottomGap: 4 },
