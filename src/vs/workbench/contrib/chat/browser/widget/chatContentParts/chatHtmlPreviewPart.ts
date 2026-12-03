@@ -95,7 +95,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
-		@IChatLayoutService chatLayoutService: IChatLayoutService,
+		@IChatLayoutService private readonly chatLayoutService: IChatLayoutService,
 		@IChatOutputPartStateCache stateCache: IChatOutputPartStateCache,
 	) {
 		super();
@@ -109,8 +109,8 @@ export class ChatHtmlPreviewPart extends Disposable {
 		stateCache.set(this.stateCacheKey, this.partState);
 		this.width = context.currentWidth.get();
 		const hold = this.partState.heightHold;
-		if (hold && (hold.width !== this.width || hold.contentHash !== hash(data.text))) {
-			// The hold was taken at another chat width, or for a document that this one has replaced in the block.
+		if (hold && (hold.width !== this.width || hold.layoutHash !== this.getLayoutHash())) {
+			// The hold was taken at another chat width, with another chat font, or for a document that this one has replaced in the block.
 			this.partState.heightHold = undefined;
 		}
 		this._register(autorun(reader => this.setWidth(context.currentWidth.read(reader))));
@@ -223,6 +223,8 @@ export class ChatHtmlPreviewPart extends Disposable {
 		}));
 		this._register(configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('chat.fontFamily') || event.affectsConfiguration('chat.fontSize')) {
+				// A height that was held for the old font does not fit the document in the new one.
+				this.releaseHeightHold();
 				this.onDidRemount();
 			}
 		}));
@@ -356,7 +358,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 			this.unsettledHeightChanges = continuesRun ? this.unsettledHeightChanges + 1 : 1;
 			this.tallestUnsettledHeight = continuesRun ? Math.max(this.tallestUnsettledHeight, height) : height;
 			if (this.unsettledHeightChanges >= ChatHtmlPreviewPart.maxUnsettledHeightChanges) {
-				this.partState.heightHold = { width: this.width, contentHash: hash(this.data.text) };
+				this.partState.heightHold = { width: this.width, layoutHash: this.getLayoutHash() };
 				height = this.tallestUnsettledHeight;
 				cutOff = reported > height;
 			}
@@ -368,12 +370,20 @@ export class ChatHtmlPreviewPart extends Disposable {
 		return heightChanged || cutOff !== wasCutOff;
 	}
 
+	/** Identifies what the document is laid out from, apart from the chat's width: its text and the chat font. */
+	private getLayoutHash(): number {
+		return hash([this.data.text, this.chatLayoutService.fontFamily.get(), this.chatLayoutService.fontSize.get()]);
+	}
+
 	/** Lets the document choose its height again when the chat's width changes. A new webview does not, because scrolling the preview out of view and back creates one. */
 	private setWidth(width: number): void {
-		if (width === this.width) {
-			return;
+		if (width !== this.width) {
+			this.width = width;
+			this.releaseHeightHold();
 		}
-		this.width = width;
+	}
+
+	private releaseHeightHold(): void {
 		this.unsettledHeightChanges = 0;
 		this.tallestUnsettledHeight = 0;
 		this.lastHeightChange = 0;

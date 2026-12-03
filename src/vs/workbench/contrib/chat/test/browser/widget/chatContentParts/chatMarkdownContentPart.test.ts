@@ -1322,6 +1322,20 @@ suite('ChatMarkdownContentPart', () => {
 			return action;
 		}
 
+		async function changeConfiguration(values: Record<string, unknown>): Promise<void> {
+			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			const keys = Object.keys(values);
+			for (const key of keys) {
+				await configuration.setUserConfiguration(key, values[key]);
+			}
+			configuration.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: key => keys.includes(key),
+				affectedKeys: new Set(keys),
+				source: 1,
+				change: { keys, overrides: [] },
+			});
+		}
+
 		setup(() => {
 			webviews = [];
 			contextMenu = undefined;
@@ -1408,15 +1422,7 @@ suite('ChatMarkdownContentPart', () => {
 			const part = createMarkdownPart(fenced(), undefined, false, false, options);
 			const theme = { 'vscode-font-family': 'system-ui', 'vscode-font-size': '13px', 'vscode-foreground': '#123456' };
 			const before = webviews[0].init.options.transformCssVariables!(theme);
-			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
-			await configuration.setUserConfiguration('chat.fontFamily', 'serif');
-			await configuration.setUserConfiguration('chat.fontSize', 18);
-			configuration.onDidChangeConfigurationEmitter.fire({
-				affectsConfiguration: key => key === 'chat.fontFamily' || key === 'chat.fontSize',
-				affectedKeys: new Set(['chat.fontFamily', 'chat.fontSize']),
-				source: 1,
-				change: { keys: ['chat.fontFamily', 'chat.fontSize'], overrides: [] },
-			});
+			await changeConfiguration({ 'chat.fontFamily': 'serif', 'chat.fontSize': 18 });
 			assert.deepStrictEqual({
 				before,
 				after: webviews.at(-1)!.init.options.transformCssVariables!(theme),
@@ -1643,7 +1649,7 @@ suite('ChatMarkdownContentPart', () => {
 			}
 		});
 
-		test('keeps a held height in a new webview and in a rebuilt part, until the chat width or the document changes', () => {
+		test('keeps a held height in a new webview and in a rebuilt part, until the chat width, the chat font or the document changes', async () => {
 			const currentWidth = observableValue('currentWidth', 500);
 			const context = { ...createRenderContext(), currentWidth };
 			const height = (part: ChatMarkdownContentPart) => part.domNode.querySelector<HTMLElement>('.chat-html-preview-content')!.style.height;
@@ -1681,8 +1687,19 @@ suite('ChatMarkdownContentPart', () => {
 			currentWidth.set(800, undefined);
 			const rebuiltAtNewWidth = createMarkdownPart(fenced(replacement), context, false, false, options);
 			report(100);
-			assert.deepStrictEqual({ inNewWebview, inRebuiltPart, withReplacedDocument, afterResize, rebuiltAtNewWidth: height(rebuiltAtNewWidth) }, {
-				inNewWebview: '600px', inRebuiltPart: '600px', withReplacedDocument: '1200px', afterResize: '300px', rebuiltAtNewWidth: '100px',
+			const atNewWidth = height(rebuiltAtNewWidth);
+			keepResizing();
+			await changeConfiguration({ 'chat.fontSize': 18 });
+			report(900);
+			const afterFontChange = height(rebuiltAtNewWidth);
+			keepResizing();
+			rebuiltAtNewWidth.dispose();
+
+			await changeConfiguration({ 'chat.fontSize': 20 });
+			const rebuiltInNewFont = createMarkdownPart(fenced(replacement), context, false, false, options);
+			report(100);
+			assert.deepStrictEqual({ inNewWebview, inRebuiltPart, withReplacedDocument, afterResize, atNewWidth, afterFontChange, rebuiltInNewFont: height(rebuiltInNewFont) }, {
+				inNewWebview: '600px', inRebuiltPart: '600px', withReplacedDocument: '1200px', afterResize: '300px', atNewWidth: '100px', afterFontChange: '900px', rebuiltInNewFont: '100px',
 			});
 		});
 
