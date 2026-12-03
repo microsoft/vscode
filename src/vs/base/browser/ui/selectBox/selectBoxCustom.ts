@@ -31,6 +31,8 @@ const $ = dom.$;
 
 const SELECT_OPTION_ENTRY_TEMPLATE_ID = 'selectOption.entry.template';
 const SELECT_OPTION_HEIGHT = 22;
+// Matches the 5px + 1px + 5px separator used by context menus
+const SELECT_OPTION_SEPARATOR_HEIGHT = 11;
 
 interface ISelectListTemplateData {
 	root: HTMLElement;
@@ -190,7 +192,11 @@ export class SelectBoxList extends Disposable implements ISelectBoxDelegate, ILi
 
 	// IDelegate - List renderer
 
-	getHeight(_element: ISelectOptionItem): number {
+	getHeight(element: ISelectOptionItem): number {
+		// Labelled separators (decoratorRight) need a full row to show their label
+		if (element.isSeparator && !element.decoratorRight) {
+			return SELECT_OPTION_SEPARATOR_HEIGHT;
+		}
 		return SELECT_OPTION_HEIGHT;
 	}
 
