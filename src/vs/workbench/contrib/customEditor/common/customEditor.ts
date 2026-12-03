@@ -47,6 +47,7 @@ export interface CustomEditorCapabilities {
 	readonly isTextEditor?: boolean;
 	readonly supportsInlineDiff?: boolean;
 	readonly supportsSideBySideDiff?: boolean;
+	readonly supportsDiffNavigation?: boolean;
 }
 
 export interface ICustomEditorService {

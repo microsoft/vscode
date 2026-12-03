@@ -38,6 +38,16 @@ function isDiffEditorViewModeOwner(pane: IEditorPane | undefined): pane is IEdit
 	return !!pane && typeof (pane as Partial<IDiffEditorViewModeOwner>).setDiffEditorViewMode === 'function' && typeof (pane as Partial<IDiffEditorViewModeOwner>).toggleDiffEditorRenderSideBySide === 'function';
 }
 
+/** An editor input that can navigate to a diff change. */
+export interface IDiffEditorChangeNavigator {
+	navigateToChange(next: boolean): Promise<void>;
+}
+
+/** Checks whether an input can navigate to a diff change. */
+export function isDiffEditorChangeNavigator(input: unknown): input is IDiffEditorChangeNavigator {
+	return !!input && typeof (input as Partial<IDiffEditorChangeNavigator>).navigateToChange === 'function';
+}
+
 export const IDiffEditorCommandsService = createDecorator<IDiffEditorCommandsService>('diffEditorCommandsService');
 
 /** Which side of the active diff editor to focus. */

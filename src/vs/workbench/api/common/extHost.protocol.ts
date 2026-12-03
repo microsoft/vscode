@@ -1095,6 +1095,7 @@ export interface CustomEditorProviderCapabilities {
 	readonly supportsNavigation?: boolean;
 	readonly supportsInlineDiff?: boolean;
 	readonly supportsSideBySideDiff?: boolean;
+	readonly supportsDiffNavigation?: boolean;
 }
 
 export interface CustomEditorDiffInitData {
@@ -1232,6 +1233,7 @@ export interface ExtHostWebviewPanelsShape {
 export interface ExtHostCustomEditorsShape {
 	$resolveCustomTextEditorNavigation(handle: WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<{ selection: ISelection | undefined } | undefined>;
 	$disposeCustomTextEditorNavigation(handle: WebviewHandle): void;
+	$navigateCustomEditorDiffChange(handle: WebviewHandle, viewType: string, direction: 'next' | 'previous', token: CancellationToken): Promise<void>;
 	$revealCustomTextEditorRange(handle: WebviewHandle, range: IRange, selection: ISelection | undefined, preserveFocus: boolean, token: CancellationToken): Promise<void>;
 	$captureCustomTextEditorViewState(handle: WebviewHandle, stateId: number): Promise<void>;
 	$restoreCustomTextEditorViewState(handle: WebviewHandle, stateId: number, token: CancellationToken): Promise<void>;

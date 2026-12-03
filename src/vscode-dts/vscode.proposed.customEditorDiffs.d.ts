@@ -83,5 +83,11 @@ declare module 'vscode' {
 		 * @returns Thenable indicating that the custom diff editor has been resolved.
 		 */
 		resolveCustomTextEditorSideBySideDiff?(documents: CustomEditorDiffDocuments<TextDocument>, webviewPanels: CustomEditorSideBySideDiffWebviewPanels, token: CancellationToken): Thenable<void> | void;
+
+		/**
+		 * Navigate to the next or previous change of a custom editor diff, e.g. via Go to Next Change.
+		 * @param webviewPanel The panel of the diff: the inline diff's panel, or the modified panel of a side-by-side diff.
+		 */
+		navigateCustomTextEditorDiffChange?(webviewPanel: WebviewPanel, direction: 'next' | 'previous', token: CancellationToken): Thenable<void> | void;
 	}
 }
