@@ -114,7 +114,7 @@ import { IInboxSessionAttention, ISessionAttentionService, InboxTab } from '../.
 import { getPinnedCanvasListingSession, IPinnedCanvas, IPinnedCanvasService, isPinnedCanvasOwnedBy, PINNED_CANVAS_PAGE_ID, PinnedCanvasConnectedContext, PinnedCanvasSessionCanToggleListingContext, PinnedCanvasSessionInSessionsListContext } from '../pinnedCanvases.js';
 import { getSessionsTelemetryEnvironmentId, logSessionsInteraction } from '../../common/sessionsTelemetry.js';
 import { getInboxPullRequestMergeOperation, getSessionInboxDescription, getSessionInboxSection, SessionInboxSection } from '../../common/sessionInbox.js';
-import { getInboxDecisionReason, ISessionInboxDecisionsService, isRaisingInboxDecision } from '../../common/sessionInboxDecisions.js';
+import { getInboxDecisionReason, ISessionInboxDecisionsService } from '../../common/sessionInboxDecisions.js';
 import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 
@@ -5291,13 +5291,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 			: undefined;
 	}
 
-	/** Why a decision model raised the session, only while that is what orders it in Inbox Mode. */
+	/** Why a decision model moved the session up, only in Inbox Mode, which orders by it. */
 	private getInboxDecisionReason(session: ISession, reader?: IReader): string | undefined {
-		if (!this.isInboxLayout()) {
-			return undefined;
-		}
-		const decision = this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId);
-		return isRaisingInboxDecision(decision) ? getInboxDecisionReason(decision) : undefined;
+		return this.isInboxLayout()
+			? getInboxDecisionReason(this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId))
+			: undefined;
 	}
 
 	isRenderedInCustomGroup(session: ISession): boolean {

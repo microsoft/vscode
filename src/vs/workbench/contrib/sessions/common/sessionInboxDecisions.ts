@@ -10,9 +10,9 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 
 export const ISessionInboxDecisionsService = createDecorator<ISessionInboxDecisionsService>('sessionInboxDecisionsService');
 
-/** What a decision model answered about a finished session, for its current activity. */
+/** What a decision model answered about a session, for its current activity. */
 export interface ISessionInboxDecision {
-	/** The session's last message likely needs the user, such as a question or a request to review. */
+	/** The last message of a finished session without a notification likely needs the user, such as a question. */
 	readonly needsYou: boolean;
 	/** The name of the `inbox.md` priority the session likely matches. */
 	readonly focusArea?: string;
@@ -24,12 +24,7 @@ export interface ISessionInboxDecisionsService {
 	readonly decisions: IObservable<ReadonlyMap<string, ISessionInboxDecision>>;
 }
 
-/** Whether a decision raises a session that would otherwise wait for later. */
-export function isRaisingInboxDecision(decision: ISessionInboxDecision | undefined): boolean {
-	return !!decision && (decision.needsYou || decision.focusArea !== undefined);
-}
-
-/** Why a decision raised the session, for its hover and accessible label. */
+/** Why a decision moved the session up, for its hover and accessible label. */
 export function getInboxDecisionReason(decision: ISessionInboxDecision | undefined): string | undefined {
 	if (!decision) {
 		return undefined;

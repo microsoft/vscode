@@ -74,20 +74,20 @@ suite('SessionInboxDecisions', () => {
 		});
 	});
 
-	test('a decision raises only a session that would wait for later', () => {
+	test('only a session needing the user is raised, and only when it would wait for later', () => {
 		const completed = buildTestSession({ id: 'completed', title: 'Completed', status: SessionStatus.Completed }).session;
 		const needsInput = buildTestSession({ id: 'input', title: 'Input', status: SessionStatus.NeedsInput }).session;
 		const failingCi = { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['ci'], isHistoricalCompletion: false } as const;
-		const raising = { needsYou: false, focusArea: 'Inbox perf' };
+		const raising = { needsYou: true };
 		assert.deepStrictEqual({
 			undecided: getSessionInboxPriority(completed),
-			notRaising: getSessionInboxPriority(completed, undefined, undefined, { needsYou: false }),
+			priorityMatch: getSessionInboxPriority(completed, undefined, undefined, { needsYou: false, focusArea: 'Inbox perf' }),
 			raised: getSessionInboxPriority(completed, undefined, undefined, raising),
 			needsInput: getSessionInboxPriority(needsInput, undefined, undefined, raising),
 			notification: getSessionInboxPriority(completed, failingCi, undefined, raising),
 		}, {
 			undecided: InboxNotificationPriority.Later,
-			notRaising: InboxNotificationPriority.Later,
+			priorityMatch: InboxNotificationPriority.Later,
 			raised: InboxNotificationPriority.Next,
 			needsInput: InboxNotificationPriority.Now,
 			notification: InboxNotificationPriority.Now,

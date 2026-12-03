@@ -26,8 +26,10 @@ import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel, IResponse } from '../../../chat/common/model/chatModel.js';
 import { SessionInboxDecisionsService } from '../../browser/sessionInboxDecisionsService.js';
 import { ISessionsListModelService } from '../../browser/sessionsListModelService.js';
-import { IInboxSessionAttention, ISessionAttentionService } from '../../common/sessionAttentionService.js';
-import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
+import { compareInboxRows } from '../../browser/views/sessionsListHelpers.js';
+import { SessionsSorting } from '../../browser/views/sessionsListCommon.js';
+import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionService } from '../../common/sessionAttentionService.js';
+import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 const home = URI.file('/home');
@@ -117,23 +119,25 @@ suite('SessionInboxDecisionsService', () => {
 				],
 			};
 		});
-		await waitForState(fixture.service.decisions, decisions => decisions.size === 2);
+		await waitForState(fixture.service.decisions, decisions => decisions.size === 3);
 		const first = { asked: fixture.requests.get().map(request => request.questions.map(q => q.name)), decisions: [...fixture.service.decisions.get()] };
 
 		question.updatedAt.set(new Date(200), undefined);
 		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [question.session] });
-		await waitForState(fixture.requests, requests => requests.length === 3);
+		await waitForState(fixture.requests, requests => requests.length === 4);
 		await timeout(1_000);
 
 		assert.deepStrictEqual({ first, askedAfterActivity: fixture.requests.get().length }, {
 			first: {
-				asked: [['needsYou', 'focusArea'], ['needsYou', 'focusArea']],
+				// A session waiting for input already has a notification, so it is only asked about priorities.
+				asked: [['needsYou', 'focusArea'], ['needsYou', 'focusArea'], ['focusArea']],
 				decisions: [
 					['question', { needsYou: true }],
 					['summary', { needsYou: false, focusArea: 'Keyboard navigation' }],
+					['input', { needsYou: false }],
 				],
 			},
-			askedAfterActivity: 3,
+			askedAfterActivity: 4,
 		});
 	}));
 
@@ -184,4 +188,20 @@ suite('SessionInboxDecisionsService', () => {
 			priorities: { asked: [['focusArea']], decision: { needsYou: false, focusArea: 'Keyboard navigation' }, triggers },
 		});
 	}));
+
+	test('a priority match orders first, ahead of input requests and notifications, in both orders', () => {
+		const rows = {
+			matchedLater: { matchesPriority: true, needsInput: false, priority: InboxNotificationPriority.Later, time: 1 },
+			input: { matchesPriority: false, needsInput: true, priority: InboxNotificationPriority.Now, time: 3 },
+			failingCi: { matchesPriority: false, needsInput: false, priority: InboxNotificationPriority.Now, time: 2 },
+			matchedInput: { matchesPriority: true, needsInput: true, priority: InboxNotificationPriority.Now, time: 0 },
+		};
+		const order = (priorityOrder: InboxPriorityOrder) => Object.entries(rows)
+			.sort(([, a], [, b]) => compareInboxRows(a, b, SessionsSorting.Updated, priorityOrder))
+			.map(([name]) => name);
+		assert.deepStrictEqual({ headStart: order(InboxPriorityOrder.HeadStart), strict: order(InboxPriorityOrder.Strict) }, {
+			headStart: ['matchedInput', 'matchedLater', 'input', 'failingCi'],
+			strict: ['matchedInput', 'matchedLater', 'input', 'failingCi'],
+		});
+	});
 });

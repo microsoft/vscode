@@ -95,6 +95,7 @@ export function computeInboxPlacements(
 		placements.set(session.sessionId, {
 			section: getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention),
 			priority: getSessionInboxPriority(session, sessionAttention, reader, decisions?.get(session.sessionId)),
+			matchesPriority: decisions?.get(session.sessionId)?.focusArea !== undefined,
 			updatedAt: session.updatedAt.read(reader).getTime(),
 		});
 	}
@@ -526,6 +527,9 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const getInboxPriority = (session: ISession): InboxNotificationPriority =>
 		inboxPlacements?.get(session.sessionId)?.priority
 		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId), undefined, inboxDecisions?.get(session.sessionId));
+	const matchesInboxPriority = (session: ISession): boolean =>
+		inboxPlacements?.get(session.sessionId)?.matchesPriority
+		?? inboxDecisions?.get(session.sessionId)?.focusArea !== undefined;
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {
@@ -593,6 +597,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		inboxPriorityOrder,
 		listedWorkspaces,
 		now,
+		matchesInboxPriority,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -978,6 +983,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		};
 		const row = (child: IObjectTreeElement<SessionListItem>): IInboxRowOrder => ({
 			time: time(child.element),
+			matchesPriority: isSessionItem(child.element) ? matchesInboxPriority(child.element)
+				: isSessionGroupItem(child.element) && child.element.sessions.some(matchesInboxPriority),
 			needsInput: isSessionItem(child.element) ? child.element.status.get() === SessionStatus.NeedsInput
 				: isSessionGroupItem(child.element) && child.element.sessions.some(session => session.status.get() === SessionStatus.NeedsInput),
 			priority: isSessionItem(child.element) ? getInboxPriority(child.element)
