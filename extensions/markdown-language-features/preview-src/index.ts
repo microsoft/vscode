@@ -34,6 +34,8 @@ const settings = new SettingsManager();
 let documentVersion = 0;
 let documentResource = settings.settings.source;
 let lineChanges = settings.settings.lineChanges;
+let currentDiffChangeElement: HTMLElement | undefined;
+let currentDiffChangeTimer: number | undefined;
 
 const vscode = acquireVsCodeApi();
 
@@ -363,6 +365,12 @@ async function copyImage(image: HTMLImageElement, retries = 5) {
 window.addEventListener('message', async event => {
 	const data = event.data as ToWebviewMessage.Type;
 	switch (data.type) {
+		case 'highlightDiffChange':
+			if (data.source === documentResource) {
+				highlightDiffChange(data.line);
+			}
+			return;
+
 		case 'copyImage': {
 			const img = document.getElementById(data.id);
 			if (img instanceof HTMLImageElement) {
@@ -545,6 +553,29 @@ function getDeletionChangeElements(modifiedLine: number): readonly HTMLElement[]
 		? (previous.codeElement || previous.element)
 		: (next?.codeElement || next?.element || previous.codeElement || previous.element);
 	return targetElement ? [targetElement] : [];
+}
+
+/** Briefly outlines the rendered element at the given source line. */
+function highlightDiffChange(line: number): void {
+	if (currentDiffChangeTimer !== undefined) {
+		window.clearTimeout(currentDiffChangeTimer);
+		currentDiffChangeTimer = undefined;
+	}
+	currentDiffChangeElement?.classList.remove('code-line-diff-current');
+	currentDiffChangeElement = undefined;
+
+	const [targetElement] = getDeletionChangeElements(line);
+	if (!targetElement) {
+		return;
+	}
+
+	targetElement.classList.add('code-line-diff-current');
+	currentDiffChangeElement = targetElement;
+	currentDiffChangeTimer = window.setTimeout(() => {
+		currentDiffChangeElement?.classList.remove('code-line-diff-current');
+		currentDiffChangeElement = undefined;
+		currentDiffChangeTimer = undefined;
+	}, 1500);
 }
 
 function getModificationChangeElements(modifiedLine: number, modifiedLineCount: number): readonly HTMLElement[] {

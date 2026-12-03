@@ -8,6 +8,7 @@ import 'mocha';
 import * as vscode from 'vscode';
 import { findDiffNavigationTarget } from '../preview/diffNavigation';
 import { MarkdownPreviewLineDiffProvider } from '../preview/lineDiff';
+import { navigateDiffSession } from '../preview/previewManager';
 
 suite('Markdown preview diff navigation', () => {
 	test('chooses next and previous stops with wraparound and rounded top lines', () => {
@@ -39,6 +40,38 @@ suite('Markdown preview diff navigation', () => {
 			findDiffNavigationTarget(stops, 5, 'next', 1),
 			findDiffNavigationTarget(stops, 5, 'previous', 1),
 		], [1, 2, 0]);
+	});
+
+	test('reveals the next change in both previews', async () => {
+		const revealedChanges: { side: 'original' | 'modified'; line: number }[] = [];
+		const session: NonNullable<Parameters<typeof navigateDiffSession>[0]> = {
+			lineDiffProvider: {
+				getNavigationStops: async () => [
+					{ originalLine: 8, modifiedLine: 10 },
+					{ originalLine: 20, modifiedLine: 23 },
+				],
+			},
+			originalPreview: {
+				revealDiffChange: line => revealedChanges.push({ side: 'original', line }),
+			},
+			modifiedPreview: {
+				topLine: 10,
+				revealDiffChange: line => revealedChanges.push({ side: 'modified', line }),
+			},
+			lastIndex: undefined,
+		};
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			await navigateDiffSession(session, 'next', cancellation.token);
+		} finally {
+			cancellation.dispose();
+		}
+
+		assert.deepStrictEqual(revealedChanges, [
+			{ side: 'modified', line: 23 },
+			{ side: 'original', line: 20 },
+		]);
+		assert.strictEqual(session.lastIndex, 1);
 	});
 
 	test('ignores a stale stop index and returns undefined when there are no stops', () => {

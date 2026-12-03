@@ -123,11 +123,17 @@ export namespace ToWebviewMessage {
 		readonly imageSource: string;
 	}
 
+	export interface HighlightDiffChange extends BaseMessage {
+		readonly type: 'highlightDiffChange';
+		readonly line: number;
+	}
+
 	export type Type =
 		| OnDidChangeTextEditorSelection
 		| UpdateView
 		| UpdateContent
 		| CopyImageContent
 		| OpenImageContent
+		| HighlightDiffChange
 		;
 }

@@ -62,6 +62,24 @@ body.showEditorSelection .code-line {
 	box-shadow: -4px 0 0 transparent;
 }
 
+.code-line-diff-current {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+	animation: md-diff-current-fade 1.5s ease-out forwards;
+}
+
+@keyframes md-diff-current-fade {
+	to {
+		outline-color: transparent;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.code-line-diff-current {
+		animation: none;
+	}
+}
+
 .code-line-diff-added {
 	background-color: var(--vscode-diffEditor-insertedTextBackground);
 	box-shadow: -4px 0 0 var(--vscode-diffEditorGutter-insertedLineBackground);

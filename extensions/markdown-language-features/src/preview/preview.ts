@@ -251,6 +251,11 @@ class MarkdownPreview extends Disposable implements WebviewResourceProvider {
 		return this.#resource;
 	}
 
+	/** The source line at the top of the preview, if one has been set. */
+	public get topLine(): number | undefined {
+		return this.#line;
+	}
+
 	public get isDiffView(): boolean {
 		return this.#isDiffView;
 	}
@@ -681,6 +686,21 @@ export class StaticMarkdownPreview extends Disposable implements IManagedMarkdow
 
 	public scrollTo(line: number): void {
 		this.#preview.scrollTo(line);
+	}
+
+	/** The source line at the top of the preview, if one has been set. */
+	public get topLine(): number | undefined {
+		return this.#preview.topLine;
+	}
+
+	/** Scrolls to a diff change and briefly highlights it in the webview. */
+	public revealDiffChange(line: number): void {
+		this.scrollTo(line);
+		this.#preview.postMessage({
+			type: 'highlightDiffChange',
+			source: this.resource.toString(),
+			line,
+		});
 	}
 
 	public get onScroll(): vscode.Event<LastScrollLocation> {
