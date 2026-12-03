@@ -15,8 +15,7 @@ import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } fro
 import { NextActionPredictionMessageSource, withNextActionPredictionSteer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
-import { equals } from '../../../../base/common/objects.js';
-import { agentHostNextActionPredictionSettingConfigKey, agentHostNextActionPredictionSettings, type AgentHostNextActionPredictionSettingConfigKey, type AgentHostNextActionPredictionSettingName, AgentHostNextActionPredictionCheckEveryMinutesConfigKey, AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReasoningEffortConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionSteerConfigKey, AgentHostNextActionPredictionSummarizerModelConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import { isFileEditPath } from '../fileEditPath.js';
 import { sendsNextActionPredictionClientData, type AgentHostNextActionPredictionInput, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionState, type IAgentHostNextActionPredictionSuggestRequest, type IAgentHostNextActionPredictionSuggestResult, type IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 
@@ -77,55 +76,16 @@ export function answeredByAssistantMessage(resultContent?: string): string {
 /** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md 3.9). */
 export const USED_REPORT_TIMEOUT_MS = 1000;
 
+/** Each of the user's settings that writes a Next Action Prediction option: its root config key and the option. */
+const nextActionPredictionOptionSettings = [
+	{ key: AgentHostNextActionPredictionEnabledConfigKey, option: 'enabled' },
+	{ key: AgentHostNextActionPredictionWorkIqConfigKey, option: 'workIq' },
+	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, option: 'answerQuestions' },
+	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, option: 'applySteers' },
+] as const satisfies readonly { readonly key: string; readonly option: keyof NextActionPredictionOptions }[];
+
 /** A root config key the user's settings write a Next Action Prediction option through. */
-export type NextActionPredictionOptionConfigKey =
-	| typeof AgentHostNextActionPredictionEnabledConfigKey
-	| typeof AgentHostNextActionPredictionReplyConfigKey
-	| typeof AgentHostNextActionPredictionSteerConfigKey
-	| typeof AgentHostNextActionPredictionModelConfigKey
-	| typeof AgentHostNextActionPredictionSummarizerModelConfigKey
-	| typeof AgentHostNextActionPredictionReasoningEffortConfigKey
-	| typeof AgentHostNextActionPredictionIntentionConfigKey
-	| typeof AgentHostNextActionPredictionWorkIqConfigKey
-	| typeof AgentHostNextActionPredictionCheckEveryRequestsConfigKey
-	| typeof AgentHostNextActionPredictionCheckEveryMinutesConfigKey
-	| typeof AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey
-	| typeof AgentHostNextActionPredictionHarnessApplySteersConfigKey
-	| AgentHostNextActionPredictionSettingConfigKey;
-
-/** Each of the user's settings that writes a typed Next Action Prediction option: its root config key and the option's path. */
-const nextActionPredictionOptionSettings: readonly { readonly key: NextActionPredictionOptionConfigKey; readonly path: readonly string[] }[] = [
-	{ key: AgentHostNextActionPredictionEnabledConfigKey, path: ['enabled'] },
-	{ key: AgentHostNextActionPredictionReplyConfigKey, path: ['actions', 'reply'] },
-	{ key: AgentHostNextActionPredictionSteerConfigKey, path: ['actions', 'steer'] },
-	{ key: AgentHostNextActionPredictionModelConfigKey, path: ['model'] },
-	{ key: AgentHostNextActionPredictionSummarizerModelConfigKey, path: ['summarizerModel'] },
-	{ key: AgentHostNextActionPredictionReasoningEffortConfigKey, path: ['reasoningEffort'] },
-	{ key: AgentHostNextActionPredictionIntentionConfigKey, path: ['intention'] },
-	{ key: AgentHostNextActionPredictionWorkIqConfigKey, path: ['workIq'] },
-	{ key: AgentHostNextActionPredictionCheckEveryRequestsConfigKey, path: ['checkEvery', 'requests'] },
-	{ key: AgentHostNextActionPredictionCheckEveryMinutesConfigKey, path: ['checkEvery', 'minutes'] },
-	{ key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, path: ['harness', 'answerQuestions'] },
-	{ key: AgentHostNextActionPredictionHarnessApplySteersConfigKey, path: ['harness', 'applySteers'] },
-];
-
-const nextActionPredictionSettingNames = Object.keys(agentHostNextActionPredictionSettings) as AgentHostNextActionPredictionSettingName[];
-
-function optionAt(options: object | undefined, path: readonly string[]): unknown {
-	let value: unknown = options;
-	for (const part of path) {
-		value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
-	}
-	return value;
-}
-
-function setOptionAt(options: Record<string, unknown>, path: readonly string[], value: unknown): void {
-	let parent = options;
-	for (const part of path.slice(0, -1)) {
-		parent = (parent[part] ??= {}) as Record<string, unknown>;
-	}
-	parent[path[path.length - 1]] = value;
-}
+export type NextActionPredictionOptionConfigKey = typeof nextActionPredictionOptionSettings[number]['key'];
 
 /**
  * What a Copilot session the user sees asks of Next Action Prediction on create and resume (CLIENTS.md 3.1): the
@@ -134,21 +94,14 @@ function setOptionAt(options: Record<string, unknown>, path: readonly string[], 
  * a root key mirrored with `configuredOnly`.
  */
 export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions {
-	const options: Record<string, unknown> = {};
-	for (const { key, path } of nextActionPredictionOptionSettings) {
+	const options: NextActionPredictionOptions = {};
+	for (const { key, option } of nextActionPredictionOptionSettings) {
 		const value = configured(key)?.value;
-		if (value !== undefined) {
-			setOptionAt(options, path, value);
+		if (typeof value === 'boolean') {
+			options[option] = value;
 		}
 	}
-	// Every other setting under `settings`, by its 0.6.7 name.
-	for (const name of nextActionPredictionSettingNames) {
-		const value = configured(agentHostNextActionPredictionSettingConfigKey(name))?.value;
-		if (value !== undefined) {
-			setOptionAt(options, ['settings', name], value);
-		}
-	}
-	return options as NextActionPredictionOptions;
+	return options;
 }
 
 /**
@@ -158,22 +111,13 @@ export function nextActionPredictionOptions(configured: (key: NextActionPredicti
  * change aren't written: another client of the session may have set them (CLIENTS.md 3.1).
  */
 export function nextActionPredictionOptionsUpdate(applied: NextActionPredictionOptions | undefined, now: NextActionPredictionOptions): NextActionPredictionOptions | undefined {
-	const update: Record<string, unknown> = {};
-	for (const { path } of nextActionPredictionOptionSettings) {
-		const before = optionAt(applied, path);
-		const after = optionAt(now, path);
-		if (before !== after) {
-			setOptionAt(update, path, after ?? null);
+	const update: NextActionPredictionOptions = {};
+	for (const { option } of nextActionPredictionOptionSettings) {
+		if (applied?.[option] !== now[option]) {
+			update[option] = now[option] ?? null;
 		}
 	}
-	for (const name of nextActionPredictionSettingNames) {
-		const before = applied?.settings?.[name];
-		const after = now.settings?.[name];
-		if (!equals(before, after)) {
-			setOptionAt(update, ['settings', name], after ?? null);
-		}
-	}
-	return Object.keys(update).length ? update as NextActionPredictionOptions : undefined;
+	return Object.keys(update).length ? update : undefined;
 }
 
 /** Orders every publish of this host process, so a window takes a republish of the same `(epoch, revision)`. */

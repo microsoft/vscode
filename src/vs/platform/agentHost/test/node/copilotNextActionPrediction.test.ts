@@ -15,7 +15,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IFileEditRecord } from '../../common/sessionDataService.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, FileEditKind } from '../../common/state/sessionState.js';
-import { AgentHostNextActionPredictionCheckEveryRequestsConfigKey, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionIntentionConfigKey, AgentHostNextActionPredictionModelConfigKey, AgentHostNextActionPredictionReplyConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, agentHostNextActionPredictionSettingConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, editDecisionRequestId, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession, type NextActionPredictionEditRequestResolver } from '../../node/copilot/copilotNextActionPrediction.js';
 
@@ -93,37 +93,20 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(ask({}), {});
 		assert.deepStrictEqual(ask({
 			[AgentHostNextActionPredictionEnabledConfigKey]: false,
-			[AgentHostNextActionPredictionReplyConfigKey]: false,
-			[AgentHostNextActionPredictionModelConfigKey]: 'gpt-6.1-terra',
-			[AgentHostNextActionPredictionCheckEveryRequestsConfigKey]: 30,
 			[AgentHostNextActionPredictionWorkIqConfigKey]: true,
-		}), { enabled: false, actions: { reply: false }, model: 'gpt-6.1-terra', checkEvery: { requests: 30 }, workIq: true });
-		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionIntentionConfigKey]: 'Ship it', [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { intention: 'Ship it', harness: { applySteers: true, answerQuestions: false } });
-		// Every other 0.6.7 setting goes under `settings`, by its 0.6.7 name.
-		assert.deepStrictEqual(ask({
-			[agentHostNextActionPredictionSettingConfigKey('triggers.typing')]: false,
-			[agentHostNextActionPredictionSettingConfigKey('notifications.enabled')]: true,
-			[agentHostNextActionPredictionSettingConfigKey('experiments.definitions')]: [{ name: 'x', unit: 'install', arms: [] }],
-		}), { settings: { 'triggers.typing': false, 'notifications.enabled': true, 'experiments.definitions': [{ name: 'x', unit: 'install', arms: [] }] } });
+		}), { enabled: false, workIq: true });
+		assert.deepStrictEqual(ask({ [AgentHostNextActionPredictionHarnessApplySteersConfigKey]: true, [AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey]: false }), { applySteers: true, answerQuestions: false });
 	});
 
 	test('a settings change writes each changed option with its value, false included, null for a reset, and nothing else', () => {
 		// The runtime merges the patch: an absent field keeps its value, so turning one off must say so.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true }, { enabled: false }), { enabled: false });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, actions: { reply: false } }, { enabled: true, actions: { reply: false, steer: false } }), { actions: { steer: false } });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({}, { model: 'gpt-6.1-terra', checkEvery: { minutes: 3 } }), { model: 'gpt-6.1-terra', checkEvery: { minutes: 3 } });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: false }, { enabled: true, workIq: false, applySteers: false }), { applySteers: false });
 		// A removed setting is null, which clears it back to the runtime's experiment or default.
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true, checkEvery: { requests: 30 } }, { enabled: true }), { workIq: null, checkEvery: { requests: null } });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ model: 'gpt-6.1-terra', intention: 'Ship it' }, {}), { model: null, intention: null });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, harness: { applySteers: true } }, {}), { enabled: null, harness: { applySteers: null } });
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, harness: { answerQuestions: true } }), { enabled: true, harness: { answerQuestions: true } });
-		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, model: 'gpt-6.1-sol' }, { enabled: true, model: 'gpt-6.1-sol' }), undefined);
-		// `settings` key by key: a changed one, a reset one, and an unchanged array left out.
-		const definitions = [{ name: 'x', unit: 'install', arms: [] }];
-		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(
-			{ settings: { 'triggers.typing': false, 'learning.enabled': false, 'experiments.definitions': definitions } },
-			{ settings: { 'triggers.typing': true, 'experiments.definitions': [...definitions] } },
-		), { settings: { 'triggers.typing': true, 'learning.enabled': null } });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: null });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: null, applySteers: null });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, answerQuestions: true }), { enabled: true, answerQuestions: true });
+		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true, workIq: true }), undefined);
 	});
 
 	test('a served session that is inactive still publishes its state once, and again when it changes', async () => {

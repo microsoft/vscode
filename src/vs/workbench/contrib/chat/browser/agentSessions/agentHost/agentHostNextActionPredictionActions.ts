@@ -14,7 +14,7 @@ import { IChatWidgetService } from '../../chat.js';
 import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 
 // The 0.6.7 extension's commands that map onto the runtime (CLIENTS.md 6.11): "Check This Session Now" asks the
-// runtime to `suggest`; "Set Intention" and "Open Settings" open the settings that write the runtime's options.
+// runtime to `suggest`; "Open Settings" opens the settings that write the runtime's options.
 
 const category = localize2('nextActionPrediction.category', "Next Action Prediction");
 const shownWhenEnabled = ContextKeyExpr.equals('config.chat.nextActionPrediction.enabled', true);
@@ -53,22 +53,6 @@ registerAction2(class CheckNextActionPredictionNowAction extends Action2 {
 				? localize('nextActionPrediction.checkNow.noSession', "Next Action Prediction: open an agent session first.")
 				: localize('nextActionPrediction.checkNow.notServed', "Next Action Prediction doesn't serve this session: it serves Copilot sessions in the agent host."));
 		}
-	}
-});
-
-registerAction2(class SetNextActionPredictionIntentionAction extends Action2 {
-	constructor() {
-		super({
-			id: 'chat.nextActionPrediction.setIntention',
-			title: localize2('nextActionPrediction.setIntention', "Set Intention"),
-			category,
-			f1: true,
-			precondition: shownWhenEnabled,
-		});
-	}
-
-	run(accessor: ServicesAccessor): Promise<unknown> {
-		return accessor.get(ICommandService).executeCommand('workbench.action.openSettings', 'chat.nextActionPrediction.intention');
 	}
 });
 

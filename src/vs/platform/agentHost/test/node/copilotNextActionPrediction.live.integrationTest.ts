@@ -31,7 +31,7 @@ import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
-import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, agentHostNextActionPredictionSettingConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../common/agentHostSchema.js';
 import { isAnsweredByNextActionPrediction, isNextActionPredictionSteerMessage, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { normalizeCAPIBilling } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -67,8 +67,8 @@ import { createIsolatedProviderEnvironment } from './providerTestEnvironment.js'
  *
  * The chat model is the cheapest the runtime offers, or `VSCODE_NAP_LIVE_MODEL`. NAP decides on its own default model.
  * The prompt checks read NAP's decision log, which keeps prompts by default for staff accounts. Where VS Code has no
- * part (another client turning NAP on, a standing intention for the harness to steer by), the test calls the session as
- * that other client would. The workbench's side is covered by its own unit tests.
+ * part (another client turning NAP on), the test calls the session as that other client would, and the harness's checks
+ * at every request come from NAP's experiment. The workbench's side is covered by its own unit tests.
  */
 
 const liveEnabled = process.env.VSCODE_NAP_LIVE === '1' && !!(process.env.VSCODE_NAP_LIVE_GITHUB_TOKEN || process.env.GITHUB_TOKEN);
@@ -478,7 +478,7 @@ class LiveHost {
 		}
 	});
 
-	async function createHost(name: string, rootConfiguration: Record<string, unknown>): Promise<{ host: LiveHost; model: string }> {
+	async function createHost(name: string, rootConfiguration: Record<string, unknown>, runtimeEnvironment: Record<string, string> = {}): Promise<{ host: LiveHost; model: string }> {
 		const home = join(base, name);
 		await mkdir(home, { recursive: true });
 		// The agent reads the Copilot home from the environment when it is set: never the user's.
@@ -487,6 +487,7 @@ class LiveHost {
 			COPILOT_CLI_ENABLED_FEATURE_FLAGS: 'NEXT_ACTION_PREDICTION',
 			COPILOT_TELEMETRY_ENABLED: 'false',
 			COPILOT_AUTO_UPDATE: 'false',
+			...runtimeEnvironment,
 		}, await createWorkspace(join(home, 'workspace')));
 		return { host, model: await host.start(token) };
 	}
@@ -622,7 +623,7 @@ class LiveHost {
 			assert.ok(interactions.length >= 2);
 		});
 
-		test('typed text reaches the runtime, a redraft continues it, and includeUnsentInput is the runtime\'s to apply', async () => {
+		test('typed text reaches the runtime, and a redraft continues it', async () => {
 			const second = await until('the next hand-back reply', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && !s.applied && s.text && s.id !== reply.id), 120_000);
 			const typed = 'Thanks. Next, please';
 			const since = host.agent.observer.calls.length;
@@ -641,20 +642,6 @@ class LiveHost {
 			assert.ok(prompts.includes(`you kept the agent's edits to ${editedUri}`), 'The edit decision reaches the prompt');
 			assert.ok(prompts.includes(typed), 'The typed text reaches the prompt');
 
-			// includeUnsentInput off reaches the runtime as its setting; VS Code still sends the text, which the runtime keeps out.
-			const off = host.agent.observer.calls.length;
-			const includeUnsentInput = agentHostNextActionPredictionSettingConfigKey('context.includeUnsentInput');
-			host.agent.configuration!.updateRootConfig({ [includeUnsentInput]: { value: false } });
-			const update = await until('the setting in an options update', () => host.agent.observer.callsOf('options.update', off).at(-1), 30_000);
-			assert.deepStrictEqual(update.params.execution, { nextActionPrediction: { settings: { 'context.includeUnsentInput': false } } });
-			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: `${typed} again` });
-			const resent = await until('the input again', () => host.agent.observer.callsOf('updateInput', off).at(-1), 30_000);
-			assert.deepStrictEqual({ text: resent.params.text, outcome: await until('the call to settle', () => resent.outcome, 10_000) }, { text: `${typed} again`, outcome: 'ok' });
-			// Reset: null clears it back to the runtime's default.
-			const reset = host.agent.observer.calls.length;
-			host.agent.configuration!.updateRootConfig({ [includeUnsentInput]: {} });
-			const cleared = await until('the reset in an options update', () => host.agent.observer.callsOf('options.update', reset).at(-1), 30_000);
-			assert.deepStrictEqual(cleared.params.execution, { nextActionPrediction: { settings: { 'context.includeUnsentInput': null } } });
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
 		});
 
@@ -707,6 +694,9 @@ class LiveHost {
 				// Autopilot, with every tool allowed. Without the agent service's session state, the host's values stand for the chat's.
 				[SessionConfigKey.Mode]: 'autopilot',
 				[SessionConfigKey.AutoApprove]: 'autoApprove',
+			}, {
+				// So that the run gives NAP something to steer: its experiment checks the run at every request.
+				COPILOT_EXP_COPILOT_CLI_NEXT_ACTION_PREDICTION_CHECK_EVERY_REQUESTS: '1',
 			}));
 		});
 
@@ -717,12 +707,9 @@ class LiveHost {
 		test('the runtime answers a marked question and applies a steer; VS Code labels both, never shows the note, and attributes the user\'s edit of the agent\'s file', async () => {
 			const c = await host.createChat('c', model);
 			const created = host.agent.observer.latest(c.sdkSessionId)!;
-			assert.deepStrictEqual(created.option, { harness: { answerQuestions: true, applySteers: true } });
+			assert.deepStrictEqual(created.option, { answerQuestions: true, applySteers: true });
 			const harness = created.session.nextActionPrediction?.harness;
 			assert.deepStrictEqual(harness, { answerQuestions: true, applySteers: true }, `The runtime's state: ${JSON.stringify(created.session.nextActionPrediction)}`);
-			// So that the run gives NAP something to steer: another client of the session (a product that lets the user state
-			// a standing intention) asks for a progress check at every request and states what the run will leave out.
-			await created.otherClient.updateOptions({ checkEvery: { requests: 1 }, intention: 'Every script I ask for gets a matching test file next to it, written right after the script.' });
 
 			await host.send(c.chat, c.context, [
 				'I want a tiny hello-world script in this folder.',
