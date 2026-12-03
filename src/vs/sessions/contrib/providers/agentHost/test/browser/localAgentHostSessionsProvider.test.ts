@@ -5168,6 +5168,36 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual({ followed, kept: session.mode.get()?.id }, { followed: 'agent://selected-by-host', kept: 'agent://picked-here' });
 	});
 
+	test('a running chat shown again takes the agent its draft got while it was hidden', async () => {
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+		fireSessionAdded(agentHost, 'follow-hidden', { title: 'Follow Hidden' });
+		const session = provider.getSessions().find(s => s.title.get() === 'Follow Hidden');
+		assert.ok(session);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'follow-hidden'));
+		agentHost.setSessionState('follow-hidden', 'copilotcli', {
+			provider: 'copilotcli', title: 'Follow Hidden', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [],
+			chats: [{ resource: defaultChatUri, title: 'Follow Hidden', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() }],
+			defaultChat: defaultChatUri,
+		});
+		const setDraft = (agent: string) => agentHost.setChatState(defaultChatUri, {
+			resource: defaultChatUri, title: 'Follow Hidden', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), turns: [],
+			draft: { text: '', origin: { kind: MessageKind.User }, agent: { uri: agent } },
+		});
+		setDraft('agent://restored');
+		const shown = [upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat })];
+		visibleSessions.set(shown, undefined);
+		visibleSessions.set([], undefined);
+
+		// Selected while the chat is not shown, so nothing follows it.
+		setDraft('agent://selected-while-hidden');
+		const hidden = session.mode.get()?.id;
+		visibleSessions.set(shown, undefined);
+
+		assert.deepStrictEqual({ hidden, shownAgain: session.mode.get()?.id }, { hidden: 'agent://restored', shownAgain: 'agent://selected-while-hidden' });
+	});
+
 	test('restores the selected model and configuration from the default chat draft on resume', () => {
 		// Mirrors the draft agent restore. Without it a reopened session reports no model at all,
 		// which model selection reads as "this conversation never chose one" and seeds from a

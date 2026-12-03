@@ -14,7 +14,7 @@ import { ResourceMap } from '../../../../../../base/common/map.js';
 import { constObservable, derived, observableValue, type IObservable, type ISettableObservable } from '../../../../../../base/common/observable.js';
 import { ExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -612,6 +612,27 @@ suite('AgentHostUntitledProvisionalSessionService', () => {
 			});
 		}));
 	}
+
+	test('applies an agent the host selected before the composer was attached', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const ui = untitledChatUri('host-agent-early');
+		const created = URI.parse(`${COPILOT_CLI_AGENT_PROVIDER_ID}:/host-agent-early`);
+		const channel = `${created.toString()}/default-chat`;
+		agentHost.returnedSession = created;
+		agentHost.defaultChats.set(created.toString(), URI.parse(channel));
+		await provisional.getOrCreate(ui, COPILOT_CLI_AGENT_PROVIDER_ID, undefined);
+		agentHost.fireStateChange(channel, { draft: { text: '', origin: { kind: MessageKind.User }, agent: { uri: 'file:///agents/reviewer.agent.md' } } });
+
+		// The chat model, and with it the composer, is created only now.
+		const input = observableValue<IChatModelInputState>('input', {
+			inputText: '', attachments: [], selections: [], contrib: {}, mode: { id: 'agent', kind: ChatModeKind.Agent }, selectedModel: undefined,
+		});
+		changingChatInputStates.set(ui, input);
+		const model = insta.get(IChatService).getSession(ui);
+		assert.ok(model);
+		onDidCreateChatModel.fire(upcastPartial<IChatModel>({ sessionResource: ui, inputModel: model.inputModel }));
+
+		assert.strictEqual(input.get().mode.id, 'file:///agents/reviewer.agent.md');
+	}));
 
 	test('a chip still showing a disposed draft does not recreate its backend', async () => {
 		// The chat view releases its old model before the widget shows the new

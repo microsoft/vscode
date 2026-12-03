@@ -271,6 +271,9 @@ class ProvisionalDraftSync extends Disposable {
 	private _defaultChat: string | undefined;
 	private _latest: IChatModelInputState | undefined;
 	private _inputModel: IInputModel | undefined;
+	/** The default chat's latest draft, and the one last applied to the composer. */
+	private _hostDraft: Message | undefined;
+	private _reconciledDraft: Message | undefined;
 	/** Starts as the draft's launch selection, so a composer nobody touched dispatches nothing. */
 	private _published: Message;
 	private _dispatched = false;
@@ -305,6 +308,7 @@ class ProvisionalDraftSync extends Disposable {
 				return;
 			}
 			this._inputModel = inputModel;
+			this._reconcileDraftAgent();
 			this._register(autorun(reader => {
 				this._latest = inputModel.state.read(reader);
 				this._delayer.trigger(() => this._publish()).catch(() => { /* delayer disposed */ });
@@ -337,32 +341,36 @@ class ProvisionalDraftSync extends Disposable {
 	/**
 	 * Applies an agent selected elsewhere, such as by the host, to the composer: the first send
 	 * carries the composer's selection, not the draft's. When publishing, an agent changed in
-	 * this composer but not published yet wins.
+	 * this composer but not published yet wins. A draft that is already there when following
+	 * starts, or that arrives before the composer, is applied once the composer is attached.
 	 */
 	private _followDraftAgent(defaultChat: string): void {
 		const chat = this._register(this._agentHostService.getSubscription(StateComponents.Chat, URI.parse(defaultChat), 'AgentHostUntitledProvisionalSessionService.draftAgent')).object;
-		let lastDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
+		this._hostDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
 		this._register(chat.onDidChange(state => {
-			const draft = state.draft;
-			if (!draft || draft === lastDraft) {
-				return;
-			}
-			lastDraft = draft;
-			const inputModel = this._inputModel;
-			if (!inputModel) {
-				return;
-			}
-			const agentUri = draft.agent?.uri;
-			const localAgentUri = this._toDraft(inputModel.state.get())?.agent?.uri;
-			const { agent: publishedAgent, ...published } = this._published;
-			if (agentUri === localAgentUri || (this._publishes && localAgentUri !== publishedAgent?.uri)) {
-				return;
-			}
-			if (this._publishes) {
-				this._published = agentUri ? { ...published, agent: { uri: agentUri } } : published;
-			}
-			inputModel.setState({ mode: { id: agentUri ? this._agentHostService.resourceUris.fromAgentHost(URI.parse(agentUri)).toString() : ChatMode.Agent.id, kind: ChatModeKind.Agent } });
+			this._hostDraft = state.draft;
+			this._reconcileDraftAgent();
 		}));
+		this._reconcileDraftAgent();
+	}
+
+	private _reconcileDraftAgent(): void {
+		const draft = this._hostDraft;
+		const inputModel = this._inputModel;
+		if (!draft || draft === this._reconciledDraft || !inputModel) {
+			return;
+		}
+		this._reconciledDraft = draft;
+		const agentUri = draft.agent?.uri;
+		const localAgentUri = this._toDraft(inputModel.state.get())?.agent?.uri;
+		const { agent: publishedAgent, ...published } = this._published;
+		if (agentUri === localAgentUri || (this._publishes && localAgentUri !== publishedAgent?.uri)) {
+			return;
+		}
+		if (this._publishes) {
+			this._published = agentUri ? { ...published, agent: { uri: agentUri } } : published;
+		}
+		inputModel.setState({ mode: { id: agentUri ? this._agentHostService.resourceUris.fromAgentHost(URI.parse(agentUri)).toString() : ChatMode.Agent.id, kind: ChatModeKind.Agent } });
 	}
 
 	private _publish(): void {

@@ -72,7 +72,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, MessageKind, ModelSelection, type PluginCustomization, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -10525,22 +10525,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	/**
 	 * Applies each change of the chat's draft agent to its picker selection. A draft that is
 	 * cleared (on send) or keeps its agent carries no new selection, so a selection made in this
-	 * window is not reverted while its own draft sync is pending.
+	 * window is not reverted while its own draft sync is pending. A running chat that is shown
+	 * again also takes the agent its draft got while it was hidden; a new session's draft does
+	 * not, as its picker holds the selection until the first send.
 	 */
 	private _followDraftAgent(connection: IAgentConnection, sessionId: string, chatResource: URI, backendChat: URI): IDisposable {
 		const store = new DisposableStore();
 		const chat = store.add(connection.getSubscription(StateComponents.Chat, backendChat, 'BaseAgentHostSessionsProvider.draftAgentFollower')).object;
-		let lastDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
-		store.add(chat.onDidChange(state => {
-			const draft = state.draft;
-			if (!draft || draft === lastDraft) {
-				return;
-			}
-			const previous = lastDraft;
-			lastDraft = draft;
-			if (previous && previous.agent?.uri === draft.agent?.uri) {
-				return;
-			}
+		const apply = (draft: Message) => {
 			const agentUri = draft.agent && connection.resourceUris.fromAgentHost(URI.parse(draft.agent.uri)).toString();
 			const agent = agentUri ? { uri: agentUri, name: '' } : undefined;
 			const newSession = this._getNewSession(sessionId);
@@ -10556,6 +10548,22 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				cached.setChatAgent(chatResource, agent);
 				this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
 			}
+		};
+		let lastDraft = chat.value instanceof Error ? undefined : chat.value?.draft;
+		if (lastDraft && !this._getNewSession(sessionId)) {
+			apply(lastDraft);
+		}
+		store.add(chat.onDidChange(state => {
+			const draft = state.draft;
+			if (!draft || draft === lastDraft) {
+				return;
+			}
+			const previous = lastDraft;
+			lastDraft = draft;
+			if (previous && previous.agent?.uri === draft.agent?.uri) {
+				return;
+			}
+			apply(draft);
 		}));
 		return store;
 	}
