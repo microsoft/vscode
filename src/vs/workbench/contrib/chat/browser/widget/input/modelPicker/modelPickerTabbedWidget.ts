@@ -109,6 +109,8 @@ export interface ITabbedModelPickerContext {
 	readonly onManageModels: () => void;
 	/** Starts a new model router with the user. When set, the "Routers" tab offers it, and is shown even with no routers to list. */
 	readonly onCreateModelRouter?: () => void;
+	/** Opens the model router that a file defines, where routers are changed. When set, a router's details link there rather than to its file. */
+	readonly onEditModelRouter?: (file: URI) => void;
 	readonly onDidToggleOtherModels: (collapsed: boolean) => void;
 	/** Reports that the user opened search or typed a search query. */
 	readonly onDidSearch: () => void;
@@ -847,6 +849,7 @@ export class TabbedModelPicker extends Disposable {
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
+			isUBB: context.isUBB,
 		});
 		for (const [id, pair] of sections.speedVariants) {
 			this._speedVariants.set(id, pair);
@@ -1287,7 +1290,9 @@ export class TabbedModelPicker extends Disposable {
 					detail: fusionDetail,
 					// The row's label replaces its text for screen readers, so it carries the visible line too.
 					ariaDescription: [fusionDetail, item.ariaDescription].filter(Boolean).join(', '),
-					className: [item.className, 'chat-model-picker-featured'].filter(Boolean).join(' '),
+					// Its other badges, e.g. Org default, lead that line, leaving the first room for its
+					// discount and its whole effort level, which would otherwise shrink to an ellipsis.
+					className: [item.className, 'chat-model-picker-featured', item.additionalBadges?.length ? 'chat-model-picker-badges-beneath' : undefined].filter(Boolean).join(' '),
 				}
 				: item);
 		}
@@ -1515,12 +1520,19 @@ export class TabbedModelPicker extends Disposable {
 			: [];
 		const hydraFusionTiers = this._hydraFusionTiers(context);
 		const ownTiers = hydraFusionTiers.includes(model) ? hydraFusionTiers : [];
-		const routerFile = model.metadata.detailsResource;
+		const routerFile = model.metadata.detailsResource ? URI.revive(model.metadata.detailsResource) : undefined;
+		const editModelRouter = context.onEditModelRouter;
 		const cardOptions: IModelCardOptions = {
 			model,
-			// A model router's details also list its routes, say whether it switches between them, and link to its file.
+			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
 			renderAdditionalSections: routerFile
-				? card => this.instantiationService.createInstance(ModelRouterDetails, card, { routes: model.metadata.modelRouterRoutes ?? [], switching: model.metadata.modelRouterSwitching, definitionFile: URI.revive(routerFile), onWillOpenDefinitionFile: () => this.hide() })
+				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
+					routes: model.metadata.modelRouterRoutes ?? [],
+					switching: model.metadata.modelRouterSwitching,
+					definitionFile: routerFile,
+					editRouter: editModelRouter && (() => editModelRouter(routerFile)),
+					onWillOpenDefinitionFile: () => this.hide(),
+				})
 				: undefined,
 			name: ownTiers.length ? this._getRowLabel(model, context) : undefined,
 			// Both tiers share HydraFusion's description.

@@ -40,7 +40,7 @@ import type { RootConfigChangedAction } from '../../common/state/protocol/action
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { ChatStateSubscription } from '../../common/state/agentSubscription.js';
 import { ChangesSummary, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, ConfirmationOptionKind, type CustomizationEnablement, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
-import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
+import { ActionType, ActionEnvelope, AuthRequiredReason, type ChatAction, type ChatInputCompletedAction, type ChatToolCallReadyAction, type INotification, type ProgressParams, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { buildSubagentChatUri, buildChatUri, buildDefaultChatUri, ChatInteractivity, createErrorResponsePart, CustomizationLoadStatus, MessageAttachmentKind, MessageKind, withSessionGitState, type MessageAttachment, PendingMessageKind, readUsageInfoMeta, ResponsePartKind, ROOT_STATE_URI, SessionLifecycle, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, customizationId, type ChatInputRequest, type ClientPluginCustomization, type Customization, type ISessionGitHubState, type McpServerCustomization, type PluginCustomization, type ToolCallResult, type Turn } from '../../common/state/sessionState.js';
 import { IProductService } from '../../../product/common/productService.js';
@@ -80,6 +80,7 @@ import { AgentSessionRegistry, IAgentSessionRegistry } from '../../node/agentSes
 import { AdditionalWorktreeLifecycleService, IAdditionalWorktreeLifecycleService } from '../../node/chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter, type IAgentHostAskQuestionsToolInvokedEvent, type IAgentHostTurnCompletedEvent } from '../../node/agentHostTelemetryReporter.js';
 import { IAgentHostSessionPromptService } from '../../node/agentHostSessionPromptService.js';
@@ -318,6 +319,7 @@ function createTestSideEffects(
 		updateSessionWorkspace: async () => { },
 	});
 	services.set(IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves);
+	services.set(IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart);
 	const titleController = disposables.add(new AgentHostSessionTitleController(stateManager, {
 		sessionDataService: options.sessionDataService,
 		getInitialTitleGenerationStrategy: () => options.initialTitleGenerationStrategy ?? 'deferred',
@@ -4290,6 +4292,38 @@ suite('AgentSideEffects', () => {
 				});
 			});
 
+			test('shows a chat\'s model decisions as the turns of one read-only chat that each routed turn names, and does not tell the agent', async () => {
+				setupSession();
+				const decision = (id: string) => ({ decider: 'daily', label: 'Daily', outcome: 'Picked quick', turn: { id, message: { text: 'hello', origin: { kind: MessageKind.Tool } }, responseParts: [], usage: undefined, state: TurnState.Complete } satisfies Turn });
+				let asked = 0;
+				routeWith(async () => ({ selection: { id: 'model-b' }, routed: { router: 'daily', chosenModel: 'model-b' }, notices: [], decisions: [decision(`decision-${++asked}`)] }));
+				disposables.add(sideEffects.registerProgressListener(agent));
+
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+				const complete = { type: ActionType.ChatTurnComplete, turnId: 'turn-1', duration: 1 } as ChatAction;
+				const next: ChatAction = { type: ActionType.ChatTurnStarted, turnId: 'turn-2', startedAt: '2025-01-01T00:00:01.000Z', message: { text: 'again', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } } };
+				for (const action of [complete, next]) {
+					stateManager.dispatchServerAction(defaultChatUri, action);
+					sideEffects.handleAction(defaultChatUri, action, 'client-1');
+				}
+				await new Promise(r => setTimeout(r, 10));
+
+				const chatState = stateManager.getChatState(defaultChatUri);
+				const named = [...chatState?.turns ?? [], ...(chatState?.activeTurn ? [chatState.activeTurn] : [])]
+					.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall).subagentChatUri] : []));
+				const chats = stateManager.getSessionState(sessionUri.toString())?.chats.filter(chat => chat.origin?.kind === ChatOriginKind.Tool) ?? [];
+				assert.deepStrictEqual({
+					chats: chats.map(chat => ({ title: chat.title, parent: chat.origin?.kind === ChatOriginKind.Tool ? chat.origin.chat : undefined, interactivity: chat.interactivity, status: chat.status, turns: stateManager.getChatState(chat.resource)?.turns.map(turn => turn.id) })),
+					named: named.map(chat => chat === chats[0]?.resource),
+					toldAgent: agent.clientToolCallCompleteCalls,
+				}, {
+					chats: [{ title: 'Daily routing decisions', parent: defaultChatUri, interactivity: ChatInteractivity.ReadOnly, status: SessionStatus.Idle | SessionStatus.IsRead, turns: ['decision-1', 'decision-2'] }],
+					named: [true, true],
+					toldAgent: [],
+				});
+			});
+
 			test('never passes a router id to changeModel', async () => {
 				setupSession();
 				startRoutedTurn();
@@ -6699,6 +6733,58 @@ suite('AgentSideEffects', () => {
 					{ meta: { 'agentHost.sandboxBypass': true }, options: ['allow-once', 'skip'] },
 					{ meta: undefined, options: ['allow-once', 'skip'] },
 				]);
+		});
+
+		test('runtime read-only shell approval preserves host denies and one-time confirmation boundaries', async () => {
+			setupSession();
+			stateManager.setSessionConfig(sessionUri.toString(), {
+				schema: { type: 'object', properties: {} },
+				values: { [SessionConfigKey.Permissions]: { allow: [], ask: ['Shell(inspect-test asked)'], deny: ['Shell(inspect-test denied)'] } },
+			});
+			startTurn('turn-1');
+			disposables.add(sideEffects.registerProgressListener(agent));
+			await sideEffects.initialize();
+
+			const cases = [
+				['read-only', 'inspect-test status', { shellReadOnly: true }],
+				['unclassified', 'inspect-test status', {}],
+				['asked', 'inspect-test asked', { shellReadOnly: true }],
+				['denied', 'inspect-test denied', { shellReadOnly: true }],
+				['managed', 'inspect-test status', { shellReadOnly: true, managedApprovalRequired: true }],
+				['sandbox-bypass', 'inspect-test status', { shellReadOnly: true, requestSandboxBypass: true }],
+				['reviewed', 'inspect-test status', { shellReadOnly: true, requiresUserConfirmation: true }],
+			] as const;
+			const ready: ChatToolCallReadyAction[] = [];
+			disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+				if (action.type === ActionType.ChatToolCallReady) {
+					ready.push(action);
+				}
+			}));
+			for (const [toolCallId, shellCommand, overrides] of cases) {
+				agent.fireProgress({
+					kind: 'action', resource: URI.parse(defaultChatUri),
+					action: chatToolCallStart('turn-1', toolCallId, 'bash', 'Shell'),
+				});
+				agent.fireProgress({
+					kind: 'pending_confirmation', chat: URI.parse(defaultChatUri),
+					state: {
+						status: ToolCallStatus.PendingConfirmation, toolCallId, toolName: 'bash', displayName: 'Shell',
+						invocationMessage: 'Run command', confirmationTitle: 'Run in terminal?',
+					},
+					permissionKind: AgentPermissionKind.Shell, shellLanguage: 'bash', shellCommand, ...overrides,
+				});
+			}
+
+			await waitForState(stateManager, () => ready.length >= cases.length - 1 || undefined);
+			assert.deepStrictEqual({
+				decisions: agent.respondToPermissionCalls.map(({ requestId, approved }) => [requestId, approved]).sort(),
+				prompts: ready.filter(action => action.confirmationTitle).map(action => action.toolCallId).sort(),
+				askedOptions: ready.find(action => action.toolCallId === 'asked')?.options?.map(option => option.id),
+			}, {
+				decisions: [['denied', false], ['read-only', true]],
+				prompts: ['asked', 'managed', 'reviewed', 'sandbox-bypass', 'unclassified'],
+				askedOptions: ['allow-once', 'skip'],
+			});
 		});
 
 		test('tool_ready forwards the signal shell language into shell approval', async () => {

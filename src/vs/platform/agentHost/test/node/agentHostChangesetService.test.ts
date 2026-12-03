@@ -1082,151 +1082,6 @@ suite.skip('AgentHostChangesetService', () => {
 			);
 		});
 	});
-
-	suite('computeCompareTurnsChangeset', () => {
-
-		function makeCheckpointService(pairs: Record<string, { parent: string; current: string } | undefined>, baselineRef?: string) {
-			return {
-				...NULL_CHECKPOINT_SERVICE,
-				getTurnCheckpointPair: async (_session: URI, _chat: URI | undefined, turnId: string) => pairs[turnId],
-				getBaselineCheckpointRef: async () => baselineRef,
-			};
-		}
-
-		test('publishes diffs as Ready when both checkpoints resolve and git returns diffs', async () => {
-			const sessionStr = sessionUri.toString();
-			setupSession('file:///wd');
-
-			const expectedDiffs = [
-				{ after: { uri: 'file:///wd/a.ts', content: { uri: 'file:///wd/a.ts' } }, diff: { added: 4, removed: 1 } },
-			];
-			const calls: Array<{ fromRef: string; toRef: string }> = [];
-			const gitService = createNoopGitService();
-			gitService.computeFileDiffsBetweenRefs = async (_wd, opts) => {
-				calls.push({ fromRef: opts.fromRef, toRef: opts.toRef });
-				return expectedDiffs;
-			};
-			const svc = disposables.add(new TestAgentHostChangesetService(
-				stateManager,
-				new NullLogService(),
-				createSessionDataService(new TestSessionDatabase()),
-				gitService,
-				makeCheckpointService({
-					'orig': { parent: 'ref-orig-parent', current: 'ref-orig' },
-					'mod': { parent: 'ref-orig', current: 'ref-mod' },
-				}),
-				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
-				createOperationService(),
-				createSubscriptionService(),
-				NULL_REVIEW_SERVICE,
-				NullTelemetryService,
-			));
-
-			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
-
-			assert.strictEqual(compareUri, `${sessionStr}/changeset/compare/orig/mod`);
-			assert.deepStrictEqual(calls, [{ fromRef: 'ref-orig', toRef: 'ref-mod' }]);
-			const snapshot = stateManager.getSnapshot(compareUri);
-			const state = snapshot?.state as { status: string; files: Array<{ id: string }> } | undefined;
-			assert.deepStrictEqual({ status: state?.status, ids: state?.files.map(f => f.id) }, {
-				status: 'ready',
-				ids: ['file:///wd/a.ts'],
-			});
-		});
-
-		test('transitions to Error when either checkpoint is missing', async () => {
-			const sessionStr = sessionUri.toString();
-			setupSession('file:///wd');
-
-			const gitService = createNoopGitService();
-			let gitCalls = 0;
-			gitService.computeFileDiffsBetweenRefs = async () => { gitCalls++; return undefined; };
-			const svc = disposables.add(new TestAgentHostChangesetService(
-				stateManager,
-				new NullLogService(),
-				createSessionDataService(new TestSessionDatabase()),
-				gitService,
-				makeCheckpointService({
-					'orig': { parent: 'ref-orig-parent', current: 'ref-orig' },
-					// 'mod' is intentionally absent
-				}),
-				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
-				createOperationService(),
-				createSubscriptionService(),
-				NULL_REVIEW_SERVICE,
-				NullTelemetryService,
-			));
-
-			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
-
-			const snapshot = stateManager.getSnapshot(compareUri);
-			const state = snapshot?.state as { status: string; error?: { message: string } } | undefined;
-			assert.strictEqual(state?.status, 'error');
-			assert.ok(state?.error?.message.includes('modified turn'), `expected error to name the missing side, got ${state?.error?.message}`);
-			assert.strictEqual(gitCalls, 0, 'git must not be invoked when a checkpoint is missing');
-		});
-
-		test('returns empty Ready snapshot when both checkpoints point at the same ref', async () => {
-			const sessionStr = sessionUri.toString();
-			setupSession('file:///wd');
-
-			const gitService = createNoopGitService();
-			let gitCalls = 0;
-			gitService.computeFileDiffsBetweenRefs = async () => { gitCalls++; return undefined; };
-			const svc = disposables.add(new TestAgentHostChangesetService(
-				stateManager,
-				new NullLogService(),
-				createSessionDataService(new TestSessionDatabase()),
-				gitService,
-				makeCheckpointService({
-					'orig': { parent: 'p1', current: 'same-ref' },
-					'mod': { parent: 'same-ref', current: 'same-ref' },
-				}),
-				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
-				createOperationService(),
-				createSubscriptionService(),
-				NULL_REVIEW_SERVICE,
-				NullTelemetryService,
-			));
-
-			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
-
-			const snapshot = stateManager.getSnapshot(compareUri);
-			const state = snapshot?.state as { status: string; files: Array<unknown> } | undefined;
-			assert.deepStrictEqual({ status: state?.status, files: state?.files }, { status: 'ready', files: [] });
-			assert.strictEqual(gitCalls, 0, 'git diff must be short-circuited when both refs match');
-		});
-
-		test('transitions to Error when the git diff returns undefined (git failure, not empty)', async () => {
-			const sessionStr = sessionUri.toString();
-			setupSession('file:///wd');
-
-			const gitService = createNoopGitService();
-			gitService.computeFileDiffsBetweenRefs = async () => undefined;
-			const svc = disposables.add(new TestAgentHostChangesetService(
-				stateManager,
-				new NullLogService(),
-				createSessionDataService(new TestSessionDatabase()),
-				gitService,
-				makeCheckpointService({
-					'orig': { parent: 'p', current: 'ref-orig' },
-					'mod': { parent: 'ref-orig', current: 'ref-mod' },
-				}),
-				disposables.add(new AgentConfigurationService(stateManager, new NullLogService())),
-				createOperationService(),
-				createSubscriptionService(),
-				NULL_REVIEW_SERVICE,
-				NullTelemetryService,
-			));
-
-			const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'orig', 'mod');
-
-			const snapshot = stateManager.getSnapshot(compareUri);
-			const state = snapshot?.state as { status: string; error?: { message: string } } | undefined;
-			assert.strictEqual(state?.status, 'error');
-			assert.ok(state?.error?.message.includes('git'), `expected git-failure error message, got ${state?.error?.message}`);
-		});
-	});
 });
 
 /** Keys that held diff blobs in older builds; nothing reads or writes them any more. */
@@ -1825,13 +1680,14 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 	}
 
 	/** A Git service that counts its calls by method, whose Branch diff and fingerprint are controlled by the test. */
-	function createCountingBranchGitService(state: { fingerprint: string | undefined; failDiff?: boolean; /** Holds the first diff computation until it settles. */ holdFirstDiff?: Promise<void>; diffStarted?: DeferredPromise<void> }): { git: IAgentHostGitService; calls: string[] } {
+	function createCountingBranchGitService(state: { fingerprint: string | undefined; failDiff?: boolean; /** Holds the first diff computation until it settles. */ holdFirstDiff?: Promise<void>; diffStarted?: DeferredPromise<void>; /** Paths a diff returns, read when it starts; `/repo/a.ts` by default. */ files?: readonly string[] }): { git: IAgentHostGitService; calls: string[] } {
 		const calls: string[] = [];
 		const target = createNoopGitService();
 		target.getRepositoryRoot = async workingDirectory => workingDirectory;
 		target.getBranchDiffFingerprint = async () => state.fingerprint;
 		let diffs = 0;
 		target.computeSessionFileDiffs = async () => {
+			const files = state.files ?? ['/repo/a.ts'];
 			if (++diffs === 1) {
 				void state.diffStarted?.complete();
 				await state.holdFirstDiff;
@@ -1839,7 +1695,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 			if (state.failDiff) {
 				throw new Error('diff failed');
 			}
-			return [gitDiff('/repo/a.ts')];
+			return files.map(file => gitDiff(file));
 		};
 		const git = new Proxy(target, {
 			get: (instance, property: keyof IAgentHostGitService) => {
@@ -1850,7 +1706,7 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		return { git, calls };
 	}
 
-	async function refreshBranch(svc: TestAgentHostChangesetService, owner: string, options?: { force?: boolean; workingDirectories?: readonly string[] }): Promise<void> {
+	async function refreshBranch(svc: TestAgentHostChangesetService, owner: string, options?: { force?: boolean; baseBranchChanged?: boolean; workingDirectories?: readonly string[] }): Promise<void> {
 		svc.refreshBranchChangeset(owner, options);
 		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(owner, getWorkingDirectoryScopeId(options?.workingDirectories ?? ['file:///repo'])), 'branch');
 	}
@@ -1951,6 +1807,69 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		const forced = diffs();
 
 		assert.deepStrictEqual({ unchanged, changed, settled, forced }, { unchanged: 1, changed: 2, settled: 2, forced: 3 });
+	});
+
+	/** Records the status and content changes of `changeset`, content as the paths of its files. */
+	function recordChangesetEvents(stateManager: AgentHostStateManager, changeset: string): string[] {
+		const events: string[] = [];
+		disposables.add(stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.channel !== changeset) {
+				return;
+			}
+			if (envelope.action.type === ActionType.ChangesetStatusChanged) {
+				events.push(`status:${envelope.action.status}`);
+			} else if (envelope.action.type === ActionType.ChangesetContentChanged) {
+				events.push(`content:${envelope.action.files.map(file => URI.parse(file.id).path).join(',')}`);
+			}
+		}));
+		return events;
+	}
+
+	test('a base branch change reports the branch changeset computing at once, keeping its files, until the files against the new base are computed', async () => {
+		const state = { fingerprint: 'main' as string | undefined, files: ['/repo/a.ts'] };
+		const { git } = createCountingBranchGitService(state);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: NULL_CHECKPOINT_SERVICE });
+		const changesetUri = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])));
+		const filesOf = () => stateManager.getChangesetState(changesetUri)?.files.map(file => URI.parse(file.id).path);
+		await refreshBranch(svc, sessionStr);
+		const events = recordChangesetEvents(stateManager, changesetUri);
+
+		state.fingerprint = 'feature';
+		state.files = ['/repo/b.ts'];
+		svc.refreshBranchChangeset(sessionStr, { baseBranchChanged: true });
+		const atOnce = { status: stateManager.getChangesetState(changesetUri)?.status, files: filesOf() };
+		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])), 'branch');
+
+		assert.deepStrictEqual({ atOnce, events, files: filesOf() }, {
+			atOnce: { status: ChangesetStatus.Computing, files: ['/repo/a.ts'] },
+			events: [`status:${ChangesetStatus.Computing}`, 'content:/repo/b.ts', `status:${ChangesetStatus.Ready}`],
+			files: ['/repo/b.ts'],
+		});
+	});
+
+	test('a branch diff in flight when the base branch changes publishes nothing before the files against the new base', async () => {
+		const release = new DeferredPromise<void>();
+		const diffStarted = new DeferredPromise<void>();
+		const state = { fingerprint: 'main' as string | undefined, holdFirstDiff: release.p, diffStarted, files: ['/repo/old-base.ts'] };
+		const { git, calls } = createCountingBranchGitService(state);
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: NULL_CHECKPOINT_SERVICE });
+		const changesetUri = buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])));
+		svc.restoreStaticChangeset(sessionStr, 'branch', [gitDiff('/repo/a.ts')]);
+		const events = recordChangesetEvents(stateManager, changesetUri);
+
+		// E.g. a file change, whose diff against the old base is in flight when the user picks the new base.
+		svc.refreshBranchChangeset(sessionStr);
+		await diffStarted.p;
+		state.fingerprint = 'feature';
+		state.files = ['/repo/new-base.ts'];
+		svc.refreshBranchChangeset(sessionStr, { baseBranchChanged: true });
+		await release.complete();
+		await svc.whenStaticComputed(buildFolderChangesetOwnerUri(sessionStr, getWorkingDirectoryScopeId(['file:///repo'])), 'branch');
+
+		assert.deepStrictEqual({ diffs: calls.filter(call => call === 'computeSessionFileDiffs').length, events }, {
+			diffs: 2,
+			events: [`status:${ChangesetStatus.Recomputing}`, `status:${ChangesetStatus.Computing}`, 'content:/repo/new-base.ts', `status:${ChangesetStatus.Ready}`],
+		});
 	});
 
 	test('a multi-folder branch refresh diffs only the repositories whose working tree changed, unless forced', async () => {
@@ -2818,42 +2737,42 @@ suite('AgentHostChangesetService - multi-root and recomputation', () => {
 		});
 	});
 
-	test('compare turns checks every multi-root repository explicitly', async () => {
-		const checkpointCalls: { root: string | undefined; turnId: string }[] = [];
-		const gitCalls: { root: string; fromRef: string; toRef: string }[] = [];
+	test('compare turns shows the tracked edits of the turns after the original up to the modified, even with checkpoints', async () => {
+		const db = new TestSessionDatabase();
 		const git = createNoopGitService();
-		git.getRepositoryRoot = async wd => wd;
-		git.computeFileDiffsBetweenRefs = async (root, options) => {
-			gitCalls.push({ root: root.toString(), fromRef: options.fromRef, toRef: options.toRef });
-			return [gitDiff(`${root.path}/terminal.txt`)];
-		};
-		const checkpoint: IAgentHostCheckpointService = {
-			...NULL_CHECKPOINT_SERVICE,
-			getTurnCheckpointPair: async (_session, _chat, turnId, root) => {
-				checkpointCalls.push({ root: root?.toString(), turnId });
-				return { parent: `${root?.path}-${turnId}-parent`, current: `${root?.path}-${turnId}-current` };
-			},
-		};
-		const { svc, stateManager } = build({ workingDirectories: ['file:///repoA', 'file:///repoB'], git, checkpoint });
+		git.computeFileDiffsBetweenRefs = async () => [gitDiff('/repo/terminal.txt')];
+		const { svc, stateManager } = build({ workingDirectories: ['file:///repo'], git, checkpoint: makeCheckpoint(() => ({ parent: 'parent', current: 'current' })), db });
+		const chat = buildDefaultChatUri(sessionStr);
+		const edit = (turnId: string, file: string, before: string | undefined, after: string) => db.addEdit({
+			turnId, toolCallId: `${turnId}-${file}`, filePath: `/repo/${file}`, kind: before === undefined ? FileEditKind.Create : FileEditKind.Edit,
+			beforeContent: encodeString(before ?? ''), afterContent: encodeString(after), addedLines: 1, removedLines: before === undefined ? 0 : 1,
+		});
+		for (const turnId of ['user', 'repair-1', 'repair-2', 'later']) {
+			stateManager.dispatchServerAction(chat, chatTurnStarted(turnId, turnId));
+			stateManager.dispatchServerAction(chat, chatTurnComplete(turnId, 1));
+		}
+		edit('user', 'user.ts', 'a\n', 'b\n');
+		// The test diff service counts lines: two added lines prove the diff spans both repair turns.
+		edit('repair-1', 'fixed.ts', 'a\n', 'a\nb\n');
+		edit('repair-2', 'fixed.ts', 'a\nb\n', 'a\nb\nc\n');
+		edit('repair-2', 'added.ts', undefined, 'new');
+		edit('later', 'later.ts', 'a\n', 'b\n');
 
-		const compareUri = await svc.computeCompareTurnsChangeset(sessionStr, 'turn-a', 'turn-b');
+		const changesetUri = await svc.computeCompareTurnsChangeset(chat, 'user', 'repair-2');
+		const unknownUri = await svc.computeCompareTurnsChangeset(chat, 'missing', 'repair-2');
 
+		const state = stateManager.getChangesetState(changesetUri);
 		assert.deepStrictEqual({
-			checkpointCalls,
-			gitCalls,
-			files: stateManager.getChangesetState(compareUri)?.files.map(file => file.id).sort(),
+			status: state?.status,
+			files: state?.files.map(file => ({ id: file.id, diff: file.edit.diff })).sort((a, b) => a.id.localeCompare(b.id)),
+			unknown: stateManager.getChangesetState(unknownUri)?.status,
 		}, {
-			checkpointCalls: [
-				{ root: 'file:///repoA', turnId: 'turn-a' },
-				{ root: 'file:///repoA', turnId: 'turn-b' },
-				{ root: 'file:///repoB', turnId: 'turn-a' },
-				{ root: 'file:///repoB', turnId: 'turn-b' },
+			status: ChangesetStatus.Ready,
+			files: [
+				{ id: 'file:///repo/added.ts', diff: { added: 1, removed: 0 } },
+				{ id: 'file:///repo/fixed.ts', diff: { added: 2, removed: 0 } },
 			],
-			gitCalls: [
-				{ root: 'file:///repoA', fromRef: '/repoA-turn-a-current', toRef: '/repoA-turn-b-current' },
-				{ root: 'file:///repoB', fromRef: '/repoB-turn-a-current', toRef: '/repoB-turn-b-current' },
-			],
-			files: ['/repoA/terminal.txt', '/repoB/terminal.txt'].map(path => URI.file(path).toString()).sort(),
+			unknown: ChangesetStatus.Error,
 		});
 	});
 

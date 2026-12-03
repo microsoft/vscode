@@ -7,6 +7,7 @@ import assert from 'assert';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { OperatingSystem } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
@@ -30,7 +31,10 @@ import {
 	resolveComponentDirs,
 	normalizeMcpServerConfiguration,
 	shellQuotePluginRootInCommand,
+	interpolateHookPluginRoot,
 	interpolateMcpPluginRoot,
+	parseMcpServerDefinitionMap,
+	type IPluginFormatConfig,
 	convertBareEnvVarsToVsCodeSyntax,
 	toParsedAgent,
 	toParsedSkill,
@@ -998,6 +1002,57 @@ suite('pluginParsers', () => {
 				id: customizationId(hookUri.toString()),
 				uri: hookUri.toString(),
 				name: 'settings.json',
+			});
+		});
+	});
+
+	suite('plugin root on a remote with another operating system', () => {
+		const linuxPlugin = URI.from({ scheme: Schemas.vscodeRemote, authority: 'wsl+Ubuntu', path: '/home/user/plugins/demo' });
+		const windowsPlugin = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+box', path: '/c:/Users/me/plugins/demo' });
+
+		test('hook commands use the path separators of the remote', () => {
+			const parse = (pluginUri: URI, targetOs: OperatingSystem) => interpolateHookPluginRoot(
+				URI.joinPath(pluginUri, 'hooks.json'),
+				{ hooks: { PreToolUse: [{ type: 'command', command: '${PLUGIN_ROOT}/run' }] } },
+				pluginUri,
+				undefined,
+				URI.file('/home'),
+				{ token: '${PLUGIN_ROOT}', envVar: 'PLUGIN_ROOT' },
+				targetOs,
+			)[0].commands.map(({ command, env }) => ({ command, env }));
+
+			assert.deepStrictEqual({
+				linux: parse(linuxPlugin, OperatingSystem.Linux),
+				windows: parse(windowsPlugin, OperatingSystem.Windows),
+			}, {
+				linux: [{ command: '/home/user/plugins/demo/run', env: { PLUGIN_ROOT: '/home/user/plugins/demo' } }],
+				windows: [{ command: 'c:\\Users\\me\\plugins\\demo/run', env: { PLUGIN_ROOT: 'c:\\Users\\me\\plugins\\demo' } }],
+			});
+		});
+
+		test('MCP servers use the path separators of the remote', () => {
+			const format: IPluginFormatConfig = {
+				format: PluginFormat.Copilot,
+				manifestPath: 'plugin.json',
+				hookConfigPath: 'hooks.json',
+				pluginRootTokens: ['${PLUGIN_ROOT}'],
+				pluginRootEnvVars: ['PLUGIN_ROOT'],
+				parseHooks: () => [],
+			};
+			const parse = (pluginUri: URI, targetOs: OperatingSystem) => parseMcpServerDefinitionMap(
+				URI.joinPath(pluginUri, '.mcp.json'),
+				{ mcpServers: { demo: { command: 'node', args: ['${PLUGIN_ROOT}/server.js'] } } },
+				pluginUri,
+				format,
+				targetOs,
+			).map(({ configuration }) => configuration.type === McpServerType.LOCAL ? { args: configuration.args, env: configuration.env } : undefined);
+
+			assert.deepStrictEqual({
+				linux: parse(linuxPlugin, OperatingSystem.Linux),
+				windows: parse(windowsPlugin, OperatingSystem.Windows),
+			}, {
+				linux: [{ args: ['/home/user/plugins/demo/server.js'], env: { PLUGIN_ROOT: '/home/user/plugins/demo' } }],
+				windows: [{ args: ['c:\\Users\\me\\plugins\\demo/server.js'], env: { PLUGIN_ROOT: 'c:\\Users\\me\\plugins\\demo' } }],
 			});
 		});
 	});

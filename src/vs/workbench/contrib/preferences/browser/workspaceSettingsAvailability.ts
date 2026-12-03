@@ -10,16 +10,18 @@ import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../pla
 import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { ResourceContextKey, WorkbenchStateContext } from '../../../common/contextkeys.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
-import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 import { CONTEXT_HAS_WORKSPACE_SETTINGS, OPEN_USER_SETTINGS_UI_TITLE } from '../common/preferences.js';
 import { preferencesOpenSettingsIcon } from './preferencesIcons.js';
 
 /**
- * Follows whether the window has workspace settings to open, which a workspace in
- * Agents mode has only from the folders mounted in it. Tells it to the Command Palette,
- * and shows the "Open Settings (UI)" button in the title of the workspace file
- * while the workspace has one.
+ * Has two separate jobs, each with its own source:
+ * - The `hasWorkspaceSettings` context key for the Command Palette follows
+ *   {@link IPreferencesService.workspaceSettingsResource}: the folder's settings in a
+ *   folder window and the workspace file's in a workspace window.
+ * - The "Open Settings (UI)" button in the title of the workspace file reads
+ *   `getWorkspace().configuration` directly, so it is only ever the workspace file's and
+ *   never a folder's settings file, which has its own button.
  */
 export class WorkspaceSettingsAvailabilityContribution extends Disposable implements IWorkbenchContribution {
 
@@ -33,7 +35,6 @@ export class WorkspaceSettingsAvailabilityContribution extends Disposable implem
 	constructor(
 		@IPreferencesService private readonly preferencesService: IPreferencesService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
-		@IAgentsModeService agentsModeService: IAgentsModeService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 	) {
 		super();
@@ -44,9 +45,6 @@ export class WorkspaceSettingsAvailabilityContribution extends Disposable implem
 		this._register(workspaceContextService.onDidChangeWorkbenchState(() => this.update()));
 		// Save Workspace As moves the workspace settings to another file in the same workbench state
 		this._register(workspaceContextService.onDidChangeWorkspaceName(() => this.update()));
-		// Leaving Agents mode in a window with a workspace file keeps the workbench state, but the workspace settings come back
-		this._register(agentsModeService.onDidChange(() => this.update()));
-		// Folders mounted in Agents mode bring settings to open
 		this._register(workspaceContextService.onDidChangeWorkspaceFolders(() => this.updateHasWorkspaceSettings()));
 	}
 
@@ -57,7 +55,7 @@ export class WorkspaceSettingsAvailabilityContribution extends Disposable implem
 	private update(): void {
 		this.updateHasWorkspaceSettings();
 
-		// The workspace file itself: in Agents mode the workspace settings can be a mounted folder's file, which has its own button
+		// The workspace file itself
 		const resource = this.workspaceContextService.getWorkbenchState() === WorkbenchState.WORKSPACE ? this.workspaceContextService.getWorkspace().configuration?.toString() : undefined;
 		if (resource === this.registration.value?.resource) {
 			return;

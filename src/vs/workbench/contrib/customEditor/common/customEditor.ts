@@ -117,6 +117,10 @@ export interface CustomEditorDescriptor {
 	readonly providerDisplayName: string;
 	readonly priority: CustomEditorPriorityInfo;
 	readonly selector: readonly CustomEditorSelector[];
+	/** Serialized context key expression under which the editor is available. */
+	readonly when?: string;
+	/** Maximum size in bytes of resources the editor is used for automatically. */
+	readonly maxFileSize?: number;
 	/**
 	 * Markdown of the accessibility help of the custom editor.
 	 */
@@ -130,6 +134,8 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 	public readonly providerDisplayName: string;
 	public readonly priority: CustomEditorPriorityInfo;
 	public readonly selector: readonly CustomEditorSelector[];
+	public readonly when: string | undefined;
+	public readonly maxFileSize: number | undefined;
 	public readonly accessibilityHelpContent: string | undefined;
 
 	constructor(descriptor: CustomEditorDescriptor) {
@@ -138,6 +144,8 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 		this.providerDisplayName = descriptor.providerDisplayName;
 		this.priority = descriptor.priority;
 		this.selector = descriptor.selector;
+		this.when = descriptor.when;
+		this.maxFileSize = descriptor.maxFileSize;
 		this.accessibilityHelpContent = descriptor.accessibilityHelpContent;
 	}
 

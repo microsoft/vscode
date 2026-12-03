@@ -1306,7 +1306,7 @@ suite('SessionPermissionManager', () => {
 		const kinds = [
 			AgentPermissionKind.Mcp, AgentPermissionKind.Skill, AgentPermissionKind.CustomTool, AgentPermissionKind.Hook,
 			AgentPermissionKind.Memory, AgentPermissionKind.Workflow, AgentPermissionKind.ExtensionManagement,
-			AgentPermissionKind.ExtensionPermissionAccess, AgentPermissionKind.ExtensionEnvAccess, undefined,
+			AgentPermissionKind.ExtensionLaunch, AgentPermissionKind.ExtensionEnvAccess, undefined,
 		];
 		assert.deepStrictEqual(
 			kinds.map(permissionKind => permissions.createToolReadyAction(confirmationSignal({ permissionKind }), sessionUri, 'turn').options),

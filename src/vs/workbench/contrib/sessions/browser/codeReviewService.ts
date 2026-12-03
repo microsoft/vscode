@@ -7,7 +7,6 @@ import { IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IRange } from '../../../../editor/common/core/range.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IGitHubPullRequestReview } from '../common/github/types.js';
 import { IGitHubPullRequestRef } from '../../../services/sessions/common/session.js';
 
 // --- Types -------------------------------------------------------------------
@@ -52,7 +51,6 @@ export interface IPRReviewCommentTarget {
 	readonly path: string;
 	readonly startLine: number | undefined;
 	readonly line: number;
-	readonly pendingReview: Pick<IGitHubPullRequestReview, 'id' | 'nodeId'> | undefined;
 }
 
 // --- Service Interface -------------------------------------------------------

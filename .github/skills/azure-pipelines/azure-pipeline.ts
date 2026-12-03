@@ -1138,8 +1138,12 @@ async function runStatusCommand(args: string[]): Promise<void> {
 
 			if (build.status === 'completed') {
 				console.log('');
-				console.log(colors.green('Build completed!'));
-				process.exit(0);
+				if (build.result === 'succeeded') {
+					console.log(colors.green('Build completed!'));
+					process.exit(0);
+				}
+				console.log(colors.red(`Build completed: ${build.result ?? 'unknown result'}`));
+				process.exit(1);
 			}
 
 			console.log('');

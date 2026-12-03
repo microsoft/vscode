@@ -49,6 +49,12 @@ export type SessionDiscoveredCustomization = DirectoryCustomization | ((PluginCu
 });
 
 /**
+ * Hook origins that sessions leave out when `chat.useHooks` is off: repository hooks through `enableRepositoryHooks`,
+ * user and plugin hooks through `enableHostHooks`. Policy hooks keep running.
+ */
+const turnedOffHookSources: ReadonlySet<string> = new Set(['repository', 'user', 'plugin']);
+
+/**
  * The kinds of customizations the agent host discovers from disk.
  *
  * Re-declared on the platform side so this module has no dependency on the
@@ -219,6 +225,8 @@ export class SessionCustomizationDiscovery extends Disposable {
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
 	private _discoveredDirectories: readonly IDiscoveredDirectory[] | undefined = undefined;
+	/** Whether a watched file changed since the runtime's process-wide instruction cache was last cleared. */
+	private _instructionCacheStale = false;
 
 	private readonly _userHome: URI;
 	private readonly _watchers = new ResourceMap<IWatchSpec & { readonly disposable: IDisposable }>();
@@ -257,6 +265,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 						// Recompute the discovered locations on the next discover() so that
 						// added or removed customization locations are picked up.
 						this._discoveredDirectories = undefined;
+						this._instructionCacheStale = true;
 						this._scheduleRefresh();
 						return;
 					}
@@ -267,6 +276,31 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 	private _scheduleRefresh(): void {
 		this._onDidChange.fire();
+	}
+
+	/**
+	 * The runtime caches the instruction files it discovers for the whole process, keyed by the
+	 * repository, working directory and instruction directories, and never checks the files again.
+	 * A session that is resumed in the same process, for example when the agent host refreshes it
+	 * after its agents or plugins change, builds its system prompt from that cache, so it misses
+	 * instruction files added, changed or removed since the cache was filled.
+	 */
+	private async _clearInstructionCache(client: CopilotClient, token: CancellationToken): Promise<void> {
+		// `instructions.clearCache` is marked internal in the SDK, so it is only reachable through
+		// the client's internal RPC, which the SDK's declarations omit.
+		const clearCache = (client as unknown as { readonly internalRpc?: { readonly instructions?: { readonly clearCache?: () => Promise<void> } } }).internalRpc?.instructions?.clearCache;
+		if (!clearCache) {
+			this._logService.trace('[SessionCustomizationDiscovery] The SDK does not offer instructions.clearCache; resumed sessions may use stale instructions');
+			return;
+		}
+		try {
+			await raceCancellationError(clearCache(), token);
+		} catch (err) {
+			if (err instanceof CancellationError) {
+				throw err;
+			}
+			this._logService.warn(`[SessionCustomizationDiscovery] Failed to clear the instruction cache: ${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 
 	private _workspaceTrust() {
@@ -477,8 +511,8 @@ export class SessionCustomizationDiscovery extends Disposable {
 		const nextWatchRootUris = new ResourceMap<IWatchSpec>();
 		const toResolve = new ResourceSet();
 		const recursiveByDirectory = new ResourceMap<boolean>();
-		// User hook settings are a watch target, not a directory for creating hooks.
-		const filesToWatch = [joinPath(this._userHome, 'settings.json')];
+		// Settings and MCP configuration are watch targets, not discovery directories.
+		const filesToWatch = [joinPath(this._userHome, 'settings.json'), joinPath(this._userHome, 'mcp-config.json')];
 
 		for (const discoveredDir of discoveredDirectories) {
 			throwIfCancelled(token);
@@ -581,6 +615,15 @@ export class SessionCustomizationDiscovery extends Disposable {
 			workingDirectories: this._workingDirectories.map(d => d.toString()),
 			userHome: this._userHome.toString(),
 		});
+		if (this._instructionCacheStale) {
+			this._instructionCacheStale = false;
+			try {
+				await this._clearInstructionCache(client, token);
+			} catch (err) {
+				this._instructionCacheStale = true;
+				throw err;
+			}
+		}
 		let discoveredDirectories = this._discoveredDirectories;
 		if (!discoveredDirectories) {
 			discoveredDirectories = this._discoveredDirectories = await this.getDiscoveredDirectories(client, token);
@@ -601,16 +644,20 @@ export class SessionCustomizationDiscovery extends Disposable {
 			]);
 			throwIfCancelled(token);
 			const mcpServers = mcpDiscovery.servers;
-			const pluginCustomizations = await this.toPluginCustomizations(client, [...agents, ...skills, ...rules, ...(hooks.discovered?.children ?? []), ...mcpServers], token, sessionPlugins);
+			// With `chat.useHooks` off, sessions leave out repository, user and plugin hooks; policy hooks still run.
+			const isTurnedOff = (hook: ChildCustomization) => !hooks.enabled && turnedOffHookSources.has(readCustomizationDiscoveryMeta(hook)?.source ?? '');
+			const discoveredHooks = hooks.discovered?.children ?? [];
+			// A plugin hook that won't run is published once, with the reason in the turned-off directory, and keeps its plugin
+			// identity in its discovery metadata. Its plugin is still listed.
+			const pluginCustomizations = (await this.toPluginCustomizations(client, [...agents, ...skills, ...rules, ...discoveredHooks, ...mcpServers], token, sessionPlugins))
+				.map(plugin => plugin.children?.some(isTurnedOff) ? { ...plugin, children: plugin.children.filter(child => !isTurnedOff(child)) } : plugin);
 			const nestedMcpNames = new Set(pluginCustomizations.flatMap(plugin => plugin.children?.filter(child => child.type === CustomizationType.McpServer).map(child => child.name) ?? []));
 			const nestedHookIds = new Set(pluginCustomizations.flatMap(plugin => plugin.children?.filter(child => child.type === CustomizationType.Hook).map(child => child.id) ?? []));
-			// With `chat.useHooks` off, sessions leave out repository hooks; user, plugin, and policy hooks still run.
-			const isTurnedOff = (hook: ChildCustomization) => !hooks.enabled && readCustomizationDiscoveryMeta(hook)?.source === 'repository';
 			const remainingHooks = hooks.discovered && { ...hooks.discovered, children: hooks.discovered.children?.filter(hook => !nestedHookIds.has(hook.id) && !isTurnedOff(hook)) };
 			const notRunningFiles = [...hooks.untrusted, ...await this.discoverNotRunningAgentHookFiles(agents, hooks.enabled, token)];
 			const notRunningHooks = hooks.enabled
 				? this.toUntrustedHooksDirectory(notRunningFiles)
-				: this.toTurnedOffHooksDirectory([...(hooks.discovered?.children ?? []).filter(isTurnedOff), ...notRunningFiles.map(file => this.toNotRunningHookFile(file))]);
+				: this.toTurnedOffHooksDirectory([...discoveredHooks.filter(isTurnedOff), ...notRunningFiles.map(file => this.toNotRunningHookFile(file))]);
 			const isPluginChild = (customization: ChildCustomization) => readCustomizationDiscoveryMeta(customization)?.source === 'plugin';
 			const result: DirectoryCustomization[] = [];
 			await this.toDirectoryCustomizations(CustomizationType.Agent, agents.filter(agent => !isPluginChild(agent)), discoveredDirectories, result);
