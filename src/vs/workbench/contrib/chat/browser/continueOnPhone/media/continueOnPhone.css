@@ -15,6 +15,7 @@
 .continue-on-phone-description,
 .continue-on-phone-hint {
 	margin: 0;
+	color: var(--vscode-descriptionForeground);
 }
 
 .continue-on-phone-qr svg {

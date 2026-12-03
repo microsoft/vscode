@@ -6,7 +6,6 @@
 import './media/continueOnPhone.css';
 import { $, addDisposableListener, append, EventType } from '../../../../../base/browser/dom.js';
 import { Dialog, DialogContentsAlignment } from '../../../../../base/browser/ui/dialog/dialog.js';
-import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { parseLinkedText } from '../../../../../base/common/linkedText.js';
 import { encodeQrCode, IQrCode } from '../../../../../base/common/qrCode.js';
@@ -49,7 +48,6 @@ export class ContinueOnPhoneDialog extends Disposable {
 			[localize('continueOnPhone.close', "Close")],
 			createWorkbenchDialogOptions({
 				type: 'none',
-				icon: Codicon.deviceMobile,
 				cancelId: 0,
 				alignment: DialogContentsAlignment.Vertical,
 				renderBody: container => { slots.body = container; },
@@ -69,7 +67,7 @@ export class ContinueOnPhoneDialog extends Disposable {
 	private _renderBody(container: HTMLElement): void {
 		const url = this._options.url.toString(true);
 		const element = append(container, $('.continue-on-phone'));
-		append(element, $('p.continue-on-phone-description', undefined, localize('continueOnPhone.description', "Scan with your phone or tablet to open this session in GitHub Mobile.")));
+		append(element, $('p.continue-on-phone-description', undefined, localize('continueOnPhone.description', "Scan with your phone or tablet to open this session in the GitHub mobile app.")));
 
 		// The link is not shown: screen readers read it from the code's label.
 		const qr = append(element, $('.continue-on-phone-qr', {
@@ -78,9 +76,9 @@ export class ContinueOnPhoneDialog extends Disposable {
 		}));
 		qr.appendChild(renderQrCodeSvg(encodeQrCode(url)));
 
-		const hint = append(element, $('p.continue-on-phone-hint'));
-		const getApp = localize({ key: 'continueOnPhone.getApp', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "Don't have GitHub Mobile? Get it for [iOS]({0}) or [Android]({1}).", APP_STORE_URL, GOOGLE_PLAY_URL);
-		for (const node of parseLinkedText(getApp).nodes) {
+		const hint = append(element, $('p.continue-on-phone-hint', undefined, localize('continueOnPhone.noApp', "Don't have the app?"), $('br')));
+		const download = localize({ key: 'continueOnPhone.download', comment: ['{Locked="]({0})"}', '{Locked="]({1})"}'] }, "[Download for iOS]({0}) or [Android]({1})", APP_STORE_URL, GOOGLE_PLAY_URL);
+		for (const node of parseLinkedText(download).nodes) {
 			if (typeof node === 'string') {
 				append(hint, node);
 			} else {
