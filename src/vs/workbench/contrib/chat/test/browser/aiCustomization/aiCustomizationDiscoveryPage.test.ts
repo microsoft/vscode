@@ -34,6 +34,7 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IMcpWorkbenchService, IWorkbenchMcpServer, McpServerInstallState } from '../../../../mcp/common/mcpTypes.js';
 import { AICustomizationDiscoveryPage } from '../../../browser/aiCustomization/aiCustomizationDiscoveryPage.js';
+import { CopilotConnectorsMarketplaceProvider, ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import { IAICustomizationItemSource, IAICustomizationListItem } from '../../../browser/aiCustomization/aiCustomizationItemSource.js';
 import { IAICustomizationItemsModel, ItemsModelSection } from '../../../browser/aiCustomization/aiCustomizationItemsModel.js';
 import { DELETE_AI_CUSTOMIZATION_ID } from '../../../browser/aiCustomization/aiCustomizationManagement.js';
@@ -1665,6 +1666,25 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 	});
 
+	test('matches an installed item through any alias that shares its installation', async () => {
+		const target = { kind: 'mcp' as const, name: 'shared-mail-server' };
+		const first = resource('mail-gallery', { displayName: 'Mail server', description: 'Calendar tools' });
+		const second = resource('mail-registry', { displayName: 'Office server' });
+		const fixture = createPage(['agentFinder']);
+		fixture.setInstallState(first, { kind: 'installed', target });
+		fixture.setInstallState(second, { kind: 'installed', target });
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('@installed calendar');
+		fixture.page.setVisible(true);
+		await timeout(0);
+		await fixture.requests[0]?.result.complete({ items: [] });
+		await timeout(0);
+		assert.deepStrictEqual(
+			[...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
+			['Mail server'],
+		);
+	});
+
 	test('retains distinct installed targets with the same catalog display name', async () => {
 		const first = resource('first-handy', { displayName: 'handy', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin });
 		const second = resource('second-handy', { displayName: 'handy', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin });
@@ -2225,6 +2245,59 @@ suite('AICustomizationDiscoveryPage', () => {
 				focusRestored: true,
 			},
 			collapsed: { cards: ['browse-connector'], expanded: 'false', focusRestored: true },
+		});
+	});
+
+	test('resolves a Connector and its other alternatives when the search matches only one alternative', async () => {
+		const connectorsConfiguration = new TestConfigurationService({ [CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled]: true });
+		store.add(connectorsConfiguration.onDidChangeConfigurationEmitter);
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Outlook', description: 'Email', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override readonly authorizationRequired = false;
+			override async getConnectorsSnapshot() {
+				return { connectors, cacheToken: CancellationToken.None };
+			}
+		}();
+		const alternatives = [
+			resource('agenda-tools', { displayName: 'Agenda tools', connectorIds: ['calendar'] }),
+			resource('outlook-mcp', { displayName: 'Outlook MCP', connectorIds: ['calendar'] }),
+		];
+		const marketplace = new CustomizationMarketplaceService([
+			{
+				id: 'agentFinder', query: async options => {
+					const items = alternatives.filter(item => item.displayName.toLowerCase().includes(options.query?.toLowerCase() ?? ''));
+					return { items, total: items.length };
+				}
+			},
+			new CopilotConnectorsMarketplaceProvider(connectorsService, connectorsConfiguration),
+		]);
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		for (let index = 0; index < 3; index++) {
+			await waitForRequestCount(fixture.requests, index + 1);
+			const request = fixture.requests[index];
+			const sourceIds = (request.options.sourceIds ?? ['agentFinder', 'copilotConnectors']).filter(sourceId => sourceId === 'agentFinder' || sourceId === 'copilotConnectors');
+			await request.result.complete(await marketplace.query({ ...request.options, sourceIds }, request.token));
+			await timeout(0);
+		}
+		const collapsed = fixture.page.getAccessibilityContent().match(/^(?:Outlook|Agenda tools|Outlook MCP|\d alternative customizations?)$/gm);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			collapsed,
+			expanded: fixture.page.getAccessibilityContent().match(/^(?:Outlook|Agenda tools|Outlook MCP|\d alternative customizations?)$/gm),
+			lookups: fixture.requests.slice(1).map(request => ({ query: request.options.query, sourceIds: request.options.sourceIds })),
+		}, {
+			collapsed: ['Outlook', '2 alternative customizations'],
+			expanded: ['Outlook', '2 alternative customizations', 'Agenda tools', 'Outlook MCP'],
+			lookups: [
+				{ query: undefined, sourceIds: ['copilotConnectors'] },
+				{ query: 'Outlook', sourceIds: ['pluginMarketplaces.github:owner/catalog', 'pluginMarketplaces.github:anthropics/claude-code', 'agentFinder'] },
+			],
 		});
 	});
 
