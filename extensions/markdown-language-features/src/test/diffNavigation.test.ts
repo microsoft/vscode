@@ -86,6 +86,75 @@ suite('Markdown preview diff navigation', () => {
 		assert.strictEqual(session.lastIndex, 1);
 	});
 
+	test('forwards notes-style paragraph and fenced-code stops with per-pane line counts', async () => {
+		const createNotes = (introSecondLine: string, codeSecondLine: string, paragraphs: string[]) => [
+			'# Notes',
+			'',
+			'Intro paragraph line one',
+			introSecondLine,
+			'intro paragraph line three.',
+			'',
+			'```js',
+			'const a = 1;',
+			codeSecondLine,
+			'const c = 3;',
+			'```',
+			'',
+			'Following paragraph that must not be outlined.',
+			'',
+			'## Filler',
+			'',
+			paragraphs.join('\n\n'),
+		].join('\n');
+		const fillerParagraphs = Array.from({ length: 25 }, (_, index) => `Filler paragraph ${index + 1} with some text to make the notes longer.`);
+		const original = await vscode.workspace.openTextDocument({
+			language: 'markdown',
+			content: createNotes('intro paragraph line two', 'const b = 2;', fillerParagraphs),
+		});
+		const modifiedFillerParagraphs = [...fillerParagraphs];
+		modifiedFillerParagraphs[modifiedFillerParagraphs.length - 1] = 'Filler paragraph 25 (edited) with some text to make the notes longer.';
+		const modified = await vscode.workspace.openTextDocument({
+			language: 'markdown',
+			content: createNotes('intro paragraph line TWO (changed)', 'const b = 20;', modifiedFillerParagraphs),
+		});
+		const lineDiffProvider = new MarkdownPreviewLineDiffProvider(original, modified);
+		const revealedChanges: { side: 'original' | 'modified'; line: number; lineCount: number }[] = [];
+		let topLine = 0;
+		const session: NonNullable<Parameters<typeof navigateDiffSession>[0]> = {
+			lineDiffProvider,
+			originalPreview: {
+				revealDiffChange: (line, lineCount) => {
+					revealedChanges.push({ side: 'original', line, lineCount });
+				},
+			},
+			modifiedPreview: {
+				get topLine() { return topLine; },
+				revealDiffChange: (line, lineCount) => {
+					topLine = line;
+					revealedChanges.push({ side: 'modified', line, lineCount });
+				},
+			},
+			lastIndex: undefined,
+		};
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			await navigateDiffSession(session, 'next', cancellation.token);
+			await navigateDiffSession(session, 'next', cancellation.token);
+			await navigateDiffSession(session, 'next', cancellation.token);
+		} finally {
+			cancellation.dispose();
+		}
+
+		assert.deepStrictEqual(revealedChanges, [
+			{ side: 'modified', line: 3, lineCount: 1 },
+			{ side: 'original', line: 3, lineCount: 1 },
+			{ side: 'modified', line: 8, lineCount: 1 },
+			{ side: 'original', line: 8, lineCount: 1 },
+			{ side: 'modified', line: 64, lineCount: 1 },
+			{ side: 'original', line: 64, lineCount: 1 },
+		]);
+	});
+
 	test('reports synchronized scroll lines to extension state and the preview provider', () => {
 		const state = { resource: 'file:///document.md', line: 2 };
 		const calls: string[] = [];
