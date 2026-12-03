@@ -45,12 +45,12 @@ suite('DiffEditorCommandsService', () => {
 	let goToDiffCalls: Array<'next' | 'previous'> = [];
 	let resetWidthBasedLayoutCalls = 0;
 
-	function createDiffEditorControl(model: ITextModel | undefined, originalFocused: boolean, modifiedFocused: boolean): IDiffEditor {
+	function createDiffEditorControl(model: ITextModel | undefined, originalFocused: boolean, modifiedFocused: boolean, calls: Array<'next' | 'previous'> = goToDiffCalls): IDiffEditor {
 		return new class extends mock<IDiffEditor>() {
 			override getEditorType() { return EditorType.IDiffEditor; }
 			override getOriginalEditor() { return createOriginalEditor(originalFocused); }
 			override getModifiedEditor() { return createModifiedEditor(model, modifiedFocused); }
-			override goToDiff(target: 'next' | 'previous') { goToDiffCalls.push(target); }
+			override goToDiff(target: 'next' | 'previous') { calls.push(target); }
 			override resetWidthBasedLayout(): void { resetWidthBasedLayoutCalls++; }
 		};
 	}
@@ -61,9 +61,12 @@ suite('DiffEditorCommandsService', () => {
 		return editor;
 	}
 
-	function createDiffEditorInput(modified: IDiffEditorChangeNavigator): DiffEditorInput {
+	function createDiffEditorInput(modified: IDiffEditorChangeNavigator, primaryResource?: URI): DiffEditorInput {
 		const input = Object.create(DiffEditorInput.prototype) as DiffEditorInput;
 		Object.defineProperty(input, 'modified', { value: modified });
+		if (primaryResource) {
+			Object.defineProperty(input, 'primary', { value: { resource: primaryResource } });
+		}
 		return input;
 	}
 
@@ -200,6 +203,75 @@ suite('DiffEditorCommandsService', () => {
 		assert.deepStrictEqual({ activeNavigationCalls, targetNavigationCalls }, {
 			activeNavigationCalls: [],
 			targetNavigationCalls: [true]
+		});
+	});
+
+	test('navigateInDiffEditor routes a resource to its matching visible text diff', () => {
+		const resourceA = URI.file('/a.md');
+		const resourceB = URI.file('/b.md');
+		const activeCalls: Array<'next' | 'previous'> = [];
+		const targetCalls: Array<'next' | 'previous'> = [];
+		const activeInput = createDiffEditorInput({ async navigateToChange() { } }, resourceA);
+		const targetInput = createDiffEditorInput({ async navigateToChange() { } }, resourceB);
+		const activeEditor = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false, activeCalls), activeInput, 1);
+		const targetEditor = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false, targetCalls), targetInput, 2);
+		const { service } = createService(activeEditor, [targetEditor], activeInput);
+
+		service.navigateInDiffEditor([resourceB], true);
+
+		assert.deepStrictEqual({ activeCalls, targetCalls }, {
+			activeCalls: [],
+			targetCalls: ['next']
+		});
+	});
+
+	test('navigateInDiffEditor routes a resource to a visible text diff before the active custom diff', () => {
+		const resourceA = URI.file('/a.md');
+		const resourceB = URI.file('/b.md');
+		const customNavigationCalls: boolean[] = [];
+		const targetCalls: Array<'next' | 'previous'> = [];
+		const activeModified = {
+			resource: resourceA,
+			async navigateToChange(next: boolean) {
+				customNavigationCalls.push(next);
+			}
+		};
+		const activeInput = createDiffEditorInput(activeModified, resourceA);
+		const targetInput = createDiffEditorInput({ async navigateToChange() { } }, resourceB);
+		const activePane = createEditorPane(activeInput, 1);
+		const targetEditor = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false, targetCalls), targetInput, 2);
+		const { service } = createService(activePane, [targetEditor], activeInput);
+
+		service.navigateInDiffEditor([resourceB], true);
+
+		assert.deepStrictEqual({ customNavigationCalls, targetCalls }, {
+			customNavigationCalls: [],
+			targetCalls: ['next']
+		});
+	});
+
+	test('navigateInDiffEditor routes a resource to a visible custom diff', () => {
+		const resourceA = URI.file('/a.md');
+		const resourceB = URI.file('/b.md');
+		const activeCalls: Array<'next' | 'previous'> = [];
+		const customNavigationCalls: boolean[] = [];
+		const activeInput = createDiffEditorInput({ async navigateToChange() { } }, resourceA);
+		const activeEditor = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false, activeCalls), activeInput, 1);
+		const modified = {
+			resource: resourceB,
+			async navigateToChange(next: boolean) {
+				customNavigationCalls.push(next);
+			}
+		};
+		const customInput = createDiffEditorInput(modified, resourceB);
+		const customPane = createEditorPane(customInput, 2);
+		const { service } = createService(activeEditor, [customPane], activeInput);
+
+		service.navigateInDiffEditor([resourceB], true);
+
+		assert.deepStrictEqual({ activeCalls, customNavigationCalls }, {
+			activeCalls: [],
+			customNavigationCalls: [true]
 		});
 	});
 
