@@ -90,27 +90,44 @@
 	}
 }
 
-/* Icon: the workspace's icon, which opens the icon picker, and what it is for */
-.session-workspace-editor-icon-container {
+/* Name: the icon button, then the name, in one field with the input's border, focus ring and error border */
+.monaco-inputbox.session-workspace-editor-name-field {
 	display: flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size40);
+
+	> .ibwrapper {
+		flex: 1;
+		min-width: 0;
+	}
 }
 
+/* Icon: a square at the start of the Name field, with a line before the name, which opens the icon picker. It is 24px square inside the line, a text field's height inside its border, as aspect-ratio cannot follow the height the row stretches it to */
 .session-workspace-editor-icon {
 	display: inline-flex;
-	padding: var(--vscode-spacing-size20);
-	border-radius: var(--vscode-cornerRadius-small);
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	align-self: stretch;
+	box-sizing: border-box;
+	width: calc(var(--vscode-spacing-size240) + var(--vscode-strokeThickness));
+	min-height: var(--vscode-spacing-size240);
+	border-inline-end: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, var(--vscode-menu-separatorBackground, transparent)));
+	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
 	cursor: pointer;
 
 	&:hover {
 		background-color: var(--vscode-toolbar-hoverBackground);
-		outline: var(--vscode-strokeThickness) dashed var(--vscode-toolbar-hoverOutline);
 	}
 
 	&:focus-visible {
 		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
 	}
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-workspace-editor-icon:not(:focus-visible):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 /* Color: the swatches, the custom color last among them */

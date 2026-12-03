@@ -10,6 +10,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { ActionViewItem, IActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
@@ -248,9 +249,9 @@ class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderA
 }
 
 /**
- * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, Icon, Color and
- * Folders. Changes to an existing workspace apply as the user makes them, while it is valid: it has a name and a folder.
- * A new workspace is created once the user chooses Create.
+ * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon at the
+ * start of the Name field, Color and Folders. Changes to an existing workspace apply as the user makes them, while it is
+ * valid: it has a name and a folder. A new workspace is created once the user chooses Create.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
@@ -426,11 +427,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			}
 		}));
 
-		// Icon
-		const iconRow = this.renderRow(body, localize('workspaceEditor.icon', "Icon"));
-		const iconContainer = DOM.append(iconRow, DOM.$('.session-workspace-editor-icon-container'));
-		this.iconButton = DOM.append(iconContainer, DOM.$('.session-workspace-editor-icon', { role: 'button', tabindex: '0', 'aria-haspopup': 'listbox' }));
-		this._register(this.hoverService.setupDelayedHover(this.iconButton, { content: localize('workspaceEditor.changeIcon', "Change Icon") }));
+		// Icon: a button at the start of the Name field, inside its border, before the name
+		this.nameInput.element.classList.add('session-workspace-editor-name-field');
+		this.iconButton = DOM.$('.session-workspace-editor-icon', { role: 'button', tabindex: '0', 'aria-haspopup': 'listbox' });
+		DOM.prepend(this.nameInput.element, this.iconButton);
+		this._register(this.hoverService.setupDelayedHover(this.iconButton, { content: localize('workspaceEditor.changeIcon', "Change Icon"), style: HoverStyle.Pointer }));
 		this._register(DOM.addDisposableListener(this.iconButton, DOM.EventType.CLICK, () => void this.pickIcon()));
 		this._register(DOM.addStandardDisposableListener(this.iconButton, DOM.EventType.KEY_DOWN, event => {
 			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
@@ -438,7 +439,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				void this.pickIcon();
 			}
 		}));
-		DOM.append(iconContainer, DOM.$('span.session-workspace-editor-description', undefined, localize('workspaceEditor.iconDescription', "Icon shown in the sessions list")));
 
 		// Color
 		this.renderColors(this.renderRow(body, localize('workspaceEditor.color', "Color"), 'session-workspace-editor-color-label'));

@@ -720,7 +720,7 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({
-			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
+			foldersHidden: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')).find(row => row.querySelector('.session-workspace-editor-label')?.textContent?.startsWith('Folders'))!.hidden,
 			footer: !!container.querySelector('.session-workspace-editor-footer'),
 			calls,
 		}, {
@@ -802,7 +802,7 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({
-			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
+			foldersHidden: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')).find(row => row.querySelector('.session-workspace-editor-label')?.textContent?.startsWith('Folders'))!.hidden,
 			disabledWithoutName, beforeCreate, closes, applied, calls,
 		}, {
 			foldersHidden: true,
