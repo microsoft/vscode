@@ -24554,7 +24554,7 @@ Use the attached image as context.
 						warnings.push(message);
 					}
 				}(),
-				fileContents: { '/cleanup-output.txt': 'retained output' },
+				fileContents: { [URI.file('/cleanup-output.txt').toString()]: 'retained output' },
 			});
 			const baselineReferences = openReferences;
 			let disconnecting: Promise<void> | undefined;
@@ -25821,7 +25821,7 @@ Use the attached image as context.
 				await database.createTurn('parent');
 				const { session, mockSession, signals, terminalManager } = await createAgentSession(disposables, {
 					sessionDatabase: database,
-					fileContents: { '/queued-output.txt': 'complete output' },
+					fileContents: { [URI.file('/queued-output.txt').toString()]: 'complete output' },
 				});
 				try {
 					session.resetTurnState('parent');
@@ -27702,7 +27702,7 @@ Use the attached image as context.
 						return dataService.openDatabase(resource);
 					},
 				},
-				fileContents: { '/steered-output.txt': 'complete output' },
+				fileContents: { [URI.file('/steered-output.txt').toString()]: 'complete output' },
 			});
 			try {
 				openedResources.length = 0;
