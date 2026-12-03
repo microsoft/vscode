@@ -45,7 +45,9 @@ import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
-import { SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
+import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
@@ -96,7 +98,8 @@ suite('SessionWorkspaceEditor', () => {
 		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
 		const calls: string[] = [];
 		const errors: string[] = [];
-		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }));
+		const notices: string[] = [];
+		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); }, info: message => { notices.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({ createQuickWidget }));
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
@@ -148,7 +151,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, state, typeName, button, setWorkspace, dialogs };
+		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -428,6 +431,58 @@ suite('SessionWorkspaceEditor', () => {
 			workspaceReset: 'Workspace icon reset to the default',
 			group: 'Group icon set to rocket',
 			groupReset: 'Group icon reset to the default',
+		});
+	});
+
+	test('an empty name shows its error under the field, also without focus, keeps the saved name while other changes save, and closing the editor says so', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { instantiationService, calls, notices } = createWidget(target);
+			const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			disposables.add(toDisposable(() => container.remove()));
+			const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
+			editor.create(container);
+			const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+			await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
+			editor.layout(new Dimension(640, 600));
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			input.value = '  ';
+			input.dispatchEvent(new Event('input'));
+			if (target.kind === 'new') {
+				// A new workspace shows what it needs once the user tried to create it
+				input.dispatchEvent(new Event('blur'));
+			}
+			const describedBy = input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text);
+			const shown = { message: container.querySelector('.session-workspace-editor-name-message')?.textContent, describedBy, invalid: input.getAttribute('aria-invalid') };
+			Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+			// The editor closes
+			editor.clearInput();
+			editorInput.dispose();
+			await editorInput.whenClosed();
+			return { shown, calls, notices };
+		};
+
+		assert.deepStrictEqual({
+			workspace: await run({ kind: 'edit', workspace: agents }),
+			group: await run({ kind: 'group', group: release }),
+			// Nothing was created, so there is no name to keep
+			new: await run({ kind: 'new' }),
+		}, {
+			workspace: {
+				shown: { message: 'A workspace needs a name. It keeps the name \'Agents\' until you give it one.', describedBy: ['A workspace needs a name. It keeps the name \'Agents\' until you give it one.'], invalid: 'true' },
+				calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}'],
+				notices: ['The name of the workspace \'Agents\' was not changed, as a workspace needs a name.'],
+			},
+			group: {
+				shown: { message: 'A group needs a name. It keeps the name \'Release\' until you give it one.', describedBy: ['A group needs a name. It keeps the name \'Release\' until you give it one.'], invalid: 'true' },
+				calls: ['setGroupColor release terminal.ansiBlue'],
+				notices: ['The name of the group \'Release\' was not changed, as a group needs a name.'],
+			},
+			new: {
+				shown: { message: 'A workspace needs a name.', describedBy: ['A workspace needs a name.'], invalid: 'true' },
+				calls: [],
+				notices: [],
+			},
 		});
 	});
 
