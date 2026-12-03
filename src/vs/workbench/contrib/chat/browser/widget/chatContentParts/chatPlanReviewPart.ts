@@ -467,8 +467,12 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		return this._answerClaim.value ? this._suggestions?.getSuggestion(this._sessionResource)?.answer : undefined;
 	}
 
-	private isSuggestedAction(label: string): boolean {
-		return !!this.suggestedAnswer?.selectedOptions?.some(o => o.toLowerCase() === label.toLowerCase());
+	/**
+	 * Whether the suggestion picks this action: by its label, or by the runtime's words for a decision (`Approve`, the
+	 * review's own action, or `Request changes`, Reject).
+	 */
+	private isSuggestedAction(label: string, decision?: 'Approve' | 'Request changes'): boolean {
+		return !!this.suggestedAnswer?.selectedOptions?.some(o => [label, decision].some(l => l?.toLowerCase() === o.toLowerCase()));
 	}
 
 	/** Suggested feedback shows as the box's placeholder; Tab takes it in. */
@@ -699,7 +703,7 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		if (primary.description) {
 			approveButton.element.title = primary.description;
 		}
-		this.markSuggestedButton(approveButton, primary.label);
+		this.markSuggestedButton(approveButton, primary.label, 'Approve');
 		approveButton.enabled = !this.review.planUri || !this.canSubmitFeedback();
 		this._buttonStore.add(approveButton.onDidClick(() => this.submitApproval(primary)));
 
@@ -709,15 +713,15 @@ export class ChatPlanReviewPart extends Disposable implements IChatContentPart {
 		if (includeReject) {
 			const rejectButton = new Button(container, { ...defaultButtonStyles, secondary: true, supportIcons: true });
 			rejectButton.label = localize('chat.planReview.reject', 'Reject');
-			this.markSuggestedButton(rejectButton, rejectButton.label);
+			this.markSuggestedButton(rejectButton, rejectButton.label, 'Request changes');
 			this._buttonStore.add(rejectButton);
 			this._buttonStore.add(rejectButton.onDidClick(() => this.submitRejection()));
 		}
 	}
 
 	/** A sparkle on the suggested decision; it is never chosen for the user. */
-	private markSuggestedButton(button: IButton, label: string): void {
-		if (!this.isSuggestedAction(label)) {
+	private markSuggestedButton(button: IButton, label: string, decision: 'Approve' | 'Request changes'): void {
+		if (!this.isSuggestedAction(label, decision)) {
 			return;
 		}
 		button.label = `$(${Codicon.sparkle.id}) ${label}`;

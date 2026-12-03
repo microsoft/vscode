@@ -31,6 +31,7 @@ import { Emitter, Event as VSCodeEvent } from '../../../../../../../base/common/
 import { IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { toAgentHostUri, fromAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { IChatInputSuggestionService } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function createMockReview(overrides?: Partial<IChatPlanReview>): IChatPlanReview {
 	return {
@@ -102,8 +103,9 @@ suite('ChatPlanReviewPart', () => {
 	let fileChangesEmitter: Emitter<FileChangesEvent> | undefined;
 	const notificationErrors: string[] = [];
 
-	function createWidget(review: IChatPlanReview, dialogService?: TestDialogService, onSubmit?: () => void): ChatPlanReviewPart {
+	function createWidget(review: IChatPlanReview, dialogService?: TestDialogService, onSubmit?: () => void, setup?: (inst: TestInstantiationService) => void): ChatPlanReviewPart {
 		const instantiationService = workbenchInstantiationService(undefined, store);
+		setup?.(instantiationService);
 		sinon.stub(instantiationService.get(INotificationService), 'error').callsFake(message => {
 			notificationErrors.push(String(message));
 		});
@@ -1333,6 +1335,36 @@ suite('ChatPlanReviewPart', () => {
 				used: true,
 				buttonCount: 0,
 			});
+		});
+	});
+
+	suite('Suggested decision (Next Action Prediction)', () => {
+		function suggesting(selectedOptions: string[]) {
+			const interactions: string[] = [];
+			const service = {
+				getSuggestion: () => ({ id: 's1', owner: 'nap', answer: { reviewId: 'r1', selectedOptions } }),
+				claimAnswerSurface: () => toDisposable(() => { }),
+				onDidChangeSuggestions: VSCodeEvent.None,
+				reportAnswer: () => { },
+				reportAnswerInteraction: (_session: URI, state: string) => interactions.push(state),
+			} as unknown as IChatInputSuggestionService;
+			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+		}
+		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
+
+		test('the runtime\'s Approve stars the review\'s own action, never choosing it', () => {
+			const s = suggesting(['Approve']);
+			createWidget(createMockReview({ actions: [{ label: 'Implement Plan', default: true }, { label: 'Autopilot' }] }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Implement Plan']);
+			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
+			assert.strictEqual(submitCount, 0);
+		});
+
+		test('the runtime\'s Request changes stars Reject', () => {
+			const s = suggesting(['Request changes']);
+			createWidget(createMockReview(), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Reject']);
+			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
 		});
 	});
 
