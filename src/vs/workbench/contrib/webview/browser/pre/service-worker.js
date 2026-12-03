@@ -8,11 +8,14 @@
 /** @type {ServiceWorkerGlobalScope} */
 const sw = /** @type {any} */ (self);
 
-const VERSION = 6;
+const VERSION = 7;
 
 const maxActiveHostResourceResponseBodies = 32;
 
 const resourceCacheName = `vscode-resource-cache-${VERSION}`;
+// Bound cached bodies to 64 MiB per webview origin without a separate persistent size index.
+const maxResourceCacheEntries = 64;
+const maxResourceCacheEntryBytes = 1024 * 1024;
 
 const rootPath = sw.location.pathname.replace(/\/service-worker.js$/, '');
 
@@ -307,6 +310,38 @@ function trackReadableStreamLifetime(stream, onDidFinish) {
 			finish();
 			return cancellation;
 		}
+	});
+}
+
+/**
+ * @param {Request} request
+ * @param {Record<string, string>} headers
+ * @param {ReadableStream<Uint8Array>} stream
+ */
+async function cacheResource(request, headers, stream) {
+	let bytes = 0;
+	const limitedStream = stream.pipeThrough(new TransformStream({
+		transform(chunk, controller) {
+			bytes += chunk.byteLength;
+			if (bytes > maxResourceCacheEntryBytes) {
+				controller.terminate(); // Cancel only the cache branch of the tee.
+			} else {
+				controller.enqueue(chunk);
+			}
+		}
+	}));
+	const body = await new Response(limitedStream).blob();
+	if (bytes > maxResourceCacheEntryBytes) {
+		return;
+	}
+
+	await navigator.locks.request(resourceCacheName, async () => {
+		const cache = await caches.open(resourceCacheName);
+		const keys = await cache.keys(); // Cache Storage returns keys in insertion order.
+		if (keys.length >= maxResourceCacheEntries && !(await cache.keys(request)).length) {
+			await cache.delete(keys[0]);
+		}
+		await cache.put(request, new Response(body, { headers }));
 	});
 }
 
@@ -635,11 +670,9 @@ async function processResourceRequest(
 				const [responseStream, cacheStream] = entry.stream.tee();
 				const releaseAfterResponseAndCache = createJoinedFinalizer(releaseHostResourceResponseBody, 2);
 				const response = new Response(trackReadableStreamLifetime(responseStream, releaseAfterResponseAndCache), { status: 200, headers });
-				const responseForCache = new Response(cacheStream, { status: 200, headers });
-				void caches.open(resourceCacheName)
-					.then(cache => cache.put(event.request, responseForCache))
-					.then(undefined, () => undefined)
-					.finally(releaseAfterResponseAndCache);
+				event.waitUntil(cacheResource(event.request, headers, cacheStream)
+					.catch(error => console.warn('Could not cache webview resource', error))
+					.finally(releaseAfterResponseAndCache));
 				return response;
 			}
 
