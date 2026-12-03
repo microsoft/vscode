@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import Severity from '../../../../../base/common/severity.js';
-import { asGitHubAccount, IDefaultAccount } from '../../../../../base/common/defaultAccount.js';
 import { localize } from '../../../../../nls.js';
 import { Action2 } from '../../../../../platform/actions/common/actions.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -13,32 +12,6 @@ import { ServicesAccessor } from '../../../../../platform/instantiation/common/i
 import { IAuthenticationAccessService } from '../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationUsageService } from '../../../../services/authentication/browser/authenticationUsageService.js';
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
-
-interface ISignOutServices {
-	readonly authenticationService: IAuthenticationService;
-	readonly authenticationUsageService: IAuthenticationUsageService;
-	readonly authenticationAccessService: IAuthenticationAccessService;
-}
-
-/**
- * Removes an account's sessions and clears its extension usage and access.
- * For the current Microsoft default account, its linked GitHub account is signed out first.
- */
-export async function signOutOfAccount(services: ISignOutServices, providerId: string, accountLabel: string, defaultAccount: IDefaultAccount | null): Promise<void> {
-	const isDefault = defaultAccount?.authenticationProvider.id === providerId && defaultAccount.accountName === accountLabel;
-	const linked = isDefault ? asGitHubAccount(defaultAccount) : undefined;
-	if (linked && linked.authenticationProvider.id !== providerId) {
-		await removeAccount(services, linked.authenticationProvider.id, linked.accountName);
-	}
-	await removeAccount(services, providerId, accountLabel);
-}
-
-async function removeAccount({ authenticationService, authenticationUsageService, authenticationAccessService }: ISignOutServices, providerId: string, accountLabel: string): Promise<void> {
-	const sessions = (await authenticationService.getSessions(providerId)).filter(session => session.account.label === accountLabel);
-	await Promise.all(sessions.map(session => authenticationService.removeSession(providerId, session.id)));
-	authenticationUsageService.removeAccountUsage(providerId, accountLabel);
-	authenticationAccessService.removeAllowedExtensions(providerId, accountLabel);
-}
 
 export class SignOutOfAccountAction extends Action2 {
 	constructor() {
@@ -50,11 +23,9 @@ export class SignOutOfAccountAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor, { providerId, accountLabel }: { providerId: string; accountLabel: string }): Promise<void> {
-		const services: ISignOutServices = {
-			authenticationService: accessor.get(IAuthenticationService),
-			authenticationUsageService: accessor.get(IAuthenticationUsageService),
-			authenticationAccessService: accessor.get(IAuthenticationAccessService),
-		};
+		const authenticationService = accessor.get(IAuthenticationService);
+		const authenticationUsageService = accessor.get(IAuthenticationUsageService);
+		const authenticationAccessService = accessor.get(IAuthenticationAccessService);
 		const defaultAccountService = accessor.get(IDefaultAccountService);
 		const dialogService = accessor.get(IDialogService);
 
@@ -62,7 +33,10 @@ export class SignOutOfAccountAction extends Action2 {
 			throw new Error('Invalid arguments. Expected: { providerId: string; accountLabel: string }');
 		}
 
-		const accountUsages = services.authenticationUsageService.readAccountUsages(providerId, accountLabel);
+		const allSessions = await authenticationService.getSessions(providerId);
+		const sessions = allSessions.filter(s => s.account.label === accountLabel);
+
+		const accountUsages = authenticationUsageService.readAccountUsages(providerId, accountLabel);
 
 		const { confirmed } = await dialogService.confirm({
 			type: Severity.Info,
@@ -73,7 +47,15 @@ export class SignOutOfAccountAction extends Action2 {
 		});
 
 		if (confirmed) {
-			await signOutOfAccount(services, providerId, accountLabel, defaultAccountService.currentDefaultAccount);
+			const defaultAccount = defaultAccountService.currentDefaultAccount;
+			if (defaultAccount?.authenticationProvider.id === providerId && defaultAccount.accountName === accountLabel) {
+				await defaultAccountService.signOut();
+				return;
+			}
+			const removeSessionPromises = sessions.map(session => authenticationService.removeSession(providerId, session.id));
+			await Promise.all(removeSessionPromises);
+			authenticationUsageService.removeAccountUsage(providerId, accountLabel);
+			authenticationAccessService.removeAllowedExtensions(providerId, accountLabel);
 		}
 	}
 }

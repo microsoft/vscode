@@ -20,7 +20,6 @@ import { IRequestContext } from '../../../../base/parts/request/common/request.j
 import { localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { AgentHostCopilotM365EnabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountProvider, IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError, MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE, ManagedSettingsFetchStatus } from '../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -33,6 +32,8 @@ import { asJson, asText, IRequestService, isSuccess, readHeader, retryAfterFromH
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IAuthenticationAccessService } from '../../authentication/browser/authenticationAccessService.js';
+import { IAuthenticationUsageService } from '../../authentication/browser/authenticationUsageService.js';
 import { AuthenticationSession, AuthenticationSessionAccount, AuthenticationSessionsChangeEvent, IAuthenticationExtensionsService, IAuthenticationService } from '../../authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -384,7 +385,8 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IHostService private readonly hostService: IHostService,
-		@ICommandService private readonly commandService: ICommandService,
+		@IAuthenticationUsageService private readonly authenticationUsageService: IAuthenticationUsageService,
+		@IAuthenticationAccessService private readonly authenticationAccessService: IAuthenticationAccessService,
 		@INativeManagedSettingsService private readonly nativeManagedSettingsService: INativeManagedSettingsService,
 		@IFileManagedSettingsService private readonly fileManagedSettingsService: IFileManagedSettingsService,
 	) {
@@ -1741,10 +1743,18 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	async signOut(): Promise<void> {
-		if (!this.defaultAccount) {
+		const account = this.defaultAccount;
+		if (!account) {
 			return;
 		}
-		await this.commandService.executeCommand('_signOutOfAccount', { providerId: this.defaultAccount.authenticationProvider.id, accountLabel: this.defaultAccount.accountName });
+		const linked = asGitHubAccount(account);
+		const accounts = linked && linked.authenticationProvider.id !== account.authenticationProvider.id ? [linked, account] : [account];
+		for (const { authenticationProvider: { id: providerId }, accountName } of accounts) {
+			const sessions = (await this.authenticationService.getSessions(providerId)).filter(session => session.account.label === accountName);
+			await Promise.all(sessions.map(session => this.authenticationService.removeSession(providerId, session.id)));
+			this.authenticationUsageService.removeAccountUsage(providerId, accountName);
+			this.authenticationAccessService.removeAllowedExtensions(providerId, accountName);
+		}
 	}
 
 	async rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void> {
