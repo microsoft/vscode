@@ -55,6 +55,10 @@
 
 .new-chat-input-container .interactive-input-part .monaco-editor {
 	min-height: 0;
+	/* The focused editor's hidden edit context has a composited caret at a negative z-index. Contained here, the
+	 * caret paints with the editor rather than below the whole input in this container's stacking context, which
+	 * would composite the input above it and render its text without subpixel antialiasing. */
+	isolation: isolate;
 }
 
 .new-chat-input-container .interactive-input-part .monaco-editor .view-lines {
