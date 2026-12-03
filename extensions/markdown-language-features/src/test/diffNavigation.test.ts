@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 import { findDiffNavigationTarget } from '../preview/diffNavigation';
 import { MarkdownPreviewLineDiffProvider } from '../preview/lineDiff';
 import { navigateDiffSession } from '../preview/previewManager';
+import { notifyDiffScrollLine } from '../util/diffScrollState';
 
 suite('Markdown preview diff navigation', () => {
 	test('exposes custom editor diff navigation direction values at runtime', () => {
@@ -79,6 +80,23 @@ suite('Markdown preview diff navigation', () => {
 			{ side: 'original', line: 20 },
 		]);
 		assert.strictEqual(session.lastIndex, 1);
+	});
+
+	test('reports synchronized scroll lines to extension state and the preview provider', () => {
+		const state = { resource: 'file:///document.md', line: 2 };
+		const calls: string[] = [];
+
+		notifyDiffScrollLine(
+			12,
+			state,
+			nextState => { calls.push(`state:${nextState.line}`); },
+			line => { calls.push(`reveal:${line}`); },
+		);
+
+		assert.deepStrictEqual({ line: state.line, calls }, {
+			line: 12,
+			calls: ['state:12', 'reveal:12'],
+		});
 	});
 
 	test('ignores a stale stop index and returns undefined when there are no stops', () => {

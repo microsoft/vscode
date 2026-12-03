@@ -12,6 +12,7 @@ import throttle = require('lodash.throttle');
 import morphdom from 'morphdom';
 import type { MarkdownPreviewChangeIndicator, MarkdownPreviewInnerChange, MarkdownPreviewLineChanges, ToWebviewMessage } from '../types/previewMessaging';
 import { isOfScheme, Schemes } from '../src/util/schemes';
+import { notifyDiffScrollLine } from '../src/util/diffScrollState';
 import { DiffScrollSyncManager } from './diffScrollSync';
 import { DiffOverviewRuler } from './diffOverviewRuler';
 import { areNodesEqual } from '../src/util/previewNodeEquality';
@@ -45,6 +46,12 @@ const onDiffScroll = (mappedLine: number) => {
 		clearTimeout(scrollDisabledTimer);
 	}
 	scrollDisabledTimer = window.setTimeout(() => { scrollDisabledCount = 0; }, 100);
+	notifyDiffScrollLine(
+		mappedLine,
+		state,
+		nextState => vscode.setState(nextState),
+		line => messaging.postMessage('revealLine', { line }),
+	);
 	doAfterImagesLoaded(() => scrollToRevealSourceLine(mappedLine, documentVersion, settings));
 };
 const diffScrollSyncManager = settings.settings.diffScrollSync
