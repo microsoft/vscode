@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../../base/common/async.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -35,10 +36,14 @@ suite('CopilotAgentSlashSubmitHandler', () => {
 		const bare = await handlers.tryHandle({ sessionResource: resource, input: '/agent' });
 		const named = await handlers.tryHandle({ sessionResource: resource, input: '/agent Code Reviewer' });
 		const legacy = await handlers.tryHandle({ sessionResource: resource.with({ scheme: SessionType.CopilotCLI }), input: '/agent' });
-		assert.deepStrictEqual({ bare: bare.outcome, named: named.outcome, legacy: legacy.outcome, pickers }, {
+		// The picker opens after the widget has cleared the command.
+		const pickersBeforeClear = pickers;
+		await timeout(0);
+		assert.deepStrictEqual({ bare: bare.outcome, named: named.outcome, legacy: legacy.outcome, pickersBeforeClear, pickers }, {
 			bare: ChatSubmitRequestOutcome.Handled,
 			named: ChatSubmitRequestOutcome.Continue,
 			legacy: ChatSubmitRequestOutcome.Continue,
+			pickersBeforeClear: 0,
 			pickers: 1,
 		});
 	});

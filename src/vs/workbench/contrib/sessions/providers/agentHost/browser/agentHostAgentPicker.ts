@@ -7,6 +7,7 @@ import { BaseActionViewItem, IActionViewItemOptions } from '../../../../../../ba
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { autorun, derived, IObservable, IReader, observableFromEvent, observableSignalFromEvent } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { parseCopilotAgentSlashCommand } from '../../../../../../platform/agentHost/common/copilotAgentSlashCommand.js';
@@ -69,6 +70,8 @@ interface IAgentPickerActionContext {
 	readonly anchor?: HTMLElement;
 }
 let openActiveAgentPicker: ((anchor?: HTMLElement) => boolean) | undefined;
+/** Whether {@link openActiveAgentPicker} would find a rendered picker for the active session. */
+let hasActiveAgentPicker: (() => boolean) | undefined;
 
 export const OPEN_AGENT_HOST_AGENT_PICKER_COMMAND_ID = 'sessions.agentHost.openAgentPicker';
 
@@ -260,12 +263,13 @@ export class AgentHostAgentPickerContribution extends Disposable implements IWor
 						notifications.warn(nls.localize('agentHostAgentPicker.disabled', "Agent mode is disabled."));
 						return { outcome: ChatSubmitRequestOutcome.Cancelled };
 					}
-					if (!ownsFocusedChat
-						|| !openActiveAgentPicker?.(configurationService.getValue<boolean>(AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING)
-							? this.chatWidgetService.getWidgetBySessionResource(sessionResource)?.inputPart.attachContextButtonElement : undefined)) {
+					if (!ownsFocusedChat || !hasActiveAgentPicker?.()) {
 						notifications.warn(nls.localize('agentHostAgentPicker.unavailable', "The agent picker isn't available in this chat."));
 						return { outcome: ChatSubmitRequestOutcome.Cancelled };
 					}
+					// Opened once the composer has cleared the handled command: clearing it would close the picker.
+					disposableTimeout(() => openActiveAgentPicker?.(configurationService.getValue<boolean>(AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING)
+						? this.chatWidgetService.getWidgetBySessionResource(sessionResource)?.inputPart.attachContextButtonElement : undefined), 0, this._store);
 					return true;
 				}
 				if (!session || !provider || session.status.get() === SessionStatus.Untitled) {
@@ -322,15 +326,20 @@ export class AgentHostAgentPickerContribution extends Disposable implements IWor
 		}
 
 		const renderedPickers = new Set<{ readonly session: IObservable<ISession | undefined>; readonly item: AgentHostModePickerActionViewItem }>();
-		openActiveAgentPicker = anchor => {
+		const findActivePicker = () => {
 			const activeSession = focusedSessionHostService.focusedHost.get().session.get();
-			const rendered = [...renderedPickers].find(candidate => candidate.session.get()?.resource.toString() === activeSession?.resource.toString());
+			return [...renderedPickers].find(candidate => candidate.session.get()?.resource.toString() === activeSession?.resource.toString());
+		};
+		openActiveAgentPicker = anchor => {
+			const rendered = findActivePicker();
 			rendered?.item.showPicker(anchor);
 			return rendered !== undefined;
 		};
+		hasActiveAgentPicker = () => findActivePicker() !== undefined;
 		this._register({
 			dispose: () => {
 				openActiveAgentPicker = undefined;
+				hasActiveAgentPicker = undefined;
 			}
 		});
 

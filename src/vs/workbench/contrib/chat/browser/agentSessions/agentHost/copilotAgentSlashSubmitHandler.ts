@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../../nls.js';
 import { parseCopilotAgentSlashCommand } from '../../../../../../platform/agentHost/common/copilotAgentSlashCommand.js';
@@ -49,7 +50,8 @@ export class CopilotAgentSlashSubmitHandler extends Disposable {
 			this._notifications.warn(localize('copilotAgentSlash.disabled', "Agent mode is disabled."));
 			return { outcome: ChatSubmitRequestOutcome.Cancelled };
 		}
-		widget.input.openModePicker();
+		// Opened once the widget has cleared the handled command: clearing it would close the picker.
+		disposableTimeout(() => widget.input.openModePicker(), 0, this._store);
 		return true;
 	}
 }
