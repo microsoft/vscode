@@ -39,7 +39,7 @@ export class AppearanceCustomization extends Disposable {
 	}
 
 	/**
-	 * The Change Icon and Change Color items of a context menu. A custom menu shows each item's panel as a flyout that
+	 * The Change Color and Change Icon items of a context menu. A custom menu shows each item's panel as a flyout that
 	 * stays open while it is used; a native menu opens the same panel on its own when the item is chosen.
 	 * {@link getOptions} is read when the menu first opens a flyout. Dispose the actions when the menu hides: one close
 	 * summary is reported then, regardless of how many flyouts were opened.
@@ -62,7 +62,7 @@ export class AppearanceCustomization extends Disposable {
 				menuHold.dispose();
 			}
 		};
-		return (['icon', 'color'] as const).map(property => new AppearanceMenuAction(property, getSession, () => {
+		return (['color', 'icon'] as const).map(property => new AppearanceMenuAction(property, getSession, () => {
 			menuHold.clear();
 			session = undefined;
 			this.showPanel(getOptions(), property);

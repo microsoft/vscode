@@ -8,9 +8,11 @@ import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { PixelRatio } from '../../../base/browser/pixelRatio.js';
 import { status } from '../../../base/browser/ui/aria/aria.js';
 import { HoverStyle } from '../../../base/browser/ui/hover/hover.js';
+import { renderIcon } from '../../../base/browser/ui/iconLabel/iconLabels.js';
 import { IconSelectBox } from '../../../base/browser/ui/icons/iconSelectBox.js';
-import { InputBox, MessageType } from '../../../base/browser/ui/inputbox/inputBox.js';
+import { InputBox } from '../../../base/browser/ui/inputbox/inputBox.js';
 import { IMenuContent, IMenuContentDelegate } from '../../../base/browser/ui/menu/menu.js';
+import { Codicon } from '../../../base/common/codicons.js';
 import { Color } from '../../../base/common/color.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
@@ -47,10 +49,8 @@ interface IAppearanceServices {
 	readonly themeService: IThemeService;
 }
 
-/** Size of an icon option and of a color swatch. */
+/** Size of an icon option and of a preset. */
 const iconSize = 24;
-/** The normal ANSI colors offered as swatches above the color picker. */
-const swatchCount = 8;
 
 /** What a detail panel needs to show again as it was, for example after the accessible view closes it. */
 export interface IAppearancePanelState {
@@ -59,9 +59,9 @@ export interface IAppearancePanelState {
 	readonly search?: string;
 	/** Index of the active option in the filtered icon grid. */
 	readonly activeIcon?: number;
-	/** Hex text that differs from the applied color. */
+	/** Hex text that was being edited and is not applied. */
 	readonly hexDraft?: string;
-	/** Index of the swatch that is the tab stop of the theme colors. */
+	/** Index of the preset that is the tab stop of the color presets. */
 	readonly swatch?: number;
 }
 /** Height of six rows of the icon grid. */
@@ -114,6 +114,10 @@ function isDisabled(element: HTMLElement): boolean {
 	return element.getAttribute('aria-disabled') === 'true';
 }
 
+function hasModifier(e: KeyboardEvent): boolean {
+	return e.altKey || e.ctrlKey || e.metaKey || e.shiftKey;
+}
+
 function handleAccessibilityKeys(e: KeyboardEvent, delegate: IAppearanceCustomizationDelegate): void {
 	const event = new StandardKeyboardEvent(e);
 	if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (event.keyCode === KeyCode.F1 || event.keyCode === KeyCode.F2)) {
@@ -130,9 +134,417 @@ function describe(element: HTMLElement, description: string | undefined): void {
 	}
 }
 
+/** Where focus goes for the arrow keys a row of presets does not handle itself. */
+interface IAppearancePresetNavigation {
+	/** Left on the first preset; like a submenu, it returns to the menu. */
+	leave(): void;
+	/** Up or Down on {@link element}. */
+	moveVertically(element: HTMLElement, offset: 1 | -1): void;
+}
+
+/**
+ * A row of presets: a radio group whose choices apply at once, with one of them in the tab order. Left and Right
+ * move within the row, Home and End to its ends.
+ */
+class AppearancePresetRow extends Disposable {
+	readonly domNode: HTMLElement;
+	readonly group: HTMLElement;
+	private readonly cells: HTMLButtonElement[] = [];
+	private readonly checked = new Map<HTMLButtonElement, () => boolean>();
+
+	constructor(
+		container: HTMLElement,
+		label: string,
+		className: string,
+		private readonly services: IAppearanceServices,
+		private readonly groupId: string,
+		private readonly navigation: IAppearancePresetNavigation,
+	) {
+		super();
+		this.domNode = dom.append(container, dom.$(`.appearance-presets.${className}`));
+		this.group = dom.append(this.domNode, dom.$('.appearance-preset-group', { role: 'radiogroup', 'aria-label': label }));
+		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, e => this.onKeyDown(e)));
+	}
+
+	get elements(): readonly HTMLButtonElement[] {
+		return this.cells;
+	}
+
+	/** Adds a choice that is checked while {@link isChecked} holds and calls {@link run} when chosen. */
+	addRadio(label: string, className: string, isChecked: () => boolean, run: (e: MouseEvent) => void): HTMLButtonElement {
+		const cell = createChoice(this.group, label, className, 'radio', this.services, this._store, this.groupId);
+		this._register(dom.addDisposableListener(cell, dom.EventType.CLICK, e => {
+			// Choosing applies immediately and keeps the menu open, so the user can go on to the other property
+			cell.focus();
+			run(e);
+		}));
+		this.checked.set(cell, isChecked);
+		// The focused cell is the row's tab stop
+		this._register(dom.addDisposableListener(cell, dom.EventType.FOCUS, () => this.setTabStop(cell)));
+		this.cells.push(cell);
+		return cell;
+	}
+
+	private onKeyDown(e: KeyboardEvent): void {
+		const index = this.cells.indexOf(e.target as HTMLButtonElement);
+		if (index < 0 || hasModifier(e)) {
+			return;
+		}
+		let target: number;
+		switch (e.key) {
+			case 'ArrowRight': target = Math.min(index + 1, this.cells.length - 1); break;
+			case 'ArrowLeft':
+				if (index === 0) {
+					dom.EventHelper.stop(e, true);
+					this.navigation.leave();
+					return;
+				}
+				target = index - 1;
+				break;
+			case 'Home': target = 0; break;
+			case 'End': target = this.cells.length - 1; break;
+			case 'ArrowDown':
+			case 'ArrowUp':
+				dom.EventHelper.stop(e, true);
+				this.navigation.moveVertically(this.cells[index], e.key === 'ArrowDown' ? 1 : -1);
+				return;
+			case 'Enter':
+			case ' ':
+				dom.EventHelper.stop(e, true);
+				this.cells[index].click();
+				return;
+			default:
+				return;
+		}
+		dom.EventHelper.stop(e, true);
+		this.setTabStop(this.cells[target]);
+		this.cells[target].focus();
+	}
+
+	setTabStop(cell: HTMLElement | undefined): void {
+		for (const element of this.cells) {
+			element.tabIndex = element === cell ? 0 : -1;
+		}
+	}
+
+	update(): void {
+		for (const [cell, isChecked] of this.checked) {
+			cell.setAttribute('aria-checked', `${isChecked()}`);
+		}
+		// One cell is in the tab order: the focused one, else the checked one, else the first
+		const active = dom.getActiveElement();
+		this.setTabStop(this.cells.find(cell => cell === active) ?? this.cells.find(cell => cell.getAttribute('aria-checked') === 'true') ?? this.cells[0]);
+	}
+
+	focus(): void {
+		this.cells.find(cell => cell.tabIndex === 0)?.focus();
+	}
+}
+
+/**
+ * A custom color: a header filled with the current color that shows its hex value, above the editor's color picker.
+ * Double-click, Enter, Space or F2 turns the header into a text field; Enter or leaving the field applies a valid hex
+ * color, Escape cancels, and other text reverts.
+ */
+class AppearanceColorEditor extends Disposable {
+	readonly domNode: HTMLElement;
+	private readonly header: HTMLElement;
+	private readonly headerValue: HTMLElement;
+	private readonly input: HTMLInputElement;
+	private readonly pickerModel: ColorPickerModel;
+	private readonly picker: ColorPickerWidget;
+	private synchronizing = false;
+	private editing = false;
+	/** Whether leaving the field applies it; not while the panel closes for the accessible view and keeps the draft. */
+	private applyOnBlur = true;
+
+	constructor(
+		container: HTMLElement,
+		private readonly model: AppearanceCustomizationModel,
+		private readonly services: IAppearanceServices,
+		moveVertically: (element: HTMLElement, offset: 1 | -1) => void,
+	) {
+		super();
+		this.domNode = dom.append(container, dom.$('.appearance-color-editor'));
+		this.header = dom.append(this.domNode, dom.$('.appearance-hex-header', { role: 'button', tabindex: '0' }));
+		this.header.setAttribute('aria-description', localize('hexColorEditHint', "Press Enter or F2 to edit."));
+		const icon = dom.append(this.header, renderIcon(Codicon.colorMode));
+		icon.setAttribute('aria-hidden', 'true');
+		this.headerValue = dom.append(this.header, dom.$('span.appearance-hex-value'));
+		this.input = dom.append(this.domNode, dom.$<HTMLInputElement>('input.appearance-hex-input', { type: 'text', spellcheck: 'false', autocomplete: 'off' }));
+		this.input.setAttribute('aria-label', localize('hexColor', "Hex color"));
+
+		const pickerContainer = dom.append(this.domNode, dom.$('.appearance-picker', { 'aria-hidden': 'true' }));
+		const initial = this.currentColor() ?? Color.white;
+		this.pickerModel = this._register(new ColorPickerModel(initial, [{ label: Color.Format.CSS.formatHex(initial) }], 0));
+		this.picker = this._register(new ColorPickerWidget(pickerContainer, this.pickerModel, PixelRatio.getInstance(dom.getWindow(container)).value, services.themeService, ColorPickerWidgetType.Hover));
+		this._register(this.pickerModel.onDidChangeColor(color => {
+			if (!this.synchronizing) {
+				model.usedCustomColor = true;
+				model.apply({ color: Color.Format.CSS.formatHex(color) });
+			}
+		}));
+		this._register(dom.addDisposableListener(pickerContainer, dom.EventType.POINTER_DOWN, e => {
+			model.interact(e);
+			// Apply the typed color before the picker changes it
+			this.endEdit(true, true, e);
+		}));
+
+		this._register(dom.addDisposableListener(this.header, dom.EventType.DBLCLICK, () => this.startEdit()));
+		this._register(dom.addDisposableListener(this.header, dom.EventType.KEY_DOWN, e => {
+			if (hasModifier(e)) {
+				return;
+			}
+			if (e.key === 'Enter' || e.key === ' ' || e.key === 'F2') {
+				dom.EventHelper.stop(e, true);
+				this.startEdit();
+			} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+				dom.EventHelper.stop(e, true);
+				moveVertically(this.header, e.key === 'ArrowDown' ? 1 : -1);
+			}
+		}));
+		this._register(dom.addDisposableListener(this.input, dom.EventType.KEY_DOWN, e => {
+			if (e.isComposing || e.keyCode === 229) {
+				// The input method owns Enter and Escape until the composition ends
+				e.stopPropagation();
+				return;
+			}
+			if (e.key === 'Enter' || e.key === 'Escape') {
+				// Escape cancels only the edit; the menu stays open
+				dom.EventHelper.stop(e, true);
+				this.endEdit(e.key === 'Enter', true, e);
+			} else if (e.key === 'Tab') {
+				// Apply from the header, so Tab moves on from where the field was
+				this.endEdit(true, true, e);
+			}
+		}));
+		this._register(dom.addDisposableListener(this.input, dom.EventType.FOCUS, () => this.applyOnBlur = true));
+		this._register(dom.addDisposableListener(this.input, dom.EventType.BLUR, e => {
+			if (this.applyOnBlur) {
+				this.endEdit(true, false, e);
+			}
+		}));
+	}
+
+	private currentColor(): Color | undefined {
+		const value = this.model.color;
+		if (typeof value !== 'string') {
+			return undefined;
+		}
+		return normalizeHexColor(value) ? Color.fromHex(value) : this.services.themeService.getColorTheme().getColor(value);
+	}
+
+	private currentHex(): string | undefined {
+		const color = this.currentColor();
+		return color && Color.Format.CSS.formatHex(color);
+	}
+
+	/** Turns the header into a text field showing {@link draft}, or the current hex color. */
+	startEdit(draft?: string, focus = true): void {
+		this.editing = true;
+		this.applyOnBlur = true;
+		this.input.value = draft ?? this.currentHex() ?? '';
+		this.domNode.classList.add('editing');
+		if (focus) {
+			this.input.focus();
+			this.input.select();
+		}
+	}
+
+	private endEdit(apply: boolean, refocus: boolean, e: globalThis.Event): void {
+		if (!this.editing) {
+			return;
+		}
+		this.editing = false;
+		const text = this.input.value.trim();
+		const hex = normalizeHexColor(text.startsWith('#') ? text : `#${text}`);
+		const current = this.currentHex();
+		if (apply && hex && hex !== current) {
+			this.model.interact(e);
+			this.model.usedCustomColor = true;
+			this.model.apply({ color: hex });
+		} else if (apply && !hex && text && text !== current) {
+			status(localize('invalidHexColor', "Enter a color as # followed by six hexadecimal digits."));
+		}
+		this.domNode.classList.remove('editing');
+		if (refocus) {
+			this.header.focus();
+		}
+		this.update();
+	}
+
+	/** The text being edited, which leaving the field will then not apply, for the panel to show again. */
+	keepDraft(): string | undefined {
+		if (!this.editing) {
+			return undefined;
+		}
+		this.applyOnBlur = false;
+		return this.input.value;
+	}
+
+	update(): void {
+		const color = this.currentColor();
+		const hex = color && Color.Format.CSS.formatHex(color);
+		this.synchronizing = true;
+		if (!color || Color.Format.CSS.formatHex(this.pickerModel.color) !== hex) {
+			this.pickerModel.color = color ?? Color.white;
+		}
+		this.synchronizing = false;
+		const mixed = this.model.color === mixedAppearanceValue;
+		this.header.classList.toggle('empty', !color);
+		// Like the editor color picker's header, dark text on light colors and light text on dark ones
+		this.header.classList.toggle('light', !!color?.isLighter());
+		this.header.style.backgroundColor = hex ?? '';
+		this.headerValue.textContent = hex ?? (mixed ? localize('mixed', "Mixed") : localize('hexColorPlaceholder', "Hex Color"));
+		this.header.setAttribute('aria-label', hex ? localize('hexColorValue', "Hex color {0}", hex) : mixed ? localize('hexColorMixed', "Hex color, mixed") : localize('hexColorNotSet', "Hex color, not set"));
+	}
+
+	layout(): void {
+		this.picker.layout();
+	}
+}
+
+/**
+ * Searchable codicons; when supported, one emoji typed or pasted in the search, with a hint where the operating
+ * system has an emoji picker.
+ */
+class AppearanceIconSearch extends Disposable {
+	readonly domNode: HTMLElement;
+	/** Hosts the select box, which insets its search and grid. */
+	readonly iconsElement: HTMLElement;
+	readonly picker: AppearanceIconSelectBox;
+
+	constructor(container: HTMLElement, private readonly model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, services: IAppearanceServices, groupId: string) {
+		super();
+		const emoji = model.options.capabilities.emoji;
+		this.domNode = dom.append(container, dom.$('.appearance-icon-search'));
+		this.iconsElement = dom.append(this.domNode, dom.$('.appearance-icons'));
+		this.picker = this._register(new AppearanceIconSelectBox({
+			icons: getPickableIcons(),
+			resolveAlias: id => {
+				const icon = getIconRegistry().getIcon(id);
+				return id !== 'blank' && icon?.id === id ? icon : undefined;
+			},
+			iconSize,
+			inputBoxStyles: defaultInputBoxStyles,
+			placeholder: emoji ? localize('searchIconsOrEmoji', "Search icons or enter an emoji") : localize('searchIcons', "Search icons"),
+			// The placeholder already says what the search does
+			tooltip: '',
+			hoverDelegate: services.hoverService,
+			hoverLifecycleOptions: { groupId },
+			// One emoji in the search is offered first; an empty search leads with the current emoji
+			getTextItems: (filter, current) => {
+				if (!emoji) {
+					return [];
+				}
+				const text = toSingleEmoji(filter) ?? (!filter && current !== undefined && getAppearanceIconKind(current) === 'emoji' ? current : undefined);
+				return text ? [{ text, label: localize('emojiOption', "Emoji: {0}", text) }] : [];
+			},
+		}));
+		dom.append(this.iconsElement, this.picker.domNode);
+		this._register(this.picker.searchBox.onDidChange(value => model.usedIconFilter ||= value.length > 0));
+		this._register(this.picker.onDidSelect(icon => model.apply({ icon: icon.id })));
+		this._register(this.picker.onDidSelectText(item => model.apply({ icon: item.text })));
+		this._register(dom.addDisposableListener(this.picker.domNode, dom.EventType.CLICK, e => {
+			if (dom.isHTMLElement(e.target) && e.target.closest('[role="option"]')) {
+				model.interact(e);
+			}
+		}, true));
+		this._register(dom.addDisposableListener(this.picker.domNode, dom.EventType.KEY_DOWN, e => {
+			if (e.isComposing || e.keyCode === 229) {
+				// The input method owns Enter and Escape until the composition ends
+				e.stopPropagation();
+				return;
+			}
+			if (this.picker.getFocus().length && (e.key === 'Enter' || e.key === ' ' && !this.picker.searchBox.hasFocus())) {
+				model.interact(e);
+			}
+		}, true));
+
+		const emojiPicker = emoji ? delegate.emojiPicker : undefined;
+		if (emojiPicker) {
+			const hint = dom.append(this.domNode, dom.$('.appearance-description.appearance-emoji-hint', { id: `${generateUuid()}-emoji-hint` },
+				localize('emojiPickerHint', "Press {0} to open the emoji picker.", emojiPicker.shortcut)));
+			this.picker.searchBox.inputElement.setAttribute('aria-describedby', hint.id);
+		}
+		if (emoji) {
+			this.listenForEmoji();
+		}
+	}
+
+	/**
+	 * One emoji entered in the search, as an operating system emoji picker or a paste inserts it, is applied at once,
+	 * even after typed search text. The search clears and focus moves to the grid, where the emoji is now the current
+	 * option, so the picker closes while the menu stays open.
+	 */
+	private listenForEmoji(): void {
+		const search = this.picker.searchBox;
+		const apply = (inserted: string | null | undefined) => {
+			// Inserted text still in the search is judged on its own, so earlier typing does not hide an emoji
+			const emoji = (inserted && search.value.includes(inserted) ? toSingleEmoji(inserted) : undefined) ?? toSingleEmoji(search.value);
+			// Digits, # and * are emoji characters too, but typed bare they are a search
+			if (!emoji || ![...emoji].some(character => character.codePointAt(0)! > 0x7f)) {
+				return;
+			}
+			this.model.apply({ icon: emoji });
+			search.value = '';
+			this.picker.focusOptions();
+		};
+		let composing = false;
+		// Partial input method text is not judged until the composition ends
+		this._register(dom.addDisposableListener(search.inputElement, 'compositionstart', () => { composing = true; }));
+		this._register(dom.addDisposableListener(search.inputElement, 'compositionend', (e: CompositionEvent) => {
+			composing = false;
+			apply(e.data);
+		}));
+		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.INPUT, e => {
+			if (!composing) {
+				apply((e as InputEvent).data);
+			}
+		}));
+	}
+
+	update(): void {
+		const icon = this.model.icon;
+		this.picker.setCurrent(typeof icon === 'string' ? icon : undefined);
+	}
+
+	/** Whether an operating system emoji picker may be inserting into the search. */
+	retainOnWindowBlur(): boolean {
+		return this.model.options.capabilities.emoji && dom.getActiveElement() === this.picker.searchBox.inputElement;
+	}
+
+	saveState(): Pick<IAppearancePanelState, 'search' | 'activeIcon'> {
+		return {
+			search: this.picker.searchBox.value,
+			activeIcon: this.picker.getFocus()[0],
+		};
+	}
+
+	restoreState(state: IAppearancePanelState): void {
+		if (state.search) {
+			this.picker.searchBox.value = state.search;
+		}
+		if (state.activeIcon !== undefined) {
+			this.picker.setFocus(state.activeIcon);
+		}
+	}
+
+	focus(): void {
+		this.picker.focus();
+	}
+
+	/** Lays out the search and a grid of at most {@link gridHeight}. */
+	layout(gridHeight: number): void {
+		const width = this.iconsElement.clientWidth;
+		if (width) {
+			this.picker.layout(new dom.Dimension(width, gridHeight + iconSearchHeight));
+		}
+	}
+}
+
 abstract class AppearancePanel extends Disposable implements IMenuContent {
 	readonly domNode: HTMLElement;
-	protected readonly id = generateUuid();
 	protected readonly groupId = generateUuid();
 	protected readonly resetRow: HTMLButtonElement;
 	protected readonly footer: HTMLElement;
@@ -213,7 +625,10 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 			element.tabIndex >= 0 && !(element as HTMLButtonElement).disabled && !isDisabled(element) && element.getClientRects().length > 0);
 	}
 
-	/** Captures the focused control and unapplied input, so the panel can be shown again as it was. */
+	/**
+	 * Captures the focused control and unapplied input, so the panel can be shown again as it was. The panel is about
+	 * to close: a hex color being edited is kept as a draft rather than applied when focus leaves it.
+	 */
 	saveState(): IAppearancePanelState {
 		return { ...this.saveControls(), focusIndex: this.getFocusable().indexOf(dom.getActiveElement() as HTMLElement) };
 	}
@@ -243,44 +658,6 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 		setMenuRowEnabled(this.resetRow, !disabled);
 	}
 
-	protected createValidation(input: InputBox, name: string): (message: string | undefined) => void {
-		const error = dom.append(input.element.parentElement!, dom.$('.appearance-validation', { id: `${this.id}-${name}-error` }));
-		error.hidden = true;
-		input.inputElement.setAttribute('aria-describedby', error.id);
-		let previous: string | undefined;
-		return message => {
-			error.hidden = !message;
-			error.textContent = message ?? '';
-			if (message) {
-				input.inputElement.setAttribute('aria-invalid', 'true');
-				input.showMessage({ type: MessageType.ERROR, content: message });
-				if (message !== previous) {
-					status(message);
-				}
-			} else {
-				input.inputElement.removeAttribute('aria-invalid');
-				input.hideMessage();
-			}
-			previous = message;
-		};
-	}
-
-	/** Reports changes outside an IME composition. */
-	protected listenToInput(input: InputBox, onChange: () => void): void {
-		let composing = false;
-		// Partial input method text is not judged until the composition ends
-		this._register(dom.addDisposableListener(input.inputElement, 'compositionstart', () => { composing = true; }));
-		this._register(dom.addDisposableListener(input.inputElement, 'compositionend', () => {
-			composing = false;
-			onChange();
-		}));
-		this._register(input.onDidChange(() => {
-			if (!composing) {
-				onChange();
-			}
-		}));
-	}
-
 	abstract focus(selectFirst?: boolean): void;
 	abstract layout(): void;
 	protected abstract update(): void;
@@ -296,346 +673,105 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 }
 
 /**
- * The color choices: the eight normal ANSI colors as swatches, then the editor color picker with an editable hex
- * value when custom colors are supported, then Reset to Default.
+ * The color choices: the consumer's theme colors as presets, then, when custom colors are supported, the hex color and the
+ * editor color picker, then Reset to Default.
  */
 export class AppearanceColorPanel extends AppearancePanel {
-	private readonly swatchGroup: HTMLElement;
-	private readonly swatches: HTMLButtonElement[] = [];
+	private readonly presets: AppearancePresetRow;
+	private readonly editor: AppearanceColorEditor | undefined;
 	private restoredSwatch: number | undefined;
-	private readonly custom: { readonly picker: ColorPickerWidget; readonly pickerModel: ColorPickerModel; readonly input: InputBox; readonly validate: (message: string | undefined) => void } | undefined;
-	private synchronizing = false;
 
 	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
 		super('color', container, localize('color', "Color"), model, delegate, menu, services);
-		this.swatchGroup = dom.append(this.domNode, dom.$('.appearance-swatches', { role: 'radiogroup', 'aria-label': localize('themeColors', "Theme Colors") }));
-		for (const color of model.options.palette.slice(0, swatchCount)) {
-			const swatch = createChoice(this.swatchGroup, color.label, 'appearance-swatch', 'radio', services, this._store, this.groupId);
-			appendInk(swatch, color.id);
-			this._register(dom.addDisposableListener(swatch, dom.EventType.CLICK, e => {
-				// Choosing applies immediately and keeps the menu open, so the user can go on to the icon
-				swatch.focus();
+		const moveVertically = (element: HTMLElement, offset: 1 | -1) => this.focusSibling(element, offset);
+		this.presets = this._register(new AppearancePresetRow(this.domNode, localize('themeColors', "Theme Colors"), 'appearance-swatches', services, this.groupId, {
+			leave: () => menu.close(),
+			moveVertically,
+		}));
+		for (const color of model.options.palette) {
+			const swatch = this.presets.addRadio(color.label, 'appearance-swatch', () => model.color === color.id, e => {
 				model.interact(e);
 				model.apply({ color: color.id });
-			}));
-			this._register(dom.addDisposableListener(swatch, dom.EventType.KEY_DOWN, e => this.onSwatchKeyDown(e, swatch)));
-			// The focused swatch is the group's tab stop
-			this._register(dom.addDisposableListener(swatch, dom.EventType.FOCUS, () => this.setSwatchTabStop(this.swatches.indexOf(swatch))));
-			this.swatches.push(swatch);
-		}
-
-		if (model.options.capabilities.customColor) {
-			const pickerContainer = dom.append(this.domNode, dom.$('.appearance-picker', { 'aria-hidden': 'true' }));
-			const initial = this.currentColor() ?? Color.white;
-			const pickerModel = this._register(new ColorPickerModel(initial, [{ label: Color.Format.CSS.formatHex(initial) }], 0));
-			const picker = this._register(new ColorPickerWidget(pickerContainer, pickerModel, PixelRatio.getInstance(dom.getWindow(container)).value, services.themeService, ColorPickerWidgetType.Hover));
-			picker.header.pickedColorNode.inert = true;
-			const hexRow = dom.append(this.domNode, dom.$('.appearance-hex'));
-			dom.append(hexRow, dom.$('label.appearance-field-label', { for: `${this.id}-hex` }, localize('hex', "Hex")));
-			const input = this._register(new InputBox(dom.append(hexRow, dom.$('.appearance-hex-input')), undefined, { ariaLabel: localize('hexColor', "Hex color"), inputBoxStyles: defaultInputBoxStyles }));
-			input.inputElement.id = `${this.id}-hex`;
-			input.value = Color.Format.CSS.formatHex(initial);
-			const validate = this.createValidation(input, 'hex');
-			this.custom = { picker, pickerModel, input, validate };
-			this._register(pickerModel.onDidChangeColor(color => {
-				if (this.synchronizing) {
-					return;
-				}
-				const hex = Color.Format.CSS.formatHex(color);
-				this.synchronizing = true;
-				pickerModel.colorPresentations = [{ label: hex }];
-				input.value = hex;
-				this.synchronizing = false;
-				validate(undefined);
-				model.usedCustomColor = true;
-				model.apply({ color: hex });
-			}));
-			this._register(dom.addDisposableListener(pickerContainer, dom.EventType.POINTER_DOWN, e => model.interact(e)));
-			this.listenToInput(input, () => {
-				if (this.synchronizing) {
-					return;
-				}
-				const hex = normalizeHexColor(input.value);
-				validate(hex ? undefined : localize('invalidHexColor', "Enter a color as # followed by six hexadecimal digits."));
-				if (hex) {
-					model.usedCustomColor = true;
-					model.apply({ color: hex });
-				}
 			});
-			this._register(dom.addDisposableListener(input.inputElement, dom.EventType.KEY_DOWN, e => {
-				if (e.isComposing || e.key !== 'Enter') {
-					return;
-				}
-				dom.EventHelper.stop(e, true);
-				const hex = normalizeHexColor(input.value);
-				if (hex) {
-					model.interact(e);
-					model.usedCustomColor = true;
-					model.apply({ color: hex });
-					// Back to the first menu, which stays open
-					menu.close();
-				}
-			}));
+			appendInk(swatch, color.id);
+		}
+		if (model.options.capabilities.customColor) {
+			this.editor = this._register(new AppearanceColorEditor(this.domNode, model, services, moveVertically));
 		}
 		dom.append(this.domNode, this.footer);
 		this.update();
 	}
 
-	private onSwatchKeyDown(e: KeyboardEvent, swatch: HTMLButtonElement): void {
-		if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
-			return;
-		}
-		const index = this.swatches.indexOf(swatch);
-		let target: number;
-		switch (e.key) {
-			case 'ArrowRight': target = Math.min(index + 1, this.swatches.length - 1); break;
-			case 'ArrowLeft':
-				if (index === 0) {
-					// Like a submenu, Left from the first choice returns to the item of the first menu
-					dom.EventHelper.stop(e, true);
-					this.menu.close();
-					return;
-				}
-				target = index - 1;
-				break;
-			case 'Home': target = 0; break;
-			case 'End': target = this.swatches.length - 1; break;
-			case 'ArrowDown':
-			case 'ArrowUp':
-				dom.EventHelper.stop(e, true);
-				this.focusSibling(swatch, e.key === 'ArrowDown' ? 1 : -1);
-				return;
-			case 'Enter':
-			case ' ':
-				dom.EventHelper.stop(e, true);
-				swatch.click();
-				return;
-			default:
-				return;
-		}
-		dom.EventHelper.stop(e, true);
-		this.focusSwatch(target);
-	}
-
-	private focusSwatch(index: number): void {
-		this.setSwatchTabStop(index);
-		this.swatches[index]?.focus();
-	}
-
-	private setSwatchTabStop(index: number): void {
-		for (const [i, swatch] of this.swatches.entries()) {
-			swatch.tabIndex = i === index ? 0 : -1;
-		}
-	}
-
-	private currentColor(): Color | undefined {
-		const value = this.model.color;
-		if (typeof value !== 'string') {
-			return undefined;
-		}
-		return normalizeHexColor(value) ? Color.fromHex(value) : this.services.themeService.getColorTheme().getColor(value);
-	}
-
 	protected update(): void {
 		const { model } = this;
-		describe(this.swatchGroup, model.color === mixedAppearanceValue ? localize('mixedColors', "The selected items use different colors.") : undefined);
-		const active = dom.getActiveElement();
-		for (const [index, swatch] of this.swatches.entries()) {
-			swatch.setAttribute('aria-checked', `${model.color === model.options.palette[index].id}`);
-		}
-		// One swatch is in the tab order: the focused one, else the checked one, else the first
-		const focused = this.swatches.findIndex(swatch => swatch === active);
-		const checked = this.swatches.findIndex(swatch => swatch.getAttribute('aria-checked') === 'true');
-		const tabStop = focused >= 0 ? focused : Math.max(0, checked);
-		for (const [index, swatch] of this.swatches.entries()) {
-			swatch.tabIndex = index === tabStop ? 0 : -1;
-		}
-		if (this.custom) {
-			const { input, pickerModel, validate } = this.custom;
-			const color = this.currentColor();
-			const hex = color ? Color.Format.CSS.formatHex(color) : '';
-			const cleared = model.color === undefined && !!pickerModel.presentation.label;
-			this.synchronizing = true;
-			if (!color || Color.Format.CSS.formatHex(pickerModel.color) !== hex) {
-				pickerModel.color = color ?? Color.white;
-			}
-			// Without a color, such as after Reset to Default, the header and field show no stale value
-			pickerModel.colorPresentations = [{ label: hex }];
-			// Keep what the user is typing; the picker still follows each valid value
-			if (active !== input.inputElement || cleared) {
-				input.value = hex;
-				validate(undefined);
-			}
-			this.synchronizing = false;
-		}
+		describe(this.presets.group, model.color === mixedAppearanceValue ? localize('mixedColors', "The selected items use different colors.") : undefined);
+		this.presets.update();
+		this.editor?.update();
 		this.updateReset(model.isDefaultProperty('color'));
 	}
 
 	protected override saveControls(): Omit<IAppearancePanelState, 'focusIndex'> {
-		const input = this.custom?.input;
-		const color = this.currentColor();
 		return {
-			hexDraft: input && input.value !== (color ? Color.Format.CSS.formatHex(color) : '') ? input.value : undefined,
-			swatch: this.swatches.findIndex(swatch => swatch === dom.getActiveElement()),
+			hexDraft: this.editor?.keepDraft(),
+			swatch: this.presets.elements.findIndex(swatch => swatch === dom.getActiveElement()),
 		};
 	}
 
 	protected override restoreControls(state: IAppearancePanelState): void {
 		this.restoredSwatch = state.swatch;
-		if (this.custom && state.hexDraft !== undefined) {
-			const { input, validate } = this.custom;
+		if (state.hexDraft !== undefined) {
 			// Restoring shows the draft as it was; it must not apply a color the user did not commit
-			this.synchronizing = true;
-			input.value = state.hexDraft;
-			this.synchronizing = false;
-			validate(normalizeHexColor(state.hexDraft) ? undefined : localize('invalidHexColor', "Enter a color as # followed by six hexadecimal digits."));
+			this.editor?.startEdit(state.hexDraft, false);
 		}
 	}
 
 	focus(selectFirst?: boolean): void {
-		this.custom?.picker.layout();
+		this.editor?.layout();
 		if (selectFirst === false) {
 			this.domNode.focus();
 			return;
 		}
 		// The saved focus index counts the focused swatch as the group's tab stop
 		if (this.restoredSwatch !== undefined && this.restoredSwatch >= 0) {
-			this.setSwatchTabStop(this.restoredSwatch);
+			this.presets.setTabStop(this.presets.elements[this.restoredSwatch]);
 		}
 		this.restoredSwatch = undefined;
-		if (this.focusRestored()) {
-			return;
+		if (!this.focusRestored()) {
+			this.presets.focus();
 		}
-		(this.swatches.find(swatch => swatch.tabIndex === 0) ?? this.domNode).focus();
 	}
 
 	layout(): void {
-		this.custom?.picker.layout();
+		this.editor?.layout();
 	}
 }
 
 /** Searchable codicons; when supported, one emoji typed or pasted in the search. */
 export class AppearanceIconPanel extends AppearancePanel {
-	private readonly picker: AppearanceIconSelectBox;
-	private readonly iconsPanel: HTMLElement;
+	private readonly search: AppearanceIconSearch;
 
 	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
 		super('icon', container, localize('icon', "Icon"), model, delegate, menu, services);
-		const emoji = model.options.capabilities.emoji;
-		const emojiPicker = emoji ? delegate.emojiPicker : undefined;
-		this.iconsPanel = dom.append(this.domNode, dom.$('.appearance-icons'));
-		this.picker = this._register(new AppearanceIconSelectBox({
-			icons: getPickableIcons(),
-			resolveAlias: id => {
-				const icon = getIconRegistry().getIcon(id);
-				return id !== 'blank' && icon?.id === id ? icon : undefined;
-			},
-			iconSize,
-			inputBoxStyles: defaultInputBoxStyles,
-			placeholder: emoji ? localize('searchIconsOrEmoji', "Search Codicons or enter an emoji") : localize('searchIcons', "Search Codicons"),
-			// The placeholder already says what the search does
-			tooltip: '',
-			hoverDelegate: services.hoverService,
-			hoverLifecycleOptions: { groupId: this.groupId },
-			// One emoji in the search is offered first; an empty search leads with the current emoji
-			getTextItems: (filter, current) => {
-				if (!emoji) {
-					return [];
-				}
-				const text = toSingleEmoji(filter) ?? (!filter && current !== undefined && getAppearanceIconKind(current) === 'emoji' ? current : undefined);
-				return text ? [{ text, label: localize('emojiOption', "Emoji: {0}", text) }] : [];
-			},
-		}));
-		dom.append(this.iconsPanel, this.picker.domNode);
-		this._register(this.picker.searchBox.onDidChange(value => model.usedIconFilter ||= value.length > 0));
-		this._register(this.picker.onDidSelect(icon => model.apply({ icon: icon.id })));
-		this._register(this.picker.onDidSelectText(item => model.apply({ icon: item.text })));
-		this._register(dom.addDisposableListener(this.picker.domNode, dom.EventType.CLICK, e => {
-			if (dom.isHTMLElement(e.target) && e.target.closest('[role="option"]')) {
-				model.interact(e);
-			}
-		}, true));
-		this._register(dom.addDisposableListener(this.picker.domNode, dom.EventType.KEY_DOWN, e => {
-			if (e.isComposing || e.keyCode === 229) {
-				// The input method owns Enter and Escape until the composition ends
-				e.stopPropagation();
-				return;
-			}
-			if (this.picker.getFocus().length && (e.key === 'Enter' || e.key === ' ' && !this.picker.searchBox.hasFocus())) {
-				model.interact(e);
-			}
-		}, true));
-
-		if (emoji) {
-			const hint = dom.append(this.domNode, dom.$('.appearance-description.appearance-emoji-hint', { id: `${this.id}-emoji-hint` },
-				emojiPicker ? localize('emojiPickerHint', "Press {0} to open the emoji picker.", emojiPicker.shortcut) : localize('emojiPasteHint', "Paste an emoji to use it as the icon.")));
-			this.picker.searchBox.inputElement.setAttribute('aria-describedby', hint.id);
-		}
-		if (emoji) {
-			this.listenForEmoji();
-		}
-
+		this.search = this._register(new AppearanceIconSearch(this.domNode, model, delegate, services, this.groupId));
 		dom.append(this.domNode, this.footer);
 		this.update();
 	}
 
-	/**
-	 * One emoji entered in the search, as an operating system emoji picker or a paste inserts it, is applied at once,
-	 * even after typed search text. The search clears and focus moves to the grid, where the emoji is now the current
-	 * option, so the picker closes while the menu stays open.
-	 */
-	private listenForEmoji(): void {
-		const search = this.picker.searchBox;
-		const apply = (inserted: string | null | undefined) => {
-			// Inserted text still in the search is judged on its own, so earlier typing does not hide an emoji
-			const emoji = (inserted && search.value.includes(inserted) ? toSingleEmoji(inserted) : undefined) ?? toSingleEmoji(search.value);
-			// Digits, # and * are emoji characters too, but typed bare they are a search
-			if (!emoji || ![...emoji].some(character => character.codePointAt(0)! > 0x7f)) {
-				return;
-			}
-			this.model.apply({ icon: emoji });
-			search.value = '';
-			this.picker.focusOptions();
-		};
-		let composing = false;
-		// Partial input method text is not judged until the composition ends
-		this._register(dom.addDisposableListener(search.inputElement, 'compositionstart', () => { composing = true; }));
-		this._register(dom.addDisposableListener(search.inputElement, 'compositionend', (e: CompositionEvent) => {
-			composing = false;
-			apply(e.data);
-		}));
-		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.INPUT, e => {
-			if (!composing) {
-				apply((e as InputEvent).data);
-			}
-		}));
-	}
-
 	protected update(): void {
-		const icon = this.model.icon;
-		this.picker.setCurrent(typeof icon === 'string' ? icon : undefined);
+		this.search.update();
 		this.updateReset(this.model.isDefaultProperty('icon'));
 	}
 
 	override retainOnWindowBlur(): boolean {
-		// An operating system emoji picker can take window focus while it inserts into the search
-		return this.model.options.capabilities.emoji && dom.getActiveElement() === this.picker.searchBox.inputElement;
+		return this.search.retainOnWindowBlur();
 	}
 
 	protected override saveControls(): Omit<IAppearancePanelState, 'focusIndex'> {
-		return {
-			search: this.picker.searchBox.value,
-			activeIcon: this.picker.getFocus()[0],
-		};
+		return this.search.saveState();
 	}
 
 	protected override restoreControls(state: IAppearancePanelState): void {
-		if (state.search) {
-			this.picker.searchBox.value = state.search;
-		}
-		if (state.activeIcon !== undefined) {
-			this.picker.setFocus(state.activeIcon);
-		}
+		this.search.restoreState(state);
 	}
 
 	focus(selectFirst?: boolean): void {
@@ -643,7 +779,7 @@ export class AppearanceIconPanel extends AppearancePanel {
 		if (selectFirst === false) {
 			this.domNode.focus();
 		} else if (!this.focusRestored()) {
-			this.picker.focus();
+			this.search.focus();
 		}
 	}
 
@@ -651,16 +787,11 @@ export class AppearanceIconPanel extends AppearancePanel {
 		if (!this.domNode.isConnected) {
 			return;
 		}
-		const width = this.iconsPanel.clientWidth;
-		if (!width) {
-			return;
-		}
-		const targetWindow = dom.getWindow(this.domNode);
+		// Within the window, the grid shows up to six rows
 		const zoom = dom.getDomNodeZoomLevel(this.domNode);
-		const others = this.domNode.offsetHeight - this.picker.domNode.offsetHeight;
-		const available = Math.floor(targetWindow.innerHeight / zoom) - others - iconSearchHeight;
-		const gridHeight = Math.max(36, Math.min(iconGridHeight, available));
-		this.picker.layout(new dom.Dimension(width, gridHeight + iconSearchHeight));
+		const others = this.domNode.offsetHeight - this.search.picker.domNode.offsetHeight;
+		const available = Math.floor(dom.getWindow(this.domNode).innerHeight / zoom) - others - iconSearchHeight;
+		this.search.layout(Math.max(36, Math.min(iconGridHeight, available)));
 	}
 }
 
@@ -671,8 +802,8 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 			localize('appearanceHelpMenu', "Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu."),
 			localize('appearanceHelpApply', "Choices apply immediately and the menu stays open, so you can change the color and then the icon. Escape on the menu closes it."),
 			model.options.capabilities.customColor
-				? localize('appearanceHelpColor', "Change Color offers eight theme colors; use the Left and Right arrow keys to move between them. Below them, type a hex color or pick one in the color picker. Reset to Default clears only the color.")
-				: localize('appearanceHelpColorTheme', "Change Color offers eight theme colors; use the Left and Right arrow keys to move between them. Reset to Default clears only the color."),
+				? localize('appearanceHelpColor', "Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Below them, the hex color shows the current color: press Enter or F2 on it to type a hex color, then Enter to apply it or Escape to cancel. You can also pick a color in the color picker. Reset to Default clears only the color.")
+				: localize('appearanceHelpColorTheme', "Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Reset to Default clears only the color."),
 			model.options.capabilities.emoji
 				? localize('appearanceHelpIcons', "Change Icon lets you search icons and choose one from the grid. Type or paste one emoji in the search to use it right away. Reset to Default clears only the icon. With an emoji icon, the color applies to the label.")
 				: localize('appearanceHelpIconsOnly', "Change Icon lets you search icons and choose one from the grid. Reset to Default clears only the icon."),
@@ -680,7 +811,7 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 	}
 	const icon = model.icon === mixedAppearanceValue ? localize('mixed', "Mixed") : model.icon ?? localize('defaultIcon', "Default");
 	const color = model.color === mixedAppearanceValue ? localize('mixed', "Mixed")
-		: model.options.palette.find(color => color.id === model.color)?.label ?? model.color ?? localize('defaultColor', "Default");
+		: [...model.options.palette, ...model.options.otherColors ?? []].find(color => color.id === model.color)?.label ?? model.color ?? localize('defaultColor', "Default");
 	return [
 		localize('appearanceColorValue', "Color: {0}", color),
 		localize('appearanceIconValue', "Icon: {0}", icon),

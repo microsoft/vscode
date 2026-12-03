@@ -31,6 +31,12 @@ export interface IAppearanceCustomizationSummary {
 	readonly durationMs: number;
 }
 
+/** A theme color an appearance can use, identified by its color id. */
+export interface IAppearanceColor {
+	readonly id: string;
+	readonly label: string;
+}
+
 export interface IAppearanceCustomizationOptions {
 	readonly anchor: HTMLElement | IAnchor;
 	readonly focusTarget: HTMLElement;
@@ -51,11 +57,13 @@ export interface IAppearanceCustomizationOptions {
 		readonly customColor: boolean;
 		readonly emoji: boolean;
 	};
+	/** The theme colors offered as presets, in order. Each consumer supplies its own. */
+	readonly palette: readonly IAppearanceColor[];
 	/**
-	 * The first eight entries are the normal ANSI colors offered as choices. Later entries, such as the bright ANSI
-	 * colors, are not offered; they only name a color that is already stored, for example in the accessible view.
+	 * Theme colors that are not offered but that a target can already have, for example a bright terminal color. They
+	 * only name the current color, for example in the accessible view.
 	 */
-	readonly palette: readonly { readonly id: string; readonly label: string }[];
+	readonly otherColors?: readonly IAppearanceColor[];
 	readonly initialControl?: AppearanceCustomizationControl;
 	/** Gestures preceding the opening, for example the context click and Customize selection. */
 	readonly initialInteractionCount?: number;

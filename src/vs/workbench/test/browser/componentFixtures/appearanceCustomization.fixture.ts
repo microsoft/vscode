@@ -20,7 +20,29 @@ import { ansiColorIdentifiers } from '../../../contrib/terminal/common/terminalC
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerFixtureHoverService, registerWorkbenchServices, waitForFixtureCondition } from './fixtureUtils.js';
 
-type Scene = 'menu' | 'color' | 'storedBright' | 'icons' | 'emojiSearch' | 'emojiColor' | 'terminal' | 'terminalColor' | 'terminalDefaultColor' | 'mixed';
+type Scene = 'menu' | 'color' | 'hexEdit' | 'storedBright' | 'icons' | 'emojiSearch' | 'emojiColor' | 'terminal' | 'terminalColor' | 'terminalDefaultColor' | 'mixed';
+
+const ansiName = (id: string) => id.replace('terminal.ansi', '').replace('Bright', 'Bright ');
+
+/** The colors the sessions list offers for a group, and those that only name a stored color. */
+const sessionColors: Pick<IAppearanceMenuOptions, 'palette' | 'otherColors'> = {
+	palette: [
+		...['Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta'].map(name => ({ id: `terminal.ansi${name}`, label: name })),
+		{ id: 'terminal.ansiBrightBlack', label: 'Gray' },
+		{ id: 'terminal.ansiBrightWhite', label: 'White' },
+	],
+	otherColors: [
+		{ id: 'terminal.ansiBlack', label: 'Black' },
+		{ id: 'terminal.ansiWhite', label: 'Light Gray' },
+		...['Red', 'Yellow', 'Green', 'Cyan', 'Blue', 'Magenta'].map(name => ({ id: `terminal.ansiBright${name}`, label: `Bright ${name}` })),
+	],
+};
+
+/** The colors the terminal offers: the normal ANSI colors, with the bright ones naming a stored color. */
+const terminalColors: Pick<IAppearanceMenuOptions, 'palette' | 'otherColors'> = {
+	palette: ansiColorIdentifiers.filter(id => !id.includes('Bright')).map(id => ({ id, label: ansiName(id) })),
+	otherColors: ansiColorIdentifiers.filter(id => id.includes('Bright')).map(id => ({ id, label: ansiName(id) })),
+};
 
 async function render(ctx: ComponentFixtureContext, scene: Scene): Promise<void> {
 	const { container, disposableStore, theme } = ctx;
@@ -56,11 +78,11 @@ async function render(ctx: ComponentFixtureContext, scene: Scene): Promise<void>
 		name: { value: terminal ? 'PowerShell' : 'Builds', state: 'editable', emptyValue: terminal ? '' : 'New Group' },
 		appearance: {
 			icon: emoji ? '\u{1f680}' : scene === 'mixed' ? mixedAppearanceValue : scene === 'menu' || scene === 'icons' ? 'beaker' : terminal ? 'terminal' : undefined,
-			// Bright ANSI colors are no longer offered, but a stored one stays current
-			color: scene === 'mixed' ? mixedAppearanceValue : scene === 'color' ? '#60a5fa' : scene === 'terminalColor' || scene === 'storedBright' ? 'terminal.ansiBrightCyan' : scene === 'menu' || emoji ? 'terminal.ansiGreen' : undefined,
+			// Bright ANSI colors aren't presets, but a stored one stays current
+			color: scene === 'mixed' ? mixedAppearanceValue : scene === 'color' || scene === 'hexEdit' ? '#60a5fa' : scene === 'terminalColor' || scene === 'storedBright' ? 'terminal.ansiBrightCyan' : scene === 'menu' || emoji ? 'terminal.ansiGreen' : undefined,
 		},
 		capabilities: { name: !terminal, customColor: !terminal, emoji: !terminal },
-		palette: ansiColorIdentifiers.map(id => ({ id, label: id.replace('terminal.ansi', '').replace('Bright', 'Bright ') })),
+		...(terminal ? terminalColors : sessionColors),
 		apply: patch => container.dataset.lastPatch = JSON.stringify(patch),
 		reset: () => container.dataset.reset = 'all',
 		resetProperty: property => container.dataset.reset = property,
@@ -71,7 +93,7 @@ async function render(ctx: ComponentFixtureContext, scene: Scene): Promise<void>
 	let menu: Menu;
 	try {
 		const customization = disposableStore.add(services.createInstance(AppearanceCustomization));
-		const [icon, color] = customization.createMenuActions(() => options).map(action => disposableStore.add(action));
+		const [color, icon] = customization.createMenuActions(() => options).map(action => disposableStore.add(action));
 		menu = disposableStore.add(new Menu(menuHost, [
 			disposableStore.add(new Action('rename', terminal ? 'Rename...' : 'Rename Group...')),
 			new Separator(),
@@ -86,10 +108,16 @@ async function render(ctx: ComponentFixtureContext, scene: Scene): Promise<void>
 	await container.ownerDocument.fonts.load('16px codicon');
 	await container.ownerDocument.fonts.ready;
 	const iconPanel = scene === 'icons' || scene === 'emojiSearch' || scene === 'terminal';
+	// Rename (0), a separator (1), Change Color (2) and Change Icon (3)
 	if (scene !== 'menu' && scene !== 'mixed') {
-		menu.trigger(iconPanel ? 2 : 3);
+		menu.trigger(iconPanel ? 3 : 2);
 	} else {
 		menu.focus(2);
+	}
+	if (scene === 'hexEdit') {
+		// Enter on the hex color edits it, with the current value selected
+		const header = container.querySelector<HTMLElement>('.appearance-hex-header')!;
+		header.dispatchEvent(new (dom.getWindow(header).KeyboardEvent)(dom.EventType.KEY_DOWN, { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
 	}
 	if (scene === 'emojiSearch') {
 		// One emoji typed or pasted in the search is offered first in the grid
@@ -100,10 +128,13 @@ async function render(ctx: ComponentFixtureContext, scene: Scene): Promise<void>
 	await waitForFixtureCondition(() => {
 		const panel = container.querySelector<HTMLElement>('.appearance-panel');
 		const grid = container.querySelector<HTMLElement>('.icon-select-icons-container');
-		return container.querySelectorAll('.action-menu-item').length === 4
+		// The panel's Reset to Default row is also a menu item; count only the context menu's rows
+		const menuItems = [...container.querySelectorAll('.action-menu-item')].filter(item => !item.closest('.appearance-panel'));
+		return menuItems.length === 4
 			&& (scene === 'menu' || scene === 'mixed' || container.querySelectorAll('.appearance-swatches .appearance-swatch').length === 8 || iconPanel)
 			&& (scene === 'menu' || scene === 'mixed' || !!panel?.getClientRects().length)
 			&& (!iconPanel || (grid?.clientHeight ?? 0) > 0)
+			&& (scene !== 'hexEdit' || !!container.querySelector('.appearance-color-editor.editing'))
 			&& (scene !== 'emojiSearch' || !!grid?.querySelector('.icon-select-text'));
 	}, 'Appearance customization menu did not finish rendering');
 }
@@ -120,6 +151,7 @@ export default defineThemedFixtureGroup({ path: 'appearanceCustomization/' }, {
 	Menu: fixture('menu'),
 	MenuMixed: fixture('mixed'),
 	ColorPanel: fixture('color'),
+	HexEditColorPanel: fixture('hexEdit'),
 	StoredBrightColorPanel: fixture('storedBright'),
 	IconPanel: fixture('icons'),
 	TypedEmojiSearch: fixture('emojiSearch'),

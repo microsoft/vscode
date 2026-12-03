@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* The color swatches above the color picker */
+/* Rows of presets */
 
-.appearance-panel .appearance-swatches {
+.appearance-panel .appearance-presets,
+.appearance-panel .appearance-preset-group {
 	display: flex;
 	align-items: center;
-	gap: var(--vscode-spacing-size20);
 	min-width: 0;
 }
 
@@ -37,26 +37,36 @@
 
 .appearance-swatch-ink {
 	box-sizing: border-box;
-	width: var(--vscode-codiconFontSize, 16px);
-	height: var(--vscode-codiconFontSize, 16px);
-	border: var(--vscode-strokeThickness) solid var(--vscode-descriptionForeground);
-	border-radius: var(--vscode-cornerRadius-small);
+	width: 14px;
+	height: 14px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border, var(--vscode-descriptionForeground));
+	border-radius: var(--vscode-cornerRadius-circle);
 }
 
-/* The inner border stays visible alongside the outer hover or keyboard focus outline. */
+/* The current choice has a border; keyboard focus adds a fill, and the border moves inside the focus outline */
 .appearance-choice[aria-checked='true']::after,
 .appearance-panel .icon-container.current::after {
 	content: '';
 	position: absolute;
-	inset: var(--vscode-spacing-size20, 2px);
-	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-inputOption-activeBorder);
+	inset: 0;
+	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
 	border-radius: inherit;
 	pointer-events: none;
+}
+
+.appearance-choice[aria-checked='true']:focus-visible::after,
+.appearance-panel .icon-select-icons-container:focus-visible > .icon-container.current.focused::after {
+	inset: var(--vscode-spacing-size20, 2px);
+	border-radius: var(--vscode-cornerRadius-xSmall);
 }
 
 .appearance-choice:is(:hover, .hovered),
 .appearance-panel .icon-container.current:is(:hover, .hovered) {
 	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.appearance-choice:focus-visible {
+	background: var(--vscode-list-inactiveSelectionBackground);
 }
 
 /* Detail panels, hosted by the menu like a submenu */
@@ -65,7 +75,6 @@
 	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
-	width: 22em;
 	max-width: 100vw;
 	max-height: 100vh;
 	overflow: hidden;
@@ -81,6 +90,15 @@
 	cursor: default;
 }
 
+/* Eight presets wide, and eleven icons wide */
+.appearance-panel.appearance-color-panel {
+	width: 210px;
+}
+
+.appearance-panel.appearance-icon-panel {
+	width: 292px;
+}
+
 .appearance-panel:focus {
 	outline: none;
 }
@@ -92,7 +110,8 @@
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
 
-.appearance-panel > :not(.appearance-footer, .appearance-icons) {
+.appearance-panel > :not(.appearance-footer, .appearance-icon-search),
+.appearance-panel .appearance-icon-search > :not(.appearance-icons) {
 	margin-inline: var(--vscode-spacing-size80);
 }
 
@@ -102,66 +121,103 @@
 	margin-bottom: var(--vscode-spacing-size60);
 }
 
+/* The hex color, filled with the current color, and its text field */
+
+.appearance-panel .appearance-color-editor {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.appearance-panel .appearance-hex-header,
+.appearance-panel .appearance-hex-input {
+	box-sizing: border-box;
+	height: var(--vscode-spacing-size240, 24px);
+	font: inherit;
+}
+
+/* Like the editor color picker's header, light text on dark colors and dark text on light ones */
+.appearance-panel .appearance-hex-header {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--vscode-spacing-size40);
+	padding-inline: var(--vscode-spacing-size60);
+	color: white;
+	border-radius: var(--vscode-cornerRadius-small);
+	cursor: default;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.appearance-panel .appearance-hex-header.light {
+	color: black;
+}
+
+.appearance-panel .appearance-hex-header.empty {
+	color: var(--vscode-descriptionForeground);
+	background: var(--vscode-input-background);
+}
+
+/* Outside the fill, so the outline contrasts with any color */
+.appearance-panel .appearance-hex-header:focus-visible,
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-hex-header:focus-visible {
+	outline-offset: var(--vscode-strokeThickness, 1px);
+}
+
+.appearance-panel .appearance-hex-value {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.appearance-panel .appearance-hex-input {
+	min-width: 0;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size60);
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+}
+
+.appearance-panel .appearance-hex-input:focus {
+	outline: none;
+}
+
+.appearance-panel .appearance-color-editor:not(.editing) > .appearance-hex-input,
+.appearance-panel .appearance-color-editor.editing > .appearance-hex-header {
+	display: none;
+}
+
+/* The editor color picker without its header: a saturation box and a hue strip */
+
 .appearance-panel .appearance-picker .colorpicker-widget {
 	height: auto;
 }
 
-/* The header shows the picked color and its hex value; the original color pane would duplicate Reset to Default */
-.appearance-panel .appearance-picker .colorpicker-header {
-	overflow: hidden;
-	border-radius: var(--vscode-cornerRadius-small);
-}
-
-.appearance-panel .appearance-picker .colorpicker-header .picked-color {
-	flex: 1;
-	width: auto;
-	cursor: default;
-}
-
-.appearance-panel .appearance-picker :is(.original-color, .opacity-strip) {
+.appearance-panel .appearance-picker :is(.colorpicker-header, .opacity-strip) {
 	display: none;
 }
 
-.appearance-panel .appearance-swatches + .appearance-picker {
-	margin-top: var(--vscode-spacing-size80);
-}
-
 .appearance-panel .appearance-picker .colorpicker-body {
-	padding: var(--vscode-spacing-size80) 0 0;
+	padding: 0;
 }
 
 .appearance-panel .appearance-picker .colorpicker-body .saturation-wrap {
 	min-width: 0;
-}
-
-.appearance-panel .appearance-hex {
-	display: flex;
-	align-items: baseline;
-	flex-wrap: wrap;
-	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
-	margin-top: var(--vscode-spacing-size80);
-}
-
-.appearance-panel .appearance-hex-input {
-	flex: 1 1 120px;
-	min-width: 0;
-}
-
-.appearance-panel .appearance-field-label {
-	color: var(--vscode-descriptionForeground);
-	font-size: var(--vscode-fontSize-label1);
-}
-
-.appearance-panel .monaco-inputbox {
-	box-sizing: border-box;
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
-.appearance-panel .appearance-validation {
-	flex-basis: 100%;
-	margin-top: var(--vscode-spacing-size40);
-	color: var(--vscode-errorForeground);
-	font-size: var(--vscode-fontSize-label1);
+.appearance-panel .appearance-picker .colorpicker-body .hue-strip {
+	width: var(--vscode-spacing-size280, 28px);
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.appearance-panel .appearance-picker .colorpicker-body .hue-strip .slider {
+	left: -1px;
+	width: calc(100% + 2px);
+	height: 3px;
 }
 
 /* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */
@@ -227,6 +283,12 @@
 	box-shadow: none;
 }
 
+/* High contrast has no fills: the current choice keeps an inner border, inside the hover or focus outline */
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice[aria-checked='true'], .icon-container.current)::after {
+	inset: var(--vscode-spacing-size20, 2px);
+	border-radius: var(--vscode-cornerRadius-xSmall);
+}
+
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .appearance-menu-row, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
@@ -241,8 +303,12 @@
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 }
 
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-hex-header {
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder);
+}
 
 /* Emoji hint below the icon grid: muted text that keeps its height while the grid shrinks */
 .appearance-panel .appearance-emoji-hint {
 	flex: none;
+	margin-top: var(--vscode-spacing-size40);
 }

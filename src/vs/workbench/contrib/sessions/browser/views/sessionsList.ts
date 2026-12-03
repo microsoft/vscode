@@ -78,7 +78,6 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import { ansiColorIdentifiers } from '../../../terminal/common/terminalColorRegistry.js';
 import { getMainWindowHost, ISessionHostService, shownChatOf } from '../../../../services/sessions/browser/sessionHost.js';
 import { getSessionComparisonChat, ISessionComparisonService, SessionComparisonParticipantRole } from '../../common/sessionComparison.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
@@ -537,6 +536,35 @@ interface IWorkspaceKeyInventory {
 	readonly formerKeysByRow: ReadonlyMap<string, readonly string[]>;
 	/** The workspace of each workspace row that the workspaces service knows. */
 	readonly workspacesByRow: ReadonlyMap<string, IRecentSessionWorkspace>;
+}
+
+/**
+ * The preset colors of session groups and sections, in the order of the Group editor's colors, then gray and white. The
+ * other ANSI colors only name a color a group already has, for example from before the presets.
+ */
+function getSessionGroupColors(): Pick<IAppearanceMenuOptions, 'palette' | 'otherColors'> {
+	return {
+		palette: [
+			{ id: 'terminal.ansiRed', label: localize('groupColor.red', "Red") },
+			{ id: 'terminal.ansiYellow', label: localize('groupColor.yellow', "Yellow") },
+			{ id: 'terminal.ansiGreen', label: localize('groupColor.green', "Green") },
+			{ id: 'terminal.ansiCyan', label: localize('groupColor.cyan', "Cyan") },
+			{ id: 'terminal.ansiBlue', label: localize('groupColor.blue', "Blue") },
+			{ id: 'terminal.ansiMagenta', label: localize('groupColor.magenta', "Magenta") },
+			{ id: 'terminal.ansiBrightBlack', label: localize('groupColor.gray', "Gray") },
+			{ id: 'terminal.ansiBrightWhite', label: localize('groupColor.white', "White") },
+		],
+		otherColors: [
+			{ id: 'terminal.ansiBlack', label: localize('groupColor.black', "Black") },
+			{ id: 'terminal.ansiWhite', label: localize('groupColor.lightGray', "Light Gray") },
+			{ id: 'terminal.ansiBrightRed', label: localize('groupColor.brightRed', "Bright Red") },
+			{ id: 'terminal.ansiBrightYellow', label: localize('groupColor.brightYellow', "Bright Yellow") },
+			{ id: 'terminal.ansiBrightGreen', label: localize('groupColor.brightGreen', "Bright Green") },
+			{ id: 'terminal.ansiBrightCyan', label: localize('groupColor.brightCyan', "Bright Cyan") },
+			{ id: 'terminal.ansiBrightBlue', label: localize('groupColor.brightBlue', "Bright Blue") },
+			{ id: 'terminal.ansiBrightMagenta', label: localize('groupColor.brightMagenta', "Bright Magenta") },
+		],
+	};
 }
 
 export class SessionsList extends Disposable implements ISessionsList {
@@ -4892,18 +4920,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		});
 	}
 
-	/** The Change Icon and Change Color items of a header context menu; the menu disposes them when it hides. */
+	/** The Change Color and Change Icon items of a header context menu; the menu disposes them when it hides. */
 	private getAppearanceActions(getTarget: () => Pick<IAppearanceMenuOptions, 'targetLabel' | 'appearance' | 'apply' | 'reset' | 'resetProperty'>, anchor: ITreeContextMenuEvent<SessionListItem>['anchor'], surface: 'agentsGroup' | 'agentsSection' | 'editorGroup' | 'editorSection', entryPoint: 'pointerContext' | 'keyboardContext'): IAction[] {
-		const colorNames = [
-			localize('black', "Black"),
-			localize('red', "Red"),
-			localize('green', "Green"),
-			localize('yellow', "Yellow"),
-			localize('blue', "Blue"),
-			localize('magenta', "Magenta"),
-			localize('cyan', "Cyan"),
-			localize('white', "White"),
-		];
 		return this.appearanceCustomization.createMenuActions(() => {
 			const target = getTarget();
 			return {
@@ -4912,10 +4930,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				focusTarget: this.tree.getHTMLElement(),
 				// Names are edited with Rename...
 				capabilities: { name: false, customColor: true, emoji: true },
-				palette: ansiColorIdentifiers.map((id, index) => ({
-					id,
-					label: index < colorNames.length ? colorNames[index] : localize('brightColor', "Bright {0}", colorNames[index - colorNames.length]),
-				})),
+				...getSessionGroupColors(),
 				// The context menu gesture; choices are counted by the panels themselves
 				initialInteractionCount: 1,
 				onClose: summary => this.onAppearanceCustomizationClosed(surface, entryPoint, summary),
@@ -4996,36 +5011,30 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 			groups.push(['2_organize', organize]);
 		}
-		if (!comparison && this.canOpenWorkspaceEditor()) {
-			// The Workspace editor edits a group's name, icon and color together
-			groups.push(['4_manage', [
-				toAction({
+		if (!comparison) {
+			const appearanceActions = this.getAppearanceActions(() => {
+				const group = this._sessionGroupsService.getGroup(groupItem.group.id) ?? groupItem.group;
+				return {
+					targetLabel: group.name,
+					appearance: { icon: group.icon, color: group.color },
+					apply: patch => this._sessionGroupsService.setGroupAppearance(group.id, patch),
+					reset: () => this._sessionGroupsService.setGroupAppearance(group.id, { icon: undefined, color: undefined }),
+					resetProperty: property => this._sessionGroupsService.setGroupAppearance(group.id, { [property]: undefined }),
+				};
+			}, anchor, this.environmentService.isSessionsWindow ? 'agentsGroup' : 'editorGroup', entryPoint);
+			// The Workspace editor edits a group's name, icon and color together; without it, the group is renamed in place
+			const editAction = this.canOpenWorkspaceEditor()
+				? toAction({
 					id: 'sessions.editGroupAction',
 					label: localize('editGroupAction', "Edit Group..."),
 					run: () => this.commandService.executeCommand(EDIT_SESSION_GROUP_COMMAND_ID, groupItem.group.id),
-				}),
-				this.getDeleteGroupAction(groupItem),
-			]]);
-		} else if (!comparison) {
-			groups.push(['4_manage', [
-				...this.getAppearanceActions(() => {
-					const group = this._sessionGroupsService.getGroup(groupItem.group.id) ?? groupItem.group;
-					return {
-						targetLabel: group.name,
-						appearance: { icon: group.icon, color: group.color },
-						apply: patch => this._sessionGroupsService.setGroupAppearance(group.id, patch),
-						reset: () => this._sessionGroupsService.setGroupAppearance(group.id, { icon: undefined, color: undefined }),
-						resetProperty: property => this._sessionGroupsService.setGroupAppearance(group.id, { [property]: undefined }),
-					};
-				}, anchor, this.environmentService.isSessionsWindow ? 'agentsGroup' : 'editorGroup', entryPoint),
-				new Separator(),
-				toAction({
+				})
+				: toAction({
 					id: RENAME_SESSION_GROUP_ACTION_ID,
 					label: localize('renameGroupAction', "Rename..."),
 					run: () => this.beginRenameGroup(groupItem.group.id),
-				}),
-				this.getDeleteGroupAction(groupItem),
-			]]);
+				});
+			groups.push(['4_manage', [...appearanceActions, new Separator(), editAction, this.getDeleteGroupAction(groupItem)]]);
 		} else {
 			if (this.sessionComparisonService.canRetryJudge(comparison.id)) {
 				groups.push(['navigation', [toAction({

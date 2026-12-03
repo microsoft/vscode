@@ -41,7 +41,7 @@ import { IPickOptions, IQuickInputService, IQuickPickItem } from '../../../../pl
 import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalProfile, TerminalExitReason, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
 import { createProfileSchemaEnums } from '../../../../platform/terminal/common/terminalProfiles.js';
-import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IColorTheme, IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { PICK_WORKSPACE_FOLDER_COMMAND_ID } from '../../../browser/actions/workspaceCommands.js';
 import { CLOSE_EDITOR_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
@@ -62,7 +62,7 @@ import { isAuxiliaryWindow } from '../../../../base/browser/window.js';
 import { InstanceContext, withTerminalAppearanceActions } from './terminalContextMenu.js';
 import { TerminalEditorInput } from './terminalEditorInput.js';
 import { IEditorTabContextMenuActions, IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../browser/parts/editor/editorTabContextMenu.js';
-import { getColorClass, getIconId, getUriClasses } from './terminalIcon.js';
+import { getColorClass, getIconId, getStandardColors, getUriClasses } from './terminalIcon.js';
 import { killTerminalIcon, newTerminalIcon } from './terminalIcons.js';
 import { ITerminalQuickPickItem } from './terminalProfileQuickpick.js';
 import { TerminalTabList } from './terminalTabsList.js';
@@ -109,7 +109,7 @@ export const ITerminalAppearanceCustomization = createDecorator<ITerminalAppeara
 
 export interface ITerminalAppearanceCustomization {
 	readonly _serviceBrand: undefined;
-	/** Change Icon and Change Color items, in that order, replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
+	/** Change Color and Change Icon items, in that order, replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
 	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[];
 	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu?: boolean): void;
 }
@@ -123,6 +123,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
+		@IThemeService private readonly _themeService: IThemeService,
 	) {
 		super();
 		this._customization = this._register(instantiationService.createInstance(AppearanceCustomization));
@@ -158,7 +159,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 	}
 
 	private _getOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', inContextMenu = false): IAppearanceMenuOptions {
-		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), entryPoint, error => this._notificationService.error(error), summary => {
+		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), this._themeService.getColorTheme(), entryPoint, error => this._notificationService.error(error), summary => {
 			// Rows in a context menu report on every menu close; only report menus where the rows were used.
 			if (!inContextMenu || isAppearanceCustomizationEngaged(summary)) {
 				logAppearanceCustomizationClosed(this._telemetryService, instances[0].target === TerminalLocation.Editor ? 'terminalEditor' : 'terminalPanel', entryPoint, summary);
@@ -169,7 +170,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 
 registerSingleton(ITerminalAppearanceCustomization, TerminalAppearanceCustomization, InstantiationType.Delayed);
 
-export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
+export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, colorTheme: IColorTheme, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
 	const instance = instances[0];
 	const commonValue = (values: (string | undefined)[]) => values.every(value => value === values[0]) ? values[0] : mixedAppearanceValue;
 	const iconValue = (terminal: ITerminalInstance) => {
@@ -185,6 +186,12 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 		localize('terminal.color.blue', "Blue"), localize('terminal.color.magenta', "Magenta"),
 		localize('terminal.color.cyan', "Cyan"), localize('terminal.color.white', "White"),
 	];
+	const toColor = (id: string) => {
+		const index = ansiColorMap[id].index;
+		return { id, label: index < names.length ? names[index] : localize('terminal.color.bright', "Bright {0}", names[index - names.length]) };
+	};
+	// The colors the Change Color... quick pick offered: the theme's normal ANSI colors. Bright ones only name a stored color.
+	const presets = getStandardColors(colorTheme);
 	const apply = async (patch: { icon?: string; color?: string }, reset: readonly AppearanceCustomizationProperty[] = []) => {
 		await Promise.all(instances.map(async terminal => {
 			if (reset.includes('icon') || patch.icon !== undefined) {
@@ -206,9 +213,8 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 		},
 		// Names are edited with Rename... (F2); terminals take theme colors and codicons only
 		capabilities: { name: false, customColor: false, emoji: false },
-		palette: Object.entries(ansiColorMap).sort((a, b) => a[1].index - b[1].index).map(([id, color]) => ({
-			id, label: color.index < 8 ? names[color.index] : localize('terminal.color.bright', "Bright {0}", names[color.index - 8]),
-		})),
+		palette: presets.map(toColor),
+		otherColors: Object.keys(ansiColorMap).filter(id => !presets.includes(id)).map(toColor),
 		// A context menu counts its opening gesture; each choice is counted by the panel itself
 		initialInteractionCount: entryPoint === 'command' ? 0 : 1,
 		apply: patch => { apply(patch).catch(onError); },

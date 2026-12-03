@@ -384,7 +384,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
 		interaction: { contextMenu: { workspace: new ExtUri(() => true).getComparisonKey(getTestWorkspaceFile('Agents')) } },
 	}),
-	// A custom group's context menu: Edit Group... in place of Rename, Change Icon and Change Color
+	// A custom group's context menu: Change Color, Change Icon, Edit Group... in place of Rename, and Delete Group
 	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },

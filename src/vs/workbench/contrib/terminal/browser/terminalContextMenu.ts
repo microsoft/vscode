@@ -54,7 +54,7 @@ export class TerminalContextActionRunner extends ActionRunner {
  * Replaces the Change Color... and Change Icon... items of a terminal tab or terminal editor tab
  * context menu, in place, with the Change Color and Change Icon items of {@link ITerminalAppearanceCustomization}.
  */
-export function withTerminalAppearanceActions(actions: readonly IAction[], [iconItem, colorItem]: readonly IAction[]): IAction[] {
+export function withTerminalAppearanceActions(actions: readonly IAction[], [colorItem, iconItem]: readonly IAction[]): IAction[] {
 	return actions.map(action => {
 		if (action.id === TerminalCommandId.ChangeColorActiveTab || action.id === TerminalCommandId.ChangeColor) {
 			return colorItem;
@@ -68,7 +68,7 @@ export function withTerminalAppearanceActions(actions: readonly IAction[], [icon
 
 /**
  * @param anchor The mouse event that requested the menu, or the element to show the menu at.
- * @param appearanceActions The Change Icon and Change Color items to show in place of their menu items. They are
+ * @param appearanceActions The Change Color and Change Icon items to show in place of their menu items. They are
  * disposed when the menu hides.
  */
 export function openContextMenu(targetWindow: Window, anchor: MouseEvent | HTMLElement, contextInstances: SingleOrMany<ITerminalInstance> | undefined, menu: IMenu, contextMenuService: IContextMenuService, extraActions?: IAction[], appearanceActions?: readonly (IAction & IDisposable)[]): void {

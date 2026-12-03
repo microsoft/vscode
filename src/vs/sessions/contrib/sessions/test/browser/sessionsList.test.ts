@@ -6599,8 +6599,8 @@ suite('Sessions - SessionsList', () => {
 				}, {
 					before: { icon: 'session-section-icon codicon codicon-rocket', color: 'var(--session-group-label-foreground, var(--vscode-terminal-ansiCyan))' },
 					appearanceActions: [
-						{ id: 'appearanceCustomization.icon', enabled: true },
 						{ id: 'appearanceCustomization.color', enabled: true },
+						{ id: 'appearanceCustomization.icon', enabled: true },
 					],
 					colorReset: { icon: 'session-section-icon codicon codicon-rocket', color: '' },
 					after: { icon: `session-section-icon codicon codicon-${grouping === SessionsGrouping.Workspace ? 'folder' : grouping === SessionsGrouping.Repository ? 'repo' : 'remote'}`, color: '' },

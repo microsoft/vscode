@@ -39,7 +39,15 @@ export function getColorClass(terminalOrColorKey: ITerminalInstance | IExtension
 }
 
 export function getStandardColors(colorTheme: IColorTheme): string[] {
-	return Object.keys(ansiColorMap).filter(colorKey => colorTheme.getColor(colorKey));
+	const standardColors: string[] = [];
+
+	for (const colorKey in ansiColorMap) {
+		const color = colorTheme.getColor(colorKey);
+		if (color && !colorKey.toLowerCase().includes('bright')) {
+			standardColors.push(colorKey);
+		}
+	}
+	return standardColors;
 }
 
 export function createColorStyleElement(colorTheme: IColorTheme): IDisposable {
