@@ -477,6 +477,26 @@ suite('RemotesEditor', () => {
 			});
 		});
 
+		test('a Dev Tunnel that doesn\'t stop when sharing the configured GitHub Environment opens the Dev Tunnel log', async () => {
+			const { editor, container, input, instantiation } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
+			const commands: string[] = [];
+			instantiation.stub(ICommandService, {}, 'executeCommand', async (id: string) => {
+				commands.push(id);
+				return id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID ? { failureReason: 'stopDevTunnel' } : undefined;
+			});
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			option(container, 'githubEnvironment').click();
+			await timeout(0);
+			const failed = read(container);
+			container.querySelector<HTMLElement>('.remotes-this-computer-failure .monaco-link')!.click();
+			await timeout(0);
+			assert.deepStrictEqual({ failed, commands }, {
+				failed: { selected: 'off', status: '', failure: ['Sharing via GitHub Environment didn\'t start.', 'Couldn\'t change sharing. Check your settings and try again.'] },
+				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog],
+			});
+		});
+
 		test('a connection method that can\'t be saved keeps the Dev Tunnel sharing', async () => {
 			const { editor, container, input, instantiation, tunnel, configuration } = createDescribedEditor();
 			let stops = 0;

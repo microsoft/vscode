@@ -568,7 +568,8 @@ export class RemoteConnectionsSharing extends Disposable {
 			return { result: 'applied', failure: { failureReason: 'canceled' }, backend };
 		}
 		const failure = toRemoteConnectionsToggleFailure(toggleResult);
-		return failure ? { result: 'failed', failure, backend } : { result: 'applied', backend };
+		// Sharing a GitHub Environment first stops a Dev Tunnel, whose log explains why that failed.
+		return failure ? { result: 'failed', failure, backend: failure.failureReason === 'stopDevTunnel' ? 'devTunnel' : backend } : { result: 'applied', backend };
 	}
 
 	private async _withdrawGitHubEnvironment(): Promise<IRemoteConnectionsSelectionOutcome> {
