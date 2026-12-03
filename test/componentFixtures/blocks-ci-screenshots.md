@@ -136,7 +136,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/c2d12e8901f7068649aad17f94810485bf70d37cd2acd482ba245a32fbf48441)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionComposerBackground/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/08b72cc9fd971a9e500f5a60cb0f98dc4ba2370acb4623a3dab4b2200d2550a8)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/9a4c9fb87dd0df5594aa930ca515a6bd44e30c7202bcfefc1c8b5cccbf1717cf)
 
 #### sessions/chat/newWidget/newChatWidget/NewSessionGitHubContextPicker/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/593cab5c3984c17f1d91159b03641d343c734ce279c2096e2175e78c29b4b740)
