@@ -5568,6 +5568,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		const observationStore = new SubagentChatObservation(childChatUri);
 		subagentContext.observations.set(toolCallId, observationStore);
+		observationStore.add(toDisposable(() => this._discardUnsettledSubagentSnapshot(subagentContext.snapshots, childChatUri)));
 		if (!isPhase) {
 			subagentData.isActive = true;
 			invocation.notifyToolSpecificDataChanged();
@@ -6700,14 +6701,18 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** Locally settled cards are not authoritative snapshots to adopt if the child returns. */
 	private _disposeSubagentObservation(context: ISubagentContext, toolCallId: string, childChatUri: string): void {
 		for (const resource of getSubagentChatDescendants(context.chats.get(), childChatUri)) {
-			const snapshot = context.snapshots.get(resource);
-			for (const [id, part] of snapshot?.toolCalls ?? []) {
-				if (part instanceof ChatToolInvocation && !IChatToolInvocation.isComplete(part)) {
-					snapshot?.toolCalls.delete(id);
-				}
-			}
+			this._discardUnsettledSubagentSnapshot(context.snapshots, resource);
 		}
 		context.observations.deleteAndDispose(toolCallId);
+	}
+
+	private _discardUnsettledSubagentSnapshot(snapshots: ISubagentContext['snapshots'], chatResource: string): void {
+		const snapshot = snapshots.get(chatResource);
+		for (const [toolCallId, part] of snapshot?.toolCalls ?? []) {
+			if (part instanceof ChatToolInvocation && !IChatToolInvocation.isComplete(part)) {
+				snapshot?.toolCalls.delete(toolCallId);
+			}
+		}
 	}
 
 	/** Forwards active child tools into the parent pill; catalog-settled subtrees release observation after their terminal actions. */

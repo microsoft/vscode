@@ -26282,15 +26282,18 @@ suite('AgentHostChatContribution', () => {
 			};
 		}
 
-		for (const [mode, approved] of [['live', true], ['live', false], ['restored', true], ['restored', false], ['readvertised', true]] as const) {
+		for (const [mode, approved] of [['live', true], ['live', false], ['restored', true], ['restored', false], ['readvertised', true], ['nested-readvertised', true]] as const) {
 			test(`observes metadata-free tool-owned read-only chats and routes ${approved ? 'approval' : 'denial'} (${mode})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables);
 				const backend = AgentSession.uri('copilot', `tool-owned-approval-${mode}`);
 				const sessionResource = URI.parse(`agent-host-copilot:/tool-owned-approval-${mode}`);
 				const parentChat = buildDefaultChatUri(backend.toString());
+				const nested = mode === 'nested-readvertised';
 				const childChat = `ahp-chat:/synthetic-tool-child-${mode}`;
+				const confirmationChat = nested ? `ahp-chat:/synthetic-tool-grandchild-${mode}` : childChat;
 				const parentToolCallId = 'phase-call';
 				const childToolCallId = 'mcp-confirmation';
+				const nestedToolCallId = 'nested-task-call';
 				const modifiedAt = new Date().toISOString();
 				const pendingToolCall = {
 					status: ToolCallStatus.PendingConfirmation,
@@ -26302,7 +26305,25 @@ suite('AgentHostChatContribution', () => {
 					contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'mcp-server' },
 				} satisfies ToolCallState;
 				const childTurn = createActiveTurn('child-turn', { text: 'Continue the task', origin: { kind: MessageKind.User } }, modifiedAt);
-				childTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
+				const confirmationTurn = nested
+					? createActiveTurn('grandchild-turn', { text: 'Continue the nested task', origin: { kind: MessageKind.User } }, modifiedAt)
+					: childTurn;
+				if (nested) {
+					childTurn.responseParts.push({
+						kind: ResponsePartKind.ToolCall,
+						toolCall: {
+							toolCallId: nestedToolCallId,
+							toolName: 'task',
+							displayName: 'Task',
+							invocationMessage: 'Run nested task',
+							status: ToolCallStatus.Running,
+							confirmed: ToolCallConfirmationReason.NotNeeded,
+						},
+					});
+					confirmationTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
+				} else {
+					childTurn.responseParts.push({ kind: ResponsePartKind.ToolCall, toolCall: pendingToolCall });
+				}
 				const childSummary = {
 					resource: childChat,
 					title: 'Tool-owned worker',
@@ -26311,15 +26332,29 @@ suite('AgentHostChatContribution', () => {
 					origin: { kind: ChatOriginKind.Tool, chat: parentChat, toolCallId: parentToolCallId },
 					interactivity: ChatInteractivity.ReadOnly,
 				} as const;
+				const grandchildSummary = {
+					resource: confirmationChat,
+					title: 'Nested worker',
+					status: SessionStatus.InProgress,
+					modifiedAt,
+					origin: { kind: ChatOriginKind.Tool, chat: childChat, toolCallId: nestedToolCallId },
+					interactivity: ChatInteractivity.ReadOnly,
+				} as const;
 				agentHostService.chatStates.set(childChat, {
 					...createChatState(childSummary),
 					activeTurn: childTurn,
 				});
+				if (nested) {
+					agentHostService.chatStates.set(confirmationChat, {
+						...createChatState(grandchildSummary),
+						activeTurn: confirmationTurn,
+					});
+				}
 				const confirmationRequest = {
 					id: 'mcp-confirmation-request',
 					kind: SessionInputRequestKind.ToolConfirmation,
-					chat: childChat,
-					turnId: childTurn.id,
+					chat: confirmationChat,
+					turnId: confirmationTurn.id,
 					toolCall: pendingToolCall,
 				} as const;
 				const sessionState = createSessionState({
@@ -26355,7 +26390,7 @@ suite('AgentHostChatContribution', () => {
 					agentHostService.sessionStates.set(backend.toString(), {
 						...sessionState,
 						lifecycle: SessionLifecycle.Ready,
-						chats: [childSummary],
+						chats: nested ? [childSummary, grandchildSummary] : [childSummary],
 						inputNeeded: [confirmationRequest],
 						activeTurn: parentTurn,
 					});
@@ -26379,6 +26414,14 @@ suite('AgentHostChatContribution', () => {
 						serverSeq: 90,
 						origin: undefined,
 					});
+					if (nested) {
+						agentHostService.fireAction({
+							channel: backend.toString(),
+							action: { type: ActionType.SessionChatAdded, summary: grandchildSummary },
+							serverSeq: 91,
+							origin: undefined,
+						});
+					}
 					await timeout(0);
 				}
 
@@ -26389,15 +26432,26 @@ suite('AgentHostChatContribution', () => {
 				const state = () => ({ prompts: prompts().map(tool => tool.toolCallId), decisions: decisions() });
 				const pending = { prompts: [childToolCallId], decisions: [] };
 				assert.deepStrictEqual(state(), pending);
-				if (mode === 'readvertised') {
+				if (mode === 'readvertised' || nested) {
+					if (nested) {
+						agentHostService.fireAction({
+							channel: backend.toString(), action: { type: ActionType.SessionChatRemoved, chat: confirmationChat }, serverSeq: 92, origin: undefined,
+						});
+						await timeout(0);
+					}
 					agentHostService.fireAction({
-						channel: backend.toString(), action: { type: ActionType.SessionChatRemoved, chat: childChat }, serverSeq: 91, origin: undefined,
+						channel: backend.toString(), action: { type: ActionType.SessionChatRemoved, chat: childChat }, serverSeq: 93, origin: undefined,
 					});
 					await timeout(0);
 					assert.deepStrictEqual(state(), { prompts: [], decisions: [] });
 					agentHostService.fireAction({
-						channel: backend.toString(), action: { type: ActionType.SessionChatAdded, summary: childSummary }, serverSeq: 92, origin: undefined,
+						channel: backend.toString(), action: { type: ActionType.SessionChatAdded, summary: childSummary }, serverSeq: 94, origin: undefined,
 					});
+					if (nested) {
+						agentHostService.fireAction({
+							channel: backend.toString(), action: { type: ActionType.SessionChatAdded, summary: grandchildSummary }, serverSeq: 95, origin: undefined,
+						});
+					}
 					await timeout(0);
 					assert.deepStrictEqual(state(), pending);
 				}
@@ -26407,7 +26461,7 @@ suite('AgentHostChatContribution', () => {
 					: { type: ToolConfirmKind.Denied, source: 'user' });
 				await timeout(0);
 
-				assert.deepStrictEqual(decisions(), [{ channel: childChat, turnId: childTurn.id, toolCallId: childToolCallId, approved }]);
+				assert.deepStrictEqual(decisions(), [{ channel: confirmationChat, turnId: confirmationTurn.id, toolCallId: childToolCallId, approved }]);
 				if (liveTurn) {
 					liveTurn.fire(chatTurnComplete(liveTurn.turnId, 100));
 					await liveTurn.turnPromise;
