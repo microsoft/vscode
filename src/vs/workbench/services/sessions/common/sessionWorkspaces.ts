@@ -4,9 +4,35 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { ErrorNoTelemetry } from '../../../../base/common/errors.js';
+import { isValidBasename } from '../../../../base/common/extpath.js';
 import type { IObservable } from '../../../../base/common/observable.js';
+import { isWindows } from '../../../../base/common/platform.js';
+import { dirname, joinPath } from '../../../../base/common/resources.js';
 import type { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { WORKSPACE_SUFFIX } from '../../../../platform/workspace/common/workspace.js';
+
+/** The folder the workspace files that the Agents window owns are kept in, beside VS Code's untitled workspaces. */
+export function getOwnedSessionWorkspacesHome(untitledWorkspacesHome: URI): URI {
+	return joinPath(dirname(untitledWorkspacesHome), 'AgentsWorkspaces');
+}
+
+/**
+ * How a window that shows a label or group of the Sessions list is named wherever it is listed, such as in Open Recent: for
+ * the Agents, as the Agents window is, and not as the workspace file it is kept in.
+ */
+export function getAgentsWorkspaceLabel(name: string): string {
+	return localize('agentsWorkspaceLabel', "{0} (Agents)", name);
+}
+
+/** A file name for an owned workspace file, so that VS Code names its window after the workspace. */
+export function toOwnedSessionWorkspaceFileName(name: string, isWindowsOS: boolean = isWindows): string {
+	const sanitized = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim();
+	const fileName = `${sanitized}${WORKSPACE_SUFFIX}`;
+	// Names that the file system reserves, such as `CON` on Windows
+	return sanitized && isValidBasename(fileName, isWindowsOS) ? fileName : `workspace${WORKSPACE_SUFFIX}`;
+}
 
 /**
  * Why {@link ISessionWorkspacesService} refused a change, with a localized message to show to the user as it is:

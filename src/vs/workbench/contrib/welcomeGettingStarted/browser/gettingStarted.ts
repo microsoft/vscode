@@ -27,6 +27,9 @@ import { OS } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isEqualOrParent } from '../../../../base/common/resources.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import { getOwnedSessionWorkspacesHome } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import './media/gettingStarted.css';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
@@ -220,6 +223,7 @@ export class GettingStartedPage extends EditorPane {
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
 		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@ISizeService sizeService: ISizeService,
 	) {
 
@@ -1128,7 +1132,10 @@ export class GettingStartedPage extends EditorPane {
 				resourceUri = recent.workspace.configPath;
 			}
 
-			const { name, parentPath } = splitRecentLabel(fullPath);
+			// A window of the Agents kept in a workspace file is listed by its name alone, as Open Recent lists it
+			const { name, parentPath } = recent.label && isEqualOrParent(resourceUri, getOwnedSessionWorkspacesHome(this.environmentService.untitledWorkspacesHome))
+				? { name: recent.label, parentPath: '' }
+				: splitRecentLabel(fullPath);
 
 			const li = $('li');
 			const link = $('button.button-link');

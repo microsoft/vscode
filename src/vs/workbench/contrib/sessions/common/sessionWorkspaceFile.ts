@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isValidBasename } from '../../../../base/common/extpath.js';
 import { parse, ParseError } from '../../../../base/common/json.js';
 import { applyEdits, setProperty } from '../../../../base/common/jsonEdit.js';
 import { FormattingOptions } from '../../../../base/common/jsonFormatter.js';
@@ -14,6 +13,7 @@ import { hasKey, isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { WORKSPACE_SUFFIX } from '../../../../platform/workspace/common/workspace.js';
+import { toOwnedSessionWorkspaceFileName } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { getStoredWorkspaceFolder, IStoredWorkspaceFolder, isStoredWorkspaceFolder, toWorkspaceFolders } from '../../../../platform/workspaces/common/workspaces.js';
 
 /** The name, icon and color stored in a `.code-workspace` file. */
@@ -62,10 +62,7 @@ export class SessionWorkspaceFile {
 
 	/** A file name for an owned workspace file, so that VS Code names its window after the workspace. */
 	toFileName(name: string, isWindowsOS: boolean = isWindows): string {
-		const sanitized = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim();
-		const fileName = `${sanitized}${WORKSPACE_SUFFIX}`;
-		// Names that the file system reserves, such as `CON` on Windows
-		return sanitized && isValidBasename(fileName, isWindowsOS) ? fileName : `workspace${WORKSPACE_SUFFIX}`;
+		return toOwnedSessionWorkspaceFileName(name, isWindowsOS);
 	}
 
 	/** The file name of a `.code-workspace` file without its suffix. */

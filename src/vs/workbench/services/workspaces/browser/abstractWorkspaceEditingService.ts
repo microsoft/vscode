@@ -69,7 +69,7 @@ export abstract class AbstractWorkspaceEditingService extends Disposable impleme
 		@IWorkbenchConfigurationService protected readonly configurationService: IWorkbenchConfigurationService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ICommandService private readonly commandService: ICommandService,
-		@IFileService private readonly fileService: IFileService,
+		@IFileService protected readonly fileService: IFileService,
 		@ITextFileService private readonly textFileService: ITextFileService,
 		@IWorkspacesService protected readonly workspacesService: IWorkspacesService,
 		@IWorkbenchEnvironmentService protected readonly environmentService: IWorkbenchEnvironmentService,

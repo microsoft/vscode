@@ -28,6 +28,7 @@ import { ICustomViewService } from '../../../../../workbench/contrib/sessions/br
 import { ISessionAttentionService } from '../../../../../workbench/contrib/sessions/common/sessionAttentionService.js';
 import { IDeletedSessionGroups, ISessionGroup, ISessionGroupAppearance, ISessionGroupPlacement, ISessionGroupsChangeEvent, ISessionGroupsService, SessionGroupTree } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionLabelsService } from '../../../../../workbench/contrib/sessions/browser/sessionLabelsService.js';
+import { ISessionsWindowScopeService } from '../../../../../workbench/contrib/sessions/browser/sessionsWindowScope.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry, SessionSortMode } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
@@ -589,6 +590,7 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		override getSessionLabels() { return []; }
 		override getWorkspaceLabels() { return []; }
 	});
+	instantiationService.stub(ISessionsWindowScopeService, { _serviceBrand: undefined, scope: constObservable(undefined) });
 	instantiationService.stub(IAgentHostFilterService, new class extends mock<IAgentHostFilterService>() {
 		override readonly onDidChange = Event.None;
 		override readonly selectedHostId = undefined;

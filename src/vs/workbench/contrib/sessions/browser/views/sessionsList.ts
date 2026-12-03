@@ -79,6 +79,7 @@ import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { ISessionListModelChangeEvent, ISessionsListModelService, SessionListModelChangeKind, SessionSortEntry } from '../sessionsListModelService.js';
 import { getSessionGroupIdOfSection, getSessionGroupSectionId, ISessionGroup, ISessionGroupAppearance, ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionLabel, ISessionLabelsService, ISessionLabelsUpdate } from '../sessionLabelsService.js';
+import { ISessionsWindowScopeService, matchesSessionsWindowScope } from '../sessionsWindowScope.js';
 import { CHANGE_SESSION_LABEL_COLOR_COMMAND_ID, DELETE_SESSION_LABEL_COMMAND_ID, EDIT_SESSION_LABELS_COMMAND_ID, EDIT_WORKSPACE_LABELS_COMMAND_ID, RECENT_SESSION_LABELS_LIMIT, RENAME_SESSION_LABEL_COMMAND_ID } from './sessionLabelActions.js';
 import { IColorTheme, IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
@@ -746,6 +747,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		@ISessionsListModelService private readonly _sessionsListModelService: ISessionsListModelService,
 		@ISessionGroupsService private readonly _sessionGroupsService: ISessionGroupsService,
 		@ISessionLabelsService private readonly _sessionLabelsService: ISessionLabelsService,
+		@ISessionsWindowScopeService private readonly _windowScopeService: ISessionsWindowScopeService,
 		@ISessionComparisonService private readonly sessionComparisonService: ISessionComparisonService,
 		@ISessionSectionOrderService private readonly _sessionSectionOrderService: ISessionSectionOrderService,
 		@IAgentHostFilterService private readonly _agentHostFilterService: IAgentHostFilterService,
@@ -1662,6 +1664,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 		}));
 
+		this._register(runOnChange(this._windowScopeService.scope, () => {
+			if (this.visible) {
+				this.update();
+			} else {
+				this.changedWhileHidden = true;
+			}
+		}));
+
 		this._register(this._sessionLabelsService.onDidChange(() => {
 			if (this.visible) {
 				this.update();
@@ -1866,7 +1876,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const narrowed = this.isListNarrowedByScope();
 		const availableLabels = new Set(this._sessionLabelsService.getLabels().map(label => label.id));
 		// Under a label filter, a workspace without the sessions it shows lists only when it has a selected label itself
-		const isListedByLabels = (uri: URI) => this.filters.matchesLabels(this._sessionLabelsService.getWorkspaceLabels(this.getWorkspaceLabelKey(uri)).map(label => label.id), availableLabels);
+		const windowScope = this._windowScopeService.scope.get();
+		const isListedByLabels = (uri: URI) => {
+			const labelIds = this._sessionLabelsService.getWorkspaceLabels(this.getWorkspaceLabelKey(uri)).map(label => label.id);
+			// A window with a scope lists a workspace without the sessions it shows only when the workspace has one of the scope's labels
+			return this.filters.matchesLabels(labelIds, availableLabels) && (!windowScope || labelIds.some(labelId => windowScope.labels.includes(labelId)));
+		};
 		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed, isListedByLabels) : undefined;
 		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
 		const listedWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
@@ -1936,7 +1951,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			onboardingSession: this.onboardingTarget.get()?.session,
 			scopedProviderIds,
 			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees)
-				&& this.filters.matchesLabels(this.getEffectiveLabels(session).map(label => label.id), availableLabels),
+				&& this.filters.matchesLabels(this.getEffectiveLabels(session).map(label => label.id), availableLabels)
+				&& (!windowScope || matchesSessionsWindowScope(windowScope, session, this.getEffectiveLabels(session).map(label => label.id), this._sessionGroupsService)),
 			matchesInboxScope: session => this.filters.matchesInboxScope(session, undefined, this.workspacesService),
 			hasInboxScope: this.filters.hasInboxScope,
 			scheduledOnly,

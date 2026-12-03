@@ -7,7 +7,8 @@ import { IWorkspaceFolderLocationService } from '../../../../platform/workspace/
 import { localize } from '../../../../nls.js';
 import { IWorkspaceEditingService } from '../common/workspaceEditing.js';
 import { URI } from '../../../../base/common/uri.js';
-import { hasWorkspaceFileExtension, isUntitledWorkspace, isWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
+import { parse } from '../../../../base/common/json.js';
+import { hasWorkspaceFileExtension, isUntitledWorkspace, isWorkspaceIdentifier, IWorkspaceContextService, IWorkspaceIdentifier, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { IJSONEditingService } from '../../configuration/common/jsonEditing.js';
 import { IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
@@ -15,7 +16,12 @@ import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
 import { IWorkingCopyBackupService } from '../../workingCopy/common/workingCopyBackup.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
-import { basename } from '../../../../base/common/resources.js';
+import { basename, joinPath } from '../../../../base/common/resources.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { applyEdits, setProperty } from '../../../../base/common/jsonEdit.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { getAgentsWorkspaceLabel, getOwnedSessionWorkspacesHome, toOwnedSessionWorkspaceFileName } from '../../sessions/common/sessionWorkspaces.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { INativeWorkbenchEnvironmentService } from '../../environment/electron-browser/environmentService.js';
@@ -66,6 +72,7 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 		@IWorkspaceFolderLocationService workspaceFolderLocationService: IWorkspaceFolderLocationService,
 		@IWorkspaceTrustEnablementService workspaceTrustEnablementService: IWorkspaceTrustEnablementService,
 		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
+		@IQuickInputService private readonly quickInputService: IQuickInputService,
 	) {
 		super(jsonEditingService, contextService, configurationService, notificationService, commandService, fileService, textFileService, workspacesService, environmentService, fileDialogService, dialogService, hostService, uriIdentityService, workspaceTrustManagementService, userDataProfilesService, userDataProfileService, logService, workspaceFolderLocationService, workspaceTrustEnablementService);
 
@@ -84,7 +91,9 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 			return false; // only interested when window is closing or loading
 		}
 
-		const workspaceIdentifier = this.getCurrentWorkspaceIdentifier();
+		// In Agents mode the window shows other folders, but closing it closes its own workspace
+		const windowWorkspace = this.agentsModeService.isActive ? this.agentsModeService.getWindowWorkspace() : undefined;
+		const workspaceIdentifier = isWorkspaceIdentifier(windowWorkspace) ? windowWorkspace : this.getCurrentWorkspaceIdentifier();
 		if (!workspaceIdentifier || !isUntitledWorkspace(workspaceIdentifier.configPath, this.environmentService)) {
 			return false; // only care about untitled workspaces to ask for saving
 		}
@@ -92,6 +101,13 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 		const windowCount = await this.nativeHostService.getWindowCount();
 		if (reason === ShutdownReason.CLOSE && !isMacintosh && windowCount === 1) {
 			return false; // Windows/Linux: quits when last window is closed, so do not ask then
+		}
+
+		// An untitled workspace that its file names, such as one that opens a label of the Sessions list in its own
+		// window, is always asked to be saved under its name or deleted
+		const name = await this.readUntitledWorkspaceName(workspaceIdentifier);
+		if (name) {
+			return this.saveOrDeleteNamedUntitledWorkspace(workspaceIdentifier, name);
 		}
 
 		const confirmSaveUntitledWorkspace = this.configurationService.getValue<boolean>('window.confirmSaveUntitledWorkspace') !== false;
@@ -109,31 +125,7 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 			buttons: [
 				{
 					label: localize({ key: 'save', comment: ['&& denotes a mnemonic'] }, "&&Save"),
-					run: async () => {
-						const newWorkspacePath = await this.pickNewWorkspacePath();
-						if (!newWorkspacePath || !hasWorkspaceFileExtension(newWorkspacePath)) {
-							return true; // keep veto if no target was provided
-						}
-
-						try {
-							await this.saveWorkspaceAs(workspaceIdentifier, newWorkspacePath);
-
-							// Make sure to add the new workspace to the history to find it again
-							const newWorkspaceIdentifier = await this.workspacesService.getWorkspaceIdentifier(newWorkspacePath);
-							await this.workspacesService.addRecentlyOpened([{
-								label: this.labelService.getWorkspaceLabel(newWorkspaceIdentifier, { verbose: Verbosity.LONG }),
-								workspace: newWorkspaceIdentifier,
-								remoteAuthority: this.environmentService.remoteAuthority // remember whether this was a remote window
-							}]);
-
-							// Delete the untitled one
-							await this.workspacesService.deleteUntitledWorkspace(workspaceIdentifier);
-						} catch (error) {
-							// ignore
-						}
-
-						return false;
-					}
+					run: () => this.saveUntitledWorkspaceAs(workspaceIdentifier)
 				},
 				{
 					label: localize({ key: 'doNotSave', comment: ['&& denotes a mnemonic'] }, "Do&&n't Save"),
@@ -161,6 +153,105 @@ export class NativeWorkspaceEditingService extends AbstractWorkspaceEditingServi
 		}
 
 		return result;
+	}
+
+	/** The `name` property of an untitled workspace's file, if it has one. */
+	private async readUntitledWorkspaceName(workspaceIdentifier: IWorkspaceIdentifier): Promise<string | undefined> {
+		try {
+			const name = parse((await this.fileService.readFile(workspaceIdentifier.configPath)).value.toString())?.name;
+			return typeof name === 'string' && name.trim() ? name.trim() : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private async saveOrDeleteNamedUntitledWorkspace(workspaceIdentifier: IWorkspaceIdentifier, name: string): Promise<boolean> {
+		const { result } = await this.dialogService.prompt<boolean>({
+			type: Severity.Warning,
+			message: localize('saveNamedWorkspaceMessage', "Do you want to save {0}?", getAgentsWorkspaceLabel(name)),
+			detail: localize('saveNamedWorkspaceDetail', "Save it to open it again from Open Recent. If you delete it, its sessions are kept."),
+			buttons: [
+				{
+					label: localize({ key: 'save', comment: ['&& denotes a mnemonic'] }, "&&Save"),
+					run: () => this.saveNamedUntitledWorkspace(workspaceIdentifier, name)
+				},
+				{
+					label: localize({ key: 'delete', comment: ['&& denotes a mnemonic'] }, "&&Delete"),
+					run: async () => {
+						await this.workspacesService.deleteUntitledWorkspace(workspaceIdentifier);
+
+						return false;
+					}
+				}
+			],
+			cancelButton: {
+				run: () => true // veto
+			}
+		});
+
+		return result;
+	}
+
+	/**
+	 * Saves a named untitled workspace where the Agents window keeps its own workspace files, under a name the user confirms
+	 * or changes: where the file is kept is not the user's concern. Resolves to whether to veto the shutdown.
+	 */
+	private async saveNamedUntitledWorkspace(workspaceIdentifier: IWorkspaceIdentifier, name: string): Promise<boolean> {
+		const newName = (await this.quickInputService.input({
+			title: localize('saveNamedWorkspaceTitle', "Save"),
+			prompt: localize('saveNamedWorkspacePrompt', "Name to save it under"),
+			value: name,
+			validateInput: async value => value.trim() ? undefined : localize('saveNamedWorkspaceEmpty', "Provide a name."),
+		}))?.trim();
+		if (!newName) {
+			return true; // keep veto if no name was provided
+		}
+
+		try {
+			const contents = (await this.fileService.readFile(workspaceIdentifier.configPath)).value.toString();
+			const renamed = applyEdits(contents, setProperty(contents, ['name'], newName, { insertSpaces: false, tabSize: 4, eol: '\n' }));
+			await this.fileService.writeFile(workspaceIdentifier.configPath, VSBuffer.fromString(renamed));
+		} catch (error) {
+			return true; // keep veto, nothing was saved
+		}
+
+		const target = joinPath(getOwnedSessionWorkspacesHome(this.environmentService.untitledWorkspacesHome), generateUuid(), toOwnedSessionWorkspaceFileName(newName));
+		return this.saveUntitledWorkspaceTo(workspaceIdentifier, target, getAgentsWorkspaceLabel(newName));
+	}
+
+	/** Saves an untitled workspace under a path the user picks and deletes it; resolves to whether to veto the shutdown. */
+	private async saveUntitledWorkspaceAs(workspaceIdentifier: IWorkspaceIdentifier): Promise<boolean> {
+		const newWorkspacePath = await this.pickNewWorkspacePath();
+		if (!newWorkspacePath || !hasWorkspaceFileExtension(newWorkspacePath)) {
+			return true; // keep veto if no target was provided
+		}
+
+		return this.saveUntitledWorkspaceTo(workspaceIdentifier, newWorkspacePath);
+	}
+
+	/**
+	 * Saves an untitled workspace to `newWorkspacePath`, remembers it as recently opened, under `label` when given, and
+	 * deletes the untitled one.
+	 */
+	private async saveUntitledWorkspaceTo(workspaceIdentifier: IWorkspaceIdentifier, newWorkspacePath: URI, label?: string): Promise<boolean> {
+		try {
+			await this.saveWorkspaceAs(workspaceIdentifier, newWorkspacePath);
+
+			// Make sure to add the new workspace to the history to find it again
+			const newWorkspaceIdentifier = await this.workspacesService.getWorkspaceIdentifier(newWorkspacePath);
+			await this.workspacesService.addRecentlyOpened([{
+				label: label ?? this.labelService.getWorkspaceLabel(newWorkspaceIdentifier, { verbose: Verbosity.LONG }),
+				workspace: newWorkspaceIdentifier,
+				remoteAuthority: this.environmentService.remoteAuthority // remember whether this was a remote window
+			}]);
+
+			// Delete the untitled one
+			await this.workspacesService.deleteUntitledWorkspace(workspaceIdentifier);
+		} catch (error) {
+			// ignore
+		}
+
+		return false;
 	}
 
 	override async isValidTargetWorkspacePath(workspaceUri: URI): Promise<boolean> {

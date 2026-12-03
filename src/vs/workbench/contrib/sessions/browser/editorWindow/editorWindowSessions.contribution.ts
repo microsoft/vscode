@@ -28,6 +28,7 @@ import { IPinnedCanvasService } from '../pinnedCanvases.js';
 import { SessionComparisonService } from '../sessionComparisonService.js';
 import { ISessionGroupsService, SessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionLabelsService, SessionLabelsService } from '../sessionLabelsService.js';
+import { ISessionsWindowScopeService, SessionsWindowScopeService } from '../sessionsWindowScope.js';
 import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../sessionOpenTelemetryService.js';
 import { ISessionRepositoryPicker } from '../sessionRepositoryPicker.js';
 import { ISessionsListPresentation } from '../sessionsListPresentation.js';
@@ -59,6 +60,7 @@ import { IFocusedSessionHostService, ISessionHost, ISessionHostService } from '.
 import { GitHubService, IGitHubService } from '../github/githubService.js';
 import '../sessionAttentionService.js';
 import '../workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import '../sessionsWindowScope.contribution.js';
 import { FocusedSessionHostService, SessionHostService } from '../sessionHostService.js';
 import { ISessionWorktreeCleanupService, SessionWorktreeCleanupService } from '../sessionInputBanners/sessionWorktreeCleanupService.js';
 import { SessionWorktreeCleanupEditor } from '../sessionInputBanners/sessionWorktreeCleanupEditor.js';
@@ -132,6 +134,7 @@ registerEditorWindowSessionsSingleton(ISessionOpenTelemetryService, SessionOpenT
 registerEditorWindowSessionsSingleton(ISessionSectionOrderService, SessionSectionOrderService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionGroupsService, SessionGroupsService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionLabelsService, SessionLabelsService, InstantiationType.Delayed);
+registerEditorWindowSessionsSingleton(ISessionsWindowScopeService, SessionsWindowScopeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionWorkspacesService, SessionWorkspacesService, InstantiationType.Delayed);

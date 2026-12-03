@@ -36,7 +36,8 @@ import { ServicesAccessor } from '../../../platform/instantiation/common/instant
 import { isFolderBackupInfo, isWorkspaceBackupInfo } from '../../../platform/backup/common/backup.js';
 import { getActiveElement, getActiveWindow, isHTMLElement } from '../../../base/browser/dom.js';
 import { IWorkbenchEnvironmentService } from '../../services/environment/common/environmentService.js';
-import { isEqual } from '../../../base/common/resources.js';
+import { isEqual, isEqualOrParent } from '../../../base/common/resources.js';
+import { getOwnedSessionWorkspacesHome } from '../../services/sessions/common/sessionWorkspaces.js';
 
 export const inRecentFilesPickerContextKey = 'inRecentFilesPicker';
 
@@ -255,7 +256,7 @@ abstract class BaseOpenRecentAction extends Action2 {
 			fullLabel = recent.label || labelService.getUriLabel(resource, { appendWorkspaceSuffix: true });
 		}
 
-		const { name, parentPath } = isRecentWorkspace(recent) && isEqual(recent.workspace.configPath, environmentService.agentSessionsWorkspace)
+		const { name, parentPath } = isRecentWorkspace(recent) && (isEqual(recent.workspace.configPath, environmentService.agentSessionsWorkspace) || (!!recent.label && isEqualOrParent(recent.workspace.configPath, getOwnedSessionWorkspacesHome(environmentService.untitledWorkspacesHome))))
 			? { name: fullLabel, parentPath: undefined }
 			: splitRecentLabel(fullLabel);
 
