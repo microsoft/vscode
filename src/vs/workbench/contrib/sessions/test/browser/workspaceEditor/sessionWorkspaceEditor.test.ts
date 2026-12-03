@@ -384,12 +384,17 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a failed save shows the workspaces service\'s refusal as it is, any other error as a generic message, and nothing once the workspace was removed meanwhile', async () => {
+	test('a failed save shows the workspaces service\'s refusal as it is, any other error as a generic message, and nothing once the workspace was removed meanwhile; the editor shows the workspace as it was saved again', async () => {
 		const save = async (error: Error) => {
-			const { container, widget, errors } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, error);
+			const { container, widget, errors, typeName } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, error);
+			typeName('Platform');
 			Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
 			await widget.flush();
-			return errors;
+			return {
+				errors,
+				name: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value,
+				color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+			};
 		};
 
 		assert.deepStrictEqual({
@@ -398,9 +403,9 @@ suite('SessionWorkspaceEditor', () => {
 			// The workspace was removed while the change waited its turn
 			cancelled: await save(new CancellationError()),
 		}, {
-			refused: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'],
-			other: ['Could not save the workspace \'Agents\'. See the log for details.'],
-			cancelled: [],
+			refused: { errors: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'], name: 'Agents', color: 'Green' },
+			other: { errors: ['Could not save the workspace \'Agents\'. See the log for details.'], name: 'Agents', color: 'Green' },
+			cancelled: { errors: [], name: 'Platform', color: 'Blue' },
 		});
 	});
 

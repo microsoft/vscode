@@ -21,7 +21,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { FileChangesEvent, FileSystemProviderCapabilities, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileOperationError, FileOperationResult, FileSystemProviderCapabilities, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -274,6 +274,37 @@ suite('SessionWorkspacesService', () => {
 			opened: [{ name: 'platform', folders: ['/work/vscode'], owned: false, missing: undefined }],
 			edited: [{ name: 'Platform', folders: ['/work/vscode-docs', '/work/vscode'], owned: false, missing: undefined }],
 			content: '{\n\t// my folders\n\t"folders": [\n\t\t{\n\t\t\t"path": "vscode-docs"\n\t\t},\n\t\t{\n\t\t\t"path": "vscode"\n\t\t}\n\t],\n\t"settings": {\n\t\t"a": 1\n\t},\n\t"name": "Platform"\n}\n',
+		});
+	});
+
+	test('a read-only workspace file is refused as read-only, whether its file or its file system is, and keeps its workspace as it is', async () => {
+		const { service, fileService } = await createService();
+		const file = localFile('/work/platform.code-workspace');
+		const content = '{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }] }';
+		await fileService.writeFile(file, VSBuffer.fromString(content));
+		await service.openWorkspace(file);
+		const writeFile = fileService.writeFile.bind(fileService);
+		const refuseWith = async (result: FileOperationResult) => {
+			// A file without write permission on disk is write locked; a read-only file system denies permission
+			fileService.writeFile = (resource, ...rest) => extUri.isEqual(resource, file) ? Promise.reject(new FileOperationError('Unable to write file', result)) : writeFile(resource, ...rest);
+			try {
+				await service.updateWorkspace(file, { name: 'Platform' });
+				return undefined;
+			} catch (error) {
+				return error instanceof SessionWorkspaceError ? { code: error.code, message: error.message } : String(error);
+			}
+		};
+
+		assert.deepStrictEqual({
+			writeLocked: await refuseWith(FileOperationResult.FILE_WRITE_LOCKED),
+			permissionDenied: await refuseWith(FileOperationResult.FILE_PERMISSION_DENIED),
+			workspaces: snapshot(service.managedWorkspaces.get()),
+			content: await readFile(fileService, file),
+		}, {
+			writeLocked: { code: 'readOnly', message: 'The workspace file \'platform.code-workspace\' is read-only.' },
+			permissionDenied: { code: 'readOnly', message: 'The workspace file \'platform.code-workspace\' is read-only.' },
+			workspaces: [{ name: 'platform', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined }],
+			content,
 		});
 	});
 
