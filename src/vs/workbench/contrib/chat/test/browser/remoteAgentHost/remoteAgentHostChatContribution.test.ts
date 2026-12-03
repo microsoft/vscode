@@ -252,6 +252,26 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		});
 	});
 
+	test('remote catalog and MCP provider registration is independent of native plugin capability', () => {
+		const context = fixture(undefined, true, true, 'ws://remote.example:8081', [], [
+			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] },
+		]);
+		const states: unknown[] = [];
+		for (const capability of [true, 'true', false]) {
+			context.initializeResult.set({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [], _meta: { 'vscode.customizationCatalogManagement': capability } }, undefined);
+			const harness = [...context.harnesses.values()][0];
+			states.push({
+				install: !!harness.marketplaceInstallProvider, search: !!harness.marketplaceSearchProvider,
+				mcp: harness.mcpConfigurationProvider?.label, nativePlugins: !!harness.pluginInstallProvider,
+			});
+		}
+		assert.deepStrictEqual(states, [
+			{ install: true, search: true, mcp: 'Copilot [ws://remote.example:8081]', nativePlugins: false },
+			{ install: false, search: false, mcp: undefined, nativePlugins: false },
+			{ install: false, search: false, mcp: undefined, nativePlugins: false },
+		]);
+	});
+
 	for (const address of ['cloudsandbox:remote', 'ws://remote.example:8081']) {
 		test(`editor forwards indeterminate progress and disposes it on disconnect: ${address}`, async () => {
 			const context = fixture(undefined, true, false, address);

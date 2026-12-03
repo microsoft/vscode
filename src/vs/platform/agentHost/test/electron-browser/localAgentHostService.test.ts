@@ -39,7 +39,9 @@ import { MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common
 import { LocalAgentHostManagementConnection, LocalAgentHostServiceClient, registerAgentHostClientChannels } from '../../electron-browser/localAgentHostService.js';
 import { getConnectionDiagnosticError } from '../../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../common/connectionTelemetry.js';
-import { AgentHostPluginManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import type { IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
+import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
 
 class CapturingNotificationService extends TestNotificationService {
@@ -208,6 +210,41 @@ suite('LocalAgentHostServiceClient events', () => {
 				['refresh', 'copilotcli', session, 'test', chat],
 			],
 		});
+	});
+
+	test('routes catalog operations through connected AHP rather than administrative IPC', async () => {
+		const calls: unknown[][] = [];
+		const management: IAgentHostCatalogManagementService = {
+			searchCustomizationMarketplace: async (...args) => { calls.push(['search', ...args]); return { kind: 'page', items: [] }; },
+			listCustomizationInstallations: async (...args) => { calls.push(['list', ...args]); return []; },
+			prepareCustomizationInstallation: async (...args) => { calls.push(['prepare', ...args]); throw new Error('Review refused'); },
+			applyCustomizationInstallation: async (...args) => { calls.push(['apply', ...args]); return undefined; },
+			recoverCustomizationInstallations: async (...args) => { calls.push(['recover', ...args]); return []; },
+			addMcpServerConfiguration: async (...args) => { calls.push(['mcp', ...args]); },
+		};
+		const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+			...management,
+			initializeResult: constObservable({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [], _meta: { [AgentHostCatalogManagementCapability]: true } }),
+		});
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').throws(new Error('Catalog operations must not use management IPC'));
+		const session = URI.parse('ahp-session:/opaque');
+		const search = { query: '', limit: 30 };
+		const handle = { hostGeneration: 'generation', ownershipToken: 'token', operationId: 'operation' };
+		const config = { type: McpServerType.REMOTE, url: 'https://example.com' } as const;
+		const pending = service.searchCustomizationMarketplace('copilotcli', session, search);
+		assert.deepStrictEqual(calls, []);
+		setConnectionState(AgentHostClientState.Connected);
+		await pending;
+		await service.listCustomizationInstallations('copilotcli', session);
+		await assert.rejects(service.prepareCustomizationInstallation('copilotcli', session, { installationId: 'receipt' }), /Review refused/);
+		await service.applyCustomizationInstallation('copilotcli', handle);
+		await service.recoverCustomizationInstallations('copilotcli', session);
+		await service.addMcpServerConfiguration('copilotcli', 'docs', config);
+		assert.deepStrictEqual(calls, [
+			['search', 'copilotcli', session, search], ['list', 'copilotcli', session],
+			['prepare', 'copilotcli', session, { installationId: 'receipt' }], ['apply', 'copilotcli', handle],
+			['recover', 'copilotcli', session], ['mcp', 'copilotcli', 'docs', config],
+		]);
 	});
 
 	test('local plugin management follows recovery rather than a rejected startup promise', async () => {

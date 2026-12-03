@@ -126,7 +126,8 @@ import { createTestAgentService, getTestAgentServiceComposition, ProxyEnvironmen
 import { createNoopGitService, createSessionDataService } from '../common/sessionTestHelpers.js';
 import { FileSystemResources } from '../../node/resourceProviders/fileSystemResources.js';
 import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, type IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
-import { supportsAgentHostPluginManagement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, type IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
 
 // ---- Mock helpers -----------------------------------------------------------
 
@@ -2629,6 +2630,68 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
+	function enableCatalogManagement() {
+		const calls: unknown[][] = [];
+		const installations = [{ kind: 'skill' as const, installationId: 'receipt', mediaType: 'text/markdown', name: 'skill', state: 'installed' as const, targetUri: URI.file('/skills/SKILL.md') }];
+		const preparation = { kind: 'review' as const, hostGeneration: 'generation', ownershipToken: 'owner-token', review: { operationId: 'operation', kind: 'skill' as const, action: 'install' as const, displayName: 'skill', source: 'catalog', target: '/skills', fileCount: 1, totalBytes: 10 } };
+		const management: IAgentHostCatalogManagementService = {
+			searchCustomizationMarketplace: async (...args) => { calls.push(['search', ...args]); return { kind: 'page', items: [] }; },
+			listCustomizationInstallations: async (...args) => { calls.push(['list', ...args]); return installations; },
+			prepareCustomizationInstallation: async (...args) => { calls.push(['prepare', ...args]); return preparation; },
+			applyCustomizationInstallation: async (...args) => { calls.push(['apply', ...args]); return { kind: 'receipt', installationId: 'receipt' }; },
+			recoverCustomizationInstallations: async (...args) => { calls.push(['recover', ...args]); return installations; },
+			addMcpServerConfiguration: async (...args) => { calls.push(['mcp', ...args]); },
+		};
+		Object.assign(agentService, management);
+		return { calls, preparation };
+	}
+
+	test('routes catalog transactions and native MCP configuration over AHP and validates before dispatch', async () => {
+		const { calls, preparation } = enableCatalogManagement();
+		const transport = connectClient('catalog-management');
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const scope = { provider: 'copilotcli', session: 'ahp-session:/opaque' };
+		const search = { query: '', limit: 30 };
+		const handle = { hostGeneration: 'generation', ownershipToken: 'owner-token', operationId: 'operation' };
+		const config = { type: 'http' as const, url: 'https://example.com/mcp', headers: { Authorization: 'test-secret' } };
+		const operations = [
+			[SearchCustomizationMarketplaceMethod, { ...scope, request: search }],
+			[ListCustomizationInstallationsMethod, scope],
+			[PrepareCustomizationInstallationMethod, { ...scope, request: { installationId: 'receipt' } }],
+			[ApplyCustomizationInstallationMethod, { provider: scope.provider, request: handle }],
+			[RecoverCustomizationInstallationsMethod, scope],
+			[AddMcpServerConfigurationMethod, { provider: scope.provider, name: 'docs', config }],
+		] as const;
+		const results: unknown[] = [];
+		for (const [index, [method, params]] of operations.entries()) {
+			const response = waitForResponse(transport, index + 20);
+			transport.simulateMessage(request(index + 20, method, params));
+			const message = await response;
+			results.push(hasKey(message, { result: true }) ? message.result : message);
+		}
+		const malformed = [
+			[SearchCustomizationMarketplaceMethod, { ...scope, request: { query: '', limit: 0 } }],
+			[PrepareCustomizationInstallationMethod, { ...scope, request: { installationId: '' } }],
+			[ApplyCustomizationInstallationMethod, { provider: scope.provider, request: { ...handle, ownershipToken: '' } }],
+			[ApplyCustomizationInstallationMethod, { provider: scope.provider, request: { ...handle, answers: { choiceId: 'http', inputs: [], secrets: [{ placeholder: 'secret', value: 1 }] } } }],
+			[AddMcpServerConfigurationMethod, { provider: scope.provider, name: 'docs', config: { type: 'http', url: 1 } }],
+		] as const;
+		for (const [index, [method, params]] of malformed.entries()) {
+			const response = waitForResponse(transport, index + 40);
+			transport.simulateMessage(request(index + 40, method, params));
+			const message = await response;
+			assert.ok(hasKey(message, { error: true }) && message.error?.code === JsonRpcErrorCodes.InvalidParams);
+		}
+		const s = scope.session;
+		const wireInstallations = [{ kind: 'skill', installationId: 'receipt', mediaType: 'text/markdown', name: 'skill', state: 'installed', targetUri: 'file:///skills/SKILL.md' }];
+		assert.deepStrictEqual({ supported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult), calls: calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)), results }, {
+			supported: true,
+			calls: [['search', 'copilotcli', s, search], ['list', 'copilotcli', s], ['prepare', 'copilotcli', s, { installationId: 'receipt' }], ['apply', 'copilotcli', handle], ['recover', 'copilotcli', s], ['mcp', 'copilotcli', 'docs', config]],
+			results: [{ kind: 'page', items: [] }, wireInstallations, preparation, { kind: 'receipt', installationId: 'receipt' }, wireInstallations, null],
+		});
+	});
+
 	function enablePluginManagement() {
 		const calls: unknown[][] = [];
 		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
@@ -2726,10 +2789,11 @@ suite('ProtocolServerHandler', () => {
 
 	test('local ingress enables plugin management without enabling general host administration', async () => {
 		const { calls } = enablePluginManagement();
+		const catalog = enableCatalogManagement();
 		const localServer = disposables.add(new MockProtocolServer());
 		disposables.add(new ProtocolServerHandler(
 			agentService, stateManager, localServer,
-			{ allowExtensionMethods: false, allowPluginManagement: true },
+			{ allowExtensionMethods: false, allowPluginManagement: true, allowCatalogManagement: true },
 			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 		));
@@ -2745,30 +2809,39 @@ suite('ProtocolServerHandler', () => {
 		const extensions = waitForResponse(transport, 22);
 		transport.simulateMessage(request(22, SetAgentExtensionEnabledExtensionMethod, { extensionId: 'sample', enabled: false }));
 		const unsupported = await Promise.all([shutdown, extensions]);
+		const catalogResponse = waitForResponse(transport, 23);
+		transport.simulateMessage(request(23, ListCustomizationInstallationsMethod, { provider: 'copilotcli', session: 'ahp-session:/local' }));
+		await catalogResponse;
 		assert.deepStrictEqual({
 			supported: supportsAgentHostPluginManagement(initialized.result as InitializeResult),
 			installed: await installed,
 			calls,
 			errors: unsupported.map(message => hasKey(message, { error: true }) ? message.error?.code : message),
 			extensionCalls: agentService.setAgentExtensionEnabledCalls,
+			catalogSupported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult),
+			catalogCalls: catalog.calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)),
 		}, {
 			supported: true, installed: { jsonrpc: '2.0', id: 20, result: null },
 			calls: [['install', 'copilotcli', { source: 'sample@test' }, undefined, undefined]],
 			errors: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound],
 			extensionCalls: [],
+			catalogSupported: true,
+			catalogCalls: [['list', 'copilotcli', 'ahp-session:/local']],
 		});
 	});
 
 	for (const mode of ['relay', 'passive', 'scoped', 'disabled', 'unavailable', 'local-relay', 'local-passive'] as const) {
 		test(`does not advertise or execute plugin management for ${mode} connections`, async () => {
 			const { calls } = enablePluginManagement();
+			const catalog = enableCatalogManagement();
 			if (mode === 'unavailable') {
 				Object.assign(agentService, { installPlugin: undefined });
+				Object.assign(agentService, { prepareCustomizationInstallation: undefined });
 			}
 			const localServer = disposables.add(new MockProtocolServer());
 			disposables.add(new ProtocolServerHandler(
 				agentService, stateManager, localServer,
-				{ allowExtensionMethods: mode !== 'disabled' && !mode.startsWith('local-'), ...(mode.startsWith('local-') ? { allowPluginManagement: true } : {}), ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
+				{ allowExtensionMethods: mode !== 'disabled' && !mode.startsWith('local-'), ...(mode.startsWith('local-') ? { allowPluginManagement: true, allowCatalogManagement: true } : {}), ...(mode === 'scoped' ? { scopedRelayCredentials: true } : {}) },
 				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 			));
@@ -2788,6 +2861,13 @@ suite('ProtocolServerHandler', () => {
 				capability: false, calls: [],
 				responses: Array(9).fill(mode === 'disabled' || mode === 'unavailable' ? JsonRpcErrorCodes.MethodNotFound : JsonRpcErrorCodes.InvalidRequest),
 			});
+			for (const [index, method] of [SearchCustomizationMarketplaceMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, ApplyCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, AddMcpServerConfigurationMethod].entries()) {
+				const response = waitForResponse(transport, index + 40);
+				transport.simulateMessage(request(index + 40, method, { provider: 'copilotcli', session: 'ahp-session:/scope' }));
+				const message = await response;
+				assert.ok(hasKey(message, { error: true }));
+			}
+			assert.deepStrictEqual({ supported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult), calls: catalog.calls }, { supported: false, calls: [] });
 		});
 	}
 

@@ -479,6 +479,7 @@ async function startAgentHost(): Promise<void> {
 			otlpLogEmitter,
 			allowExtensionMethods: false,
 			allowPluginManagement: true,
+			allowCatalogManagement: true,
 		};
 		try {
 			// Handler for the renderer's MessagePort data plane.
