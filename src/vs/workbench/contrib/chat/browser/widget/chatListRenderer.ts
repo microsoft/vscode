@@ -759,6 +759,8 @@ export interface IChatRendererDelegate {
 	/** Lazily provides an anchor that clips content overlays below floating UI such as the sticky header. */
 	readonly getOverlayClippingContainer?: () => HTMLElement;
 	getListLength(): number;
+	/** The id of the last complete response that shows its toolbar, which stays visible like the last row's. */
+	getLastCompleteResponseId?(): string | undefined;
 	currentChatMode(): ChatModeKind;
 	isStickyScrollEnabled(): boolean;
 	isScrolledToBottom?(): boolean;
@@ -774,7 +776,19 @@ export interface IChatRendererDelegate {
 }
 
 const mostRecentResponseClassName = 'chat-most-recent-response';
+/** Marks the last complete response that shows its toolbar, which stays visible also when other rows follow it. */
+const lastCompleteResponseClassName = 'chat-last-complete-response';
 const progressScrollTargetClassName = 'chat-progress-scroll-target';
+
+/** Whether a response shows only system notifications that render their timing inline, which hide the response's toolbar. */
+export function isInlineTimingNotificationResponse(element: IChatResponseViewModel): boolean {
+	return element.response.value.length > 0 && element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+}
+
+/** Whether a response shows its toolbar: it is complete, and not only system notifications with inline timing. */
+export function showsResponseToolbar(element: IChatResponseViewModel): boolean {
+	return element.isComplete && !isInlineTimingNotificationResponse(element);
+}
 
 export function shouldHideChatUserIdentity(username: string, sessionResource: URI, isResponse: boolean, isSessionsWindow: boolean, isSystemInitiatedRequest: boolean): boolean {
 	const sessionType = getChatSessionType(sessionResource);
@@ -2088,7 +2102,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 
 		// Clear pending-related classes and drag handle from previous renders
 		// Do this before element-type checks to ensure dividers also get cleaned up
-		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response');
+		templateData.rowContainer.classList.remove('pending-item', 'pending-divider', 'pending-request', 'scheduled-request', 'scheduled-request-editing', 'chat-pending-dragging', 'terminal-command-request', 'chat-system-notification-response', lastCompleteResponseClassName);
 		templateData.dragHandle?.remove();
 		templateData.dragHandle = undefined;
 		delete templateData.rowContainer.dataset.pendingRequestId;
@@ -2146,9 +2160,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		templateData.footerToolbar.context = element;
 
-		const rendersInlineSystemNotificationTiming = isResponseVM(element)
-			&& element.response.value.length > 0
-			&& element.response.value.every(part => part.kind === 'systemNotification' && part.renderInlineTiming);
+		const rendersInlineSystemNotificationTiming = isResponseVM(element) && isInlineTimingNotificationResponse(element);
 		const responseTimingListeners = templateData.elementDisposables.add(new MutableDisposable());
 		const updateResponseDetails = () => {
 			const inlineTimingContainer = rendersInlineSystemNotificationTiming
@@ -2368,6 +2380,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		// Overlay click listener removed: overlay is non-interactive in cancel-on-any-row mode.
 
 		templateData.rowContainer.classList.toggle(mostRecentResponseClassName, index === this.delegate.getListLength() - 1);
+		templateData.rowContainer.classList.toggle(lastCompleteResponseClassName, element.id === this.delegate.getLastCompleteResponseId?.());
 		templateData.rowContainer.classList.toggle('confirmation-message', isRequestVM(element) && !!element.confirmation);
 
 		// The streaming/progressive-rendering target is the last non-pending item, so the active
