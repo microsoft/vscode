@@ -36,6 +36,7 @@ import { createShellAuthenticationRequest } from '../../../../../../platform/age
 import { ConfirmationOptionKind, McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, fromAgentHostUri, identityAgentHostResourceUriMapper, toAgentHostContentUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { parseWorkPresentation } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { buildSubagentChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, createErrorResponsePart, MessageAttachmentKind, MessageKind, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, TurnState, ResponsePartKind, readUsageInfoMeta, withMessageHiddenFromTranscript, withMessageRequestHiddenFromTranscript, withMessageSystemInitiatedLabel, type ActiveTurn, type ChatInputAnswer, type ICompletedToolCall, type ToolCallPendingConfirmationState, type ToolCallRunningState, type Turn, type ToolCallResponsePart, ToolCallCancellationReason, type Message, type ToolResultContent } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ChatTranscriptContextAttachmentDisplayKind, IChatRequestTranscriptContextVariableEntry, toChatTranscriptContextAttachmentMeta } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatRequestOriginKind } from '../../../common/chatRequestOrigin.js';
@@ -1108,6 +1109,33 @@ suite('stateToProgressAdapter', () => {
 				owner: parseOpenSessionLinkConnectionAuthority(link),
 			}, { source: source.toString(), chat: chat.toString(), owner: 'other-host' });
 		});
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`a successful present_work call shows its presentation in place of the call, with its media in client space (${kind.name})`, () => {
+				const mermaid = { type: 'mermaid', source: '```inner```' };
+				const input = JSON.stringify({ title: 'Faster list', solution: 'Batch height reads.', media: [{ type: 'image', path: '/work/after.png' }, mermaid] });
+				const turn = createTurn({
+					responseParts: [
+						{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'presented', toolName: 'mcp__vscode__present_work', toolInput: input }) },
+						{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'failed', toolName: 'present_work', toolInput: input, success: false }) },
+					],
+				});
+				const response = rawTurnsToHistory(URI.parse('copilot:/presentation'), [turn], 'agent-host-copilot', 'local', undefined, undefined, undefined, kind.resourceUris)[1];
+				assert.strictEqual(response.type, 'response');
+				if (response.type !== 'response') {
+					return;
+				}
+				const clientInput = JSON.stringify({ title: 'Faster list', solution: 'Batch height reads.', media: [{ type: 'image', path: kind.toClient(URI.file('/work/after.png')).toString() }, mermaid] }, undefined, 2);
+				assert.deepStrictEqual(response.parts.map(part => part.kind === 'toolInvocationSerialized'
+					? { call: part.toolCallId, hidden: part.presentation === ToolInvocationPresentation.Hidden }
+					: part.kind === 'markdownContent' ? { markdown: part.content.value } : part.kind), [
+					{ call: 'presented', hidden: true },
+					{ markdown: `\n\n\`\`\`\`vscode-presentation\n${clientInput}\n\`\`\`\`\n\n` },
+					{ call: 'failed', hidden: false },
+				]);
+				assert.strictEqual(parseWorkPresentation(clientInput).error, undefined);
+			});
+		}
 
 		test('thread coordination tools restore deterministic target-session chips', () => {
 			const createLink = 'agent-host-session://codex/created-thread';

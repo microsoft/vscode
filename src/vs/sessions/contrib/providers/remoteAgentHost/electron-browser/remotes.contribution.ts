@@ -10,7 +10,7 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -35,6 +35,7 @@ import { RemotesDetailsExpandedContext } from '../../../../../workbench/contrib/
 import { RemotesEditor, RemotesEditorFocusedContext, RemotesSharingExpandedContext } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/remotesEditor.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_SETUP_SETTING, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerEnvironmentsEnabledSettingId, isDevContainerDiscoveryEnabled } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(RemotesEditor, RemotesEditor.ID, localize('remotes.editorLabel', "Remote Environments")),
@@ -61,11 +62,13 @@ async function openRemotesEditor(accessor: ServicesAccessor): Promise<void> {
 	await accessor.get(IEditorService).openEditor(RemotesEditorInput.getOrCreate(), { pinned: true });
 }
 
+const openRemotesEditorTitle = localize2('remotes.openEditor', "Manage Remote Environments");
+
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_REMOTES_EDITOR_COMMAND_ID,
-			title: localize2('remotes.openEditor', "Manage Remote Environments"),
+			title: openRemotesEditorTitle,
 			category: SessionsCategories.Sessions,
 			icon: Codicon.remote,
 			f1: true,
@@ -82,6 +85,17 @@ registerAction2(class extends Action2 {
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		await openRemotesEditor(accessor);
 	}
+});
+
+MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsMoreActions, {
+	command: {
+		id: OPEN_REMOTES_EDITOR_COMMAND_ID,
+		title: openRemotesEditorTitle,
+		precondition: remotesEnabled,
+	},
+	group: '4_manage',
+	order: 0,
+	when: remotesEnabled,
 });
 
 registerAction2(class extends Action2 {

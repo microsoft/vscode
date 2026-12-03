@@ -291,6 +291,7 @@ export interface ISessionsListModelInput {
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
+	readonly highPrioritySessionIds?: ReadonlySet<string>;
 	readonly savedSectionCollapseState: ReadonlyMap<string, boolean>;
 	readonly collapsedSessionResources: ReadonlySet<string>;
 	readonly sessionGroupExpansion: ReadonlyMap<string, boolean>;
@@ -1363,7 +1364,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		: []);
 
 	return {
-		children: attachedChildren,
+		children: inbox && input.highPrioritySessionIds?.size ? prioritizeInboxSessions(attachedChildren, input.highPrioritySessionIds) : attachedChildren,
 		navigationSections,
 		filteredSessions: filtered,
 		snapshot: {
@@ -1444,6 +1445,24 @@ function partitionMoreFolders(
 		}
 	}
 	return moreFolderSectionIds;
+}
+
+/** Keeps the existing order within each priority tier, including when a section mixes sessions with comparisons or done chats. */
+function prioritizeInboxSessions(sections: IObjectTreeElement<SessionListItem>[], ids: ReadonlySet<string>): IObjectTreeElement<SessionListItem>[] {
+	return sections.map(section => {
+		if (!isSessionSection(section.element) || !section.children || !section.element.sessions.length) {
+			return section;
+		}
+		const high: IObjectTreeElement<SessionListItem>[] = [];
+		const other: IObjectTreeElement<SessionListItem>[] = [];
+		for (const row of section.children) {
+			const element = row.element;
+			const marked = isSessionItem(element) ? ids.has(element.sessionId)
+				: isSessionGroupItem(element) && element.sessions.some(session => ids.has(session.sessionId));
+			(marked ? high : other).push(row);
+		}
+		return { ...section, children: high.concat(other) };
+	});
 }
 
 /** The Done section's rows: its done sessions and standalone done chats, most recently updated first. */

@@ -648,6 +648,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().refreshCopilotConnectorSessions(forceConnectorName);
 	}
 
+	willResumeWorkingChatsAfterShutdown(turnIds: readonly string[], restart: boolean): Promise<boolean> {
+		return this._getManagementService().willResumeWorkingChatsAfterShutdown(turnIds, restart);
+	}
+
 	private async _getPluginManagementClient(): Promise<AgentHostProtocolClient> {
 		this.startAgentHost();
 		const client = this._requireClient();

@@ -9,7 +9,7 @@ import { observableValue, type ISettableObservable } from '../../../base/common/
 import { IInstantiationService, type IConstructorSignature } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IAgentChatUsageSignal } from '../common/agent.js';
-import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IAgentHostChatContributionHost, IAgentHostChatContributions, IChatMementoKey, IHydrationContext, IIncomingRequest, IAppliedClientAction, IDispatchedAction, IOutgoingTurn, IOutgoingTurnContributionResult, IncomingRequestDisposition, IRestoredChat, ISessionMementoKey, ITurnEnd } from '../common/agentHostChatContributionsService.js';
+import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IAgentHostChatContributionHost, IAgentHostChatContributions, IAgentHostWillShutdownEvent, IChatMementoKey, IHydrationContext, IIncomingRequest, IAppliedClientAction, IDispatchedAction, IOutgoingTurn, IOutgoingTurnContributionResult, IncomingRequestDisposition, IRestoredChat, ISessionMementoKey, ITurnEnd } from '../common/agentHostChatContributionsService.js';
 import { isAhpChatChannel, type Turn, type URI as ProtocolURI } from '../common/state/sessionState.js';
 
 type MementoKeySegment = string | boolean | number;
@@ -215,10 +215,10 @@ export class AgentHostChatContributions extends Disposable implements IAgentHost
 		}
 	}
 
-	willShutdown(): void {
+	willShutdown(event: IAgentHostWillShutdownEvent = { restart: false }): void {
 		for (const registration of this._getOrderedContributions()) {
 			try {
-				registration.contribution.onWillShutdown?.();
+				registration.contribution.onWillShutdown?.(event);
 			} catch (err) {
 				this._logContributionFailure(registration, err);
 			}
