@@ -1,10 +1,15 @@
 name: @@NAME@@
 version: '@@VERSION@@'
+title: Visual Studio Code
 summary: Code editing. Redefined.
 description: |
   Visual Studio Code is a new choice of tool that combines the
   simplicity of a code editor with what developers need for the core
   edit-build-debug cycle.
+contact: https://github.com/microsoft/vscode
+issues: https://github.com/microsoft/vscode/issues
+source-code: https://github.com/microsoft/vscode
+website: https://code.visualstudio.com/
 
 @@ARCHITECTURES@@
 
@@ -13,10 +18,18 @@ confinement: classic
 base: @@SNAP_BASE@@
 compression: lzo
 
+lint:
+  ignore:
+    - unused-library
+    - metadata:
+        - license
+
 parts:
   code:
     plugin: dump
     source: .
+    build-attributes:
+      - enable-patchelf
     stage-packages:
       - ca-certificates
       - @@LIBASOUND@@
@@ -31,11 +44,39 @@ parts:
       - libgbm1
       - libgl1
       - libgles2
+      - libgl1-mesa-dri
+      - libegl-mesa0
+      - libglx-mesa0
+      - libglu1-mesa
+      - @@LIBGLUT@@
+      - libvulkan1
+      - mesa-vulkan-drivers
       - @@LIBGLIB@@
       - @@LIBGTK@@
+      - libgtk-3-bin
+      - libgtk-3-common
       - libibus-1.0-5
+      - ibus-gtk3
+      - fcitx5-frontend-gtk3
       - libnss3
       - libpango-1.0-0
+      - librsvg2-common
+      - libdecor-0-0
+      - libdecor-0-plugin-1-cairo
+@@LIBDECOR_GTK@@      - @@LIBPIPEWIRE@@
+      - libpipewire-0.3-modules
+      - libpulse0
+      - libpulse-mainloop-glib0
+      - pipewire-bin
+      - pipewire-pulse
+      - va-driver-all
+      - vdpau-driver-all
+      - libva-drm2
+      - libva2
+      - hicolor-icon-theme
+      - adwaita-icon-theme
+      - gtk-update-icon-cache
+      - shared-mime-info
       - libsecret-1-0
       - libwayland-egl1
       - libxcomposite1
@@ -51,7 +92,6 @@ parts:
     prime:
       - -usr/share/doc
       - -usr/share/fonts
-      - -usr/share/icons
       - -usr/share/lintian
       - -usr/share/man
     override-build: |
@@ -67,11 +107,26 @@ parts:
     override-prime: |
       set -eux
       for snap in "@@SNAP_BASE@@"; do
-        cd "/snap/$snap/current" && find . -type f,l -exec rm -f "$CRAFT_PRIME/{}" \;
+        (
+          cd "/snap/$snap/current"
+          find . -type f,l -exec sh -c 'prime=$1; shift; for p; do target="$prime/$p"; if [ -L "$target" ] || [ -f "$target" ]; then rm -f "$target"; fi; done' _ "$CRAFT_PRIME" {} +
+        )
       done
       patchelf --print-rpath "$CRAFT_PRIME/usr/share/@@NAME@@/chrome_crashpad_handler"
-
-
+      ARCH_TRIPLET="@@MULTIARCH@@"
+      for f in "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET"/libpulse.so.0.*; do
+        if [ -f "$f" ] && [ ! -L "$f" ]; then
+          patchelf --force-rpath --set-rpath '$ORIGIN:$ORIGIN/pulseaudio:/snap/@@SNAP_BASE@@/current/lib/'"$ARCH_TRIPLET" "$f"
+        fi
+      done
+      for f in \
+        "$CRAFT_PRIME"/usr/share/@@NAME@@/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-linux-*/prebuilds/linux-*/copilot-runtime \
+        "$CRAFT_PRIME"/usr/share/@@NAME@@/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-linux-*/prebuilds/linux-*/runtime.node \
+        "$CRAFT_PRIME"/usr/share/@@NAME@@/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-linux-*/prebuilds/linux-*/libssl.so.3; do
+        if [ -f "$f" ]; then
+          patchelf --force-rpath --set-rpath '$ORIGIN:/snap/@@SNAP_BASE@@/current/lib/'"$ARCH_TRIPLET" "$f"
+        fi
+      done
 apps:
   @@NAME@@:
     command: electron-launch $SNAP/usr/share/@@NAME@@/bin/@@NAME@@ --no-sandbox

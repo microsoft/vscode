@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, SessionEvent, SessionEventPayload, SessionEventType } from '@github/copilot-sdk';
+import type { CopilotSession, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -15,8 +15,25 @@ import { copilotFusionEventTypes, isProvisionalFusionConversationEvent, type Cop
 
 export type CopilotModelCallFinishedOutcome = 'success' | 'error' | 'cancelled' | 'rejected';
 
+/** Streamed model output of a provisional (not yet committed) Fusion phase. */
+export type CopilotProvisionalFusionStreamEvent = SessionEventPayload<'assistant.message_delta'> | SessionEventPayload<'assistant.reasoning_delta'>;
+
 /** Conversation events emitted by a provisional (not yet committed) Fusion phase. */
-export type CopilotProvisionalFusionEvent = SessionEventPayload<'tool.execution_start'> | SessionEventPayload<'tool.execution_complete'> | SessionEventPayload<'assistant.message'>;
+export type CopilotProvisionalFusionEvent = SessionEventPayload<'tool.execution_start'> | SessionEventPayload<'tool.execution_complete'> | SessionEventPayload<'assistant.message'> | CopilotProvisionalFusionStreamEvent;
+
+const mcpServerToolsLoadedEventType = 'session.mcp_server_tools_loaded' as SessionEventType;
+
+/**
+ * `session.mcp_server_tools_loaded` marks the current connection's tools loaded, also reflected by
+ * inventory `live.toolsLoaded`. It can precede `connected` when tools come from a cached snapshot.
+ */
+export interface ICopilotMcpServerToolsLoadedEvent {
+	readonly id: string;
+	readonly data: {
+		readonly serverName: string;
+		readonly toolCount: number;
+	};
+}
 
 export interface ICopilotModelCallFinishedEvent {
 	readonly id: string;
@@ -31,6 +48,12 @@ export interface ICopilotModelCallFinishedEvent {
 	};
 }
 
+/** BYOK provider connections and models registered on an SDK session. */
+export interface ICopilotByokSessionConfig {
+	providers?: NamedProviderConfig[];
+	models?: ProviderModelConfig[];
+}
+
 /**
  * Thin wrapper around {@link CopilotSession} that exposes each SDK event as a
  * proper VS Code `Event<T>`. All subscriptions and the underlying SDK session
@@ -38,6 +61,8 @@ export interface ICopilotModelCallFinishedEvent {
  */
 export class CopilotSessionWrapper extends Disposable {
 
+	private readonly _onEvent = this._register(new Emitter<SessionEvent>());
+	readonly onEvent = this._onEvent.event;
 	private readonly _handledEventTypes = new Set<SessionEventType>();
 	private readonly _onUnhandledEvent = this._register(new Emitter<SessionEvent>());
 	readonly onUnhandledEvent = this._onUnhandledEvent.event;
@@ -59,14 +84,37 @@ export class CopilotSessionWrapper extends Disposable {
 
 	constructor(
 		readonly session: CopilotSession,
+		readonly canvasRuntimeEnabled: boolean,
+		/** BYOK providers and models the SDK session was launched with. */
+		readonly launchByokConfig: ICopilotByokSessionConfig,
+		readonly launchImageGenerationEnabled: boolean,
+		readonly launchImageGenerationWatermark: boolean,
+		/** The trust the SDK session was created with for its working directory; `undefined` for a resume or no grant. */
+		readonly launchWorkingDirectoryTrust: NonNullable<CreateSessionOptions['filesystem']>['trustWorkingDirectory'],
+		/** Whether the SDK session was launched with the hooks of custom agents, which requires every session folder to be trusted. */
+		readonly launchCustomAgentHooksEnabled: boolean,
+		/** Whether VS Code's `chat.useHooks` setting allowed hooks when the SDK session was launched. */
+		readonly launchHooksEnabled: boolean,
+		/** Whether the SDK session was created with session telemetry, which carries its restricted telemetry. */
+		readonly launchSessionTelemetryEnabled: boolean,
+		readonly launchMcpSkillsEnabled: boolean,
+		/** Whether the SDK session was launched with Copilot Connectors, which the runtime decides when a session opens. */
+		readonly launchConnectorsEnabled: boolean,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		this._logService.info(this._lifecycleLogMessage('attached'));
 		const unsubscribeAll = session.on(event => {
+			this._onEvent.fire(event);
 			if (isProvisionalFusionConversationEvent(event)) {
-				if (event.type === 'tool.execution_start' || event.type === 'tool.execution_complete' || event.type === 'assistant.message') {
-					this._onProvisionalFusionEvent.fire(event);
+				// A phase's message start and whole reasoning add nothing to its deltas and complete message.
+				switch (event.type) {
+					case 'tool.execution_start':
+					case 'tool.execution_complete':
+					case 'assistant.message':
+					case 'assistant.message_delta':
+					case 'assistant.reasoning_delta':
+						this._onProvisionalFusionEvent.fire(event);
 				}
 				return;
 			}
@@ -196,6 +244,11 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onSamplingRequested ??= this._sdkEvent('sampling.requested');
 	}
 
+	private _onSamplingCompleted: Event<SessionEventPayload<'sampling.completed'>> | undefined;
+	get onSamplingCompleted(): Event<SessionEventPayload<'sampling.completed'>> {
+		return this._onSamplingCompleted ??= this._sdkEvent('sampling.completed');
+	}
+
 	private _onIdle: Event<SessionEventPayload<'session.idle'>> | undefined;
 	get onIdle(): Event<SessionEventPayload<'session.idle'>> {
 		return this._onIdle ??= this._sdkEvent('session.idle');
@@ -221,6 +274,11 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onSessionInfo ??= this._sdkEvent('session.info');
 	}
 
+	private _onIndexedSearch: Event<SessionEventPayload<'session.indexed_search'>> | undefined;
+	get onIndexedSearch(): Event<SessionEventPayload<'session.indexed_search'>> {
+		return this._onIndexedSearch ??= this._sdkEvent('session.indexed_search');
+	}
+
 	private _onSessionWarning: Event<SessionEventPayload<'session.warning'>> | undefined;
 	get onSessionWarning(): Event<SessionEventPayload<'session.warning'>> {
 		return this._onSessionWarning ??= this._sdkEvent('session.warning');
@@ -229,6 +287,11 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onSessionModelChange: Event<SessionEventPayload<'session.model_change'>> | undefined;
 	get onSessionModelChange(): Event<SessionEventPayload<'session.model_change'>> {
 		return this._onSessionModelChange ??= this._sdkEvent('session.model_change');
+	}
+
+	private _onSessionModelDeselected: Event<SessionEventPayload<'session.model_deselected'>> | undefined;
+	get onSessionModelDeselected(): Event<SessionEventPayload<'session.model_deselected'>> {
+		return this._onSessionModelDeselected ??= this._sdkEvent('session.model_deselected');
 	}
 
 	private _onAutoModeResolved: Event<SessionEventPayload<'session.auto_mode_resolved'>> | undefined;
@@ -316,6 +379,11 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onTurnEnd ??= this._sdkEvent('assistant.turn_end');
 	}
 
+	private _onTaskComplete: Event<SessionEventPayload<'session.task_complete'>> | undefined;
+	get onTaskComplete(): Event<SessionEventPayload<'session.task_complete'>> {
+		return this._onTaskComplete ??= this._sdkEvent('session.task_complete');
+	}
+
 	private _onUsage: Event<SessionEventPayload<'assistant.usage'>> | undefined;
 	get onUsage(): Event<SessionEventPayload<'assistant.usage'>> {
 		return this._onUsage ??= this._sdkEvent('assistant.usage');
@@ -336,9 +404,9 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onToolUserRequested ??= this._sdkEvent('tool.user_requested');
 	}
 
-	private _onToolPartialResult: Event<SessionEventPayload<'tool.execution_partial_result'>> | undefined;
-	get onToolPartialResult(): Event<SessionEventPayload<'tool.execution_partial_result'>> {
-		return this._onToolPartialResult ??= this._sdkEvent('tool.execution_partial_result');
+	private _onToolShellOutput: Event<SessionEventPayload<'tool.shell_output'>> | undefined;
+	get onToolShellOutput(): Event<SessionEventPayload<'tool.shell_output'>> {
+		return this._onToolShellOutput ??= this._sdkEvent('tool.shell_output');
 	}
 
 	private _onToolProgress: Event<SessionEventPayload<'tool.execution_progress'>> | undefined;
@@ -401,14 +469,31 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onSessionModeChanged ??= this._sdkEvent('session.mode_changed');
 	}
 
+	private _onSkillsLoaded: Event<SessionEventPayload<'session.skills_loaded'>> | undefined;
+	get onSkillsLoaded(): Event<SessionEventPayload<'session.skills_loaded'>> {
+		return this._onSkillsLoaded ??= this._sdkEvent('session.skills_loaded');
+	}
+
 	private _onMcpServersLoaded: Event<SessionEventPayload<'session.mcp_servers_loaded'>> | undefined;
 	get onMcpServersLoaded(): Event<SessionEventPayload<'session.mcp_servers_loaded'>> {
 		return this._onMcpServersLoaded ??= this._sdkEvent('session.mcp_servers_loaded');
 	}
 
+	private _onCustomAgentsUpdated: Event<SessionEventPayload<'session.custom_agents_updated'>> | undefined;
+	get onCustomAgentsUpdated(): Event<SessionEventPayload<'session.custom_agents_updated'>> {
+		return this._onCustomAgentsUpdated ??= this._sdkEvent('session.custom_agents_updated');
+	}
+
 	private _onMcpServerStatusChanged: Event<SessionEventPayload<'session.mcp_server_status_changed'>> | undefined;
 	get onMcpServerStatusChanged(): Event<SessionEventPayload<'session.mcp_server_status_changed'>> {
 		return this._onMcpServerStatusChanged ??= this._sdkEvent('session.mcp_server_status_changed');
+	}
+
+	private _onMcpServerToolsLoaded: Event<ICopilotMcpServerToolsLoadedEvent> | undefined;
+	/** Fires once per connection when the server's tools become available. */
+	get onMcpServerToolsLoaded(): Event<ICopilotMcpServerToolsLoadedEvent> {
+		// Newer runtimes emit this before the bundled SDK types know about it.
+		return this._onMcpServerToolsLoaded ??= this._sdkEvent(mcpServerToolsLoadedEventType) as unknown as Event<ICopilotMcpServerToolsLoadedEvent>;
 	}
 
 	private _onMcpOAuthCompleted: Event<SessionEventPayload<'mcp.oauth_completed'>> | undefined;
@@ -424,6 +509,36 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onBackgroundTasksChanged: Event<SessionEventPayload<'session.background_tasks_changed'>> | undefined;
 	get onBackgroundTasksChanged(): Event<SessionEventPayload<'session.background_tasks_changed'>> {
 		return this._onBackgroundTasksChanged ??= this._sdkEvent('session.background_tasks_changed');
+	}
+
+	private _onExtensionsLoaded: Event<SessionEventPayload<'session.extensions_loaded'>> | undefined;
+	get onExtensionsLoaded(): Event<SessionEventPayload<'session.extensions_loaded'>> {
+		return this._onExtensionsLoaded ??= this._sdkEvent('session.extensions_loaded');
+	}
+
+	private _onCanvasRegistryChanged: Event<SessionEventPayload<'session.canvas.registry_changed'>> | undefined;
+	get onCanvasRegistryChanged(): Event<SessionEventPayload<'session.canvas.registry_changed'>> {
+		return this._onCanvasRegistryChanged ??= this._sdkEvent('session.canvas.registry_changed');
+	}
+
+	private _onCanvasOpened: Event<SessionEventPayload<'session.canvas.opened'>> | undefined;
+	get onCanvasOpened(): Event<SessionEventPayload<'session.canvas.opened'>> {
+		return this._onCanvasOpened ??= this._sdkEvent('session.canvas.opened');
+	}
+
+	private _onCanvasRecorded: Event<SessionEventPayload<'session.canvas.recorded'>> | undefined;
+	get onCanvasRecorded(): Event<SessionEventPayload<'session.canvas.recorded'>> {
+		return this._onCanvasRecorded ??= this._sdkEvent('session.canvas.recorded');
+	}
+
+	private _onCanvasClosed: Event<SessionEventPayload<'session.canvas.closed'>> | undefined;
+	get onCanvasClosed(): Event<SessionEventPayload<'session.canvas.closed'>> {
+		return this._onCanvasClosed ??= this._sdkEvent('session.canvas.closed');
+	}
+
+	private _onCanvasUnavailable: Event<SessionEventPayload<'session.canvas.unavailable'>> | undefined;
+	get onCanvasUnavailable(): Event<SessionEventPayload<'session.canvas.unavailable'>> {
+		return this._onCanvasUnavailable ??= this._sdkEvent('session.canvas.unavailable');
 	}
 
 	private _onCommandsChanged: Event<SessionEventPayload<'commands.changed'>> | undefined;

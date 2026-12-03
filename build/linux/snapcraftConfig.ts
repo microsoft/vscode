@@ -26,10 +26,6 @@ export function getSnapcraftConfig(arch: string, base: SnapBase) {
 			snapArchitecture = 'arm64';
 			multiarch = 'aarch64-linux-gnu';
 			break;
-		case 'armhf':
-			snapArchitecture = 'armhf';
-			multiarch = 'arm-linux-gnueabihf';
-			break;
 		default:
 			throw new Error(`Unsupported Snap architecture: ${arch}`);
 	}
@@ -47,7 +43,10 @@ export function getSnapcraftConfig(arch: string, base: SnapBase) {
 		atk: usesTime64Packages ? 'libatk1.0-0t64' : 'libatk1.0-0',
 		atspi: usesTime64Packages ? 'libatspi2.0-0t64' : 'libatspi2.0-0',
 		curl: usesTime64Packages ? 'libcurl4t64' : 'libcurl4',
+		glut: usesTime64Packages ? 'libglut3.12' : 'freeglut3',
 		glib: usesTime64Packages ? 'libglib2.0-0t64' : 'libglib2.0-0',
 		gtk: usesTime64Packages ? 'libgtk-3-0t64' : 'libgtk-3-0',
+		decorGtk: usesTime64Packages ? '      - libdecor-0-plugin-1-gtk\n' : '',
+		pipewire: usesTime64Packages ? 'libpipewire-0.3-0t64' : 'libpipewire-0.3-0',
 	};
 }

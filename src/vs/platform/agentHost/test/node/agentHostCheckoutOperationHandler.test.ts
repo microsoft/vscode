@@ -13,9 +13,9 @@ import { CheckoutBlockedByLocalChangesError, IAgentHostGitService } from '../../
 import { buildUncommittedChangesetUri } from '../../common/changesetUri.js';
 import { CheckoutOperationPreAction, checkoutOperationMeta } from '../../common/meta/agentCheckoutOperationMeta.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
-import { buildChatUri, SessionStatus } from '../../common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostCheckoutOperationHandler } from '../../node/agentHostCheckoutOperationHandler.js';
-import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 
 suite('AgentHostCheckoutOperationHandler', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -32,10 +32,11 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			createdAt: new Date(1).toISOString(),
 			modifiedAt: new Date(1).toISOString(),
 			workingDirectories: [workingDirectory.toString()],
+			defaultChat: buildDefaultChatUri(session.toString()),
 		});
 		const peer = buildChatUri(session.toString(), 'peer');
 		const peerWorkingDirectory = URI.file('/peer-repo');
-		stateManager.addChat(session.toString(), peer, { workingDirectories: [peerWorkingDirectory.toString()] });
+		stateManager.addChat(session.toString(), peer, creationTimeChatStorageResource(session.toString(), peer, buildDefaultChatUri(session.toString())), { workingDirectories: [peerWorkingDirectory.toString()] });
 		const gitCalls: string[] = [];
 		const gitService = new class extends mock<IAgentHostGitService>() {
 			declare readonly _serviceBrand: undefined;
@@ -54,10 +55,8 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				gitCalls.push(`checkout:${resource.toString()}:${treeish}`);
 			}
 		}();
-		const refreshedSessions: string[] = [];
 		const handler = new AgentHostCheckoutOperationHandler(
 			sessionKey => stateManager.getSessionState(sessionKey),
-			async sessionKey => { refreshedSessions.push(sessionKey); },
 			gitService,
 			new NullLogService(),
 			stateManager,
@@ -91,7 +90,6 @@ suite('AgentHostCheckoutOperationHandler', () => {
 
 		assert.deepStrictEqual({
 			gitCalls,
-			refreshedSessions,
 			message: result.message,
 			optionErrorCode: optionError?.code,
 			missingBranchErrorCode: missingBranchError?.code,
@@ -101,7 +99,6 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				`checkout:${peerWorkingDirectory.toString()}:dev`,
 				`branchExists:${workingDirectory.toString()}:missing`,
 			],
-			refreshedSessions: [peer],
 			message: { markdown: 'Checked out branch `dev`.' },
 			optionErrorCode: JsonRpcErrorCodes.InvalidParams,
 			missingBranchErrorCode: JsonRpcErrorCodes.InvalidParams,
@@ -120,6 +117,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			createdAt: new Date(1).toISOString(),
 			modifiedAt: new Date(1).toISOString(),
 			workingDirectories: [workingDirectory.toString()],
+			defaultChat: buildDefaultChatUri(session.toString()),
 		});
 		const gitCalls: string[] = [];
 		const gitService = new class extends mock<IAgentHostGitService>() {
@@ -148,10 +146,8 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				}
 			}
 		}();
-		const refreshedSessions: string[] = [];
 		const handler = new AgentHostCheckoutOperationHandler(
 			sessionKey => stateManager.getSessionState(sessionKey),
-			async sessionKey => { refreshedSessions.push(sessionKey); },
 			gitService,
 			new NullLogService(),
 			stateManager,
@@ -178,7 +174,6 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				data: dirtyError?.data,
 			},
 			gitCalls,
-			refreshedSessions,
 			messages: [stashResult.message, commitResult.message],
 		}, {
 			dirtyError: {
@@ -195,7 +190,6 @@ suite('AgentHostCheckoutOperationHandler', () => {
 				`commitAll:${workingDirectory.toString()}:WIP: Save changes before checking out dev`,
 				`checkout:${workingDirectory.toString()}:dev`,
 			],
-			refreshedSessions: [session.toString(), session.toString()],
 			messages: [
 				{ markdown: 'Checked out branch `dev`.' },
 				{ markdown: 'Checked out branch `dev`.' },
@@ -215,6 +209,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			createdAt: new Date(1).toISOString(),
 			modifiedAt: new Date(1).toISOString(),
 			workingDirectories: [workingDirectory.toString()],
+			defaultChat: buildDefaultChatUri(session.toString()),
 		});
 		const gitService = new class extends mock<IAgentHostGitService>() {
 			declare readonly _serviceBrand: undefined;
@@ -229,7 +224,6 @@ suite('AgentHostCheckoutOperationHandler', () => {
 		}();
 		const handler = new AgentHostCheckoutOperationHandler(
 			sessionKey => stateManager.getSessionState(sessionKey),
-			() => { },
 			gitService,
 			new NullLogService(),
 			stateManager,

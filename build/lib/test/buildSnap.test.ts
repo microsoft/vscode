@@ -9,7 +9,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, suite, test } from 'node:test';
-import { copyrightFilter } from '../../filters.ts';
 import { getSnapBase, getSnapcraftConfig } from '../../linux/snapcraftConfig.ts';
 
 const buildScript = path.resolve(import.meta.dirname, '../../azure-pipelines/linux/build-snap.sh');
@@ -44,15 +43,6 @@ suite('Linux Snap packaging', { skip: process.platform !== 'linux' }, () => {
 		fs.writeFileSync(path.join(bin, 'sudo'), `#!/bin/sh
 set -eu
 printf '%s\\n' "$@" > "$TEST_DOCKER_ARGS"
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "--output" ]; then
-    shift
-    output=$1
-  fi
-  shift
-done
-printf snap > "$TEST_SNAP_SOURCE/\${output##*/}"
-echo "Packed snap"
 `, { mode: 0o755 });
 		return bin;
 	}
@@ -162,10 +152,11 @@ echo "Packed snap"
 						SNAP_VERSION: 'test',
 						SNAP_ARCH: arch,
 						XDG_RUNTIME_DIR: runtime,
+						DISABLE_WAYLAND: '',
 					}
 				});
 
-				assert.deepStrictEqual([result.status, result.stdout.trim()], [0, `${multiarch}\n--ozone-platform=x11`]);
+				assert.deepStrictEqual([result.status, result.stdout.trim()], [0, multiarch]);
 			});
 		}
 	}
@@ -210,7 +201,7 @@ echo "Packed snap"
 		const root = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/product-build.yml'), 'utf8');
 		const template = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/product-build-template.yml'), 'utf8');
 		const variables = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/product-build-variables.yml'), 'utf8');
-		const jobs = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/linux/product-build-linux-jobs.yml'), 'utf8');
+		const jobs = fs.readFileSync(path.resolve(import.meta.dirname, '../../azure-pipelines/linux/product-build-linux.yml'), 'utf8');
 		const packageSteps = fs.readFileSync(packageTemplate, 'utf8');
 		const stageFlag = 'or(eq(parameters.VSCODE_BUILD_LINUX_ARM64, true), eq(parameters.VSCODE_BUILD_LINUX_SNAP, true))';
 		const baseParameter = 'VSCODE_SNAP_BASE: ${{ parameters.VSCODE_SNAP_BASE }}';
@@ -219,8 +210,8 @@ echo "Packed snap"
 		assert.deepStrictEqual({
 			mainArm64Stage: root.includes(stageFlag),
 			sharedArm64Stage: variables.includes(stageFlag),
-			mainProductStages: ['build/azure-pipelines/linux/product-build-linux-jobs.yml@self', baseParameter, snapFlag].every(value => root.split(value).length >= 3),
-			templateProductStages: ['linux/product-build-linux-jobs.yml@self', baseParameter, snapFlag].every(value => template.split(value).length >= 3),
+			mainProductStages: ['linux/product-build-linux.yml@self', baseParameter, snapFlag].every(value => root.split(value).length >= 3),
+			templateProductStages: ['linux/product-build-linux.yml@self', baseParameter, snapFlag].every(value => template.split(value).length >= 3),
 			signJob: jobs.includes(baseParameter) && jobs.includes(snapFlag) && jobs.includes('product-build-linux-package.yml@self'),
 			packageSteps: packageSteps.includes(baseParameter) && packageSteps.includes('Build snap package')
 		}, {
@@ -233,12 +224,12 @@ echo "Packed snap"
 		});
 	});
 
-	test('excludes Apt sources from the TypeScript copyright header check', () => {
-		assert.deepStrictEqual([
-			'!build/azure-pipelines/linux/snapcraft-apt-retries.conf',
-			'!build/azure-pipelines/linux/snapcraft-ubuntu-*.list',
-			'!build/azure-pipelines/linux/snapcraft-ubuntu-*.sources'
-		].filter(pattern => !copyrightFilter.includes(pattern)), []);
+	test('extracts OpenSSL after preparing the Snap source', () => {
+		const packageSteps = fs.readFileSync(packageTemplate, 'utf8');
+		const prepare = packageSteps.indexOf('pnpm run gulp "vscode-linux-$(VSCODE_ARCH)-prepare-snap"');
+		const extract = packageSteps.indexOf('tar -xzf $(Build.ArtifactStagingDirectory)/vscode-internal-openssl-prebuilt-0.0.11.tgz');
+		const pack = packageSteps.indexOf('./build/azure-pipelines/linux/build-snap.sh');
+		assert.ok(prepare >= 0 && prepare < extract && extract < pack);
 	});
 
 	test('prevents publishing and releasing core22 product builds', () => {
@@ -248,7 +239,7 @@ echo "Packed snap"
 		const gate = 'or(eq(parameters.VSCODE_BUILD_LINUX_SNAP, false), eq(parameters.VSCODE_SNAP_BASE, \'core24\'))';
 
 		assert.deepStrictEqual({
-			productPublish: root.includes(`value: \${{ and(eq(parameters.VSCODE_PUBLISH, true), eq(variables.VSCODE_CIBUILD, false), ${gate}) }}`),
+			productPublish: root.includes(`value: \${{ and(eq(variables.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true), ${gate}) }}`),
 			sharedPublish: sharedVariables.includes(`value: \${{ and(eq(parameters.VSCODE_PUBLISH, true), eq(variables.VSCODE_CIBUILD, false), ${gate}) }}`),
 			rejectProductPublish: root.includes('Core22 Snap builds require VSCODE_PUBLISH=false and VSCODE_RELEASE=false.'),
 			rejectTemplatePublish: template.includes('Core22 Snap builds require VSCODE_PUBLISH=false and VSCODE_RELEASE=false.'),
@@ -266,17 +257,17 @@ echo "Packed snap"
 
 	test('selects staged desktop libraries for each Ubuntu base', () => {
 		const packages = (base: 'core22' | 'core24' | 'core26') => {
-			const { asound, atkBridge, atk, atspi, curl, glib, gtk } = getSnapcraftConfig('arm64', base);
-			return [asound, atkBridge, atk, atspi, curl, glib, gtk];
+			const { asound, atkBridge, atk, atspi, curl, glib, gtk, glut, decorGtk, pipewire } = getSnapcraftConfig('arm64', base);
+			return [asound, atkBridge, atk, atspi, curl, glib, gtk, glut, decorGtk, pipewire];
 		};
-		const t64Packages = ['libasound2t64', 'libatk-bridge2.0-0t64', 'libatk1.0-0t64', 'libatspi2.0-0t64', 'libcurl4t64', 'libglib2.0-0t64', 'libgtk-3-0t64'];
+		const t64Packages = ['libasound2t64', 'libatk-bridge2.0-0t64', 'libatk1.0-0t64', 'libatspi2.0-0t64', 'libcurl4t64', 'libglib2.0-0t64', 'libgtk-3-0t64', 'libglut3.12', '      - libdecor-0-plugin-1-gtk\n', 'libpipewire-0.3-0t64'];
 
 		assert.deepStrictEqual({
 			core22: packages('core22'),
 			core24: packages('core24'),
 			core26: packages('core26')
 		}, {
-			core22: ['libasound2', 'libatk-bridge2.0-0', 'libatk1.0-0', 'libatspi2.0-0', 'libcurl4', 'libglib2.0-0', 'libgtk-3-0'],
+			core22: ['libasound2', 'libatk-bridge2.0-0', 'libatk1.0-0', 'libatspi2.0-0', 'libcurl4', 'libglib2.0-0', 'libgtk-3-0', 'freeglut3', '', 'libpipewire-0.3-0'],
 			core24: t64Packages,
 			core26: t64Packages
 		});
@@ -326,8 +317,11 @@ echo "Packed snap"
 					'@@LIBATK@@': config.atk,
 					'@@LIBATSPI@@': config.atspi,
 					'@@LIBCURL@@': config.curl,
+					'@@LIBGLUT@@': config.glut,
 					'@@LIBGLIB@@': config.glib,
 					'@@LIBGTK@@': config.gtk,
+					'@@LIBDECOR_GTK@@': config.decorGtk,
+					'@@LIBPIPEWIRE@@': config.pipewire,
 				};
 				const manifest = Object.entries(replacements).reduce((text, [token, value]) => text.replaceAll(token, value), template);
 
@@ -351,43 +345,12 @@ echo "Packed snap"
 		}
 	}
 
-	for (const [base, release, sourceExtension, target] of [
-		['core22', '22', 'list', '/etc/apt/sources.list'],
-		['core24', '24', 'sources', '/etc/apt/sources.list.d/ubuntu.sources']
-	]) {
+	for (const base of ['core22', 'core24']) {
 		for (const [arch, snapArch, binaryInfo] of [
 			['x64', 'amd64', 'ELF 64-bit LSB executable, x86-64'],
 			['arm64', 'arm64', 'ELF 64-bit LSB executable, ARM aarch64']
 		]) {
-			test(`uses the Ubuntu ${release}.04 ${snapArch} package mirror and security updates`, () => {
-				const sources = fs.readFileSync(path.resolve(import.meta.dirname, `../../azure-pipelines/linux/snapcraft-ubuntu-${release}-${snapArch}.${sourceExtension}`), 'utf8');
-				const mirror = snapArch === 'arm64' ? 'http://azure.ports.ubuntu.com/ubuntu-ports' : 'http://azure.archive.ubuntu.com/ubuntu';
-				const securityMirror = snapArch === 'arm64' ? mirror : 'http://security.ubuntu.com/ubuntu';
-
-				if (base === 'core22') {
-					assert.deepStrictEqual(sources.split('\n').filter(line => line.startsWith('deb ')), [
-						`deb ${mirror} jammy main restricted universe multiverse`,
-						`deb ${mirror} jammy-updates main restricted universe multiverse`,
-						`deb ${mirror} jammy-backports main restricted universe multiverse`,
-						`deb ${securityMirror} jammy-security main restricted universe multiverse`
-					]);
-				} else {
-					assert.deepStrictEqual(sources.split('\n').filter(line => /^(?:Types|URIs|Suites|Components|Signed-By): /.test(line)), [
-						'Types: deb',
-						`URIs: ${mirror}`,
-						'Suites: noble noble-updates noble-backports',
-						'Components: main universe restricted multiverse',
-						'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg',
-						'Types: deb',
-						`URIs: ${securityMirror}`,
-						'Suites: noble-security',
-						'Components: main universe restricted multiverse',
-						'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg'
-					]);
-				}
-			});
-
-			test(`packs ${base} ${arch} with the matching platform and Apt sources`, () => {
+			test(`uses a matching ${base} ${arch} builder`, () => {
 				const source = prepareSource(arch, base);
 				const bin = installMocks();
 				const argsFile = path.join(root, 'docker-args');
@@ -408,18 +371,16 @@ echo "Packed snap"
 
 				assert.strictEqual(result.status, 0, result.stderr);
 				const args = fs.readFileSync(argsFile, 'utf8');
-				const imageDigest = base === 'core22'
-					? 'f664b5db4deeea6847a341e1a47627b7b9a245a0de4ca7f8f061f3b2bc9b4d5a'
-					: '0443273552768a3230c2ede3aa47e567da0242bfbb0a7bb1283093208c404a0c';
+				const image = base === 'core22'
+					? 'ghcr.io/canonical/snapcraft:9_core22@sha256:0eaca5095427dd9e13a1a31d1da4bd89e33568df00dfdd765b8164f1a8bc4500'
+					: arch === 'x64'
+						? 'vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:a6f7a226c224c732e590707c03b838d4e55bc38fd6d30dee774bdf151aa334e2'
+						: 'ghcr.io/canonical/snapcraft:9_core24@sha256:cbbfaf9a1efb900d089fd0aa9d1dd158ee82439986c24c221a3d7c21c80e792b';
 				assert.deepStrictEqual({
 					platform: args.includes(`--platform\nlinux/${snapArch}\n`),
-					aptSources: args.includes(`snapcraft-ubuntu-${release}-${snapArch}.${sourceExtension},dst=${target},readonly`),
-					builder: args.includes(`ghcr.io/canonical/snapcraft:8_${base}@sha256:${imageDigest}`),
+					builder: args.includes(image),
 					crossBuild: args.includes('--target-arch')
-				}, { platform: true, aptSources: true, builder: true, crossBuild: false });
-				assert.match(args, /--destructive-mode\n--output\n\/project\/code-insider-/);
-				const files = fs.readdirSync(path.dirname(source)).filter(file => file.endsWith('.snap'));
-				assert.deepStrictEqual(files.map(file => file.replace(/-\d+\.snap$/, '')), [`code-insider-${arch}`]);
+				}, { platform: true, builder: true, crossBuild: false });
 			});
 		}
 	}

@@ -8,7 +8,6 @@
 
 // List of all API proposals we depend on
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.activeComment.d.ts" />
-/// <reference path="../../../../src/vscode-dts/vscode.proposed.agentSessionsWorkspace.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.aiRelatedInformation.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.aiSettingsSearch.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.aiTextSearchProvider.d.ts" />
@@ -49,6 +48,7 @@
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.inlineCompletionsAdditions.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.interactive.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.languageModelCapabilities.d.ts" />
+/// <reference path="../../../../src/vscode-dts/vscode.proposed.languageModelRateLimit.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.languageModelSystem.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.languageModelThinkingPart.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.languageModelToolResultAudience.d.ts" />
@@ -57,6 +57,8 @@
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.mcpServerDefinitions.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.newSymbolNamesProvider.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.resolvers.d.ts" />
+/// <reference path="../../../../src/vscode-dts/vscode.proposed.speech.d.ts" />
+/// <reference path="../../../../src/vscode-dts/vscode.proposed.structuralDiff.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.tabInputMultiDiff.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.taskExecutionTerminal.d.ts" />
 /// <reference path="../../../../src/vscode-dts/vscode.proposed.taskProblemMatcherStatus.d.ts" />

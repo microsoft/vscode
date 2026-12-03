@@ -149,15 +149,6 @@ export function toAgentHostCompletionVariableEntry(kind: AgentHostCompletionRefe
 	};
 }
 
-export function toAgentHostCompletionVariableEntryFromMetadata(kind: AgentHostCompletionReferenceKind, name: string, _meta: Record<string, unknown> | undefined): IGenericChatRequestVariableEntry & { value: IAgentHostCompletionVariableValue } {
-	switch (kind) {
-		case AgentHostCompletionReferenceKind.Skill:
-			return toAgentHostCompletionVariableEntry(kind, name, typeof _meta?.uri === 'string' ? _meta.uri : undefined, _meta);
-		case AgentHostCompletionReferenceKind.Command:
-			return toAgentHostCompletionVariableEntry(kind, name, typeof _meta?.command === 'string' ? _meta.command : undefined, _meta);
-	}
-}
-
 export function getAgentHostCompletionReferenceKind(entry: IChatRequestVariableEntry): AgentHostCompletionReferenceKind | undefined {
 	if (entry.kind !== 'generic') {
 		return undefined;
@@ -190,6 +181,7 @@ export function isAgentHostCompletionVariableEntry(entry: IChatRequestVariableEn
 
 export interface IChatRequestDirectoryEntry extends IBaseChatRequestVariableEntry {
 	kind: 'directory';
+	/** Number of supported image files, capped at one above the largest known model limit. */
 	imageCount?: number;
 }
 
@@ -206,6 +198,7 @@ export const enum OmittedState {
 
 const CLAUDE_MESSAGES_MAX_IMAGES_PER_REQUEST = 20;
 const GEMINI_MAX_IMAGES_PER_REQUEST = 10;
+export const MAX_IMAGE_ATTACHMENT_LIMIT = Math.max(CLAUDE_MESSAGES_MAX_IMAGES_PER_REQUEST, GEMINI_MAX_IMAGES_PER_REQUEST);
 
 /**
  * Returns the image-attachment limit for the selected model.
@@ -569,6 +562,8 @@ export interface IChatRequestDebugEventsVariableEntry extends IBaseChatRequestVa
 	readonly sessionResource: URI;
 }
 
+export const ChatSessionReferenceVariableId = 'vscode.sessionReference';
+
 export interface IChatRequestSessionReferenceVariableEntry extends IBaseChatRequestVariableEntry {
 	readonly kind: 'sessionReference';
 	readonly value: URI;
@@ -729,6 +724,21 @@ export function chatReferenceVariableEntryFromDynamicValue(value: IChatReference
 	};
 }
 
+/**
+ * A link to an agent session in the chat input, which its inline attachment
+ * pill shows as the session's title and status. The pill is derived from the
+ * link's text and is not attached to the request: the prompt keeps the link.
+ */
+export interface IChatRequestSessionLinkVariableEntry extends IBaseChatRequestVariableEntry {
+	readonly kind: 'sessionLink';
+	/** The `agent-host-session://` link that opens the session, which the link in the input carries. */
+	readonly value: URI;
+}
+
+export function isSessionLinkVariableEntry(entry: IChatRequestVariableEntry): entry is IChatRequestSessionLinkVariableEntry {
+	return entry.kind === 'sessionLink';
+}
+
 export type IChatRequestVariableEntry = IGenericChatRequestVariableEntry | IChatRequestImplicitVariableEntry | IChatRequestPasteVariableEntry
 	| ISymbolVariableEntry | ICommandResultVariableEntry | IDiagnosticVariableEntry | IImageVariableEntry
 	| IChatRequestToolEntry | IChatRequestToolSetEntry
@@ -737,7 +747,7 @@ export type IChatRequestVariableEntry = IGenericChatRequestVariableEntry | IChat
 	| ISCMHistoryItemVariableEntry | ISCMHistoryItemChangeVariableEntry | ISCMHistoryItemChangeRangeVariableEntry | ITerminalVariableEntry
 	| IChatRequestStringVariableEntry | IChatRequestWorkspaceVariableEntry | IDebugVariableEntry | IAgentFeedbackVariableEntry
 	| IChatRequestDebugEventsVariableEntry | IChatRequestSessionReferenceVariableEntry | IBrowserViewVariableEntry | IChatRequestChatReferenceVariableEntry
-	| IChatRequestTranscriptContextVariableEntry;
+	| IChatRequestTranscriptContextVariableEntry | IChatRequestSessionLinkVariableEntry;
 
 export namespace IChatRequestVariableEntry {
 
@@ -855,10 +865,6 @@ export function isTerminalVariableEntry(obj: IChatRequestVariableEntry): obj is 
 	return obj.kind === 'terminalCommand';
 }
 
-export function isDebugVariableEntry(obj: IChatRequestVariableEntry): obj is IDebugVariableEntry {
-	return obj.kind === 'debugVariable';
-}
-
 export function isAgentFeedbackVariableEntry(obj: IChatRequestVariableEntry): obj is IAgentFeedbackVariableEntry {
 	return obj.kind === 'agentFeedback';
 }
@@ -907,10 +913,6 @@ export function isNotebookOutputVariableEntry(obj: IChatRequestVariableEntry): o
 
 export function isElementVariableEntry(obj: IChatRequestVariableEntry): obj is IElementVariableEntry {
 	return obj.kind === 'element';
-}
-
-export function isDiagnosticsVariableEntry(obj: IChatRequestVariableEntry): obj is IDiagnosticVariableEntry {
-	return obj.kind === 'diagnostic';
 }
 
 export function isChatRequestFileEntry(obj: IChatRequestVariableEntry): obj is IChatRequestFileEntry {

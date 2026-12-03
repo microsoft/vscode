@@ -12,7 +12,7 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { AgentHostSdkSandboxEnabledSettingId, AgentHostSdkSandboxWindowsEnabledSettingId, IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostCustomTerminalToolEnabledSettingId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostConnectionsService } from '../../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
@@ -23,7 +23,11 @@ import { IAgentSubscription } from '../../../../../../platform/agentHost/common/
 import type { ActionEnvelope, IRootConfigChangedAction, INotification, SessionAction, TerminalAction, ClientAnnotationsAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
+import { IPathService } from '../../../../../../platform/path/common/pathService.js';
+import { writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { TestPathService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AgentHostSandboxForwarder } from '../../browser/agentHostSandboxForwarder.js';
 
 // ---- Mocks ------------------------------------------------------------------
@@ -139,7 +143,7 @@ class MockRemoteAgentHostService extends mock<IRemoteAgentHostService>() {
 
 // ---- Helpers ----------------------------------------------------------------
 
-function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}): RootState {
+function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}, sandboxProfile?: Record<string, unknown>): RootState {
 	return {
 		agents: [],
 		config: {
@@ -147,9 +151,13 @@ function rootStateWithSandboxSchema(sandbox: Record<string, unknown> = {}): Root
 				type: 'object',
 				properties: {
 					[AgentHostSandboxConfigKey.Sandbox]: { type: 'object', title: 'Agent Sandbox' },
+					...(sandboxProfile !== undefined ? { [AgentHostSandboxConfigKey.SandboxProfile]: { type: 'object', title: 'Sandbox Profile' } } : undefined),
 				},
 			},
-			values: { [AgentHostSandboxConfigKey.Sandbox]: sandbox },
+			values: {
+				[AgentHostSandboxConfigKey.Sandbox]: sandbox,
+				...(sandboxProfile !== undefined ? { [AgentHostSandboxConfigKey.SandboxProfile]: sandboxProfile } : undefined),
+			},
 		},
 	};
 }
@@ -173,28 +181,30 @@ interface ITestSetup {
 	local: MockAgentHostService;
 	remote: MockRemoteAgentHostService;
 	configurationService: TestConfigurationService;
+	storageService: InMemoryStorageService;
 }
 
-function setup(disposables: DisposableStore, configValues: Record<string, unknown> = {}): ITestSetup {
+function setup(disposables: DisposableStore, configValues: Record<string, unknown> = {}, configurationService = new TestConfigurationService({
+	[AgentHostCustomTerminalToolEnabledSettingId]: false,
+	...configValues,
+})): ITestSetup {
 	const instantiationService = disposables.add(new TestInstantiationService());
 	const local = new MockAgentHostService();
 	disposables.add({ dispose: () => local.dispose() });
 	const remote = new MockRemoteAgentHostService();
 	disposables.add({ dispose: () => remote.dispose() });
-	const configurationService = new TestConfigurationService({
-		[AgentHostCustomTerminalToolEnabledSettingId]: false,
-		...configValues,
-	});
-
+	const storageService = disposables.add(new InMemoryStorageService());
 	instantiationService.stub(IAgentHostService, local);
 	instantiationService.stub(IRemoteAgentHostService, remote);
 	instantiationService.stub(IConfigurationService, configurationService);
 	instantiationService.stub(ILogService, new NullLogService());
+	instantiationService.stub(IPathService, new TestPathService());
+	instantiationService.stub(IStorageService, storageService);
 	const connectionsService = disposables.add(instantiationService.createInstance(AgentHostConnectionsService));
 	instantiationService.stub(IAgentHostConnectionsService, connectionsService);
 
 	const forwarder = disposables.add(instantiationService.createInstance(AgentHostSandboxForwarder));
-	return { forwarder, local, remote, configurationService };
+	return { forwarder, local, remote, configurationService, storageService };
 }
 
 // =============================================================================
@@ -260,6 +270,42 @@ suite('AgentHostSandboxForwarder', () => {
 		}]);
 	});
 
+	test('keeps policy authority out of ordinary local and remote settings forwarding', () => {
+		const setting = AgentSandboxSettingId.AgentSandboxEnabled;
+		const configuration = new class extends TestConfigurationService {
+			required = false;
+			override inspect<T>(key: string) {
+				const inspected = super.inspect<T>(key);
+				return { ...inspected, policyValue: key === setting && this.required ? inspected.value : undefined };
+			}
+		}({ [setting]: AgentSandboxEnabledValue.On });
+		const { local, remote } = setup(disposables, {}, configuration);
+		local.setRootState(rootStateWithSandboxSchema({ enabled: 'on' }));
+		assert.deepStrictEqual(local.dispatched, []);
+
+		const changePolicy = (required: boolean) => {
+			configuration.required = required;
+			configuration.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.DEFAULT,
+				affectsConfiguration: key => key === setting,
+				affectedKeys: new Set([setting]),
+				change: { keys: [setting], overrides: [] },
+			});
+		};
+		changePolicy(true);
+		local.setRootState(rootStateWithSandboxSchema({ enabled: 'on' }));
+		const connection = remote.addConnection('remote.example:9000');
+		connection.setRootState(rootStateWithSandboxSchema());
+		connection.setRootState(rootStateWithSandboxSchema({ enabled: 'on' }));
+		changePolicy(false);
+
+		const expected = [
+			{ type: ActionType.RootConfigChanged, config: { sandbox: { enabled: 'on' } } },
+		];
+		assert.deepStrictEqual(local.dispatched, []);
+		assert.deepStrictEqual(connection.dispatched, expected);
+	});
+
 	test('dispatches to remote connections when they appear', () => {
 		const { remote } = setup(disposables, { [AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On });
 
@@ -270,6 +316,24 @@ suite('AgentHostSandboxForwarder', () => {
 			type: ActionType.RootConfigChanged,
 			config: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
 		}]);
+	});
+
+	test('reconnecting never replaces the sandbox profile another client selected on the host', () => {
+		const { remote } = setup(disposables, { [AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On });
+		const rootState = rootStateWithSandboxSchema();
+		const connection = remote.addConnection('remote.example:9000');
+		connection.setRootState({
+			...rootState,
+			config: {
+				...rootState.config!,
+				values: {
+					...rootState.config!.values,
+					[AgentHostSandboxConfigKey.SandboxProfile]: { id: 'strict', name: 'Strict', sandbox: { allowNetwork: false } },
+				},
+			},
+		});
+
+		assert.deepStrictEqual(connection.dispatched.map(action => action.type === ActionType.RootConfigChanged && { keys: Object.keys(action.config), replace: action.replace }), [{ keys: [AgentHostSandboxConfigKey.Sandbox], replace: undefined }]);
 	});
 
 	test('fans out workbench setting changes to all connected agent hosts', () => {
@@ -314,6 +378,33 @@ suite('AgentHostSandboxForwarder', () => {
 		assert.deepStrictEqual(local.dispatched, []);
 	});
 
+	for (const [key, hostKey] of [
+		[AgentSandboxSettingId.AgentSandboxMcpServers, AgentHostSandboxKey.SandboxMcpServers],
+		[AgentSandboxSettingId.AgentSandboxLspServers, AgentHostSandboxKey.SandboxLspServers],
+		[AgentSandboxSettingId.AgentSandboxAuthenticateGit, AgentHostSandboxKey.AuthenticateGit],
+		[AgentSandboxSettingId.AgentSandboxAuthenticateGh, AgentHostSandboxKey.AuthenticateGh],
+		[AgentSandboxSettingId.AgentSandboxAllowDevToolAccess, AgentHostSandboxKey.AllowDevToolAccess],
+		[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, AgentHostSandboxKey.AllowLocalNetwork],
+	]) {
+		test(`forwards ${key} changes to connected hosts`, async () => {
+			const { local, configurationService } = setup(disposables, { [key]: true });
+			local.setRootState(rootStateWithSandboxSchema());
+			for (const value of [false, true]) {
+				await configurationService.setUserConfiguration(key, value);
+				configurationService.onDidChangeConfigurationEmitter.fire({
+					source: ConfigurationTarget.USER,
+					affectsConfiguration: section => section === key,
+					affectedKeys: new Set([key]),
+					change: { keys: [key], overrides: [] },
+				});
+			}
+			assert.deepStrictEqual(local.dispatched, [true, false, true].map(value => ({
+				type: ActionType.RootConfigChanged,
+				config: { [AgentHostSandboxConfigKey.Sandbox]: { [hostKey]: value } },
+			})));
+		});
+	}
+
 	test('does not push back after initial push when the host updates rootState', () => {
 		const { local } = setup(disposables, { [AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On });
 
@@ -329,6 +420,72 @@ suite('AgentHostSandboxForwarder', () => {
 		local.setRootState(rootStateWithSandboxSchema());
 
 		assert.strictEqual(local.dispatched.length, 1);
+	});
+
+	test('forwards user-configured paths and clears them when reset', async () => {
+		const key = AgentSandboxSettingId.AgentSandboxUserConfiguredPaths;
+		const paths = { readwritePaths: ['C:/work'], readonlyPaths: ['~/reference'], deniedPaths: ['./private'] };
+		const { local, configurationService } = setup(disposables, { [key]: paths });
+		local.setRootState(rootStateWithSandboxSchema());
+		await configurationService.setUserConfiguration(key, {});
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectsConfiguration: section => section === key,
+			affectedKeys: new Set([key]),
+			change: { keys: [key], overrides: [] },
+		});
+		assert.deepStrictEqual(local.dispatched, [paths, {}].map(value => ({
+			type: ActionType.RootConfigChanged,
+			config: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.UserConfiguredPaths]: value } },
+		})));
+	});
+
+	test('forwards credential host maps to local and remote hosts and omits them on reset', async () => {
+		const key = AgentSandboxSettingId.AgentSandboxCredentialEnvVars;
+		const initial = { API_TOKEN: { injectHosts: ['api.example.org'] } };
+		const changed = { OTHER_TOKEN: { injectHosts: ['other.example.org'] } };
+		const { local, remote, configurationService } = setup(disposables, { [key]: initial });
+		const remoteConnection = remote.addConnection('remote.example:9000');
+		for (const connection of [local, remoteConnection]) {
+			connection.setRootState(rootStateWithSandboxSchema());
+		}
+		for (const value of [changed, {}, null]) {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectsConfiguration: section => section === key,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+			});
+			for (const connection of [local, remoteConnection]) {
+				connection.setRootState(rootStateWithSandboxSchema(value === null ? {} : { credentials: { envVars: value } }));
+			}
+		}
+		const expected = [initial, changed, {}, null].map(envVars => ({
+			type: ActionType.RootConfigChanged,
+			config: { sandbox: envVars === null ? {} : { credentials: { envVars } } },
+		}));
+		assert.deepStrictEqual([local.dispatched, remoteConnection.dispatched], [expected, expected]);
+	});
+
+	test('does not forward the removed masked environment variables setting to local or remote hosts', async () => {
+		const key = 'chat.agent.sandbox.maskedEnvironmentVariables';
+		const initial = { envVars: { MY_API_TOKEN: { injectHosts: ['api.example.com'] } } };
+		const changed = { envVars: { MY_API_TOKEN: { injectHosts: ['other.example.com'] } } };
+		const { local, remote, configurationService } = setup(disposables, { [key]: initial });
+		local.setRootState(rootStateWithSandboxSchema());
+		const remoteConnection = remote.addConnection('remote.example:9000');
+		remoteConnection.setRootState(rootStateWithSandboxSchema());
+		for (const value of [changed, {}]) {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectsConfiguration: section => section === key,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+			});
+		}
+		assert.deepStrictEqual([local.dispatched, remoteConnection.dispatched], [[], []]);
 	});
 
 	test('does not re-push to existing connections when a new remote appears', () => {
@@ -371,7 +528,6 @@ suite('AgentHostSandboxForwarder', () => {
 	suite('shared sandbox enablement', () => {
 		for (const [settingId, sandboxKey] of [
 			[AgentSandboxSettingId.AgentSandboxEnabled, AgentHostSandboxKey.Enabled],
-			[AgentSandboxSettingId.AgentSandboxWindowsEnabled, AgentHostSandboxKey.WindowsEnabled],
 		] as const) {
 			for (const enabled of [true, false]) {
 				test(`normalizes ${settingId}=${enabled} for the SDK shell`, () => {
@@ -391,23 +547,19 @@ suite('AgentHostSandboxForwarder', () => {
 			}
 		}
 
-		test('does not forward deprecated SDK enablement settings when general settings are absent', () => {
-			const { local } = setup(disposables, {
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.On,
-				[AgentHostSdkSandboxWindowsEnabledSettingId]: AgentSandboxEnabledValue.On,
-			});
+		test('does not forward sandbox configuration when general settings are absent', () => {
+			const { local } = setup(disposables, {});
 
 			local.setRootState(rootStateWithSandboxSchema());
 
 			assert.deepStrictEqual(local.dispatched, []);
 		});
 
-		test('forwards user values verbatim when customTerminalTool is enabled, regardless of sdkSandbox', () => {
+		test('forwards user values verbatim when customTerminalTool is enabled', () => {
 			const { local } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
 				[AgentSandboxSettingId.AgentSandboxAllowNetwork]: true,
 				[AgentHostCustomTerminalToolEnabledSettingId]: true,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.Off,
 			});
 
 			local.setRootState(rootStateWithSandboxSchema());
@@ -426,11 +578,9 @@ suite('AgentHostSandboxForwarder', () => {
 		test('enables the SDK sandbox on initial connection using the general settings', () => {
 			const { local } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
-				[AgentSandboxSettingId.AgentSandboxWindowsEnabled]: AgentSandboxEnabledValue.Off,
 				[AgentSandboxSettingId.AgentSandboxAllowNetwork]: false,
 				[AgentSandboxSettingId.AgentSandboxLinuxFileSystem]: { denyRead: ['./deniedRead/', '~/.ssh/'], allowRead: [], allowWrite: [], denyWrite: ['./deniedWrite/'] },
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.Off,
 			});
 
 			local.setRootState(rootStateWithSandboxSchema({ [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.Off }));
@@ -440,7 +590,6 @@ suite('AgentHostSandboxForwarder', () => {
 				config: {
 					[AgentHostSandboxConfigKey.Sandbox]: {
 						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
-						[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.Off,
 						[AgentHostSandboxKey.AllowNetwork]: false,
 						[AgentHostSandboxKey.LinuxFileSystem]: { denyRead: ['./deniedRead/', '~/.ssh/'], allowRead: [], allowWrite: [], denyWrite: ['./deniedWrite/'] },
 					},
@@ -448,12 +597,11 @@ suite('AgentHostSandboxForwarder', () => {
 			}]);
 		});
 
-		test('does not let the deprecated SDK setting override disabled sandboxing', () => {
+		test('forwards disabled sandboxing for the SDK shell', () => {
 			const { local } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.Off,
 				[AgentSandboxSettingId.AgentSandboxAllowUnsandboxedCommands]: true,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.On,
 			});
 
 			local.setRootState(rootStateWithSandboxSchema());
@@ -474,7 +622,6 @@ suite('AgentHostSandboxForwarder', () => {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
 				[AgentSandboxSettingId.AgentSandboxAllowNetwork]: true,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.On,
 			});
 
 			local.setRootState(rootStateWithSandboxSchema());
@@ -490,13 +637,10 @@ suite('AgentHostSandboxForwarder', () => {
 			}]);
 		});
 
-		test('enables Windows sandboxing independently of the deprecated SDK settings', () => {
+		test('enables sandboxing with the shared setting', () => {
 			const { local } = setup(disposables, {
-				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.Off,
-				[AgentSandboxSettingId.AgentSandboxWindowsEnabled]: AgentSandboxEnabledValue.On,
+				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.Off,
-				[AgentHostSdkSandboxWindowsEnabledSettingId]: AgentSandboxEnabledValue.Off,
 			});
 
 			local.setRootState(rootStateWithSandboxSchema());
@@ -505,56 +649,47 @@ suite('AgentHostSandboxForwarder', () => {
 				type: ActionType.RootConfigChanged,
 				config: {
 					[AgentHostSandboxConfigKey.Sandbox]: {
-						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.Off,
-						[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
 					},
 				},
 			}]);
 		});
 
-		test('re-dispatches when the general Windows sandbox setting changes', () => {
+		test('re-dispatches when the unified sandbox setting is enabled', () => {
 			const { local, configurationService } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.Off,
-				[AgentSandboxSettingId.AgentSandboxWindowsEnabled]: AgentSandboxEnabledValue.Off,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.Off,
-				[AgentHostSdkSandboxWindowsEnabledSettingId]: AgentSandboxEnabledValue.Off,
 			});
 			local.setRootState(rootStateWithSandboxSchema({
 				[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.Off,
-				[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.Off,
 			}));
 			assert.deepStrictEqual(local.dispatched, []);
 
-			configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxWindowsEnabled, AgentSandboxEnabledValue.On);
+			configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, AgentSandboxEnabledValue.On);
 			configurationService.onDidChangeConfigurationEmitter.fire({
 				source: ConfigurationTarget.USER,
-				affectsConfiguration: key => key === AgentSandboxSettingId.AgentSandboxWindowsEnabled,
-				affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxWindowsEnabled]),
-				change: { keys: [AgentSandboxSettingId.AgentSandboxWindowsEnabled], overrides: [] },
+				affectsConfiguration: key => key === AgentSandboxSettingId.AgentSandboxEnabled,
+				affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxEnabled]),
+				change: { keys: [AgentSandboxSettingId.AgentSandboxEnabled], overrides: [] },
 			});
 
 			assert.deepStrictEqual(local.dispatched, [{
 				type: ActionType.RootConfigChanged,
 				config: {
 					[AgentHostSandboxConfigKey.Sandbox]: {
-						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.Off,
-						[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.On,
+						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
 					},
 				},
 			}]);
 		});
 
-		test('re-dispatches when general sandboxing is disabled even if the deprecated SDK setting is on', () => {
+		test('re-dispatches when general sandboxing is disabled', () => {
 			const { local, configurationService } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
-				[AgentSandboxSettingId.AgentSandboxWindowsEnabled]: AgentSandboxEnabledValue.Off,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.On,
 			});
 			local.setRootState(rootStateWithSandboxSchema({
 				[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
-				[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.Off,
 			}));
 			assert.deepStrictEqual(local.dispatched, []);
 
@@ -571,7 +706,6 @@ suite('AgentHostSandboxForwarder', () => {
 				config: {
 					[AgentHostSandboxConfigKey.Sandbox]: {
 						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.Off,
-						[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.Off,
 					},
 				},
 			}]);
@@ -580,13 +714,10 @@ suite('AgentHostSandboxForwarder', () => {
 		test('forwards the separate allowNetwork policy when SDK sandboxing is on', () => {
 			const { local, configurationService } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
-				[AgentSandboxSettingId.AgentSandboxWindowsEnabled]: AgentSandboxEnabledValue.Off,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.On,
 			});
 			local.setRootState(rootStateWithSandboxSchema({
 				[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
-				[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.Off,
 			}));
 			assert.deepStrictEqual(local.dispatched, []);
 
@@ -603,7 +734,6 @@ suite('AgentHostSandboxForwarder', () => {
 				config: {
 					[AgentHostSandboxConfigKey.Sandbox]: {
 						[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
-						[AgentHostSandboxKey.WindowsEnabled]: AgentSandboxEnabledValue.Off,
 						[AgentHostSandboxKey.AllowNetwork]: true,
 					},
 				},
@@ -614,7 +744,6 @@ suite('AgentHostSandboxForwarder', () => {
 			const { local, configurationService } = setup(disposables, {
 				[AgentSandboxSettingId.AgentSandboxEnabled]: AgentSandboxEnabledValue.On,
 				[AgentHostCustomTerminalToolEnabledSettingId]: false,
-				[AgentHostSdkSandboxEnabledSettingId]: AgentSandboxEnabledValue.Off,
 			});
 			local.setRootState(rootStateWithSandboxSchema({ [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On }));
 
@@ -627,6 +756,150 @@ suite('AgentHostSandboxForwarder', () => {
 			});
 
 			assert.deepStrictEqual(local.dispatched, []);
+		});
+	});
+
+	suite('sandbox profile sync on reconnect', () => {
+		const profilesEnabled = { [AgentSandboxSettingId.AgentSandboxProfilesEnabled]: true };
+
+		test('pushes a newer local sandbox profile when a host reconnects', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: {
+					[AgentNetworkDomainSettingId.AllowedNetworkDomains]: ['google.com'],
+					[AgentNetworkDomainSettingId.DeniedNetworkDomains]: ['foo.com'],
+				},
+				updatedAt: 200,
+			}]);
+
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowedNetworkDomains]: [] },
+				updatedAt: 100,
+			}));
+
+			assert.deepStrictEqual(conn.dispatched, [{
+				type: ActionType.RootConfigChanged,
+				config: {
+					[AgentHostSandboxConfigKey.SandboxProfile]: {
+						id: 'strict',
+						name: 'Strict',
+						sandbox: {
+							[AgentHostSandboxKey.AllowedNetworkDomains]: ['google.com'],
+							[AgentHostSandboxKey.DeniedNetworkDomains]: ['foo.com'],
+						},
+						updatedAt: 200,
+					},
+				},
+			}]);
+		});
+
+		test('does not overwrite a host whose profile is newer or when local profile has no timestamp', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [
+				{
+					id: 'strict',
+					name: 'Strict',
+					settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+					updatedAt: 100,
+				},
+				{
+					id: 'legacy',
+					name: 'Legacy',
+					settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				},
+			]);
+
+			const newerHost = remote.addConnection('ssh:newer');
+			newerHost.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+				updatedAt: 300,
+			}));
+
+			const legacyHost = remote.addConnection('ssh:legacy');
+			legacyHost.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'legacy',
+				name: 'Legacy',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+			}));
+
+			assert.deepStrictEqual([newerHost.dispatched, legacyHost.dispatched], [[], []]);
+		});
+
+		test('pushes a newer local timestamp even when the content matches, so an older edit from another device cannot win later', () => {
+			const { remote, storageService } = setup(disposables, profilesEnabled);
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				updatedAt: 300,
+			}]);
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+				updatedAt: 100,
+			}));
+
+			assert.deepStrictEqual(conn.dispatched, [{
+				type: ActionType.RootConfigChanged,
+				config: {
+					[AgentHostSandboxConfigKey.SandboxProfile]: {
+						id: 'strict',
+						name: 'Strict',
+						sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+						updatedAt: 300,
+					},
+				},
+			}]);
+		});
+
+		test('does not push while sandbox profiles are off, and pushes once they are turned on', async () => {
+			const { remote, storageService, configurationService } = setup(disposables, { [AgentSandboxSettingId.AgentSandboxProfilesEnabled]: false });
+			writeSandboxProfiles(storageService, [{
+				id: 'strict',
+				name: 'Strict',
+				settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false },
+				updatedAt: 200,
+			}]);
+			const conn = remote.addConnection('ssh:build');
+			conn.setRootState(rootStateWithSandboxSchema({}, {
+				id: 'strict',
+				name: 'Strict',
+				sandbox: { [AgentHostSandboxKey.AllowNetwork]: true },
+				updatedAt: 100,
+			}));
+			const whileOff = [...conn.dispatched];
+
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectsConfiguration: (key: string) => key === AgentSandboxSettingId.AgentSandboxProfilesEnabled,
+				affectedKeys: new Set([AgentSandboxSettingId.AgentSandboxProfilesEnabled]),
+				change: { keys: [AgentSandboxSettingId.AgentSandboxProfilesEnabled], overrides: [] },
+			});
+
+			assert.deepStrictEqual({ whileOff, afterTurningOn: conn.dispatched }, {
+				whileOff: [],
+				afterTurningOn: [{
+					type: ActionType.RootConfigChanged,
+					config: {
+						[AgentHostSandboxConfigKey.SandboxProfile]: {
+							id: 'strict',
+							name: 'Strict',
+							sandbox: { [AgentHostSandboxKey.AllowNetwork]: false },
+							updatedAt: 200,
+						},
+					},
+				}],
+			});
 		});
 	});
 });

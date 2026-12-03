@@ -11,9 +11,6 @@ case "${VSCODE_ARCH:-}" in
 esac
 
 SNAP_ROOT="$(pwd)/.build/linux/snap/$VSCODE_ARCH"
-BUILD_VERSION="$(date +%s)"
-SNAP_FILENAME="code-$VSCODE_QUALITY-$VSCODE_ARCH-$BUILD_VERSION.snap"
-SNAP_PATH="$SNAP_ROOT/$SNAP_FILENAME"
 SNAP_SOURCE=()
 for candidate in "$SNAP_ROOT"/code-*; do
   if [ -d "$candidate" ]; then
@@ -24,6 +21,7 @@ if [ "${#SNAP_SOURCE[@]}" -ne 1 ]; then
   echo "Expected one prepared Snap source in $SNAP_ROOT." >&2
   exit 1
 fi
+
 SNAP_BASE=$(awk '/^base: / { print $2; exit }' "${SNAP_SOURCE[0]}/snap/snapcraft.yaml")
 case "$SNAP_BASE" in
   core22|core24|core26) ;;
@@ -34,81 +32,134 @@ if [ -n "${VSCODE_SNAP_BASE:-}" ] && [ "$SNAP_BASE" != "$VSCODE_SNAP_BASE" ]; th
   exit 1
 fi
 
-SNAP_NAME=$(awk '/^name: / { print $2; exit }' "${SNAP_SOURCE[0]}/snap/snapcraft.yaml")
-binaryInfo=$(file -b "${SNAP_SOURCE[0]}/usr/share/$SNAP_NAME/$SNAP_NAME")
-if [[ "$binaryInfo" != *"$ELF_ARCH"* ]]; then
-  echo "The prepared $SNAP_NAME executable is not $ELF_ARCH: $binaryInfo" >&2
+if [ "${VSCODE_SNAP_BUILD_CONTAINER:-}" != true ]; then
+  SNAP_NAME=$(awk '/^name: / { print $2; exit }' "${SNAP_SOURCE[0]}/snap/snapcraft.yaml")
+  binaryInfo=$(file -b "${SNAP_SOURCE[0]}/usr/share/$SNAP_NAME/$SNAP_NAME")
+  if [[ "$binaryInfo" != *"$ELF_ARCH"* ]]; then
+    echo "The prepared $SNAP_NAME executable is not $ELF_ARCH: $binaryInfo" >&2
+    exit 1
+  fi
+
+  case "$SNAP_BASE" in
+    core22)
+      SNAPCRAFT_IMAGE="ghcr.io/canonical/snapcraft:9_core22@sha256:0eaca5095427dd9e13a1a31d1da4bd89e33568df00dfdd765b8164f1a8bc4500"
+      ;;
+    core24)
+      if [ "$VSCODE_ARCH" = x64 ]; then
+        SNAPCRAFT_IMAGE="vscodehub.azurecr.io/vscode-linux-build-agent:snapcraft-x64@sha256:a6f7a226c224c732e590707c03b838d4e55bc38fd6d30dee774bdf151aa334e2"
+      else
+        SNAPCRAFT_IMAGE="ghcr.io/canonical/snapcraft:9_core24@sha256:cbbfaf9a1efb900d089fd0aa9d1dd158ee82439986c24c221a3d7c21c80e792b"
+      fi
+      ;;
+    core26)
+      if [ ! -r /etc/os-release ]; then
+        echo "Cannot determine the host release for a core26 Snap build." >&2
+        exit 1
+      fi
+      . /etc/os-release
+      if [ "${ID:-}" != ubuntu ] || [ "${VERSION_ID:-}" != 26.04 ] || [ "$(dpkg --print-architecture)" != "$SNAP_ARCH" ]; then
+        echo "core26 Snap builds require native Ubuntu 26.04 on $SNAP_ARCH." >&2
+        exit 1
+      fi
+      SNAPCRAFT_VERSION=$(snapcraft --version)
+      if [[ ! "$SNAPCRAFT_VERSION" =~ ^snapcraft[[:space:]]+(9|[1-9][0-9]+)\. ]]; then
+        echo "core26 requires Snapcraft 9 or newer, found: $SNAPCRAFT_VERSION" >&2
+        exit 1
+      fi
+      export VSCODE_SNAP_BUILD_CONTAINER=true
+      exec "$0"
+      ;;
+  esac
+
+  dockerArgs=(--rm --platform "linux/$SNAP_ARCH" -e VSCODE_ARCH -e VSCODE_QUALITY -e VSCODE_SNAP_BASE
+    -e VSCODE_SNAP_BUILD_CONTAINER=true -v "$(pwd):/work" -w /work)
+  if [ "$SNAP_BASE" = core24 ] && [ "$VSCODE_ARCH" = x64 ]; then
+    exec sudo -E docker run "${dockerArgs[@]}" "$SNAPCRAFT_IMAGE" /bin/bash -c "./build/azure-pipelines/linux/build-snap.sh"
+  else
+    exec sudo -E docker run "${dockerArgs[@]}" --entrypoint /bin/bash "$SNAPCRAFT_IMAGE" ./build/azure-pipelines/linux/build-snap.sh
+  fi
+fi
+
+if [ "$(dpkg --print-architecture)" != "$SNAP_ARCH" ]; then
+  echo "Snap builder architecture does not match $SNAP_ARCH." >&2
   exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ "$SNAP_BASE" = core26 ]; then
-  if [ ! -r /etc/os-release ]; then
-    echo "Cannot determine the host release for a core26 Snap build." >&2
-    exit 1
+run_as_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo --preserve-env "$@"
   fi
-  . /etc/os-release
-  if [ "${ID:-}" != ubuntu ] || [ "${VERSION_ID:-}" != 26.04 ] || [ "$(dpkg --print-architecture)" != "$SNAP_ARCH" ]; then
-    echo "core26 Snap builds require native Ubuntu 26.04 on $SNAP_ARCH." >&2
-    exit 1
-  fi
-  if ! command -v snapcraft >/dev/null 2>&1; then
-    echo "Install Snapcraft 9 or newer to build a core26 Snap." >&2
-    exit 1
-  fi
-  SNAPCRAFT_BIN=$(command -v snapcraft)
-  SNAPCRAFT_VERSION=$("$SNAPCRAFT_BIN" --version)
-  if [[ ! "$SNAPCRAFT_VERSION" =~ ^snapcraft[[:space:]]+(9|[1-9][0-9]+)\. ]]; then
-    echo "core26 requires Snapcraft 9 or newer, found: $SNAPCRAFT_VERSION" >&2
-    exit 1
-  fi
-else
-  case "$SNAP_BASE" in
-    core22)
-      SNAPCRAFT_IMAGE="ghcr.io/canonical/snapcraft:8_core22@sha256:f664b5db4deeea6847a341e1a47627b7b9a245a0de4ca7f8f061f3b2bc9b4d5a"
-      APT_SOURCES="$SCRIPT_DIR/snapcraft-ubuntu-22-$SNAP_ARCH.list"
-      APT_TARGET="/etc/apt/sources.list"
-      ;;
-    core24)
-      SNAPCRAFT_IMAGE="ghcr.io/canonical/snapcraft:8_core24@sha256:0443273552768a3230c2ede3aa47e567da0242bfbb0a7bb1283093208c404a0c"
-      APT_SOURCES="$SCRIPT_DIR/snapcraft-ubuntu-24-$SNAP_ARCH.sources"
-      APT_TARGET="/etc/apt/sources.list.d/ubuntu.sources"
-      ;;
-  esac
-  APT_RETRIES="$SCRIPT_DIR/snapcraft-apt-retries.conf"
-  if [ ! -f "$APT_SOURCES" ] || [ ! -f "$APT_RETRIES" ]; then
-    echo "Missing $SNAP_BASE Snapcraft Apt configuration for $SNAP_ARCH." >&2
-    exit 1
+}
+
+if [ "$SNAP_BASE" != core26 ]; then
+  # Snapcraft copies the host Apt configuration for stage-package downloads.
+  run_as_root sh -c 'echo "Acquire::Retries \"5\";" > /etc/apt/apt.conf.d/80-retries'
+  run_as_root sh -c 'echo "Acquire::http::Timeout \"15\";" > /etc/apt/apt.conf.d/80-timeout'
+  for src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$src" ] || continue
+    run_as_root sed -i \
+      -e 's|http://archive.ubuntu.com|http://azure.archive.ubuntu.com|g' \
+      -e 's|http://ports.ubuntu.com|http://azure.ports.ubuntu.com|g' \
+      "$src"
+  done
+  run_as_root apt-get update
+  run_as_root env DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
+  run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y curl apt-transport-https ca-certificates gcc
+
+  # The public Snapcraft rocks ship an obsolete patchelf; use the base's package.
+  if [ ! -x /snap/bin/patchelf ]; then
+    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y patchelf
   fi
 fi
+
+# The private x64 builder has a newer patchelf than the one bundled with Snapcraft.
+SNAPCRAFT_PATCHELF="${SNAP:-/snap/snapcraft/current}/bin/patchelf"
+if [ -x /snap/bin/patchelf ] && [ -e "$SNAPCRAFT_PATCHELF" ]; then
+  run_as_root ln -sf /snap/bin/patchelf "$SNAPCRAFT_PATCHELF"
+fi
+SNAPCRAFT_PATH="${SNAP:-/snap/snapcraft/current}/bin:${SNAP:-/snap/snapcraft/current}/libexec/snapcraft:/usr/libexec/snapcraft:$PATH"
+PATH="$SNAPCRAFT_PATH" patchelf --version
+
+# Link the matching static archives in the target base for the Copilot SDK.
+OPENSSL_PREBUILT_DIR="$SNAP_ROOT/openssl"
+for prebuild_dir in "${SNAP_SOURCE[0]}"/usr/share/*/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-linux-*/prebuilds/linux-*; do
+  [ -d "$prebuild_dir" ] || continue
+  if [ ! -f "$OPENSSL_PREBUILT_DIR/libcrypto.a" ] || [ ! -f "$OPENSSL_PREBUILT_DIR/libssl.a" ]; then
+    echo "Missing OpenSSL static archives for the Copilot SDK in $OPENSSL_PREBUILT_DIR." >&2
+    exit 1
+  fi
+  gcc -shared -Wl,-soname,libcrypto.so.3 \
+    -Wl,--whole-archive "$OPENSSL_PREBUILT_DIR/libcrypto.a" -Wl,--no-whole-archive \
+    -ldl -pthread -o "$prebuild_dir/libcrypto.so.3"
+  gcc -shared -Wl,-soname,libssl.so.3 \
+    -Wl,-rpath,'$ORIGIN' \
+    -Wl,--whole-archive "$OPENSSL_PREBUILT_DIR/libssl.a" -Wl,--no-whole-archive \
+    -L"$prebuild_dir" -l:libcrypto.so.3 -ldl -pthread -o "$prebuild_dir/libssl.so.3"
+done
+
+BUILD_VERSION="$(date +%s)"
+SNAP_FILENAME="code-$VSCODE_QUALITY-$VSCODE_ARCH-$BUILD_VERSION.snap"
+SNAP_PATH="$SNAP_ROOT/$SNAP_FILENAME"
+case "$VSCODE_ARCH" in
+  x64) SNAPCRAFT_TARGET_ARGS=() ;;
+  arm64) SNAPCRAFT_TARGET_ARGS=(--build-for arm64) ;;
+esac
 (
   cd "${SNAP_SOURCE[0]}"
   snapcraftLog=$(mktemp)
   trap 'rm -f "$snapcraftLog"' EXIT
 
-  pack_snap() {
-    if [ "$SNAP_BASE" = core26 ]; then
-      sudo --preserve-env "$SNAPCRAFT_BIN" pack --destructive-mode --output "$SNAP_FILENAME"
-    else
-      sudo -E docker run --rm --platform "linux/$SNAP_ARCH" \
-        --mount "type=bind,src=$(pwd),dst=/project" \
-        --mount "type=bind,src=$APT_SOURCES,dst=$APT_TARGET,readonly" \
-        --mount "type=bind,src=$APT_RETRIES,dst=/etc/apt/apt.conf.d/80-retries,readonly" \
-        "$SNAPCRAFT_IMAGE" pack --destructive-mode --output "/project/$SNAP_FILENAME"
-    fi
-  }
-
-  # Retry only before Snapcraft has written part state or a partial snap.
-  # Three backoffs with jitter, then a final attempt (0 means no more retries).
+  # Retry Store initialization 429s only before any part or output exists.
   for delay in 30 60 120 0; do
-    if pack_snap 2>&1 | tee "$snapcraftLog"; then
+    if run_as_root env "PATH=$SNAPCRAFT_PATH" snapcraft pack --destructive-mode "${SNAPCRAFT_TARGET_ARGS[@]}" --output "$SNAP_FILENAME" 2>&1 | tee "$snapcraftLog"; then
       break
     else
       exitCodes=("${PIPESTATUS[@]}")
     fi
 
     (( exitCodes[1] == 0 )) || exit "${exitCodes[1]}"
-
     if (( delay == 0 || exitCodes[0] != 1 )) ||
       [[ -d parts && -n "$(find parts -mindepth 1 -print -quit)" ]] ||
       [[ -e "$SNAP_FILENAME" ]] ||
@@ -125,7 +176,7 @@ fi
     echo "Snapcraft did not create $SNAP_FILENAME." >&2
     exit 1
   fi
-  mv "$SNAP_FILENAME" "$SNAP_PATH"
+  run_as_root mv "$SNAP_FILENAME" "$SNAP_PATH"
 )
 
 if [ ! -s "$SNAP_PATH" ]; then
