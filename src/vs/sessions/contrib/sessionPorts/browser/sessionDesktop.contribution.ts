@@ -42,6 +42,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
 			markdownDescription: localize('sessions.sessionDesktop.enabled', "Show the desktop of the current session in a Desktop tab of the Agents window, and let you take control of it. Requires a session that can forward ports, such as a cloud sandbox with {0}, and that serves its desktop over VNC on ports {1} and {2}.", '`#chat.agentHost.cloudSandbox.portForwarding.enabled#`', SESSION_DESKTOP_PORT, SESSION_DESKTOP_CONTROL_PORT),
 		},
 	},
