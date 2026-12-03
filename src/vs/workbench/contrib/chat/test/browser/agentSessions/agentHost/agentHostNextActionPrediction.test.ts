@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
@@ -17,6 +17,7 @@ import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredic
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
@@ -189,6 +190,8 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly unbound?: boolean;
 			readonly get?: () => IAgentHostNextActionPredictionSnapshot | undefined;
 			readonly list?: (chat: string) => readonly IAgentHostNextActionPredictionSnapshot[];
+			/** What the OS does with a notification. */
+			readonly notify?: IChatSessionNotificationResult;
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -223,7 +226,8 @@ suite('AgentHostNextActionPrediction', () => {
 			store.add(toDisposable(() => suggestions.dispose()));
 			const drafts = store.add(new ChatDraftRequestService());
 			const notifications: { readonly title?: string; readonly body: string }[] = [];
-			const notify: IChatSessionNotificationResult = { shown: false, reason: 'windowFocused', clicked: Promise.resolve(false) };
+			const notify: IChatSessionNotificationResult = options.notify ?? { shown: false, reason: 'windowFocused', clicked: Promise.resolve(false) };
+			const configuration = new TestConfigurationService();
 			const attention = upcastPartial<IChatSessionAttentionService>({ notify: async (_owner, _session, n) => { notifications.push(n); return notify; } });
 			const activeSessions: IActiveChatSession[] = [];
 			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
@@ -240,6 +244,7 @@ suite('AgentHostNextActionPrediction', () => {
 				observer,
 				upcastPartial<IChatWidgetService>({ getAllWidgets: () => [], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None }),
 				upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None }),
+				configuration,
 				upcastPartial<IInstantiationService>({
 					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
 						if (!options.ambient) {
@@ -254,16 +259,16 @@ suite('AgentHostNextActionPrediction', () => {
 				agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
 			}
 			let revision = 0;
-			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string, notification?: IAgentHostNextActionPredictionSnapshot['notification']) => changes.fire({
+			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string, notify?: boolean) => changes.fire({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
 				...(suggestionId ? { suggestionId } : {}),
-				...(notification ? { notification } : {}),
+				...(notify ? { notify } : {}),
 			});
 			const fire = (e: Partial<IChatInputSuggestionEvent> & Pick<IChatInputSuggestionEvent, 'id' | 'state'>) => suggestions.state.fire({ session: resource, owner: NAP_OWNER, host: 'chatView', ...e });
 			store.add(toDisposable(() => chatSessionAttentionRegistry.set(NAP_OWNER, resource, undefined)));
 			// A new connection to the host (a reconnect, or a restarted host).
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
-			return { feeder, connection, ownData, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire, reinitialize };
+			return { feeder, connection, configuration, ownData, resource, chat, reports, presence, suggestions, drafts, notifications, activeSessions, activeChanged, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), fire, reinitialize };
 		}
 
 		test('renders the reply and reports each N2 outcome once', () => {
@@ -315,15 +320,16 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(resource, 'Run the tests', 'send'), undefined);
 		});
 
-		test('renders the steer with the runtime\'s mark, raises the runtime\'s notification, and reports each N3 outcome', async () => {
+		test('renders the steer with the runtime\'s mark, notifies of it when the runtime says so, and reports each N3 outcome', async () => {
 			const { resource, reports, drafts, notifications, push } = setup();
 			const mark = 'NAP drafted a steer: Tests were skipped';
-			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped', mark })], 's1', { suggestionId: 's1', body: mark, title: 'Fix the parser' });
+			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped', mark })], 's1', true);
 			assert.deepStrictEqual(drafts.getDrafts(resource).map(d => [d.id, d.owner, d.detail]), [['s1', NAP_OWNER, 'Tests were skipped']]);
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, mark);
 			await timeout(0);
-			assert.deepStrictEqual(notifications, [{ title: 'Fix the parser', body: mark }]);
-			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notification', notification: { state: 'skipped', reason: 'windowFocused' } });
+			// The body is the steer's mark; the title is the session's own, which the notifier adds.
+			assert.deepStrictEqual(notifications, [{ body: mark }]);
+			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notificationSkipped', reason: 'windowFocused' });
 
 			drafts.reportDraftState('s1', 'shown', 'chatView');
 			drafts.reportDraftState('s1', 'editing', 'chatView');
@@ -342,6 +348,30 @@ suite('AgentHostNextActionPrediction', () => {
 			drafts.resolveDraft('s3', 'discarded', { reason: 'not_now' });
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's3', action: 'dismissed', reason: 'not_now' });
 			assert.strictEqual(notifications.length, 1);
+		});
+
+		test('a steer\'s notification reports what the OS did with it, once, and none while NAP\'s notifications are off', async () => {
+			const clicked = new DeferredPromise<boolean>();
+			const { reports, notifications, configuration, activeSessions, resource, push } = setup({ notify: { shown: true, clicked: clicked.p } });
+			const steer = (id: string) => suggestion(id, { kind: 'steer', mark: `NAP drafted a steer: ${id}` });
+			push([steer('s1')], 's1', true);
+			push([steer('s1')], 's1', true);
+			await timeout(0);
+			assert.deepStrictEqual(reports, [{ suggestionId: 's1', action: 'notificationShown' }]);
+			clicked.complete(true);
+			await timeout(0);
+			assert.deepStrictEqual(reports.map(r => [r.action, typeof r.afterMs]), [['notificationShown', 'undefined'], ['notificationClicked', 'number']]);
+			// The session is on screen in a focused window.
+			activeSessions.push({ resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: false });
+			push([steer('s2')], 's2', true);
+			await timeout(0);
+			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's2', action: 'notificationSkipped', reason: 'sessionShown' });
+			activeSessions.length = 0;
+			await configuration.setUserConfiguration('chat.nextActionPrediction.notifications.enabled', false);
+			push([steer('s3')], 's3', true);
+			await timeout(0);
+			assert.strictEqual(notifications.length, 1);
+			assert.strictEqual(reports.length, 3);
 		});
 
 		test('reports presence for the chats it shows', async () => {

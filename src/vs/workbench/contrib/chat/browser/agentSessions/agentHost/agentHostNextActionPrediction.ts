@@ -14,12 +14,14 @@ import { IAgentHostConnectionsService } from '../../../../../../platform/agentHo
 import type { IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService, type IChatWidget } from '../../chat.js';
+import { NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
 import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
 // The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
@@ -345,6 +347,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IChatSessionObserverService private readonly _observer: IChatSessionObserverService,
 		@IChatWidgetService private readonly _widgets: IChatWidgetService,
 		@IHostService private readonly _hostService: IHostService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 	) {
@@ -543,7 +546,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		entry.suggestions = [];
 		entry.served = false;
 		if (resource) {
-			this._render(entry, resource, undefined);
+			this._render(entry, resource);
 			agentHostNextActionPredictionRegistry.setServed(resource, false);
 		}
 		this._entries.delete(chat);
@@ -575,7 +578,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!changed || !resource) {
 			return;
 		}
-		this._render(entry, resource, snapshot.notification);
+		this._render(entry, resource, snapshot.notify ? snapshot.suggestionId : undefined);
 		this._presenceScheduler.schedule();
 		if (this._takesClientData(entry) && !tookClientData) {
 			this._sessionsScheduler.schedule();
@@ -587,7 +590,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return !entry.notifier || entry.notifier === entry.connection.clientId;
 	}
 
-	private _render(entry: ChatEntry, resource: URI, notification?: IAgentHostNextActionPredictionSnapshot['notification']): void {
+	/** Renders what the chat has on offer; `notifyOf` names the steer the runtime asked this change to notify of. */
+	private _render(entry: ChatEntry, resource: URI, notifyOf?: string): void {
 		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.chat);
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
@@ -623,10 +627,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		this._updateMark(resource);
 
-		// N6, the notification the runtime decided on and wrote, raised from one window (CLIENTS.md 3.7, 3.17).
-		if (steer && notification?.suggestionId === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
+		// N6, the notification the runtime asked for, raised from one window (CLIENTS.md 3.7, 3.17).
+		if (steer && notifyOf === steer.id && this._speaksFor(entry) && !this._notified.has(steer.id)) {
 			this._notified.add(steer.id);
-			void this._notify(entry, resource, notification);
+			void this._notify(entry, resource, steer);
 		}
 	}
 
@@ -637,19 +641,30 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		chatSessionAttentionRegistry.set(NAP_OWNER, resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
-	/** Raises the runtime's notification and reports what the OS did: shown, or skipped, then clicked or dismissed. */
-	private async _notify(entry: ChatEntry, resource: URI, notification: NonNullable<IAgentHostNextActionPredictionSnapshot['notification']>): Promise<void> {
-		const report = (state: NonNullable<IAgentHostNextActionPredictionReport['notification']>) => this._report(entry, { suggestionId: notification.suggestionId, action: 'notification', notification: state }, true);
+	/**
+	 * Raises one notification of a steer, its mark as the body under the session's own title, unless NAP's notifications
+	 * are off, and reports what happened: skipped while the session is on screen in a focused window, else what the OS
+	 * did (shown or skipped, then clicked or dismissed).
+	 */
+	private async _notify(entry: ChatEntry, resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
+		if (!steer.mark || this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
+			return;
+		}
+		const report = (action: IAgentHostNextActionPredictionReport['action'], details?: Pick<IAgentHostNextActionPredictionReport, 'reason' | 'afterMs'>) => this._report(entry, { suggestionId: steer.id, action, ...details }, true);
+		if (this._observer.activeSessions.some(a => isEqual(a.resource, resource) && a.windowFocused)) {
+			report('notificationSkipped', { reason: 'sessionShown' });
+			return;
+		}
 		try {
-			const result = await this._attention.notify(NAP_OWNER, resource, { ...(notification.title ? { title: notification.title } : {}), body: notification.body });
+			const result = await this._attention.notify(NAP_OWNER, resource, { body: steer.mark });
 			if (!result.shown) {
-				report({ state: 'skipped', ...(result.reason ? { reason: result.reason } : {}) });
+				report('notificationSkipped', result.reason ? { reason: result.reason } : undefined);
 				return;
 			}
-			report({ state: 'shown' });
+			report('notificationShown');
 			const shownAt = Date.now();
 			const clicked = await result.clicked;
-			report({ state: clicked ? 'clicked' : 'dismissed', afterMs: Date.now() - shownAt });
+			report(clicked ? 'notificationClicked' : 'notificationDismissed', { afterMs: Date.now() - shownAt });
 		} catch (error) {
 			this._logService.warn('[NAP] steer notification failed', error);
 		}

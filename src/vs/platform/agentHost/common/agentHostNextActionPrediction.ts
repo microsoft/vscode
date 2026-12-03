@@ -54,10 +54,10 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
 	notifier: vOptionalProp(vString()),
 	/**
-	 * On the change that offers a steer the runtime notifies of, only: the notification to raise, from the notifier's
-	 * window. Never in a `get` or a list, so a window that reloads doesn't notify twice.
+	 * On the change that offers a steer the runtime didn't apply, only (`suggestionId`): the notifier's window raises one
+	 * notification of it. Never in a `get` or a list, so a window that reloads doesn't notify twice.
 	 */
-	notification: vOptionalProp(vObj({ suggestionId: vString(), body: vString(), title: vOptionalProp(vString()) })),
+	notify: vOptionalProp(vBoolean()),
 	/**
 	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
 	 * republish with the host's request ids linked, a released session's, or a change of `served`.
@@ -70,7 +70,7 @@ export type IAgentHostNextActionPredictionSnapshot = ValidatorType<typeof agentH
 
 export const agentHostNextActionPredictionReportValidator = vObj({
 	suggestionId: vString(),
-	action: vEnum('shown', 'hidden', 'accepted', 'partiallyAccepted', 'dismissed', 'editing', 'cleared', 'used', 'notification'),
+	action: vEnum('shown', 'hidden', 'accepted', 'partiallyAccepted', 'dismissed', 'editing', 'cleared', 'used', 'notificationShown', 'notificationSkipped', 'notificationClicked', 'notificationDismissed'),
 	acceptedChars: vOptionalProp(vNumber()),
 	selectedOptions: vOptionalProp(vNumber()),
 	/** For `used`: the host's AHP input request id, which the host maps to the runtime's. */
@@ -78,11 +78,8 @@ export const agentHostNextActionPredictionReportValidator = vObj({
 	field: vOptionalProp(vString()),
 	reason: vOptionalProp(vString()),
 	hiddenReason: vOptionalProp(vString()),
-	notification: vOptionalProp(vObj({
-		state: vEnum('shown', 'skipped', 'clicked', 'dismissed'),
-		reason: vOptionalProp(vEnum('sessionShown', 'windowFocused', 'off')),
-		afterMs: vOptionalProp(vNumber()),
-	})),
+	/** For `notificationClicked` or `notificationDismissed`: milliseconds since it was shown. */
+	afterMs: vOptionalProp(vNumber()),
 });
 
 export type IAgentHostNextActionPredictionReport = ValidatorType<typeof agentHostNextActionPredictionReportValidator>;

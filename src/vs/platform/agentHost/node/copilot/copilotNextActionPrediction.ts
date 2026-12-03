@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionNotification, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
@@ -252,7 +252,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._register(onChanged(data => {
 			if (this._snapshot.accept(data)) {
 				this._lastSuggestionId = data.suggestionId;
-				this._publish(data.suggestionId, data.notification);
+				this._publish(data.suggestionId, data.notify);
 			}
 		}));
 	}
@@ -305,12 +305,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._focusedAt = focusedAt;
 	}
 
-	private _publish(suggestionId: string | undefined, notification?: NextActionPredictionNotification): void {
+	private _publish(suggestionId: string | undefined, notify?: boolean): void {
 		this._seq = ++publishSeq;
 		const change = this._project(suggestionId);
-		// The runtime's one notification of a steer it offers, passed on only with that change (CLIENTS.md 3.7).
-		const notifies = notification && change.suggestions.some(s => s.id === notification.suggestionId);
-		this._onDidChange.fire(notifies ? { ...change, notification: { suggestionId: notification.suggestionId, body: notification.body, ...(notification.title ? { title: notification.title } : {}) } } : change);
+		// The runtime's one call to notify of a steer it offers, passed on only with that change (CLIENTS.md 3.7).
+		const notifies = notify && change.suggestions.some(s => s.id === suggestionId && s.kind === 'steer');
+		this._onDidChange.fire(notifies ? { ...change, notify: true } : change);
 	}
 
 	private _project(suggestionId: string | undefined): IAgentNextActionPredictionChange {
@@ -383,7 +383,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			...(r.field !== undefined ? { field: r.field } : {}),
 			...(r.reason !== undefined ? { reason: r.reason } : {}),
 			...(r.hiddenReason !== undefined ? { hiddenReason: r.hiddenReason } : {}),
-			...(r.notification ? { notification: { ...r.notification } } : {}),
+			...(r.afterMs !== undefined ? { afterMs: r.afterMs } : {}),
 		};
 		const p = this._session.rpc.nextActionPrediction.reportInteraction(request)
 			.catch(error => this._logService.trace(`[NAP] report ${r.action} dropped`, error));
