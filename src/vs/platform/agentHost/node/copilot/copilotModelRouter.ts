@@ -5,7 +5,7 @@
 
 import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
-import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
@@ -236,6 +236,10 @@ export class CopilotModelRouter {
 		const router = file.router;
 		const { routes } = resolveModelRouter(router, request.models);
 		if (routes.length === 0) {
+			// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
+			if (file.modelSourceId !== undefined) {
+				throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceNoModels', "None of the models in the model router {0} are available on this agent host. Choose another model.", modelRouterLabel(router)));
+			}
 			return { ...keepCurrent, notices: [localize('modelRouter.noModels', "None of the models in the model router {0} are available, so this chat kept its current model.", modelRouterLabel(router))] };
 		}
 		const last = lastSelectionOf(request.previousTurns);

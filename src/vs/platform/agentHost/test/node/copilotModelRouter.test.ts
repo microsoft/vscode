@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getErrorCode } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -56,8 +57,8 @@ suite('CopilotModelRouter', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const engine = new CopilotModelRouter(new NullLogService());
-	const resolve = (options: { file?: IModelRouterFile; picker?: IModelRouterPicker; previousTurns?: Turn[]; text?: string; modelId?: string }) => engine.resolve({
-		chat: 'chat-1', modelId: options.modelId ?? 'model-router:daily', file: options.file, text: options.text ?? 'plan the migration', models, previousTurns: options.previousTurns ?? [], picker: options.picker,
+	const resolve = (options: { file?: IModelRouterFile; picker?: IModelRouterPicker; previousTurns?: Turn[]; text?: string; modelId?: string; models?: readonly IAgentModelInfo[] }) => engine.resolve({
+		chat: 'chat-1', modelId: options.modelId ?? 'model-router:daily', file: options.file, text: options.text ?? 'plan the migration', models: options.models ?? models, previousTurns: options.previousTurns ?? [], picker: options.picker,
 	});
 
 	test('keeps the chat\'s model when the router is missing or invalid', async () => {
@@ -219,6 +220,16 @@ suite('CopilotModelRouter', () => {
 			recordedAs: [afterHostRouter.routed?.router === key, afterHostRouter.routed?.routerLabel],
 			picks: picker.requests.length,
 		}, { keyIsNoName: true, selections: ['opus', 'haiku'], recordedAs: [true, 'daily'], picks: 1 });
+	});
+
+	test('a router with none of its models on the host keeps the chat\'s model, and fails the turn when a client registered it', async () => {
+		const registered: IModelRouterFile = { ...routerFile(), uri: undefined, scope: 'client', modelSourceId: 'routers/daily' };
+		const hostRouter = await resolve({ file: routerFile(), models: [] });
+		const registeredRouter = await resolve({ file: registered, modelId: modelRouterFileModelId(registered), models: [] }).then(() => 'routed', (error: Error) => getErrorCode(error));
+		assert.deepStrictEqual({ hostRouter, registeredRouter }, {
+			hostRouter: { selection: undefined, notices: ['None of the models in the model router daily are available, so this chat kept its current model.'] },
+			registeredRouter: 'modelSourceUnavailable',
+		});
 	});
 
 	test('a pick stays its router\'s only while no other router was selected after it', async () => {
