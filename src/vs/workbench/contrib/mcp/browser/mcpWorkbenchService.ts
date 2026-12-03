@@ -41,7 +41,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { DidUninstallWorkbenchMcpServerEvent, IWorkbenchLocalMcpServer, IWorkbenchMcpManagementService, IWorkbenchMcpServerInstallResult, IWorkbencMcpServerInstallOptions, LocalMcpServerScope, REMOTE_USER_CONFIG_ID, USER_CONFIG_ID, WORKSPACE_CONFIG_ID, WORKSPACE_FOLDER_CONFIG_ID_PREFIX } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { mcpConfigurationSection } from '../common/mcpConfiguration.js';
-import { McpServerInstallData, McpServerInstallClassification } from '../common/mcpServer.js';
+import { hashMcpTelemetryValue, McpServerInstallClassification, McpServerInstallData } from '../common/mcpServer.js';
 import { HasInstalledMcpServersContext, IEditableMcpServerConfiguration, IMcpConfigPath, IMcpServerEditorOptions, IMcpService, IMcpWorkbenchService, IWorkbenchMcpServer, McpCollectionProvenance, McpCollectionSortOrder, McpServerEditorTab, McpServerEnablementState, McpServerInstallState, McpServerEnablementStatus, McpServerLaunch, McpServersGalleryStatusContext } from '../common/mcpTypes.js';
 import { McpResourceFormat, WORKSPACE_ROOT_MCP_COLLECTION_ID_PREFIX, WORKSPACE_ROOT_MCP_CONFIG_FILE } from '../../../../platform/mcp/common/mcpWorkspaceConfiguration.js';
 import { ContributionEnablementState } from '../../chat/common/enablement.js';
@@ -885,7 +885,7 @@ export class McpWorkbenchService extends Disposable implements IMcpWorkbenchServ
 
 	private async doInstall(server: McpWorkbenchServer, installTask: () => Promise<IWorkbenchLocalMcpServer>): Promise<IWorkbenchMcpServer> {
 		const source = server.gallery ? 'gallery' : 'local';
-		const serverName = server.name;
+		const serverName = server.gallery ? server.gallery.name : await hashMcpTelemetryValue(server.name);
 		// Check for inputs in installable config or if it comes from handleURL with inputs
 		const hasInputs = !!(server.installable?.inputs && server.installable.inputs.length > 0);
 
@@ -927,7 +927,7 @@ export class McpWorkbenchService extends Disposable implements IMcpWorkbenchServ
 				source,
 				scope: 'unknown',
 				success: false,
-				error: error instanceof Error ? error.message : String(error),
+				error: error instanceof Error ? error.name : 'unknown',
 				hasInputs
 			});
 

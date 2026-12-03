@@ -56,6 +56,7 @@ import { ContributionEnablementState } from '../../../chat/common/enablement.js'
 import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { McpServerEditorInput } from '../../browser/mcpServerEditorInput.js';
 import { McpWorkbenchService } from '../../browser/mcpWorkbenchService.js';
+import { hashMcpTelemetryValue } from '../../common/mcpServer.js';
 import { IMcpServer, IMcpService, IWorkbenchMcpServer, McpCollectionDefinition, McpCollectionProvenance, McpServerDefinition, McpServerEditorTab, McpServerEnablementState, McpServerInstallState, McpServerLaunch } from '../../common/mcpTypes.js';
 import { InstalledMcpServersDiscovery } from '../../common/discovery/installedMcpServersDiscovery.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
@@ -355,6 +356,12 @@ suite('McpWorkbenchService', () => {
 		const errors: Parameters<INotificationService['error']>[0][] = [];
 		const logService = store.add(new TestLogService());
 		const workspaceService = new TestContextService();
+		const telemetryEvents: Array<{ eventName: string; data: unknown }> = [];
+		const telemetryService = upcastPartial<ITelemetryService>({
+			publicLog2: (eventName: string, data?: unknown) => {
+				telemetryEvents.push({ eventName, data });
+			},
+		});
 		const services = new ServiceCollection(
 			[IMcpGalleryManifestService, manifestService],
 			[IMcpGalleryService, galleryService],
@@ -379,7 +386,7 @@ suite('McpWorkbenchService', () => {
 			})],
 			[IRemoteAgentService, upcastPartial<IRemoteAgentService>({ getEnvironment: async () => null })],
 			[IConfigurationService, configurationService],
-			[ITelemetryService, NullTelemetryService],
+			[ITelemetryService, telemetryService],
 			[ILogService, logService],
 			[ICommandService, new class extends mock<ICommandService>() {
 				override async executeCommand<T>(id: string, target: IAICustomizationMarketplaceOpenTarget): Promise<T | undefined> {
@@ -398,7 +405,7 @@ suite('McpWorkbenchService', () => {
 		);
 		const instantiationService = store.add(new TestInstantiationService(services));
 		const service = store.add(instantiationService.createInstance(McpWorkbenchService));
-		return { service, galleryService, manifestService, managementService, openedEditors, marketplaceTargets, extensionSearches, warnings, errors, logService, workspaceService, configurationService };
+		return { service, galleryService, manifestService, managementService, openedEditors, marketplaceTargets, extensionSearches, warnings, errors, logService, workspaceService, configurationService, telemetryEvents };
 	}
 
 	async function complete(request: IResolveRequest, result: Map<string, IMcpGalleryServerResolveResult>): Promise<void> {
@@ -1884,5 +1891,38 @@ suite('McpWorkbenchService', () => {
 			collectionId: collection.id,
 			servers: collection.serverDefinitions.get().map(server => ({ id: server.id, gallery: server.gallery, version: server.version })),
 		}, { collectionId: 'mcp.config.ws0', servers: [{ id: legacy.id, gallery: false, version: '1.0.0' }] });
+	});
+
+	test('mcp/serverInstall telemetry preserves gallery names, hashes local names, and omits raw error messages', async () => {
+		const { service, galleryService, managementService, openedEditors, telemetryEvents } = await createFixture([]);
+		const gallery = createGallery('io.example/public-server');
+		galleryService.queryItems = [gallery];
+		managementService.installFromGalleryResult = createLocal(gallery.name);
+
+		const galleryServer = (await service.getMcpServerFromGallery(gallery.name))!;
+		await service.install(galleryServer);
+
+		const localName = 'acme-private-local';
+		const installUri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: localName, command: 'node', args: ['server.js'] }))}`);
+		await service.handleURL(installUri);
+		const localCandidate = openedEditors.at(-1)!.mcpServer;
+		managementService.installResult = createLocal(localName);
+		await service.install(localCandidate);
+
+		await service.handleURL(installUri);
+		const failingLocal = openedEditors.at(-1)!.mcpServer;
+		const installStub = sinon.stub(managementService, 'install').rejects(new TypeError(`Failed to install ${localName} from https://internal.acme.corp`));
+		store.add(toDisposable(() => installStub.restore()));
+		await assert.rejects(service.install(failingLocal), TypeError);
+
+		const hashedLocal = await hashMcpTelemetryValue(localName);
+		assert.deepStrictEqual(
+			telemetryEvents.filter(e => e.eventName === 'mcp/serverInstall').map(e => e.data),
+			[
+				{ serverName: gallery.name, source: 'gallery', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+				{ serverName: hashedLocal, source: 'local', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+				{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'TypeError', hasInputs: false },
+			],
+		);
 	});
 });
