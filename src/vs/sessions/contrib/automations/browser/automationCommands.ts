@@ -769,7 +769,7 @@ registerAction2(class ExportAutomationAction extends Action2 {
 
 		// The window's files can live on a remote or virtual file system, such as a GitHub repository, whose
 		// dialog only appears after the network answers. A blueprint is a portable file, so the desktop saves it
-		// locally with the native dialog, which opens at once.
+		// on the local file system, in the native or simple dialog that files.simpleDialog.enable picks.
 		const local = !isWeb;
 		let defaultUri = joinPath(await fileDialogService.defaultFilePath(local ? Schemas.file : undefined), createAutomationBlueprintFileName(automation.name));
 		let resource: URI;
