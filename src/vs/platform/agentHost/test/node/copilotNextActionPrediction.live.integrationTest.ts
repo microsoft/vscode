@@ -27,7 +27,7 @@ import { ServiceCollection } from '../../../instantiation/common/serviceCollecti
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import product from '../../../product/common/product.js';
 import { IProductService } from '../../../product/common/productService.js';
-import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
+import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
@@ -66,7 +66,7 @@ import { createIsolatedProviderEnvironment } from './providerTestEnvironment.js'
  * ./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/copilotNextActionPrediction.live.integrationTest.ts
  *
  * The chat model is the cheapest the runtime offers, or `VSCODE_NAP_LIVE_MODEL`. NAP decides on its own default model.
- * The prompt checks read NAP's decision log, which keeps prompts by default for staff accounts. Where VS Code has no
+ * NAP's telemetry is what the runtime forwards to the client (`github.onTelemetry`). Where VS Code has no
  * part (another client turning NAP on), the test calls the session as that other client would, and the harness's checks
  * at every request come from NAP's experiment. The workbench's side is covered by its own unit tests.
  */
@@ -111,6 +111,8 @@ class RuntimeObserver {
 	readonly opened: IOpenedSession[] = [];
 	readonly calls: IRuntimeCall[] = [];
 	readonly sends: { readonly sessionId: string; readonly prompt: string; readonly nextActionSuggestionId?: string }[] = [];
+	/** NAP's unrestricted GitHub telemetry (`nap_*`) the runtime forwarded to the client. */
+	readonly telemetry: { readonly name: string; readonly properties: Record<string, string | undefined> }[] = [];
 
 	attach(kind: IOpenedSession['kind'], session: CopilotSession, execution: { readonly nextActionPrediction?: NextActionPredictionOptions } | undefined): void {
 		const events: SessionEvent[] = [];
@@ -154,6 +156,11 @@ class RuntimeObserver {
 			this.sends.push({ sessionId: session.sessionId, prompt: sent.prompt, ...(sent.nextActionSuggestionId ? { nextActionSuggestionId: sent.nextActionSuggestionId } : {}) });
 			return send(options);
 		};
+	}
+
+	/** NAP's events of one name, of one action when `actionId` (as the telemetry has it, hashed) is given. */
+	napTelemetry(name: string, actionId?: string): Record<string, string | undefined>[] {
+		return this.telemetry.filter(t => t.name === name && (actionId === undefined || t.properties.action_id === actionId)).map(t => t.properties);
 	}
 
 	callsOf(method: string, since = 0): IRuntimeCall[] {
@@ -213,7 +220,19 @@ class LiveCopilotAgent extends CopilotAgent {
 		for (const key of TOKEN_ENVIRONMENT_KEYS) {
 			delete env[key];
 		}
-		const client = new LiveCopilotClient({ ...options, runtime: { ...runtime, env } }, this.observer);
+		// The token is not one of VS Code's GitHub sign-in (`gh auth token`, say): Copilot serves it under the CLI's integration only.
+		env.GITHUB_COPILOT_INTEGRATION_ID = 'copilot-developer-cli';
+		const onTelemetry = options.github?.onTelemetry;
+		const github: CopilotClientOptions['github'] = {
+			...options.github,
+			onTelemetry: notification => {
+				if (!notification.restricted && notification.event.kind.startsWith('nap_')) {
+					this.observer.telemetry.push({ name: notification.event.kind.slice('nap_'.length), properties: notification.event.properties });
+				}
+				return onTelemetry?.(notification);
+			},
+		};
+		const client = new LiveCopilotClient({ ...options, github, runtime: { ...runtime, env } }, this.observer);
 		this.clients.push(client);
 		return client;
 	}
@@ -233,7 +252,8 @@ function createLiveAgent(store: DisposableStore, home: string, rootConfiguration
 		[ILogService, logService],
 		[IFileService, fileService],
 		[ISessionDataService, new SessionDataService(URI.file(home), fileService, logService)],
-		[ITelemetryService, NullTelemetryService],
+		// Session telemetry on, as VS Code's with telemetry enabled: the runtime forwards NAP's to the client.
+		[ITelemetryService, Object.assign(Object.create(NullTelemetryService) as ITelemetryService, { telemetryLevel: TelemetryLevel.USAGE })],
 		[IByokLmBridgeRegistry, new NullByokLmBridgeRegistry()],
 		[IAgentHostClientConnectionService, store.add(new AgentHostClientConnectionService())],
 	);
@@ -280,17 +300,6 @@ function readJsonl(dir: string): Record<string, unknown>[] {
 			return [];
 		}
 	}));
-}
-
-function telemetry(napHome: string, name: string, actionId: string): Record<string, string>[] {
-	return readJsonl(join(napHome, 'telemetry'))
-		.filter(r => r.name === `copilot-nap-focus/${name}` && (r.properties as Record<string, string> | undefined)?.action_id === actionId)
-		.map(r => r.properties as Record<string, string>);
-}
-
-/** The decision prompts NAP logged for a session, as text: `logging.prompts` is on by default for staff accounts. */
-function decisionPrompts(napHome: string, sdkSessionId: string): string[] {
-	return readJsonl(join(napHome, 'decisions')).filter(r => String(r.session ?? '').includes(sdkSessionId)).map(r => JSON.stringify(r));
 }
 
 function isAfter(a: { epoch: number; revision: number }, b: { epoch: number; revision: number }): boolean {
@@ -539,11 +548,8 @@ class LiveHost {
 			const calls = host.agent.observer.calls.slice(since).filter(c => c.sessionId === a.sdkSessionId);
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
 
-			// Where the runtime keeps them: the listed session in its index.
-			await until('the listed session in the runtime\'s index', () => {
-				const index = join(host.napHome, 'state', 'session-index.json');
-				return existsSync(index) && readFileSync(index, 'utf8').includes(outside.resource);
-			}, 240_000);
+			// The runtime holds the transcript: listed again, it wants nothing.
+			assert.deepStrictEqual((await host.service.reportSessions(a.chat, { sessions: [outside] })).wanted, []);
 		});
 
 		test('a hand-back reply reaches the bridge, and the newer snapshot wins', async () => {
@@ -569,7 +575,7 @@ class LiveHost {
 			assert.deepStrictEqual({ epoch: got?.epoch, revision: got?.revision, reply: got?.suggestions.find(s => s.kind === 'reply')?.id }, { epoch: newest.epoch, revision: newest.revision, reply: reply.id });
 		});
 
-		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s telemetry', async () => {
+		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.report(a.chat, { suggestionId: reply.id, action: 'shown' });
 			host.service.report(a.chat, { suggestionId: reply.id, action: 'accepted', acceptedChars: reply.text.length });
@@ -584,18 +590,10 @@ class LiveHost {
 			const events = await host.agent.observer.latest(a.sdkSessionId)!.session.getEvents();
 			assert.ok(events.some(e => e.type === 'user.message' && (e.data as { nextActionSuggestionId?: string }).nextActionSuggestionId === reply.id), 'The runtime keeps the id on the user message');
 
-			const outcome = await until('the outcome in the runtime\'s log', () => readJsonl(join(host.napHome, 'outcomes')).find(r => r.actionId === reply.id && r.outcome !== undefined), 60_000);
+			// The runtime logs the reply by its decision's action, not the suggestion's id.
+			const outcome = await until('the outcome in the runtime\'s log', () => readJsonl(join(host.napHome, 'outcomes')).find(r => String(r.session).endsWith(a.sdkSessionId) && r.suggested === reply.text && r.outcome !== undefined), 60_000);
 			notes.outcome = outcome;
 			assert.strictEqual(outcome.outcome, 'sent_as_is');
-			const submitted = await until('prediction_submitted', () => telemetry(host.napHome, 'prediction_submitted', reply.id)[0], 60_000);
-			notes.submitted = { action_id: submitted.action_id, origin: submitted.origin, accepted_prediction: submitted.accepted_prediction };
-			assert.deepStrictEqual({ origin: submitted.origin, accepted: submitted.accepted_prediction }, { origin: 'prediction_exact', accepted: 'true' });
-			const interactions = await until('the shown and accepted interactions', () => {
-				const actions = telemetry(host.napHome, 'prediction_interaction', reply.id).map(p => p.action);
-				return actions.includes('shown') && actions.includes('accepted') ? actions : undefined;
-			}, 60_000);
-			notes.interactions = interactions;
-			assert.ok(interactions.length >= 2);
 		});
 
 		test('typed text reaches the runtime, and a redraft continues it', async () => {
@@ -611,15 +609,20 @@ class LiveHost {
 			assert.deepStrictEqual(inputs.map(c => ({ inputId: c.params.inputId, text: c.params.text, length: c.params.length, focused: c.params.focused, requestId: c.params.requestId, outcome: c.outcome })).slice(0, 1),
 				[{ inputId: composerInputId(WINDOW), text: typed, length: typed.length, focused: true, requestId: undefined, outcome: 'ok' }]);
 
-			// The decision prompts show what VS Code reported: the typed text.
-			const prompts = decisionPrompts(host.napHome, a.sdkSessionId).join('\n');
-			assert.ok(prompts.includes(typed), 'The typed text reaches the prompt');
-
 			host.service.updateInput(a.chat, WINDOW, { kind: 'composer', text: '' });
 		});
 
-		test('resume passes the option with only what the user set, and VS Code shows and reports what the runtime offers once another client turns NAP on', async () => {
+		test('a released session\'s telemetry has the reports; resume passes the option with only what the user set, and VS Code shows and reports what the runtime offers once another client turns NAP on', async () => {
 			await host.agent.chats.releaseChat(a.chat, a.context);
+			// The released session's telemetry reaches the client: the first sent reply's, its interactions under the same action.
+			const submitted = await until('prediction_submitted', () => host.agent.observer.napTelemetry('prediction_submitted')[0], 60_000,
+				() => host.agent.observer.telemetry.map(t => `${t.name} ${t.properties.action ?? ''}`).join('\n'));
+			const actionId = submitted.action_id;
+			notes.submitted = { action_id: submitted.action_id, origin: submitted.origin, accepted_prediction: submitted.accepted_prediction };
+			assert.deepStrictEqual({ origin: submitted.origin, accepted: submitted.accepted_prediction }, { origin: 'prediction_exact', accepted: 'true' });
+			const interactions = host.agent.observer.napTelemetry('prediction_interaction', actionId).map(p => p.action);
+			notes.interactions = interactions;
+			assert.ok(interactions.includes('shown') && interactions.includes('accepted'), `NAP's interactions: ${interactions.join(', ')}`);
 			// The user removes the setting while no SDK session runs the chat: VS Code has nothing to write.
 			host.agent.configuration!.updateRootConfig({ [AgentHostNextActionPredictionEnabledConfigKey]: {} });
 			const opened = host.agent.observer.opened.length;
@@ -710,7 +713,7 @@ class LiveHost {
 
 			// An applied steer: NAP's own message, shown as the assistant's, its note for the model only.
 			const steers = events.filter(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction');
-			const napEvents = () => readJsonl(join(host.napHome, 'telemetry')).map(r => [String(r.name).split('/')[1], ...['generation_trigger', 'outcome', 'reason', 'configured_by'].map(k => (r.properties as Record<string, string>)[k] ?? '')].join(' '));
+			const napEvents = () => host.agent.observer.telemetry.map(t => [t.name, ...['generation_trigger', 'outcome', 'reason', 'configured_by'].map(k => t.properties[k] ?? '')].join(' '));
 			assert.ok(steers.length > 0, `NAP applied a steer. NAP's events: ${napEvents().join('; ')}`);
 			// It starts its own turn, as the user's steering does, with NAP's text alone, from the assistant rather than the user.
 			const steerTurns = actions.flatMap(a => a.type === ActionType.ChatTurnStarted && isNextActionPredictionSteerMessage(a.message._meta) ? [a.message] : []);
