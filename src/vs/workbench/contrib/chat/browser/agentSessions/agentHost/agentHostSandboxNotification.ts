@@ -35,7 +35,7 @@ import { CommandsRegistry } from '../../../../../../platform/commands/common/com
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
-import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { updateSandboxProfile } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
@@ -598,13 +598,9 @@ export class AgentHostSandboxNotification extends Disposable {
 			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
 			return;
 		}
-		const updatedAt = Date.now();
-		const library = readSandboxProfiles(this._storageService);
-		const saved = library.find(p => p.id === profileId);
-		const updated = saved && { ...saved, settings: { ...saved.settings, [key]: true }, updatedAt };
+		const updated = updateSandboxProfile(this._storageService, current.profile.id, saved => ({ ...saved, settings: { ...saved.settings, [key]: true } }));
 		const connections = new Set([connection]);
 		if (updated) {
-			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? updated : p));
 			for (const info of this._connectionsService.connections) {
 				if (info.connection) {
 					connections.add(info.connection);
@@ -619,7 +615,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				if (updated) {
 					assignHostSandboxProfile(host, updated);
 				} else {
-					setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt });
+					setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt: Date.now() });
 				}
 			}
 		}

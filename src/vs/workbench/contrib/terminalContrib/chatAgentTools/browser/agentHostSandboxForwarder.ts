@@ -21,12 +21,14 @@ import { readAgentHostSandboxValues, SANDBOX_SETTING_KEYS } from '../common/sand
 
 /**
  * Forwards the workbench user's applicable sandbox setting values into every
- * connected agent host (local + remote) via `RootConfigChanged` actions.
+ * connected agent host (local + remote) via `RootConfigChanged` actions, and
+ * syncs a host's assigned sandbox profile when this machine's copy is newer.
  *
  * The forwarder is deliberately one-directional: it pushes only when
  *  - a connection comes online (initial push, deferred until the host
- *    advertises the sandbox schema), or
- *  - a sandbox-related workbench setting changes.
+ *    advertises the sandbox schema),
+ *  - a sandbox-related workbench setting changes, or
+ *  - sandbox profiles are turned on (profile sync only).
  *
  * It does NOT react to agent-host root-state changes after the initial
  * push, so concurrent edits coming from the host (or from another client

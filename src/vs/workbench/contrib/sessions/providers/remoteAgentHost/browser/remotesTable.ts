@@ -29,9 +29,9 @@ import { Link } from '../../../../../../platform/opener/browser/link.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { assignHostSandboxProfile, fromHostSandboxProfile, isSandboxProfileOutOfSync, readHostSandboxProfile, readKnownHostSandboxProfile, rememberSandboxProfileAssignment, watchHostSandboxProfile, watchSandboxProfileAssignments } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, fromHostSandboxProfile, isSandboxProfileOutOfSync, readHostSandboxProfile, readKnownHostSandboxProfile, rememberSandboxProfileAssignment, shouldPushSandboxProfileToHost, watchHostSandboxProfile, watchSandboxProfileAssignments } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import type { ISandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
-import { ISandboxProfile, readSandboxProfiles, watchSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { ISandboxProfile, readSandboxProfiles, updateSandboxProfile, watchSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IContextViewService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { defaultButtonStyles, defaultCountBadgeStyles, defaultSelectBoxStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
@@ -671,7 +671,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 						const localProfile = selectedOption?.kind === 'assign' ? selectedOption.profile : undefined;
 						const outOfSync = supported && !!assigned && !!localProfile && isSandboxProfileOutOfSync(assigned, localProfile);
 						const hostNewer = outOfSync && (assigned.updatedAt ?? 0) > (localProfile.updatedAt ?? 0);
-						const localNewer = outOfSync && (localProfile.updatedAt ?? 0) > (assigned.updatedAt ?? 0);
+						const localNewer = outOfSync && shouldPushSandboxProfileToHost(assigned, localProfile);
 						// Offer Sync only when one copy is known to be newer; with equal or missing timestamps we can't tell which copy is right.
 						const showSync = hostNewer || localNewer;
 						template.syncProfile = showSync ? localProfile : undefined;
@@ -1036,12 +1036,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 	 * `updatedAt`, so another device's older edit doesn't overwrite the choice when it next connects.
 	 */
 	private assignSandboxProfileByUser(connection: IAgentConnection, profile: ISandboxProfile): void {
-		const updatedAt = Date.now();
-		const library = readSandboxProfiles(this.storage);
-		const current = library.find(existing => existing.id === profile.id) ?? profile;
-		const stamped = { ...current, updatedAt };
-		writeSandboxProfiles(this.storage, library.map(existing => existing.id === profile.id ? stamped : existing));
-		assignHostSandboxProfile(connection, stamped);
+		assignHostSandboxProfile(connection, updateSandboxProfile(this.storage, profile.id) ?? { ...profile, updatedAt: Date.now() });
 	}
 
 	private updateFocus(template: RemoteCellTemplate): void {
