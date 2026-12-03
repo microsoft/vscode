@@ -863,7 +863,14 @@ mod tests {
 	}
 
 	#[test]
-	fn wait_for_enter_shows_the_message_and_returns_on_input_or_eof() {
+	fn wait_for_enter_shows_the_message_and_reads_input() {
+		struct FailingReader;
+		impl io::Read for FailingReader {
+			fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+				Err(io::Error::from(io::ErrorKind::BrokenPipe))
+			}
+		}
+
 		let mut output = FlushRecordingWriter::default();
 		prompt::wait_for_enter_with_io(&mut Cursor::new(b"\n"), &mut output, "Press Enter.")
 			.expect("wait for Enter");
@@ -874,14 +881,27 @@ mod tests {
 			"Press Enter.",
 		)
 		.expect("wait for Enter at EOF");
+		// Proves the wait reads input: a read error reaches the caller.
+		let read_error = prompt::wait_for_enter_with_io(
+			&mut io::BufReader::new(FailingReader),
+			&mut FlushRecordingWriter::default(),
+			"Press Enter.",
+		)
+		.map_err(|error| error.kind());
 
 		assert_eq!(
 			(
 				String::from_utf8(output.bytes).unwrap(),
 				output.flushes,
 				eof_output.flushes,
+				read_error,
 			),
-			(String::from("Press Enter. "), 1, 1)
+			(
+				String::from("Press Enter. "),
+				1,
+				1,
+				Err(io::ErrorKind::BrokenPipe)
+			)
 		);
 	}
 	#[test]

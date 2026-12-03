@@ -147,7 +147,7 @@ export class CopilotCLITerminalIntegration extends Disposable implements ICopilo
 			}
 			return new TerminalProfile({
 				...options,
-				env: this.withShimWaitOnError(options.env),
+				env: withShimWaitOnError(options.env, shellInfo.copilotCommand),
 				titleTemplate: '${sequence}',
 				shellPath: shellInfo.shellPath,
 				shellArgs: shellInfo.shellArgs,
@@ -266,7 +266,7 @@ export class CopilotCLITerminalIntegration extends Disposable implements ICopilo
 
 		options.shellPath = shellPathAndArgs.shellPath;
 		options.shellArgs = shellPathAndArgs.shellArgs;
-		options.env = this.withShimWaitOnError(options.env);
+		options.env = withShimWaitOnError(options.env, shellPathAndArgs.copilotCommand);
 		const terminal = this._register(this.terminalService.createTerminal(options));
 		this._linkProvider?.registerTerminal(terminal);
 		terminal.show();
@@ -293,17 +293,6 @@ export class CopilotCLITerminalIntegration extends Disposable implements ICopilo
 			location,
 			shim: this.copilotCommand === COPILOT_CLI_COMMAND ? 'path' : 'native'
 		});
-	}
-
-	/**
-	 * Adds {@link COPILOT_SHIM_WAIT_ON_ERROR_VARIABLE} for a terminal that runs the native shim, which removes it before
-	 * starting Copilot CLI. A `copilot` from PATH can be Copilot CLI itself, which would pass it on.
-	 */
-	private withShimWaitOnError(env: TerminalOptions['env']): TerminalOptions['env'] {
-		if (this.copilotCommand === COPILOT_CLI_COMMAND) {
-			return env;
-		}
-		return { ...env, [COPILOT_SHIM_WAIT_ON_ERROR_VARIABLE]: '1' };
 	}
 
 	private buildCommandForPythonTerminal(copilotCommand: string, cliArgs: string[], shellInfo: IShellInfo) {
@@ -493,6 +482,18 @@ async function isFile(filePath: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * Adds {@link COPILOT_SHIM_WAIT_ON_ERROR_VARIABLE} when `copilotCommand`, the command the terminal runs, is the native
+ * shim, which removes it before starting Copilot CLI. A `copilot` from PATH can be Copilot CLI itself, which would pass
+ * it on.
+ */
+function withShimWaitOnError(env: TerminalOptions['env'], copilotCommand: string): TerminalOptions['env'] {
+	if (copilotCommand === COPILOT_CLI_COMMAND) {
+		return env;
+	}
+	return { ...env, [COPILOT_SHIM_WAIT_ON_ERROR_VARIABLE]: '1' };
 }
 
 async function getCommonTerminalOptions(name: string, authenticationService: IAuthenticationService, otelService: IOTelService, location: TerminalOpenLocation = 'editor'): Promise<TerminalOptions> {
