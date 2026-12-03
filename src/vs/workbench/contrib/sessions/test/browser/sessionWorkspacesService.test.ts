@@ -598,6 +598,66 @@ suite('SessionWorkspacesService', () => {
 		assert.deepStrictEqual(snapshot(service.managedWorkspaces.get()), [{ name: 'Gone', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, missing: true }]);
 	});
 
+	test('tells a workspace file that cannot be read from one that is gone, until it can be read again', async () => {
+		const { service, fileService } = await createService();
+		const gone = await service.createWorkspace('Gone', [vscode]);
+		const broken = await service.createWorkspace('Broken', [chat]);
+		await fileService.del(gone.uri);
+		await fileService.writeFile(broken.uri, VSBuffer.fromString('{ "folders": ['));
+		await service.refresh();
+		const flags = () => service.managedWorkspaces.get().map(workspace => `${workspace.name}: ${workspace.missing ? 'missing' : 'read'}${workspace.unreadable ? ', unreadable' : ''}`);
+		const unreadable = flags();
+		await fileService.writeFile(broken.uri, VSBuffer.fromString(`{ "folders": [{ "path": "${localDrive}/work/vscode-copilot-chat" }], "name": "Broken" }`));
+		await service.refresh();
+
+		assert.deepStrictEqual({ unreadable, fixed: flags() }, {
+			unreadable: ['Broken: missing, unreadable', 'Gone: missing'],
+			fixed: ['Broken: read', 'Gone: missing'],
+		});
+	});
+
+	test('restores a missing workspace file from what is known of the workspace, keeps one that exists again as it is, and refuses one that cannot be read', async () => {
+		const { service, fileService } = await createService();
+		const gone = await service.createWorkspace('Gone', [vscode, chat], { color: 'charts.green' });
+		const back = await service.createWorkspace('Back', [vscode, docs]);
+		const broken = await service.createWorkspace('Broken', [vscode]);
+		await fileService.del(gone.uri);
+		await fileService.del(back.uri);
+		await fileService.writeFile(broken.uri, VSBuffer.fromString('{ "folders": ['));
+		await service.refresh();
+		// Restored elsewhere, such as by git, before the workspaces service read it again
+		const backContent = `{ "folders": [{ "path": "${localDrive}/work/vscode-docs" }], "name": "Back Again" }`;
+		await fileService.writeFile(back.uri, VSBuffer.fromString(backContent));
+
+		const restored = await service.restoreWorkspaceFile(gone.uri);
+		const followed = await service.restoreWorkspaceFile(back.uri);
+		const refused = await refusal(service.restoreWorkspaceFile(broken.uri));
+
+		assert.deepStrictEqual({
+			restored: snapshot([restored]),
+			restoredColor: restored.color,
+			goneFile: JSON.parse(await readFile(fileService, gone.uri)),
+			followed: snapshot([followed]),
+			backFile: await readFile(fileService, back.uri),
+			refused,
+			brokenFile: await readFile(fileService, broken.uri),
+			workspaces: snapshot(service.managedWorkspaces.get()),
+		}, {
+			restored: [{ name: 'Gone', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, missing: undefined }],
+			restoredColor: 'charts.green',
+			goneFile: { folders: [{ path: `${localDrive}/work/vscode` }, { path: `${localDrive}/work/vscode-copilot-chat` }], name: 'Gone', color: 'charts.green' },
+			followed: [{ name: 'Back Again', folders: ['/work/vscode-docs'], owned: true, missing: undefined }],
+			backFile: backContent,
+			refused: 'Error: \'Broken.code-workspace\' is not a valid workspace file.',
+			brokenFile: '{ "folders": [',
+			workspaces: [
+				{ name: 'Broken', folders: ['/work/vscode'], owned: true, missing: true },
+				{ name: 'Back Again', folders: ['/work/vscode-docs'], owned: true, missing: undefined },
+				{ name: 'Gone', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, missing: undefined },
+			],
+		});
+	});
+
 	test('resolves a workspace file without adding it, naming it after its file when it has no name', async () => {
 		const { service, fileService } = await createService();
 		const file = localFile('/work/tools.code-workspace');

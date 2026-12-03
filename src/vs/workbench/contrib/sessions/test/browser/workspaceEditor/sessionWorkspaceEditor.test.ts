@@ -135,8 +135,13 @@ suite('SessionWorkspaceEditor', () => {
 					throw updateError;
 				}
 				// Saving writes the workspace's file, also one that was missing
-				const { missing: _missing, ...saved } = current!;
+				const { missing: _missing, unreadable: _unreadable, ...saved } = current!;
 				return setWorkspace({ ...saved, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
+			},
+			restoreWorkspaceFile: async uri => {
+				calls.push(`restore ${uri.path}`);
+				const { missing: _missing, unreadable: _unreadable, ...restored } = current!;
+				return setWorkspace(restored);
 			},
 			workspaces,
 			getWorkspace: uri => workspaces.get().find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => candidate.toString() === uri.toString())),
@@ -464,23 +469,28 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a workspace whose file is missing says so, and offers to recreate the file or remove the workspace', async () => {
+	/** The notice of a workspace whose file is missing or cannot be read, its actions, and what the Name field is described by. */
+	function missingNotice(container: HTMLElement) {
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const notice = container.querySelector<HTMLElement>('.session-workspace-editor-missing');
+		return {
+			notice: notice && !notice.hidden ? notice.querySelector('.session-workspace-editor-missing-message')?.textContent : undefined,
+			actions: notice && !notice.hidden ? Array.from(notice.querySelectorAll<HTMLElement>('.monaco-button'), action => action).filter(action => !action.hidden).map(action => action.textContent) : [],
+			describedBy: input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text),
+		};
+	}
+
+	test('a workspace whose file is missing says so, and offers to recreate the file or remove the workspace; recreating it from the keyboard leaves focus in the editor', async () => {
 		const { container, widget, calls, button, setWorkspace } = createWidget({ kind: 'edit', workspace: { ...agents, missing: true } });
 		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-		const view = () => {
-			const notice = container.querySelector<HTMLElement>('.session-workspace-editor-missing');
-			return {
-				notice: notice && !notice.hidden ? notice.querySelector('.session-workspace-editor-missing-message')?.textContent : undefined,
-				actions: notice && !notice.hidden ? Array.from(notice.querySelectorAll('.monaco-button'), action => action.textContent) : [],
-				describedBy: input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text),
-			};
-		};
+		const view = () => missingNotice(container);
 
 		const opened = view();
 		button('Remove Workspace...').click();
+		button('Recreate File').focus();
 		button('Recreate File').click();
 		await widget.flush();
-		const recreated = view();
+		const recreated = { ...view(), focus: mainWindow.document.activeElement === input ? 'Name' : mainWindow.document.activeElement?.tagName };
 		// Missing again, as another window found
 		setWorkspace({ ...agents, missing: true });
 		const missingAgain = view();
@@ -491,7 +501,7 @@ suite('SessionWorkspaceEditor', () => {
 				actions: ['Recreate File', 'Remove Workspace...'],
 				describedBy: ['The workspace file \'Agents.code-workspace\' is missing.'],
 			},
-			recreated: { notice: undefined, actions: [], describedBy: [] },
+			recreated: { notice: undefined, actions: [], describedBy: [], focus: 'Name' },
 			missingAgain: {
 				notice: 'The workspace file \'Agents.code-workspace\' is missing.',
 				actions: ['Recreate File', 'Remove Workspace...'],
@@ -499,8 +509,23 @@ suite('SessionWorkspaceEditor', () => {
 			},
 			calls: [
 				'command sessions.workspaces.remove /user/AgentsWorkspaces/Agents.code-workspace',
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents","folders":["/work/vscode","/work/vscode-docs"]}',
+				'restore /user/AgentsWorkspaces/Agents.code-workspace',
 			],
+		});
+	});
+
+	test('a workspace whose file exists but cannot be read says so, and offers only to remove the workspace, until the file can be read again', () => {
+		const { container, setWorkspace } = createWidget({ kind: 'edit', workspace: { ...agents, missing: true, unreadable: true } });
+		const unreadable = missingNotice(container);
+		setWorkspace(agents);
+
+		assert.deepStrictEqual({ unreadable, readAgain: missingNotice(container) }, {
+			unreadable: {
+				notice: 'The workspace file \'Agents.code-workspace\' cannot be read.',
+				actions: ['Remove Workspace...'],
+				describedBy: ['The workspace file \'Agents.code-workspace\' cannot be read.'],
+			},
+			readAgain: { notice: undefined, actions: [], describedBy: [] },
 		});
 	});
 
