@@ -18,7 +18,10 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IChatModel, IChatRequestModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
+import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, storeSSHRemoteAgentHostEntries } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IWSLCachedDistro, IWSLRemoteAgentHostService, WSL_ADDRESS_PREFIX } from '../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -40,7 +43,7 @@ import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { AutomationsModalCommands } from '../../browser/automationsModalActions.js';
 import { AutomationCommands } from '../../browser/automationCommands.js';
 import { AutomationsModalWidget } from '../../browser/automationsModalWidget.js';
-import { TableAutomationService, TableEnvironmentService, TableRemoteService, tableAutomation, setupModalHistoryServices } from './automationsTableTestUtils.js';
+import { TableAutomationService, TableEnvironmentService, TableExtensionRemoteHostsService, TableRemoteService, TableWslService, tableAutomation, setupModalHistoryServices } from './automationsTableTestUtils.js';
 import { createDragEvent, fileDataTransfer, ProtectedModeDataTransfer } from './automationDragTestUtils.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
 import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
@@ -115,6 +118,10 @@ suite('Automations modal table', () => {
 		}());
 		services.stub(IRemoteAgentHostService, new TableRemoteService(remotes));
 		services.stub(IMissionControlEnvironmentService, new TableEnvironmentService());
+		const extensionHosts = observableValue<readonly IExtensionRemoteAgentHost[]>('extensionHosts', []);
+		services.stub(IExtensionRemoteAgentHostsService, new TableExtensionRemoteHostsService(extensionHosts));
+		const wslDistros: IWSLCachedDistro[] = [];
+		services.stub(IWSLRemoteAgentHostService, new TableWslService(wslDistros));
 		const configurationService = new TestConfigurationService({ chat: { automations: { enabled: true, cloud: { enabled: true } } } });
 		services.stub(IConfigurationService, configurationService);
 		const contextKeyService = store.add(services.createInstance(ContextKeyService));
@@ -177,7 +184,33 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, contextMenus, editDialogs, updates, errors, runs, click, clickCategory, names, filter, sortBy, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, contextMenus, editDialogs, updates, errors, runs, click, clickCategory, names, filter, sortBy, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts, extensionHosts, wslDistros, storageService: services.get(IStorageService) };
+	}
+
+	const remoteRecoveries = ['Reconnect it in Manage Remotes, or select Refresh to check again.', 'Reconnect remotes in Manage Remotes, or select Refresh to check again.', 'Select Refresh to check again.'];
+
+	/** Turns on remote management, which Manage Remotes needs. */
+	async function enableRemoteManagement(configurationService: TestConfigurationService): Promise<void> {
+		const settings = [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING];
+		for (const setting of settings) {
+			await configurationService.setUserConfiguration(setting, true);
+		}
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			affectsConfiguration: key => settings.includes(key),
+			affectedKeys: new Set(settings),
+			change: { keys: settings, overrides: [] },
+			source: ConfigurationTarget.USER,
+		});
+	}
+
+	/** Reports the hosts as disconnected and returns the top bar's items, its visible Manage Remotes and its recovery sentence. */
+	function disconnectHosts({ container, widget, automations }: ReturnType<typeof setup>, ...hosts: readonly { readonly name: string; readonly address: string }[]) {
+		automations.unavailableProviders.set(hosts.map(host => ({ id: `agenthost-${agentHostAuthority(host.address)}`, label: host.name, unavailableReasonCode: 'disconnected' })), undefined);
+		return {
+			items: [...container.querySelectorAll('.automations-modal-topbar-status-item')].map(item => item.textContent),
+			manageRemotes: [...container.querySelectorAll<HTMLElement>('.automations-modal-topbar-status-link')].filter(link => link.getClientRects().length > 0).length,
+			recovery: widget.getAccessibilityContent().split('\n').find(line => remoteRecoveries.includes(line)),
+		};
 	}
 
 	test('row context menu deletes the clicked automation through the existing guarded command', async () => {
@@ -1038,16 +1071,7 @@ suite('Automations modal table', () => {
 	test('when sessions can\'t all be shown, the Sessions page offers the top bar\'s guarded Refresh and Manage Remotes', async () => {
 		const devBox: IRemoteAgentHostEntry = { name: 'Dev Box', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'dev-box', clusterId: 'test' } };
 		const { container, automations, configurationService, commands } = setup(false, undefined, [devBox]);
-		const settings = [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING];
-		for (const setting of settings) {
-			await configurationService.setUserConfiguration(setting, true);
-		}
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			affectsConfiguration: key => settings.includes(key),
-			affectedKeys: new Set(settings),
-			change: { keys: settings, overrides: [] },
-			source: ConfigurationTarget.USER,
-		});
+		await enableRemoteManagement(configurationService);
 		const requests: DeferredPromise<void>[] = [];
 		automations.foregroundRefresh = () => {
 			const request = new DeferredPromise<void>();
@@ -1093,30 +1117,34 @@ suite('Automations modal table', () => {
 	test('Manage Remotes is offered for remotes that Remote Environments reconnects, not for a host added by address, and its recovery fits one or several hosts', async () => {
 		const byAddress: IRemoteAgentHostEntry = { name: 'Lab Host', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://127.0.0.1:47571' } };
 		const fromExtension: IRemoteAgentHostEntry = { name: 'Sim Box', connection: { type: RemoteAgentHostEntryType.Extension, address: 'ws://127.0.0.1:47581', extensionId: 'test.sim', extensionDisplayName: 'Sim' } };
-		const { container, widget, automations, configurationService } = setup(false, undefined, [byAddress, fromExtension]);
-		const settings = [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING];
-		for (const setting of settings) {
-			await configurationService.setUserConfiguration(setting, true);
-		}
-		configurationService.onDidChangeConfigurationEmitter.fire({
-			affectsConfiguration: key => settings.includes(key),
-			affectedKeys: new Set(settings),
-			change: { keys: settings, overrides: [] },
-			source: ConfigurationTarget.USER,
-		});
-		const recoveries = ['Reconnect it in Manage Remotes, or select Refresh to check again.', 'Reconnect remotes in Manage Remotes, or select Refresh to check again.', 'Select Refresh to check again.'];
-		const disconnect = (...entries: IRemoteAgentHostEntry[]) => {
-			automations.unavailableProviders.set(entries.map(entry => ({ id: `agenthost-${agentHostAuthority(getEntryAddress(entry))}`, label: entry.name, unavailableReasonCode: 'disconnected' })), undefined);
-			return {
-				items: [...container.querySelectorAll('.automations-modal-topbar-status-item')].map(item => item.textContent),
-				manageRemotes: [...container.querySelectorAll<HTMLElement>('.automations-modal-topbar-status-link')].filter(link => link.getClientRects().length > 0).length,
-				recovery: widget.getAccessibilityContent().split('\n').find(line => recoveries.includes(line)),
-			};
-		};
-		assert.deepStrictEqual({ byAddress: disconnect(byAddress), fromExtension: disconnect(fromExtension), both: disconnect(byAddress, fromExtension) }, {
+		const fixture = setup(false, undefined, [byAddress, fromExtension]);
+		await enableRemoteManagement(fixture.configurationService);
+		const host = (entry: IRemoteAgentHostEntry) => ({ name: entry.name, address: getEntryAddress(entry) });
+		assert.deepStrictEqual({ byAddress: disconnectHosts(fixture, host(byAddress)), fromExtension: disconnectHosts(fixture, host(fromExtension)), both: disconnectHosts(fixture, host(byAddress), host(fromExtension)) }, {
 			byAddress: { items: ['Lab Host is disconnected'], manageRemotes: 0, recovery: 'Select Refresh to check again.' },
 			fromExtension: { items: ['Sim Box is disconnected'], manageRemotes: 1, recovery: 'Reconnect it in Manage Remotes, or select Refresh to check again.' },
 			both: { items: ['2 hosts are unavailable'], manageRemotes: 1, recovery: 'Reconnect remotes in Manage Remotes, or select Refresh to check again.' },
+		});
+	});
+
+	test('Manage Remotes is offered for an SSH host, WSL distribution or extension host the user disconnected in Remote Environments', async () => {
+		const fixture = setup();
+		await enableRemoteManagement(fixture.configurationService);
+		// None of them has a configured entry: Remote Environments lists them from saved SSH hosts, cached distributions and extension registrations.
+		const ssh: IRemoteAgentHostEntry = { name: 'Build Server', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:build-server', sshConfigHost: 'build-server', hostName: 'build-server' } };
+		storeSSHRemoteAgentHostEntries(fixture.storageService, [ssh]);
+		fixture.wslDistros.push({ distro: 'Ubuntu', name: 'Ubuntu' });
+		const extension: IExtensionRemoteAgentHost = { name: 'Simulated Dev Box', address: 'ws://127.0.0.1:47571', extensionId: 'test.sim', extensionDisplayName: 'Sim' };
+		fixture.extensionHosts.set([extension], undefined);
+		const reconnect = 'Reconnect it in Manage Remotes, or select Refresh to check again.';
+		assert.deepStrictEqual({
+			ssh: disconnectHosts(fixture, { name: ssh.name, address: getEntryAddress(ssh) }),
+			wsl: disconnectHosts(fixture, { name: 'Ubuntu', address: `${WSL_ADDRESS_PREFIX}Ubuntu` }),
+			extension: disconnectHosts(fixture, extension),
+		}, {
+			ssh: { items: ['Build Server is disconnected'], manageRemotes: 1, recovery: reconnect },
+			wsl: { items: ['Ubuntu is disconnected'], manageRemotes: 1, recovery: reconnect },
+			extension: { items: ['Simulated Dev Box is disconnected'], manageRemotes: 1, recovery: reconnect },
 		});
 	});
 

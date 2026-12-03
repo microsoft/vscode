@@ -5,8 +5,10 @@
 
 import { URI } from '../../../../../base/common/uri.js';
 import { observableValue } from '../../../../../base/common/observable.js';
+import { IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IWSLRemoteAgentHostService } from '../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
@@ -24,7 +26,7 @@ import { ComponentFixtureContext, createEditorServices, defineComponentFixture, 
 import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
 import { AutomationsModalWidget } from '../../browser/automationsModalWidget.js';
-import { registerAutomationHistoryFixtureMenus, setupModalHistoryServices, tableAutomation, TableAutomationService, TableEnvironmentService, TableRemoteService } from './automationsTableTestUtils.js';
+import { registerAutomationHistoryFixtureMenus, setupModalHistoryServices, tableAutomation, TableAutomationService, TableEnvironmentService, TableExtensionRemoteHostsService, TableRemoteService, TableWslService } from './automationsTableTestUtils.js';
 
 registerAutomationHistoryFixtureMenus();
 
@@ -101,6 +103,8 @@ async function render(ctx: ComponentFixtureContext, state: FeedbackState): Promi
 			reg.defineInstance(IAutomationService, automations);
 			reg.defineInstance(IRemoteAgentHostService, new TableRemoteService(tunnels));
 			reg.defineInstance(IMissionControlEnvironmentService, new TableEnvironmentService());
+			reg.defineInstance(IExtensionRemoteAgentHostsService, new TableExtensionRemoteHostsService());
+			reg.defineInstance(IWSLRemoteAgentHostService, new TableWslService());
 		},
 	});
 	ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);

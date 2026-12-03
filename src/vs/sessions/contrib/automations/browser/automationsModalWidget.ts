@@ -30,9 +30,11 @@ import { localize, localize2 } from '../../../../nls.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { IExtensionRemoteAgentHostsService } from '../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
-import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { getEntryAddress, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IWSLRemoteAgentHostService, WSL_ADDRESS_PREFIX } from '../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -279,6 +281,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		@IKeybindingService keybindingService: IKeybindingService,
 		@IRemoteAgentHostService remoteAgentHostService: IRemoteAgentHostService,
 		@IMissionControlEnvironmentService missionControlEnvironmentService: IMissionControlEnvironmentService,
+		@IExtensionRemoteAgentHostsService extensionRemoteAgentHostsService: IExtensionRemoteAgentHostsService,
+		@IWSLRemoteAgentHostService wslRemoteAgentHostService: IWSLRemoteAgentHostService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@IChatService chatService: IChatService,
@@ -631,10 +635,16 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				&& !!configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
 			const remoteStatus = getAutomationRemoteStatusPresentation(unavailableProviders, remoteAgentHostService.configuredEntries, missionControlEnvironmentService.hosts.read(reader).map(host => host.id), managementEnabled);
 			// Remote Environments reconnects tunnels, SSH, WSL, extension hosts and dev containers, but doesn't list hosts
-			// added by address in chat.remoteAgentHosts, so Manage Remotes isn't offered for those.
-			const remoteProviderIds = new Set(remoteAgentHostService.configuredEntries
-				.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.WebSocket)
-				.map(entry => `agenthost-${agentHostAuthority(getEntryAddress(entry))}`));
+			// added by address in chat.remoteAgentHosts, so Manage Remotes isn't offered for those. An SSH host, WSL
+			// distribution or extension host the user disconnected there keeps its provider without a configured entry,
+			// so the lists Remote Environments shows them from count as well.
+			const remoteAddresses = [
+				...remoteAgentHostService.configuredEntries.filter(entry => entry.connection.type !== RemoteAgentHostEntryType.WebSocket).map(entry => getEntryAddress(entry)),
+				...readSSHRemoteAgentHostEntries(this.storageService).map(entry => getEntryAddress(entry)),
+				...wslRemoteAgentHostService.getCachedDistros().map(({ distro }) => `${WSL_ADDRESS_PREFIX}${distro}`),
+				...extensionRemoteAgentHostsService.hosts.read(reader).map(host => host.address),
+			];
+			const remoteProviderIds = new Set(remoteAddresses.map(address => `agenthost-${agentHostAuthority(address)}`));
 			this.remoteStatus = {
 				managementEnabled,
 				tunnels: remoteStatus.tunnelEntries.length,

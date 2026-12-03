@@ -3,8 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IWSLRemoteAgentHostService } from '../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -17,7 +19,7 @@ import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/
 import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { AutomationsModalWidget } from '../../browser/automationsModalWidget.js';
-import { TableAutomationService, TableEnvironmentService, TableRemoteService, registerAutomationHistoryFixtureMenus, setupModalHistoryServices } from './automationsTableTestUtils.js';
+import { TableAutomationService, TableEnvironmentService, TableExtensionRemoteHostsService, TableRemoteService, TableWslService, registerAutomationHistoryFixtureMenus, setupModalHistoryServices } from './automationsTableTestUtils.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
 import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 
@@ -59,6 +61,8 @@ async function render(ctx: ComponentFixtureContext, state: 'ready' | 'empty' | '
 			reg.defineInstance(IAutomationService, automations);
 			reg.defineInstance(IRemoteAgentHostService, new TableRemoteService());
 			reg.defineInstance(IMissionControlEnvironmentService, new TableEnvironmentService());
+			reg.defineInstance(IExtensionRemoteAgentHostsService, new TableExtensionRemoteHostsService());
+			reg.defineInstance(IWSLRemoteAgentHostService, new TableWslService());
 		},
 	});
 	ChatContextKeys.enabled.bindTo(instantiationService.get(IContextKeyService)).set(true);

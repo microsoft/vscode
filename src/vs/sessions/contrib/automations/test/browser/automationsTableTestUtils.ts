@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore, markAsSingleton } from '../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
@@ -17,7 +17,9 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IRemoteAgentHostEntry, IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IWSLCachedDistro, IWSLRemoteAgentHostService } from '../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationRefreshOptions, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
@@ -138,4 +140,20 @@ export class TableRemoteService extends mock<IRemoteAgentHostService>() {
 
 export class TableEnvironmentService extends mock<IMissionControlEnvironmentService>() {
 	override readonly hosts = constObservable([]);
+}
+
+export class TableExtensionRemoteHostsService extends mock<IExtensionRemoteAgentHostsService>() {
+	constructor(override readonly hosts: IObservable<readonly IExtensionRemoteAgentHost[]> = constObservable([])) {
+		super();
+	}
+}
+
+export class TableWslService extends mock<IWSLRemoteAgentHostService>() {
+	constructor(private readonly distros: readonly IWSLCachedDistro[] = []) {
+		super();
+	}
+
+	override getCachedDistros(): readonly IWSLCachedDistro[] {
+		return this.distros;
+	}
 }
