@@ -4,16 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hasKey } from '../../../../base/common/types.js';
-import { ActionType, type ChatAction, type SessionAction } from '../../common/state/sessionActions.js';
+import { ActionType, type ChatAction, type ChatUsageAction, type SessionAction } from '../../common/state/sessionActions.js';
 
 export type CodexSubagentTurnEvent =
-	| { readonly kind: 'action'; readonly action: SessionAction | ChatAction }
+	| { readonly kind: 'action'; readonly action: SessionAction | ChatAction; readonly modelCallId?: string }
 	| { readonly kind: 'resumed'; readonly text: string }
 	| { readonly kind: 'completed' };
 
 type PendingSubagentEvent =
 	| { readonly kind: 'message'; readonly text: string }
-	| { readonly kind: 'action'; readonly action: SessionAction | ChatAction };
+	| { readonly kind: 'action'; readonly action: SessionAction | ChatAction; readonly modelCallId?: string };
 
 /**
  * Tracks the visible turns of one Codex subagent child thread. Codex can deliver
@@ -51,6 +51,14 @@ export class CodexSubagentTurnTracker {
 		for (const action of actions) {
 			this._pendingEvents.push({ kind: 'action', action });
 		}
+		return this._flush();
+	}
+
+	/** Queues token usage with the model-call completion it reports, if any. */
+	onUsage(action: ChatUsageAction, modelCallId?: string): readonly CodexSubagentTurnEvent[] {
+		this._pendingEvents.push(modelCallId === undefined
+			? { kind: 'action', action }
+			: { kind: 'action', action, modelCallId });
 		return this._flush();
 	}
 

@@ -3492,18 +3492,30 @@ export class CodexAgent extends Disposable implements IAgent {
 
 	/** Publish tracker output as ordered signals for the parent-routed child conversation. */
 	private _publishSubagentTurnEvents(subagent: ICodexSubagent, events: readonly CodexSubagentTurnEvent[]): void {
+		const parent = this._sessions.get(subagent.parentSessionId);
 		for (const event of events) {
 			switch (event.kind) {
 				case 'action':
-					this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
+					this._emitChatProgress(parent, {
 						kind: 'action',
 						resource: subagent.session.chatChannel!,
 						action: event.action,
 						parentToolCallId: subagent.toolCallId,
 					});
+					// Wait for the queued usage to be published so Agent Host counts the model call
+					// in the same visible child turn, even when a follow-up waits for an old tool.
+					if (event.modelCallId !== undefined && event.action.type === ActionType.ChatUsage) {
+						this._emitChatProgress(parent, {
+							kind: 'model_call_completed',
+							resource: subagent.session.chatChannel!,
+							turnId: event.action.turnId,
+							modelCallId: event.modelCallId,
+							parentToolCallId: subagent.toolCallId,
+						});
+					}
 					break;
 				case 'resumed':
-					this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
+					this._emitChatProgress(parent, {
 						kind: 'subagent_resumed',
 						chat: subagent.session.chatChannel!,
 						toolCallId: subagent.toolCallId,
@@ -3511,7 +3523,7 @@ export class CodexAgent extends Disposable implements IAgent {
 					});
 					break;
 				case 'completed':
-					this._emitChatProgress(this._sessions.get(subagent.parentSessionId), {
+					this._emitChatProgress(parent, {
 						kind: 'subagent_completed',
 						chat: subagent.session.chatChannel!,
 						toolCallId: subagent.toolCallId,
@@ -3958,11 +3970,9 @@ export class CodexAgent extends Disposable implements IAgent {
 			if (!isNewModelCall && subagent.session.mapState.turnTokenUsageBaseline === undefined) {
 				return;
 			}
-			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onActions(mapTokenUsageUpdated(subagent.session.mapState, mapped, subagent.session.model?.id)));
-			if (isNewModelCall) {
-				subagent.session.lastModelCallUsageId = modelCall.modelCallId;
-				this._emitChatProgress(this._sessions.get(subagent.parentSessionId), { ...modelCall, parentToolCallId: subagent.toolCallId });
-			}
+			subagent.session.lastModelCallUsageId = modelCall.modelCallId;
+			const [usage] = mapTokenUsageUpdated(subagent.session.mapState, mapped, subagent.session.model?.id);
+			this._publishSubagentTurnEvents(subagent, subagent.turnTracker.onUsage(usage, isNewModelCall ? modelCall.modelCallId : undefined));
 			return;
 		}
 		const sessionId = this._sessionIdByThreadId.get(params.threadId);

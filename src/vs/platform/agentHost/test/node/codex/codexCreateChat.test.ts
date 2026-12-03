@@ -5880,7 +5880,7 @@ suite('CodexAgent early subagent events', () => {
 		});
 	});
 
-	test('separates subagent token totals across a queued follow-up in the same native turn', async () => {
+	test('keeps subagent usage and model calls with their visible turns across a queued follow-up', async () => {
 		const harness = await startParentTurn('same-native-child-usage');
 		const childThreadId = 'same-native-child-usage-thread';
 		const childTurnId = 'same-native-child-turn';
@@ -5909,12 +5909,17 @@ suite('CodexAgent early subagent events', () => {
 		// Codex also emits token usage for rate-limit refreshes without a new model call.
 		notifyUsage(100, 100);
 		notifyUsage(140, 40);
+		await timeout(0);
+		assert.strictEqual(signals.filter(signal => signal.kind === 'model_call_completed' && signal.parentToolCallId).length, 1);
 		harness.peer.push({ method: 'item/completed', params: { threadId: childThreadId, turnId: childTurnId, completedAtMs: 1, item: { ...commandItem, status: 'completed', aggregatedOutput: 'old\n', exitCode: 0, durationMs: 1 } } });
 		await timeout(0);
 
 		const events = signals.flatMap((signal): (string | { totals: number[] | undefined; directTotals: number[] | undefined })[] => {
 			if (signal.kind === 'subagent_resumed') {
 				return ['resumed'];
+			}
+			if (signal.kind === 'model_call_completed' && signal.parentToolCallId) {
+				return ['model-call-complete'];
 			}
 			if (signal.kind !== 'action' || !signal.parentToolCallId) {
 				return [];
@@ -5925,7 +5930,14 @@ suite('CodexAgent early subagent events', () => {
 			}
 			return signal.action.type === ActionType.ChatToolCallComplete ? ['tool-complete'] : [];
 		});
-		assert.deepStrictEqual(events, [{ totals: [100], directTotals: [100] }, 'tool-complete', 'resumed', { totals: [40], directTotals: [40] }]);
+		assert.deepStrictEqual(events, [
+			{ totals: [100], directTotals: [100] },
+			'model-call-complete',
+			'tool-complete',
+			'resumed',
+			{ totals: [40], directTotals: [40] },
+			'model-call-complete',
+		]);
 	});
 
 	test('unwraps delegated child prompts before skipping the opening echo and showing follow-ups', async () => {
