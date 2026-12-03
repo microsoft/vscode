@@ -202,7 +202,7 @@ export class NewBrowserTabAction extends Action2 {
 		// Always a new tab, also in a chat window, where it opens in its main part, as the window's other tabs do
 		chatWindow?.showEditor();
 		const editorPane = await editorService.openEditor(browserInput, { pinned: true }, chatWindow?.mainPart.activeGroup);
-		if (editorPane && !browserInput.url) {
+		if (editorPane) {
 			await commandService.executeCommand(BrowserViewCommandId.FocusUrlInput, editorPane);
 		}
 	}

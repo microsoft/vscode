@@ -1389,9 +1389,7 @@ suite('Sessions - Editor Contribution', () => {
 
 	test('new browser tab action opens a pinned browser editor and focuses its URL input', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
-		const browserInput = new class extends mock<BrowserEditorInput>() {
-			override get url(): string | undefined { return undefined; }
-		};
+		const browserInput = new class extends mock<BrowserEditorInput>() { };
 		const browserPane = new class extends mock<ITextDiffEditorPane>() { };
 		const opened: { editor: unknown; options: IEditorOptions | undefined }[] = [];
 		const commands: { id: string; args: unknown[] }[] = [];
