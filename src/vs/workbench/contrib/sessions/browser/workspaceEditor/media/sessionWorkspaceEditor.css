@@ -82,6 +82,11 @@
 	> .monaco-button {
 		width: auto;
 		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+
+		/* Recreate File, for a file that cannot be read */
+		&[hidden] {
+			display: none;
+		}
 	}
 }
 

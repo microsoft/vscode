@@ -310,6 +310,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Says that the workspace's file is missing, and offers to recreate it or remove the workspace. */
 	private readonly missingNotice: HTMLElement;
 	private readonly missingMessage: HTMLElement;
+	/** Recreate File, which the notice offers only for a file that is gone, not for one that cannot be read. */
+	private readonly recreateButton: Button;
 	private readonly nameInput: InputBox;
 	/** What the name still needs, under the Name field. */
 	private readonly nameMessage: HTMLElement;
@@ -372,7 +374,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		DOM.append(missingNotice, renderIcon(Codicon.warning)).setAttribute('aria-hidden', 'true');
 		this.missingMessage = DOM.append(missingNotice, DOM.$('span.session-workspace-editor-missing-message', { id: 'session-workspace-editor-missing-message' }));
 		const missingActions = DOM.append(missingNotice, DOM.$('.session-workspace-editor-missing-actions'));
-		const recreate = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
+		const recreate = this.recreateButton = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
 		recreate.label = localize('workspaceEditor.recreateFile', "Recreate File");
 		this._register(recreate.onDidClick(() => void this.recreateFile()));
 		const remove = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
@@ -738,28 +740,47 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderFolders();
 	}
 
-	/** Shows whether the workspace's file is missing, which the Name field describes to screen readers as the editor opens. */
+	/**
+	 * Shows whether the workspace's file is missing, or there but not readable, which the Name field describes to screen
+	 * readers as the editor opens. Only a file that is gone can be recreated; one that cannot be read is the user's to fix.
+	 */
 	private renderMissing(): void {
 		const workspace = this.workspace;
-		const message = workspace?.missing ? localize('workspaceEditor.fileMissing', "The workspace file '{0}' is missing.", basename(workspace.uri)) : '';
-		if (this.missingMessage.textContent === message) {
-			return;
+		const message = !workspace?.missing ? ''
+			: workspace.unreadable
+				? localize('workspaceEditor.fileUnreadable', "The workspace file '{0}' cannot be read.", basename(workspace.uri))
+				: localize('workspaceEditor.fileMissing', "The workspace file '{0}' is missing.", basename(workspace.uri));
+		const focusInNotice = DOM.isAncestorOfActiveElement(this.missingNotice);
+		const focusOnRecreate = DOM.isAncestorOfActiveElement(this.recreateButton.element);
+		this.recreateButton.element.hidden = !!workspace?.unreadable;
+		const messageChanged = this.missingMessage.textContent !== message;
+		if (messageChanged) {
+			this.missingNotice.hidden = !message;
+			this.missingMessage.textContent = message;
 		}
-		this.missingNotice.hidden = !message;
-		this.missingMessage.textContent = message;
-		this.scrollable.scanDomNode();
-		this._onDidChangeContentHeight.fire();
+		// Focus on an action that hides, such as Recreate File once the file is back, moves to Name, so that it stays in the editor
+		if ((focusInNotice && this.missingNotice.hidden) || (focusOnRecreate && this.recreateButton.element.hidden)) {
+			this.nameInput.focus();
+		}
+		if (messageChanged) {
+			this.scrollable.scanDomNode();
+			this._onDidChangeContentHeight.fire();
+		}
 	}
 
-	/** Writes the workspace's missing file again, with the name, folders, icon and color known of the workspace. */
+	/**
+	 * Writes the workspace's missing file again, with the name, folders, icon and color known of the workspace, unless it
+	 * exists again meanwhile, which the workspace then takes.
+	 */
 	private recreateFile(): Promise<void> {
 		return this.applies.queue(async () => {
 			const workspace = this.workspace;
-			if (!workspace?.missing || this._store.isDisposed) {
+			if (!workspace?.missing || workspace.unreadable || this._store.isDisposed) {
 				return;
 			}
 			try {
-				this.workspace = await this.workspacesService.updateWorkspace(workspace.uri, { name: workspace.name, folders: workspace.folders });
+				const restored = await this.workspacesService.restoreWorkspaceFile(workspace.uri);
+				this.workspace = this.workspacesService.getWorkspace(restored.uri) ?? restored;
 				this.renderMissing();
 				this._onDidApply.fire(this.workspace);
 			} catch (error) {

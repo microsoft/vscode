@@ -267,6 +267,34 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		});
 	}
 
+	restoreWorkspaceFile(uri: URI): Promise<IRecentSessionWorkspace> {
+		const removals = this._removals;
+		return this._queueMutation(async () => {
+			const current = this._currentUri(uri);
+			const existing = this._getManagedWorkspace(current);
+			// A workspace removed while its restore waited stays removed, and its file is not written again
+			if (!existing || this._removedSince([uri, current], removals)) {
+				throw new CancellationError();
+			}
+			if (this._isFolderWorkspace(existing)) {
+				return existing;
+			}
+			const local = this._localAppearance.get(this.uriIdentityService.extUri.getComparisonKey(existing.uri));
+			// Only a file that is still missing is written; one that exists again, such as one restored elsewhere, is kept
+			let written = false;
+			const { parsed } = await this._editWorkspaceFile(existing.uri, file => {
+				written = !file;
+				return file ? {} : { name: existing.name, folders: existing.folders, icon: existing.icon ?? null, color: existing.color ?? null };
+			}, { forceAbsolute: existing.owned, knownFolders: existing.folders });
+			if (written) {
+				this._setLocalAppearance(existing.uri, undefined);
+			}
+			const workspace = this._withAppearance({ ...this._withoutReadState(existing), name: parsed.name, folders: parsed.folders }, written ? parsed : this._displayAppearance(parsed, local));
+			this._replace(existing.uri, workspace, removals);
+			return workspace;
+		});
+	}
+
 	/**
 	 * @param removals The count of removals when the update was asked for, so that a workspace removed since is not
 	 * added again.
@@ -403,7 +431,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			const read = await Promise.all(toRead
 				.map(workspace => reads.queue(async (): Promise<readonly [IRecentSessionWorkspace, IRecentSessionWorkspace]> => {
 					try {
-						const { missing: _missing, ...rest } = workspace;
+						const rest = this._withoutReadState(workspace);
 						const parsed = await this._readWorkspaceFile(workspace.uri, remoteAuthorities);
 						const local = this._localAppearance.get(extUri.getComparisonKey(workspace.uri));
 						return [workspace, this._withAppearance({ ...rest, name: parsed.name, folders: parsed.folders }, this._displayAppearance(parsed, local))];
@@ -413,7 +441,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 							return [workspace, workspace];
 						}
 						this.logService.trace('[SessionWorkspaces] Could not read a workspace file', error);
-						return [workspace, { ...workspace, missing: true }];
+						return [workspace, this._withReadError(workspace, error)];
 					}
 				})));
 			// Only workspaces that are unchanged since they were read take what was read, and unchanged ones keep their object
@@ -426,9 +454,24 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		}
 	}
 
+	/** The workspace without what the last read of its file found wrong with it. */
+	private _withoutReadState(workspace: IRecentSessionWorkspace): IRecentSessionWorkspace {
+		const { missing: _missing, unreadable: _unreadable, ...rest } = workspace;
+		return rest;
+	}
+
+	/** The workspace as one whose file could not be read: gone, or there but not readable. */
+	private _withReadError(workspace: IRecentSessionWorkspace, error: unknown): IRecentSessionWorkspace {
+		return { ...this._withoutReadState(workspace), missing: true, ...(this._isNotFoundError(error) ? {} : { unreadable: true }) };
+	}
+
+	private _isNotFoundError(error: unknown): boolean {
+		return toFileSystemProviderErrorCode(error as Error) === FileSystemProviderErrorCode.FileNotFound || (error as FileOperationError).fileOperationResult === FileOperationResult.FILE_NOT_FOUND;
+	}
+
 	private _isSameWorkspace(a: IRecentSessionWorkspace, b: IRecentSessionWorkspace): boolean {
 		const extUri = this.uriIdentityService.extUri;
-		return a.name === b.name && a.icon === b.icon && a.color === b.color && !!a.missing === !!b.missing
+		return a.name === b.name && a.icon === b.icon && a.color === b.color && !!a.missing === !!b.missing && !!a.unreadable === !!b.unreadable
 			&& a.folders.length === b.folders.length && a.folders.every((folder, index) => extUri.isEqual(folder, b.folders[index]));
 	}
 
@@ -512,8 +555,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}, { knownFolders: workspace.folders });
 			const remainingLocal = this._remainingLocalAppearance(update, local);
 			this._setLocalAppearance(workspace.uri, remainingLocal);
-			const { missing: _missing, ...rest } = workspace;
-			return this._withAppearance({ ...rest, name: parsed.name, folders: parsed.folders }, this._displayAppearance(parsed, remainingLocal));
+			return this._withAppearance({ ...this._withoutReadState(workspace), name: parsed.name, folders: parsed.folders }, this._displayAppearance(parsed, remainingLocal));
 		} catch (error) {
 			const missing = error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_NOT_FOUND;
 			const appearance: ISessionWorkspaceAppearance = {
@@ -522,7 +564,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			};
 			this._setLocalAppearance(workspace.uri, appearance);
 			this.notificationService.warn(localize('workspaceAppearanceNotSaved', "Could not save the icon and color of '{0}' in its workspace file. They are kept on this computer only. {1}", workspace.name, toErrorMessage(error)));
-			return this._withAppearance(missing ? { ...workspace, missing: true } : workspace, appearance);
+			return this._withAppearance(missing ? { ...this._withoutReadState(workspace), missing: true } : workspace, appearance);
 		}
 	}
 
@@ -560,9 +602,11 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}
 			const updated = this._workspaceFile.stringify(uri, edit, { existing, forceAbsolute: options?.forceAbsolute, remoteAuthority });
 			try {
+				// An edit that sets nothing leaves an existing file as it is, also its formatting
+				const setsSomething = edit.name !== undefined || edit.folders !== undefined || edit.icon !== undefined || edit.color !== undefined;
 				if (!file) {
 					await this.fileService.createFile(uri, VSBuffer.fromString(updated), { overwrite: false });
-				} else if (updated !== existing) {
+				} else if (setsSomething && updated !== existing) {
 					// The file service lets an edit that keeps the size of the file through, so any newer modification counts
 					const stat = await this.fileService.stat(uri);
 					if (stat.mtime !== file.mtime || stat.etag !== file.etag) {
@@ -641,7 +685,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}
 		} catch (error) {
 			// A workspace file that is gone already counts as deleted
-			if (toFileSystemProviderErrorCode(error as Error) !== FileSystemProviderErrorCode.FileNotFound && (error as FileOperationError).fileOperationResult !== FileOperationResult.FILE_NOT_FOUND) {
+			if (!this._isNotFoundError(error)) {
 				throw error;
 			}
 			exists = false;
@@ -795,7 +839,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	private _readStorage(): IRecentSessionWorkspace[] {
 		const extUri = this.uriIdentityService.extUri;
 		const stored = this.storageService.getObject<unknown[]>(STORAGE_KEY_WORKSPACES, StorageScope.APPLICATION, []);
-		const missing = new Set(this._managedWorkspaces.get().filter(workspace => workspace.missing).map(workspace => extUri.getComparisonKey(workspace.uri)));
+		const missing = new Map(this._managedWorkspaces.get().filter(workspace => workspace.missing).map(workspace => [extUri.getComparisonKey(workspace.uri), !!workspace.unreadable]));
 		const localAppearance = new Map<string, ISessionWorkspaceAppearance>();
 		const workspaces = (Array.isArray(stored) ? stored : []).flatMap((entry): IRecentSessionWorkspace[] => {
 			try {
@@ -815,7 +859,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 					name,
 					folders: folders.map(folder => URI.revive(folder)),
 					owned: !!owned,
-					...(missing.has(key) ? { missing: true } : {}),
+					...(missing.has(key) ? { missing: true, ...(missing.get(key) ? { unreadable: true } : {}) } : {}),
 					...(revivedPrevious.length ? { previousUris: revivedPrevious } : {}),
 				}, { icon: typeof icon === 'string' ? icon : undefined, color: typeof color === 'string' ? color : undefined })];
 			} catch {

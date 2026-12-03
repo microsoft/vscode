@@ -32,6 +32,8 @@ export interface IRecentSessionWorkspace {
 	readonly owned: boolean;
 	/** Whether the workspace file could not be read; any displayed name and folders are from its last successful read. */
 	readonly missing?: boolean;
+	/** With {@link missing}, whether the workspace file exists but could not be read, such as a file that is not valid JSON, rather than being gone. */
+	readonly unreadable?: boolean;
 	/** Earlier workspace-file URIs that existing sessions may still reference. */
 	readonly previousUris?: readonly URI[];
 	readonly icon?: string;
@@ -92,6 +94,12 @@ export interface ISessionWorkspacesService {
 
 	/** Applies edits while preserving unrelated workspace-file content. The result may have a different URI. */
 	updateWorkspace(uri: URI, update: ISessionWorkspaceUpdate): Promise<IRecentSessionWorkspace>;
+
+	/**
+	 * Writes the missing file of a workspace again, from the name, folders, icon and color known of the workspace. A file
+	 * that exists again meanwhile, such as one restored elsewhere, is kept as it is, and the workspace takes what it has.
+	 */
+	restoreWorkspaceFile(uri: URI): Promise<IRecentSessionWorkspace>;
 
 	/** Removes a workspace from the Agents window catalogue without changing VS Code history. */
 	removeWorkspace(uri: URI, options?: ISessionWorkspaceRemoveOptions): Promise<void>;
