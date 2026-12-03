@@ -100,13 +100,13 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 		this.setName(workspace.name);
 	}
 
-	/** Records the group that the editor created. */
-	didCreateGroup(group: ISessionGroup): void {
+	/** Records the group as the editor saved it, which a new group becomes, and whose name titles the editor while Name is empty. */
+	didApplyGroup(group: ISessionGroup): void {
 		this._target = { kind: 'group', group };
 		this.setName(group.name);
 	}
 
-	/** The group that the editor edits: the one it was opened on, or the one it created. */
+	/** The group that the editor edits, as it saved it last: the one it was opened on, or the one it created. */
 	get group(): ISessionGroup | undefined { return this._target.kind === 'group' ? this._target.group : undefined; }
 
 	/** Resolves once the editor closed and saved pending changes, with the workspace, or `undefined` if none was created. */

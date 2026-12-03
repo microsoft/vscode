@@ -694,8 +694,9 @@ suite('SessionWorkspaceEditor', () => {
 		const { container, widget, calls, typeName, button } = createWidget({ kind: 'newGroup' });
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
-		const created: string[] = [];
-		disposables.add(widget.onDidCreateGroup(group => created.push(group.id)));
+		// The group as saved, created and then renamed
+		const applied: string[] = [];
+		disposables.add(widget.onDidApplyGroup(group => applied.push(`${group.id} ${group.name}`)));
 		const disabledWithoutName = button('Create').classList.contains('disabled');
 		typeName('Release');
 		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
@@ -708,13 +709,13 @@ suite('SessionWorkspaceEditor', () => {
 
 		assert.deepStrictEqual({
 			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
-			disabledWithoutName, beforeCreate, closes, created, calls,
+			disabledWithoutName, beforeCreate, closes, applied, calls,
 		}, {
 			foldersHidden: true,
 			disabledWithoutName: true,
 			beforeCreate: [],
 			closes: 1,
-			created: ['created'],
+			applied: ['created Release', 'created Release work'],
 			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBlue', 'renameGroup created Release work'],
 		});
 	});

@@ -269,9 +269,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Fires with the workspace as applied, also when the editor created it. */
 	readonly onDidApply = this._onDidApply.event;
 
-	private readonly _onDidCreateGroup = this._register(new Emitter<ISessionGroup>());
-	/** Fires with the group that the editor created. */
-	readonly onDidCreateGroup = this._onDidCreateGroup.event;
+	private readonly _onDidApplyGroup = this._register(new Emitter<ISessionGroup>());
+	/** Fires with the group as the editor saved it, also when the editor created it. */
+	readonly onDidApplyGroup = this._onDidApplyGroup.event;
 
 	private readonly model: SessionWorkspaceDraftModel;
 	/** The custom color that the system's color panel previews until the user picks it. */
@@ -1185,7 +1185,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			group = this.groupsService.getGroup(group.id) ?? group;
 			this.groupId = group.id;
 			this.applied = draft;
-			this._onDidCreateGroup.fire(group);
+			this._onDidApplyGroup.fire(group);
 			return;
 		}
 		const applied = this.applied;
@@ -1204,6 +1204,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		}
 		// A group keeps its saved name until it has one
 		this.applied = draft.name ? draft : { ...draft, name: applied.name };
+		const group = this.groupsService.getGroup(groupId);
+		if (group) {
+			this._onDidApplyGroup.fire(group);
+		}
 	}
 }
 
@@ -1265,7 +1269,7 @@ export class SessionWorkspaceEditor extends EditorPane {
 		const widget = this.instantiationService.createInstance(SessionWorkspaceEditorWidget, this.container, input.target);
 		bindings.add(widget.onDidChangeName(name => input.setName(name)));
 		bindings.add(widget.onDidApply(workspace => input.didApply(workspace)));
-		bindings.add(widget.onDidCreateGroup(group => input.didCreateGroup(group)));
+		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
 		this.current = { widget, input, bindings };
