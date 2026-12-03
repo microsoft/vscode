@@ -8,6 +8,7 @@ import './media/accountWidget.css';
 import './media/accountTitleBarWidget.css';
 import '../../../../workbench/contrib/chat/browser/chatStatus/media/chatStatus.css';
 import Severity from '../../../../base/common/severity.js';
+import { asGitHubAccount, IDefaultAccount } from '../../../../base/common/defaultAccount.js';
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuRegistry, registerAction2, IMenuService } from '../../../../platform/actions/common/actions.js';
@@ -121,6 +122,14 @@ registerAction2(class extends Action2 {
 	}
 });
 
+/** The detail of the Sign Out confirmation, which also names the linked GitHub account that is signed out with a Microsoft account. */
+function signOutDetail(account: IDefaultAccount): string {
+	const linkedGitHubAccount = asGitHubAccount(account);
+	return linkedGitHubAccount && linkedGitHubAccount !== account
+		? localize('agenticSignOutDetailLinked', "This will sign out '{0}' and the linked GitHub account '{1}' from the Agents window.", account.accountName, linkedGitHubAccount.accountName)
+		: localize('agenticSignOutDetail', "This will sign out '{0}' from the Agents window.", account.accountName);
+}
+
 // Sign Out (shown when signed in)
 registerAction2(class extends Action2 {
 	constructor() {
@@ -148,7 +157,7 @@ registerAction2(class extends Action2 {
 		const { confirmed } = await dialogService.confirm({
 			type: Severity.Info,
 			message: localize('agenticSignOutMessage', "Sign out of the Agents window?"),
-			detail: localize('agenticSignOutDetail', "This will sign out '{0}' from the Agents window.", accountLabel),
+			detail: signOutDetail(defaultAccount),
 			primaryButton: localize({ key: 'agenticSignOutButton', comment: ['&& denotes a mnemonic'] }, "&&Sign Out")
 		});
 

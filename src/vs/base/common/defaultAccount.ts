@@ -138,3 +138,11 @@ export function asGitHubAccount(account: IDefaultAccount | null | undefined): IG
 	}
 	return account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID ? account.linkedGitHubAccount : account;
 }
+
+/**
+ * Returns the account to show to a person for the default account: its GitHub account when it has one (see {@link asGitHubAccount}), otherwise the account itself.
+ * For display only: code that compares, looks up or stores an account reads the default account's own fields.
+ */
+export function asShownAccount(account: IDefaultAccount | null | undefined): Pick<IDefaultAccount, 'authenticationProvider' | 'accountName' | 'sessionId'> | undefined {
+	return asGitHubAccount(account) ?? account ?? undefined;
+}
