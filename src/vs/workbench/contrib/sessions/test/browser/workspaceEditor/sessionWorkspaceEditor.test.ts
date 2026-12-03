@@ -430,6 +430,20 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('while its Name is empty, an existing workspace or group keeps its saved name as the title', () => {
+		const workspace = disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: agents }, extUriIgnorePathCase));
+		const group = disposables.add(new SessionWorkspaceEditorInput({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }, extUriIgnorePathCase));
+		const created = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
+		created.didApply(agents);
+		const fresh = disposables.add(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, extUriIgnorePathCase));
+		for (const input of [workspace, group, created, fresh]) {
+			input.setName('x');
+			input.setName('');
+		}
+
+		assert.deepStrictEqual([workspace, group, created, fresh].map(input => input.getName()), ['Agents', 'Release', 'Agents', 'New Group']);
+	});
+
 	test('Remove Workspace removes it as chosen, then moves its sessions to their folders; failures show no raw error', async () => {
 		const run = async (choice: boolean | undefined, { removeError, detachError, pendingRename, renameWhileAsked }: { removeError?: Error; detachError?: Error; pendingRename?: boolean; renameWhileAsked?: boolean } = {}) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
