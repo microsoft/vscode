@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CopyFeedback } from '../../../../../base/browser/ui/button/copyFeedback.js';
 import { cancelOnDispose } from '../../../../../base/common/cancellation.js';
@@ -27,6 +28,7 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { WebFileSystemAccess } from '../../../../../platform/files/browser/webFileSystemAccess.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { GitHubCommit } from '../../../../../platform/github/common/githubQueryService.js';
+import { RequestError } from '../../../../../platform/github/common/types.js';
 import { parseGitHubCommitTarget, type IGitHubCommitTarget } from '../../../../../platform/github/common/githubUrls.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -599,17 +601,37 @@ interface ISessionGitHubCommitEntry {
 	readonly target: IGitHubCommitTarget;
 	readonly value: ReturnType<typeof observableValue<GitHubCommit | undefined>>;
 	store: DisposableStore | undefined;
+	/** Consecutive lookups that failed in a way an immediate retry cannot fix. */
+	persistentFailures: number;
+	/** When `Date.now()` may look the commit up again after a persistent failure. */
+	retryAfter: number;
+}
+
+/** The first delay before a commit lookup that GitHub refused or could not find is retried; it doubles per failure. */
+const commitLookupRetryDelay = 30 * 1000;
+const commitLookupMaxRetryDelay = 10 * 60 * 1000;
+
+/**
+ * Whether a failed commit lookup will fail the same way until the commit, the repository's access, or the account
+ * changes: a missing or invalid commit, or a repository the account cannot read.
+ */
+function isPersistentCommitLookupFailure(error: unknown): boolean {
+	return error instanceof RequestError && (error.kind === 'notFound' || error.kind === 'authorization' || error.kind === 'authentication' || error.kind === 'validation');
 }
 
 class SessionGitHubCommitResolver extends Disposable {
 
 	private readonly _entries = new Map<string, ISessionGitHubCommitEntry>();
+	private readonly _retryScheduler = this._register(new RunOnceScheduler(() => this._resolveUnresolved(), 0));
 
 	constructor(
 		private readonly _gitHubService: ISessionsGitHubService,
+		workbenchGitHubService: IWorkbenchGitHubService,
 		private readonly _logService: ILogService,
 	) {
 		super();
+		// Another account, or a refreshed grant, may read what the previous one could not.
+		this._register(workbenchGitHubService.onDidChangeDefaultClient(() => this._retryUnresolved()));
 	}
 
 	get(target: IGitHubCommitTarget): IObservable<GitHubCommit | undefined> {
@@ -620,28 +642,63 @@ class SessionGitHubCommitResolver extends Disposable {
 				target,
 				value: observableValue<GitHubCommit | undefined>(this, undefined),
 				store: undefined,
+				persistentFailures: 0,
+				retryAfter: 0,
 			};
 			this._entries.set(key, entry);
 		}
-		if (!entry.store) {
-			const currentEntry = entry;
-			const store = entry.store = new DisposableStore();
-			const token = cancelOnDispose(store);
-			void this._gitHubService.getCommit(target.owner, target.repo, target.sha, token).then(commit => {
-				if (!store.isDisposed) {
-					currentEntry.value.set(commit, undefined);
-				}
-			}, error => {
-				if (!token.isCancellationRequested) {
-					this._logService.warn('[SessionGitHubCommitResolver] Failed to resolve GitHub commit', error);
-					store.dispose();
-					if (currentEntry.store === store) {
-						currentEntry.store = undefined;
-					}
-				}
-			});
+		// Artifact updates read every commit again; a lookup GitHub refused waits for its retry delay instead of repeating.
+		if (!entry.store && Date.now() >= entry.retryAfter) {
+			this._resolve(entry);
 		}
 		return entry.value;
+	}
+
+	private _resolve(entry: ISessionGitHubCommitEntry): void {
+		const store = entry.store = new DisposableStore();
+		const token = cancelOnDispose(store);
+		const { owner, repo, sha } = entry.target;
+		void this._gitHubService.getCommit(owner, repo, sha, token).then(commit => {
+			if (!store.isDisposed) {
+				entry.persistentFailures = 0;
+				entry.retryAfter = 0;
+				entry.value.set(commit, undefined);
+			}
+		}, error => {
+			if (!token.isCancellationRequested) {
+				this._logService.warn('[SessionGitHubCommitResolver] Failed to resolve GitHub commit', error);
+				if (isPersistentCommitLookupFailure(error)) {
+					entry.retryAfter = Date.now() + Math.min(commitLookupRetryDelay * 2 ** entry.persistentFailures, commitLookupMaxRetryDelay);
+					entry.persistentFailures++;
+				}
+				store.dispose();
+				if (entry.store === store) {
+					entry.store = undefined;
+				}
+			}
+		});
+	}
+
+	private _retryUnresolved(): void {
+		for (const entry of this._entries.values()) {
+			if (entry.value.get() === undefined) {
+				entry.persistentFailures = 0;
+				entry.retryAfter = 0;
+				// The account change aborts a lookup in flight; cancel it so its failure is not logged or counted.
+				entry.store?.dispose();
+				entry.store = undefined;
+			}
+		}
+		// Look up again only after every listener of the account change ran, so the request uses the new client.
+		this._retryScheduler.schedule();
+	}
+
+	private _resolveUnresolved(): void {
+		for (const entry of this._entries.values()) {
+			if (!entry.store && entry.value.get() === undefined) {
+				this._resolve(entry);
+			}
+		}
 	}
 
 	retain(targets: readonly IGitHubCommitTarget[]): void {
@@ -715,7 +772,7 @@ export class SessionArtifacts extends Disposable {
 	) {
 		super();
 
-		const commitResolver = this._register(new SessionGitHubCommitResolver(gitHubService, logService));
+		const commitResolver = this._register(new SessionGitHubCommitResolver(gitHubService, workbenchGitHubService, logService));
 		const commitHoverCache = this._register(new ChatPillHoverCache());
 		const gitHubResolver = this._register(new GitHubResourceDetailsResolver(workbenchGitHubService, logService));
 		// The session publishes every chat's records; this surface shows only the focused chat's, like the GitHub pills.
