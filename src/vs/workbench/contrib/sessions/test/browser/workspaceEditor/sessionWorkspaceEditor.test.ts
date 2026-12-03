@@ -14,7 +14,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -65,7 +65,8 @@ suite('SessionWorkspaceEditor', () => {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
 		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({ setupDelayedHover: () => Disposable.None }));
-		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async () => pickedFolders }));
+		const dialogs: IOpenDialogOptions[] = [];
+		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
 		const calls: string[] = [];
 		const errors: string[] = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }));
@@ -119,7 +120,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, state, typeName, button, setWorkspace };
+		return { container, widget, calls, errors, state, typeName, button, setWorkspace, dialogs };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -172,6 +173,15 @@ suite('SessionWorkspaceEditor', () => {
 			calls: ['create {"name":"Agents","folders":["/work/vscode"]}'],
 			closes: 1,
 		});
+	});
+
+	test('Add Folder... asks for folders with a Select button that shows no mnemonic marker', async () => {
+		const { widget, button, dialogs } = createWidget({ kind: 'new' }, [vscode]);
+		button('Add Folder...').click();
+		await widget.flush();
+
+		// As the simple file dialog shows the label; the system's dialog takes the label with its mnemonic
+		assert.deepStrictEqual(dialogs.map(options => typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic), ['Select']);
 	});
 
 	test('an existing workspace applies each change as the user makes it, a custom color once picked, and keeps its last folder', async () => {
