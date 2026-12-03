@@ -19,7 +19,9 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
@@ -61,6 +63,31 @@ suite('SessionWorkspaceEditor', () => {
 	const agents: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Agents.code-workspace'), name: 'Agents', folders: [vscode, docs], owned: true, color: 'terminal.ansiGreen' };
 	const isEqual = (a: URI, b: URI) => a.toString() === b.toString();
 
+	/** The icon picker's quick widget, shown in the page as the quick input shows it. */
+	function createQuickWidget(): IQuickWidget {
+		const onDidHide = new Emitter<IQuickInputHideEvent>();
+		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		let content: HTMLElement | undefined;
+		return upcastPartial<IQuickWidget>({
+			set widget(widget: unknown) { content = widget as HTMLElement; },
+			onDidHide: onDidHide.event,
+			show: () => { host.appendChild(content!); },
+			hide: () => onDidHide.fire({ reason: QuickInputHideReason.Other }),
+			dispose: () => {
+				host.remove();
+				onDidHide.dispose();
+			},
+		});
+	}
+
+	/** What screen readers were last told, politely, through a live region of the page. */
+	function trackAnnouncements(): () => string {
+		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		setARIAContainer(host);
+		return () => Array.from(host.querySelectorAll('.monaco-status'), status => status.textContent).join('');
+	}
+
 	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
@@ -71,6 +98,7 @@ suite('SessionWorkspaceEditor', () => {
 		const errors: string[] = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({ createQuickWidget }));
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
 		/** The workspace as the workspaces service lists it, also after a change to its file made elsewhere. */
@@ -349,6 +377,36 @@ suite('SessionWorkspaceEditor', () => {
 			refused: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'],
 			other: ['Could not save the workspace \'Agents\'. See the log for details.'],
 			cancelled: [],
+		});
+	});
+
+	test('picking or resetting an icon tells screen readers, for a group as for a workspace', async () => {
+		const announced = trackAnnouncements();
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'flame' };
+		const pick = async (target: SessionWorkspaceEditorTarget, icon: string | undefined) => {
+			const { container, widget } = createWidget(target);
+			container.querySelector<HTMLElement>('.session-workspace-editor-icon')!.click();
+			await timeout(0);
+			const picker = mainWindow.document.querySelector<HTMLElement>('.icon-select-box')!;
+			const choice = icon
+				? picker.querySelector<HTMLElement>(`.icon-container[aria-label="${icon}"]`)
+				: Array.from(picker.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === 'Reset to default');
+			choice!.click();
+			await timeout(0);
+			await widget.flush();
+			return announced();
+		};
+
+		assert.deepStrictEqual({
+			workspace: await pick({ kind: 'edit', workspace: agents }, 'rocket'),
+			workspaceReset: await pick({ kind: 'edit', workspace: { ...agents, icon: 'rocket' } }, undefined),
+			group: await pick({ kind: 'group', group: release }, 'rocket'),
+			groupReset: await pick({ kind: 'group', group: release }, undefined),
+		}, {
+			workspace: 'Workspace icon set to rocket',
+			workspaceReset: 'Workspace icon reset to the default',
+			group: 'Group icon set to rocket',
+			groupReset: 'Group icon reset to the default',
 		});
 	});
 
