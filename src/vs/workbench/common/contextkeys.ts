@@ -99,6 +99,7 @@ export const TextCompareEditorVisibleContext = new RawContextKey<boolean>('textC
 export const TextCompareEditorActiveContext = new RawContextKey<boolean>('textCompareEditorActive', false, localize('textCompareEditorActive', "Whether a text compare editor is active"));
 export const SideBySideEditorActiveContext = new RawContextKey<boolean>('sideBySideEditorActive', false, localize('sideBySideEditorActive', "Whether a side by side editor is active"));
 export const ActiveCustomEditorDiffCanToggleLayoutContext = new RawContextKey<boolean>('activeCustomEditorDiffCanToggleLayout', false, localize('activeCustomEditorDiffCanToggleLayout', "Whether the active custom editor diff can toggle between inline and side by side layout"));
+export const ActiveCustomEditorDiffCanNavigateContext = new RawContextKey<boolean>('activeCustomEditorDiffCanNavigate', false, localize('activeCustomEditorDiffCanNavigate', "Whether the active custom editor diff supports navigating between changes"));
 export const ActiveCustomEditorTextDiffContext = new RawContextKey<boolean>('activeCustomEditorTextDiff', false, localize('activeCustomEditorTextDiff', "Whether the active custom editor diff is backed by text documents"));
 
 // Editor Group Context Keys

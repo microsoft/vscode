@@ -12,8 +12,9 @@ import { EditorType } from '../../../../../editor/common/editorCommon.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ITextResourceConfigurationService } from '../../../../../editor/common/services/textResourceConfiguration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { DiffEditorCommandsService, FocusTextDiffEditorMode } from '../../../../browser/parts/editor/diffEditorCommandsService.js';
+import { DiffEditorCommandsService, FocusTextDiffEditorMode, type IDiffEditorChangeNavigator } from '../../../../browser/parts/editor/diffEditorCommandsService.js';
 import { TextDiffEditor } from '../../../../browser/parts/editor/textDiffEditor.js';
+import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { IEditorPane, IVisibleEditorPane } from '../../../../common/editor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 
@@ -60,12 +61,18 @@ suite('DiffEditorCommandsService', () => {
 		return editor;
 	}
 
-	function createService(activeEditorPane: IEditorPane | undefined, visibleEditorPanes: readonly IVisibleEditorPane[] = []): { service: DiffEditorCommandsService; resourceWrites: IWrite[] } {
+	function createDiffEditorInput(modified: IDiffEditorChangeNavigator): DiffEditorInput {
+		const input = Object.create(DiffEditorInput.prototype) as DiffEditorInput;
+		Object.defineProperty(input, 'modified', { value: modified });
+		return input;
+	}
+
+	function createService(activeEditorPane: IEditorPane | undefined, visibleEditorPanes: readonly IVisibleEditorPane[] = [], activeEditor: IEditorService['activeEditor'] = undefined): { service: DiffEditorCommandsService; resourceWrites: IWrite[] } {
 		const resourceWrites: IWrite[] = [];
 
 		const editorService = new class extends mock<IEditorService>() {
 			override get activeEditorPane() { return activeEditorPane as IVisibleEditorPane | undefined; }
-			override get activeEditor() { return undefined; }
+			override get activeEditor() { return activeEditor; }
 			override get visibleEditorPanes() { return [...visibleEditorPanes]; }
 			override get visibleEditors() { return []; }
 		};
@@ -98,6 +105,39 @@ suite('DiffEditorCommandsService', () => {
 		service.navigateInDiffEditor([], false);
 
 		assert.deepStrictEqual(goToDiffCalls, ['next', 'previous']);
+	});
+
+	test('navigateInDiffEditor forwards to an active custom editor diff that can navigate', () => {
+		const navigateCalls: boolean[] = [];
+		const modified: IDiffEditorChangeNavigator = {
+			async navigateToChange(next) {
+				navigateCalls.push(next);
+			}
+		};
+		const { service } = createService(undefined, [], createDiffEditorInput(modified));
+
+		service.navigateInDiffEditor([], true);
+		service.navigateInDiffEditor([], false);
+
+		assert.deepStrictEqual(navigateCalls, [true, false]);
+	});
+
+	test('navigateInDiffEditor prefers the active text diff editor over a custom diff navigator', () => {
+		const navigateCalls: boolean[] = [];
+		const modified: IDiffEditorChangeNavigator = {
+			async navigateToChange(next) {
+				navigateCalls.push(next);
+			}
+		};
+		const control = createDiffEditorControl(undefined, false, false);
+		const { service } = createService(createTextDiffEditor(control), [], createDiffEditorInput(modified));
+
+		service.navigateInDiffEditor([], true);
+
+		assert.deepStrictEqual({ goToDiffCalls, navigateCalls }, {
+			goToDiffCalls: ['next'],
+			navigateCalls: []
+		});
 	});
 
 	test('navigateInDiffEditor is a no-op when there is no active text diff editor', () => {

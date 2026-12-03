@@ -174,6 +174,11 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 
 		if (activeTextDiffEditor) {
 			activeTextDiffEditor.getControl()?.goToDiff(next ? 'next' : 'previous');
+		} else {
+			const activeEditor = this.editorService.activeEditor;
+			if (activeEditor instanceof DiffEditorInput && isDiffEditorChangeNavigator(activeEditor.modified)) {
+				void activeEditor.modified.navigateToChange(next);
+			}
 		}
 	}
 

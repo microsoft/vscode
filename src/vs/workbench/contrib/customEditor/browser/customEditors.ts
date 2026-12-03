@@ -26,7 +26,7 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { DEFAULT_EDITOR_ASSOCIATION, EditorExtensions, GroupIdentifier, IEditorFactoryRegistry, IResourceDiffEditorInput } from '../../../common/editor.js';
 import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { ActiveCustomEditorDiffCanToggleLayoutContext, ActiveCustomEditorTextDiffContext, EditorAreaFocusContext } from '../../../common/contextkeys.js';
+import { ActiveCustomEditorDiffCanNavigateContext, ActiveCustomEditorDiffCanToggleLayoutContext, ActiveCustomEditorTextDiffContext, EditorAreaFocusContext } from '../../../common/contextkeys.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { CONTEXT_ACTIVE_CUSTOM_EDITOR_ID, CONTEXT_FOCUSED_CUSTOM_EDITOR_IS_EDITABLE, CustomEditorCapabilities, CustomEditorDiffEditorLayout, CustomEditorInfo, CustomEditorInfoCollection, ICustomEditorModelManager, ICustomEditorService, isCustomEditorCompatibleInput } from '../common/customEditor.js';
 import { CustomEditorModelManager } from '../common/customEditorModelManager.js';
@@ -113,6 +113,12 @@ export class CustomEditorService extends Disposable implements ICustomEditorServ
 			onDidChange: this._onDidChangeEditorCapabilities.event
 		};
 
+		const customEditorDiffCanNavigateContextKeyProvider: IEditorGroupContextKeyProvider<boolean> = {
+			contextKey: ActiveCustomEditorDiffCanNavigateContext,
+			getGroupContextKeyValue: group => this.getActiveCustomEditorDiffCanNavigate(group),
+			onDidChange: this._onDidChangeEditorCapabilities.event
+		};
+
 		const customEditorTextDiffContextKeyProvider: IEditorGroupContextKeyProvider<boolean> = {
 			contextKey: ActiveCustomEditorTextDiffContext,
 			getGroupContextKeyValue: group => this.getActiveCustomEditorTextDiff(group),
@@ -122,6 +128,7 @@ export class CustomEditorService extends Disposable implements ICustomEditorServ
 		this._register(editorGroupService.registerContextKeyProvider(activeCustomEditorContextKeyProvider));
 		this._register(editorGroupService.registerContextKeyProvider(customEditorIsEditableContextKeyProvider));
 		this._register(editorGroupService.registerContextKeyProvider(customEditorDiffCanToggleLayoutContextKeyProvider));
+		this._register(editorGroupService.registerContextKeyProvider(customEditorDiffCanNavigateContextKeyProvider));
 		this._register(editorGroupService.registerContextKeyProvider(customEditorTextDiffContextKeyProvider));
 
 		this._register(fileService.onDidRunOperation(e => {
@@ -202,6 +209,12 @@ export class CustomEditorService extends Disposable implements ICustomEditorServ
 		const diffInfo = getCustomEditorDiffInputInfo(group.activeEditorPane?.input);
 		const capabilities = diffInfo ? this.getCustomEditorCapabilities(diffInfo.viewType) : undefined;
 		return capabilities?.supportsInlineDiff === true && capabilities.supportsSideBySideDiff === true;
+	}
+
+	private getActiveCustomEditorDiffCanNavigate(group: IEditorGroup): boolean {
+		const diffInfo = getCustomEditorDiffInputInfo(group.activeEditorPane?.input);
+		const capabilities = diffInfo ? this.getCustomEditorCapabilities(diffInfo.viewType) : undefined;
+		return diffInfo?.layout === CustomEditorDiffEditorLayout.SideBySide && capabilities?.supportsDiffNavigation === true;
 	}
 
 	private getActiveCustomEditorTextDiff(group: IEditorGroup): boolean {
