@@ -13,6 +13,7 @@ import morphdom from 'morphdom';
 import type { MarkdownPreviewChangeIndicator, MarkdownPreviewInnerChange, MarkdownPreviewLineChanges, ToWebviewMessage } from '../types/previewMessaging';
 import { isOfScheme, Schemes } from '../src/util/schemes';
 import { DiffScrollSyncManager } from './diffScrollSync';
+import { DiffOverviewRuler } from './diffOverviewRuler';
 import { areNodesEqual } from '../src/util/previewNodeEquality';
 import { updateSourceLineAttributes } from '../src/util/sourceLineMap';
 
@@ -47,6 +48,10 @@ const onDiffScroll = (mappedLine: number) => {
 const diffScrollSyncManager = settings.settings.diffScrollSync
 	? new DiffScrollSyncManager(settings.settings.diffScrollSync, onDiffScroll)
 	: undefined;
+const diffOverviewRuler = settings.settings.diffScrollSync ? new DiffOverviewRuler() : undefined;
+if (diffOverviewRuler) {
+	window.addEventListener('pagehide', () => diffOverviewRuler.dispose(), { once: true });
+}
 
 interface State {
 	scrollProgress?: number;
@@ -146,6 +151,7 @@ onceDocumentLoaded(() => {
 	addImageContexts();
 	addCodeBlockCopyButtons();
 	applyLineChanges(lineChanges);
+	diffOverviewRuler?.update();
 	if (typeof scrollProgress === 'number' && !settings.settings.fragment) {
 		doAfterImagesLoaded(() => {
 			scrollDisabledCount = 1;
@@ -445,6 +451,7 @@ window.addEventListener('message', async event => {
 			addImageContexts();
 			addCodeBlockCopyButtons();
 			applyLineChanges(lineChanges);
+			diffOverviewRuler?.update();
 			break;
 		}
 	}
