@@ -86,9 +86,8 @@ export type NextActionPredictionOptionConfigKey = typeof nextActionPredictionOpt
 
 /**
  * What a Copilot session the user sees asks of Next Action Prediction on create and resume (CLIENTS.md 3.1): the
- * option's presence says VS Code renders it, and it carries only what the user set, no client default, so the runtime
- * applies its own defaults, flags and arms. With `enabled` unset, the runtime's experiment decides. `configured` reads
- * a root key mirrored with `configuredOnly`.
+ * option's presence says VS Code renders it, and it carries only what the user set, no client default: with `enabled`
+ * unset, the runtime's rollout decides. `configured` reads a root key mirrored with `configuredOnly`.
  */
 export function nextActionPredictionOptions(configured: (key: NextActionPredictionOptionConfigKey) => IAgentHostConfiguredValue<unknown> | undefined): NextActionPredictionOptions {
 	const options: NextActionPredictionOptions = {};

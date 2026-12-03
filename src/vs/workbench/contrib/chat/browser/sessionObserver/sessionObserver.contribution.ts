@@ -22,7 +22,7 @@ import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredi
 /**
  * The switch for Next Action Prediction (NAP), which the Copilot runtime serves to agent sessions: it drafts the next
  * message to a session and steers sessions while they run. Only a value the user sets reaches the runtime: unset, the
- * runtime's own default, flag and experiment arm decide, off by default (CLIENTS.md 3.1).
+ * runtime's rollout decides (on for staff), so the default shown here is the one staff get (CLIENTS.md 3.1).
  */
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
 /** Whether a new steer for a session out of view raises a notification. */
@@ -39,8 +39,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	properties: {
 		[NextActionPredictionEnabledSettingId]: {
 			type: 'boolean',
-			markdownDescription: localize('chat.nextActionPrediction.enabled', "Enable Next Action Prediction, which drafts the next message to your agent sessions and suggests a correction while they run. Copilot sessions in the agent host take it up at once. Unset, its experiment decides."),
-			default: false,
+			markdownDescription: localize('chat.nextActionPrediction.enabled', "Enable Next Action Prediction, which drafts the next message to your agent sessions and suggests a correction while they run. Copilot sessions in the agent host take it up at once. Unset, Next Action Prediction follows its rollout (on for staff)."),
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey, configuredOnly: true },

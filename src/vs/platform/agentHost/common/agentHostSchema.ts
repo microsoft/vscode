@@ -577,7 +577,7 @@ export const AgentHostAutoReplyAnswer = 'The user is not available to answer you
  * questions and applying its steers.
  *
  * The keys of the session's options hold only what the user set ({@link IAgentHostConfiguredValue}), so a session's
- * options carry no client default and the runtime keeps its own defaults, flags and arms (CLIENTS.md 3.1).
+ * options carry no client default and the runtime's rollout decides (CLIENTS.md 3.1).
  */
 export const AgentHostNextActionPredictionEnabledConfigKey = 'nextActionPredictionEnabled';
 export const AgentHostNextActionPredictionWorkIqConfigKey = 'nextActionPredictionWorkIq';

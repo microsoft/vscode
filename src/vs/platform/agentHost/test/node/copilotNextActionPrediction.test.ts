@@ -76,7 +76,7 @@ suite('CopilotNextActionPrediction', () => {
 		const ask = (values: Partial<Record<NextActionPredictionOptionConfigKey, unknown>>) =>
 			nextActionPredictionOptions(key => values[key] !== undefined ? { value: values[key] } : {});
 
-		// Nothing set: the option is there all the same, so the runtime's experiment decides.
+		// Nothing set: the option is there all the same, so the runtime's rollout decides.
 		assert.deepStrictEqual(ask({}), {});
 		assert.deepStrictEqual(ask({
 			[AgentHostNextActionPredictionEnabledConfigKey]: false,

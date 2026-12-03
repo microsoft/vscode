@@ -629,7 +629,7 @@ class LiveHost {
 			await host.send(a.chat, a.context, 'Now say goodbye in one short sentence. Do not use any tools.');
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
-			// The option is there, so the runtime knows VS Code renders NAP; with `enabled` unset, its experiment decides.
+			// The option is there, so the runtime knows VS Code renders NAP; with `enabled` unset, its rollout decides.
 			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: true, option: {} });
 
 			// Another client of the session turns NAP on: VS Code shows what the runtime then offers.

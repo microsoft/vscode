@@ -17,6 +17,9 @@ import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredic
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
+import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
+import type { IConfigurationService, IConfigurationValue } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
@@ -25,6 +28,7 @@ import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSess
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
+import { NextActionPredictionEnabledSettingId } from '../../../../browser/sessionObserver/sessionObserver.contribution.js';
 import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObservedInfo, type IChatSessionObserverService } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
@@ -33,6 +37,15 @@ function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestio
 
 suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the agent host receives `enabled` only when the user set it, so the runtime\'s rollout decides when they did not', () => {
+		const patch = (values: Record<string, IConfigurationValue<unknown>>) => resolveAgentHostConfigurationSyncPatch({ inspect: <T>(key: string) => (values[key] ?? {}) as IConfigurationValue<T> } as IConfigurationService, AgentHostConfigurationSyncTarget.Local);
+		const unset = patch({});
+		assert.deepStrictEqual(
+			[unset[AgentHostNextActionPredictionEnabledConfigKey], unset[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey], unset[AgentHostNextActionPredictionHarnessApplySteersConfigKey]],
+			[{}, {}, {}]);
+		assert.deepStrictEqual(patch({ [NextActionPredictionEnabledSettingId]: { userValue: false } })[AgentHostNextActionPredictionEnabledConfigKey], { value: false });
+	});
 
 	suite('snapshot → nap-seams shapes', () => {
 		test('a plain reply is its text', () => {
