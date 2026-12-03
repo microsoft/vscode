@@ -177,6 +177,18 @@ suite('Copilot SDK bump', () => {
 		assert.deepEqual([unsigned.problems.length, unsigned.integrities], [SDK_PACKAGES.length, {}]);
 	});
 
+	test('rejects a validly signed manifest of another package or version in place of the requested one', () => {
+		const swapped = release('2.0.7');
+		swapped.set(`${SDK}-linux-x64`, { ...swapped.get(`${SDK}-linux-x64`), versions: { '2.0.7': manifest(`${SDK}-darwin-x64`, '2.0.7') } });
+		const older = release('2.0.7');
+		older.set(`${SDK}-win32-x64`, { ...older.get(`${SDK}-win32-x64`), versions: { '2.0.7': manifest(`${SDK}-win32-x64`, '2.0.6') } });
+		for (const [packuments, name] of [[swapped, 'linux-x64'], [older, 'win32-x64']] as const) {
+			const check = checkRelease('2.0.7', packuments, [key]);
+			assert.match(check.problems.join(), new RegExp(`${SDK}-${name}@2\\.0\\.7: npm returned the manifest of`));
+			assert.equal(check.integrities[`${SDK}-${name}`], undefined);
+		}
+	});
+
 	test('accepts a lockfile change that only moves the SDK records to the new, signed version', () => {
 		assert.deepEqual(checkLockfileChange('pnpm-lock.yaml', lockfile('2.0.6-preview.0'), lockfile('2.0.7-preview.0'), '2.0.7-preview.0', integrities('2.0.7-preview.0')), []);
 	});
@@ -272,7 +284,7 @@ suite('Copilot SDK bump', () => {
 			for (const [github, packuments] of [
 				[fakeGitHub(noPullRequests), release('2.0.7-preview.0', { missing: `${SDK}-linuxmusl-x64` })],
 				[fakeGitHub({ 'GET /search/issues': { items: [{ number: 5, title: 'agentHost: bump Copilot SDK to 2.0.7-preview.0' }] } }), release('2.0.7-preview.0')],
-				[fakeGitHub({ ...noPullRequests, 'GET /repos/microsoft/vscode/git/ref/heads/copilot-sdk-bump/2.0.7-preview.0': {} }), release('2.0.7-preview.0')],
+				[fakeGitHub({ ...noPullRequests, 'GET /repos/microsoft/vscode/git/ref/heads/copilot-sdk-bump/2.0.7-preview.0': { object: { sha: 'commit1' } } }), release('2.0.7-preview.0')],
 			] as const) {
 				const state = fakeCore();
 				await detect(github, context, state.core, env, registry(packuments));
@@ -298,7 +310,7 @@ suite('Copilot SDK bump', () => {
 		test.after(() => rmSync(workspace, { recursive: true, force: true }));
 	});
 
-	test('publish refuses other refs, deletes the branch when the pull request can\'t be opened and outputs the commit it opened', async () => {
+	test('publish refuses other refs, deletes the branch when the pull request can\'t be opened, outputs the commit it opened and resumes on a rerun', async () => {
 		const workspace = mkdtempSync(path.join(tmpdir(), 'copilot-sdk-bump-'));
 		try {
 			mkdirSync(path.join(workspace, 'remote'));
@@ -343,6 +355,40 @@ suite('Copilot SDK bump', () => {
 				'POST /repos/{owner}/{repo}/issues/{issue_number}/labels': {},
 			}), { ref: 'refs/heads/main', repo }, opened.core, env);
 			assert.deepEqual(opened.outputs, { pr_number: '7', branch: 'copilot-sdk-bump/2.0.7', head_sha: 'commit1' });
+
+			// A rerun after the label request failed resumes this workflow's branch and pull request, and starts the agent.
+			const main = { ref: 'refs/heads/main', repo };
+			const baseSha = run('rev-parse', 'HEAD').toString().trim();
+			const rerun = (branchTree: string, pulls: readonly object[]) => fakeGitHub({
+				'GET /repos/{owner}/{repo}/git/commits/{commit_sha}': { tree: { sha: 'tree0' } },
+				'GET /repos/microsoft/vscode/git/ref/heads/copilot-sdk-bump/2.0.7': { object: { sha: 'commit1' } },
+				'GET /repos/microsoft/vscode/git/commits/commit1': { tree: { sha: branchTree }, parents: [{ sha: baseSha }] },
+				'POST /repos/{owner}/{repo}/git/blobs': { sha: 'blob' },
+				'POST /repos/{owner}/{repo}/git/trees': { sha: 'tree1' },
+				'GET /repos/{owner}/{repo}/pulls': pulls,
+				'POST /repos/{owner}/{repo}/pulls': { number: 8, html_url: 'https://github.com/microsoft/vscode/pull/8', state: 'open', user: { login: 'github-actions[bot]' } },
+				'POST /repos/{owner}/{repo}/issues/{issue_number}/labels': {},
+			});
+			const own = { number: 7, html_url: 'https://github.com/microsoft/vscode/pull/7', state: 'open', user: { login: 'github-actions[bot]' } };
+			for (const [pulls, number] of [[[own], '7'], [[], '8']] as const) {
+				const github = rerun('tree1', pulls);
+				const resumed = fakeCore();
+				await publish(github, main, resumed.core, env);
+				assert.deepEqual(resumed.outputs, { pr_number: number, branch: 'copilot-sdk-bump/2.0.7', head_sha: 'commit1' });
+				const writes = github.calls.filter(call => /^(POST|DELETE) /.test(call.route) && !/\/git\/(blobs|trees)$/.test(call.route)).map(call => call.route);
+				assert.deepEqual(writes, [...(pulls.length === 0 ? ['POST /repos/microsoft/vscode/pulls'] : []), `POST /repos/microsoft/vscode/issues/${number}/labels`]);
+			}
+			for (const [github, failure] of [
+				[rerun('tree2', [own]), /doesn't hold exactly this bump/],
+				[rerun('tree1', [{ ...own, user: { login: 'someone' } }]), /wasn't opened by this workflow/],
+				[rerun('tree1', [{ ...own, state: 'closed' }]), /was closed/],
+			] as const) {
+				const refused = fakeCore();
+				await publish(github, main, refused.core, env);
+				assert.match(refused.failure ?? '', failure);
+				assert.deepEqual(refused.outputs, {});
+				assert.ok(!github.calls.some(call => call.route.startsWith('POST /repos/microsoft/vscode/pulls') || call.route.includes('/labels')));
+			}
 		} finally {
 			rmSync(workspace, { recursive: true, force: true });
 		}
