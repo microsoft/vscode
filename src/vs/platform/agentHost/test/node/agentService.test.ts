@@ -28291,6 +28291,46 @@ suite('AgentService (node dispatcher)', () => {
 			await waitForDraft(db, URI.parse(buildDefaultChatUri(session.toString())), draft);
 		});
 
+		test('/agent <name> as the first message of a provisional Copilot session selects the agent without reaching the SDK, and lists the session', async () => {
+			const db = new TestSessionDatabase();
+			const service = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
+			const copilot = disposables.add(new class extends MockAgent {
+				override readonly chats = withChatOverrides(getChatSurface(this), base => ({
+					createChat: (chat, context, options) => createProvisionalChat(base, chat, context, options),
+				}));
+			}('copilotcli'));
+			const reviewer = { uri: 'file:///plugin/reviewer.agent.md', name: 'Reviewer' };
+			copilot.customizations = [{
+				type: CustomizationType.Plugin, id: customizationId('file:///plugin'), uri: 'file:///plugin', name: 'Plugin',
+				children: [{ type: CustomizationType.Agent, id: customizationId(reviewer.uri), ...reviewer }],
+			}];
+			registerTestAgentProvider(service, copilot);
+			const session = await service.createSession({ legacyChatUris: true, provider: copilot.id });
+			const chat = buildDefaultChatUri(session);
+			const stateManager = getStateManager(service);
+			const listedBefore = (await service.listSessions()).some(s => s.session.toString() === session.toString());
+
+			service.dispatchAction(chat, {
+				type: ActionType.ChatTurnStarted, turnId: 'select', startedAt: new Date().toISOString(),
+				message: { text: '/agent reviewer', origin: { kind: MessageKind.User } },
+			}, 'test-client', 1);
+			await waitForCondition(stateManager.onDidEmitEnvelope, () => !stateManager.getChatState(chat)?.activeTurn, 'the command turn should complete');
+
+			assert.deepStrictEqual({
+				listedBefore,
+				listedAfter: (await service.listSessions()).some(s => s.session.toString() === session.toString()),
+				draftAgent: stateManager.getChatState(chat)?.draft?.agent,
+				sends: copilot.sendMessageCalls.length,
+				runtimeSelection: copilot.changeAgentCalls.length,
+			}, {
+				listedBefore: false,
+				listedAfter: true,
+				draftAgent: { uri: reviewer.uri },
+				sends: 0,
+				runtimeSelection: 0,
+			});
+		});
+
 		test('restores chat drafts from session metadata', async () => {
 			const db = new TestSessionDatabase();
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
