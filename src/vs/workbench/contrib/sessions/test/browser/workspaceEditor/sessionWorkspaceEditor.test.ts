@@ -787,9 +787,15 @@ suite('SessionWorkspaceEditor', () => {
 		const { open, colors, escapeClosesColors } = view();
 		steps['a press in the name'] = { open, colors, escapeClosesColors };
 		button.click();
-		const swatch = focused()!;
-		nameInput.focus();
+		// Tab out of the colors, as the browser moves the keyboard, also where focusing fires no events as the window has no
+		// focus: the color loses it first, while nothing has it, and the name gets it only if nothing took it meanwhile
+		const swatch = focused() as HTMLElement;
+		swatch.blur();
 		swatch.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: nameInput }));
+		if (focused() === mainWindow.document.body) {
+			nameInput.focus();
+			nameInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: swatch }));
+		}
 		steps['Tab out of the colors'] = view();
 		pickColor(container, 'Blue');
 		steps['clicking Blue'] = view();
