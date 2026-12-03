@@ -1958,7 +1958,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 			expandedMoreFolders: this.expandedMoreFolders,
 			openWindowSourceFolder: this.openWindowSourceFolder,
 			editingGroupId: this._editingGroupId,
-			activeSession: this._mainWindowShown.get()?.session,
+			// Under a docked label, the active session of another label does not bring that label's group into the list
+			activeSession: [this._mainWindowShown.get()?.session].find(session => session && (!dockedLabel || this.getEffectiveLabels(session).some(label => label.id === dockedLabel))),
 			onboardingSession: this.onboardingTarget.get()?.session,
 			scopedProviderIds,
 			matchesFilter: (session, envPickedByBar, availableWorktrees) => this.filters.matches(session, envPickedByBar, availableWorktrees)
