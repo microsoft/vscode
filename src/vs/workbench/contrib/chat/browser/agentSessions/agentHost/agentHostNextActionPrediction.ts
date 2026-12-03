@@ -449,7 +449,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		const store = new DisposableStore();
-		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot)));
+		store.add(connection.nextActionPrediction.onDidChange(snapshot => this._onSnapshot(connection, snapshot, 'push')));
 		// A new connection (an initialize, or a reconnect): the host dropped this window's presence and drafts, so send
 		// them again, the drafts with new versions, and re-read (CLIENTS.md 3.14).
 		const reconnected = () => {
@@ -496,7 +496,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				return;
 			}
 			if (snapshot) {
-				this._onSnapshot(connection, snapshot);
+				this._onSnapshot(connection, snapshot, 'bind');
 			} else {
 				this._forget(chat, connection);
 			}
@@ -532,7 +532,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 		}
 		for (const snapshot of snapshots) {
-			this._onSnapshot(connection, snapshot);
+			this._onSnapshot(connection, snapshot, 'list');
 		}
 	}
 
@@ -562,7 +562,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return agentHostNextActionPredictionRegistry.forChat(entry.chat)?.resource ?? this._connectionsService?.findSessionResource(URI.parse(entry.session));
 	}
 
-	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot): void {
+	private _onSnapshot(connection: IAgentConnection, snapshot: IAgentHostNextActionPredictionSnapshot, source: 'push' | 'bind' | 'list'): void {
 		let entry = this._entries.get(snapshot.chat);
 		if (!entry || entry.connection !== connection) {
 			entry = new ChatEntry(snapshot.chat, snapshot.session, connection);
@@ -575,10 +575,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (resource) {
 			agentHostNextActionPredictionRegistry.setServed(resource, entry.served);
 		}
-		if (!changed || !resource) {
+		// Opening a chat can make an unchanged, previously unbound suggestion visible.
+		if (!resource || (!changed && source !== 'bind')) {
 			return;
 		}
-		this._render(entry, resource, snapshot.notify ? snapshot.suggestionId : undefined);
+		this._render(entry, resource, source === 'push' && snapshot.notify ? snapshot.suggestionId : undefined);
 		this._presenceScheduler.schedule();
 		if (this._takesClientData(entry) && !tookClientData) {
 			this._sessionsScheduler.schedule();

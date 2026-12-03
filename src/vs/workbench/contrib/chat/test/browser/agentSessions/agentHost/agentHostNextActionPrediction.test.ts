@@ -440,6 +440,25 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
 		});
 
+		test('opening a chat shows its already published suggestions without replaying the notification', async () => {
+			const { resource, chat, connection, suggestions, drafts, notifications, pushSnapshot } = setup({ ambient: true, unbound: true });
+			pushSnapshot({
+				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, seq: 1, served: true,
+				suggestions: [suggestion('reply'), suggestion('steer', { kind: 'steer', mark: 'Review this' })],
+				suggestionId: 'steer', notify: true,
+			});
+			await timeout(0);
+			assert.deepStrictEqual([suggestions.set, drafts.getDrafts(resource)], [[], []]);
+
+			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			await timeout(0);
+			assert.deepStrictEqual({
+				replies: suggestions.set.map(s => s?.id),
+				drafts: drafts.getDrafts(resource).map(d => d.id),
+				notifications,
+			}, { replies: ['reply'], drafts: ['steer'], notifications: [] });
+		});
+
 		test('a get that finds no bridge clears what the window holds and the served flag (B)', async () => {
 			let served = true;
 			const { resource, chat, connection } = setup({
