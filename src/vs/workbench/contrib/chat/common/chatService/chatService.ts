@@ -945,7 +945,7 @@ export interface IChatToolInvocationOtherClientData {
 
 export interface IChatToolInvocation {
 	readonly presentation: IPreparedToolInvocation['presentation'];
-	readonly toolSpecificData?: IChatTerminalToolInvocationData | ILegacyChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatPullRequestContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatToolResourcesInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData;
+	readonly toolSpecificData?: IChatTerminalToolInvocationData | ILegacyChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatPullRequestContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatToolResourcesInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData | IChatConnectorSuggestionData;
 	/** Active-only metadata that is omitted when the invocation is serialized. */
 	readonly otherClientToolCall?: IChatToolInvocationOtherClientData;
 	/**
@@ -1442,6 +1442,20 @@ export interface IChatAutomationConfigurationData {
 	readonly kind: 'automationConfiguration';
 	readonly expectedAutomationId: string;
 	readonly expectedEditableState: string;
+}
+
+/**
+ * Active-only confirmation data for the connector suggestion tool. The confirmation shows the
+ * suggested connector with its icon and description, and the agent's reason for suggesting it.
+ * It is omitted when the invocation is serialized.
+ */
+export interface IChatConnectorSuggestionData {
+	readonly kind: 'connectorSuggestion';
+	readonly displayName: string;
+	readonly description: string;
+	readonly icon?: UriComponents;
+	/** Written by the agent, so it is rendered as plain text. */
+	readonly reason: string;
 }
 
 export interface IChatModifiedFilesConfirmationData {
