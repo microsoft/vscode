@@ -156,15 +156,19 @@ export interface IMenuContent extends IDisposable {
 export interface IMenuContentDelegate {
 	close(): void;
 	closeAll(): void;
+	/** Positions the content again after its size changed. */
+	layout?(): void;
 }
 
-/** HTML menus host the content as a submenu; native menus use the ordinary label and action. */
+/** HTML menus host the content as a submenu; native menus use the ordinary label, or {@link nativeLabel}, and action. */
 export class MenuContentAction extends Action {
 	constructor(
 		id: string,
 		label: string,
 		readonly render: (container: HTMLElement, delegate: IMenuContentDelegate) => IMenuContent,
 		run: () => Promise<void>,
+		/** The label of a native menu, whose item opens the content on its own rather than as a submenu. */
+		readonly nativeLabel?: string,
 	) {
 		super(id, label, undefined, true, run);
 	}
@@ -1209,7 +1213,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 					parent.focus(index >= 0 ? index : undefined);
 					this.cleanupExistingSubmenu(true);
 				};
-				const content = this.contentAction.render(container, { close, closeAll: () => this.parentData.parent.close() });
+				const content = this.contentAction.render(container, { close, closeAll: () => this.parentData.parent.close(), layout: () => this._layoutSubmenu() });
 				const contentLifetime = this.submenuDisposables.add(toDisposable(() => content.dispose()));
 				this.parentData.submenu = {
 					focus: (selectFirst?: boolean) => content.focus(selectFirst),

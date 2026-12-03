@@ -41,7 +41,7 @@ import { IPickOptions, IQuickInputService, IQuickPickItem } from '../../../../pl
 import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalProfile, TerminalExitReason, TerminalLocation, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
 import { createProfileSchemaEnums } from '../../../../platform/terminal/common/terminalProfiles.js';
-import { IColorTheme, IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
 import { PICK_WORKSPACE_FOLDER_COMMAND_ID } from '../../../browser/actions/workspaceCommands.js';
 import { CLOSE_EDITOR_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
@@ -62,7 +62,7 @@ import { isAuxiliaryWindow } from '../../../../base/browser/window.js';
 import { InstanceContext, withTerminalAppearanceActions } from './terminalContextMenu.js';
 import { TerminalEditorInput } from './terminalEditorInput.js';
 import { IEditorTabContextMenuActions, IEditorTabContextMenuAdapter, IEditorTabContextMenuContext, registerEditorTabContextMenuAdapter } from '../../../browser/parts/editor/editorTabContextMenu.js';
-import { getColorClass, getIconId, getStandardColors, getUriClasses } from './terminalIcon.js';
+import { getColorClass, getIconId, getUriClasses } from './terminalIcon.js';
 import { killTerminalIcon, newTerminalIcon } from './terminalIcons.js';
 import { ITerminalQuickPickItem } from './terminalProfileQuickpick.js';
 import { TerminalTabList } from './terminalTabsList.js';
@@ -70,7 +70,7 @@ import { LayoutModeContext, ResourceContextKey } from '../../../common/contextke
 import { SeparatorSelectOption } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { AppearanceCustomization, AppearanceCustomizationControl, AppearanceCustomizationProperty, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../../browser/appearanceCustomization/appearanceCustomization.js';
 import { MenuContentAction } from '../../../../base/browser/ui/menu/menu.js';
-import { ansiColorMap } from '../common/terminalColorRegistry.js';
+import { APPEARANCE_OTHER_COLORS, APPEARANCE_PRESET_COLORS } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { isEditorCommandsContext } from '../../../common/editor.js';
 import { IAnchor } from '../../../../base/browser/ui/contextview/contextview.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -109,7 +109,7 @@ export const ITerminalAppearanceCustomization = createDecorator<ITerminalAppeara
 
 export interface ITerminalAppearanceCustomization {
 	readonly _serviceBrand: undefined;
-	/** Change Color and Change Icon items, in that order, replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
+	/** The appearance items (one Appearance item, or Change Color and Change Icon) replacing the Change Color... and Change Icon... items of a terminal tab context menu. The caller disposes them when the menu hides. */
 	createMenuActions(instances: readonly ITerminalInstance[], focusTarget: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext', anchor?: HTMLElement | IAnchor): MenuContentAction[];
 	show(instances: readonly ITerminalInstance[], initialControl?: AppearanceCustomizationControl, fromMenu?: boolean): void;
 }
@@ -123,7 +123,6 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
-		@IThemeService private readonly _themeService: IThemeService,
 	) {
 		super();
 		this._customization = this._register(instantiationService.createInstance(AppearanceCustomization));
@@ -159,7 +158,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 	}
 
 	private _getOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', inContextMenu = false): IAppearanceMenuOptions {
-		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), this._themeService.getColorTheme(), entryPoint, error => this._notificationService.error(error), summary => {
+		return getTerminalAppearanceOptions(instances, anchor, this._configurationService.getValue<string>(TerminalSettingId.TabsDefaultIcon), entryPoint, error => this._notificationService.error(error), summary => {
 			// Rows in a context menu report on every menu close; only report menus where the rows were used.
 			if (!inContextMenu || isAppearanceCustomizationEngaged(summary)) {
 				logAppearanceCustomizationClosed(this._telemetryService, instances[0].target === TerminalLocation.Editor ? 'terminalEditor' : 'terminalPanel', entryPoint, summary);
@@ -170,7 +169,7 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 
 registerSingleton(ITerminalAppearanceCustomization, TerminalAppearanceCustomization, InstantiationType.Delayed);
 
-export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, colorTheme: IColorTheme, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
+export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
 	const instance = instances[0];
 	const commonValue = (values: (string | undefined)[]) => values.every(value => value === values[0]) ? values[0] : mixedAppearanceValue;
 	const iconValue = (terminal: ITerminalInstance) => {
@@ -180,18 +179,6 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 		}
 		return icon instanceof URI ? icon.toString() : icon ? JSON.stringify(icon) : undefined;
 	};
-	const names = [
-		localize('terminal.color.black', "Black"), localize('terminal.color.red', "Red"),
-		localize('terminal.color.green', "Green"), localize('terminal.color.yellow', "Yellow"),
-		localize('terminal.color.blue', "Blue"), localize('terminal.color.magenta', "Magenta"),
-		localize('terminal.color.cyan', "Cyan"), localize('terminal.color.white', "White"),
-	];
-	const toColor = (id: string) => {
-		const index = ansiColorMap[id].index;
-		return { id, label: index < names.length ? names[index] : localize('terminal.color.bright', "Bright {0}", names[index - names.length]) };
-	};
-	// The colors the Change Color... quick pick offered: the theme's normal ANSI colors. Bright ones only name a stored color.
-	const presets = getStandardColors(colorTheme);
 	const apply = async (patch: { icon?: string; color?: string }, reset: readonly AppearanceCustomizationProperty[] = []) => {
 		await Promise.all(instances.map(async terminal => {
 			if (reset.includes('icon') || patch.icon !== undefined) {
@@ -213,8 +200,9 @@ export function getTerminalAppearanceOptions(instances: readonly ITerminalInstan
 		},
 		// Names are edited with Rename... (F2); terminals take theme colors and codicons only
 		capabilities: { name: false, customColor: false, emoji: false },
-		palette: presets.map(toColor),
-		otherColors: Object.keys(ansiColorMap).filter(id => !presets.includes(id)).map(toColor),
+		// The same presets as session groups; the normal ANSI colors, which the Change Color... quick pick also offers, only name a stored color
+		palette: APPEARANCE_PRESET_COLORS,
+		otherColors: APPEARANCE_OTHER_COLORS,
 		// A context menu counts its opening gesture; each choice is counted by the panel itself
 		initialInteractionCount: entryPoint === 'command' ? 0 : 1,
 		apply: patch => { apply(patch).catch(onError); },

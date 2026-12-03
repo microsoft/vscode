@@ -16,6 +16,7 @@ import { Codicon } from '../../../base/common/codicons.js';
 import { Color } from '../../../base/common/color.js';
 import { KeyCode } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../base/common/themables.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { ColorPickerModel } from '../../../editor/contrib/colorPicker/browser/colorPickerModel.js';
 import { ColorPickerWidgetType } from '../../../editor/contrib/colorPicker/browser/colorPickerParticipantUtils.js';
@@ -63,7 +64,17 @@ export interface IAppearancePanelState {
 	readonly hexDraft?: string;
 	/** Index of the preset that is the tab stop of the color presets. */
 	readonly swatch?: number;
+	/** The section the combined panel shows below its rows. */
+	readonly expanded?: AppearanceCustomizationProperty;
+	/** The focused preset of the combined panel, which is the tab stop of its row. */
+	readonly preset?: { readonly row: AppearanceCustomizationProperty; readonly index: number };
 }
+
+/** A detail panel of one property, or the combined panel of both. */
+type AppearancePanelKind = AppearanceCustomizationProperty | 'combined';
+
+/** Icons offered as presets in the combined panel; More Icons searches all of them. */
+const presetIcons: readonly ThemeIcon[] = [Codicon.githubAlt, Codicon.lightbulb, Codicon.bell, Codicon.beaker, Codicon.book, Codicon.symbolMethod, Codicon.heart, Codicon.globe];
 /** Height of six rows of the icon grid. */
 const iconGridHeight = iconSize * 6;
 /** {@link IconSelectBox.layout} reserves this height for its search field. */
@@ -85,10 +96,15 @@ class AppearanceIconSelectBox extends IconSelectBox {
 	}
 }
 
-function createChoice(container: HTMLElement, label: string, className: string, role: string, services: IAppearanceServices, store: DisposableStore, groupId: string): HTMLButtonElement {
+/** A preset cell named {@link label}; its hover shows {@link hover}, which can be shorter where the row gives context. */
+function createChoice(container: HTMLElement, label: string, className: string, role: string | undefined, services: IAppearanceServices, store: DisposableStore, groupId: string, hover = label): HTMLButtonElement {
 	const element = dom.append(container, dom.$<HTMLButtonElement>(`button.appearance-choice.${className}`, { type: 'button', role, tabindex: '-1', 'aria-label': label }));
-	store.add(services.hoverService.setupDelayedHover(element, { content: label, style: HoverStyle.Pointer }, { groupId }));
+	store.add(services.hoverService.setupDelayedHover(element, { content: hover, style: HoverStyle.Pointer }, { groupId }));
 	return element;
+}
+
+function appendIcon(element: HTMLElement, icon: ThemeIcon): void {
+	dom.append(element, renderIcon(icon)).setAttribute('aria-hidden', 'true');
 }
 
 function createMenuRow(container: HTMLElement, label: string): HTMLButtonElement {
@@ -171,14 +187,23 @@ class AppearancePresetRow extends Disposable {
 	}
 
 	/** Adds a choice that is checked while {@link isChecked} holds and calls {@link run} when chosen. */
-	addRadio(label: string, className: string, isChecked: () => boolean, run: (e: MouseEvent) => void): HTMLButtonElement {
-		const cell = createChoice(this.group, label, className, 'radio', this.services, this._store, this.groupId);
+	addRadio(label: string, className: string, isChecked: () => boolean, run: (e: MouseEvent) => void, hover?: string): HTMLButtonElement {
+		const cell = this.addCell(createChoice(this.group, label, className, 'radio', this.services, this._store, this.groupId, hover), run);
+		this.checked.set(cell, isChecked);
+		return cell;
+	}
+
+	/** Adds a button after the radio group, reached with the same arrow keys as the choices. */
+	addButton(label: string, hover: string, className: string, run: (e: MouseEvent) => void): HTMLButtonElement {
+		return this.addCell(createChoice(this.domNode, label, className, undefined, this.services, this._store, this.groupId, hover), run);
+	}
+
+	private addCell(cell: HTMLButtonElement, run: (e: MouseEvent) => void): HTMLButtonElement {
 		this._register(dom.addDisposableListener(cell, dom.EventType.CLICK, e => {
 			// Choosing applies immediately and keeps the menu open, so the user can go on to the other property
 			cell.focus();
 			run(e);
 		}));
-		this.checked.set(cell, isChecked);
 		// The focused cell is the row's tab stop
 		this._register(dom.addDisposableListener(cell, dom.EventType.FOCUS, () => this.setTabStop(cell)));
 		this.cells.push(cell);
@@ -206,6 +231,8 @@ class AppearancePresetRow extends Disposable {
 			case 'ArrowDown':
 			case 'ArrowUp':
 				dom.EventHelper.stop(e, true);
+				// Coming back to the row returns to the cell it was left from
+				this.setTabStop(this.cells[index]);
 				this.navigation.moveVertically(this.cells[index], e.key === 'ArrowDown' ? 1 : -1);
 				return;
 			case 'Enter':
@@ -399,6 +426,11 @@ class AppearanceColorEditor extends Disposable {
 		this.header.setAttribute('aria-label', hex ? localize('hexColorValue', "Hex color {0}", hex) : mixed ? localize('hexColorMixed', "Hex color, mixed") : localize('hexColorNotSet', "Hex color, not set"));
 	}
 
+	/** Focuses the hex color, or its text field while it is being edited. */
+	focus(): void {
+		(this.editing ? this.input : this.header).focus();
+	}
+
 	layout(): void {
 		this.picker.layout();
 	}
@@ -543,16 +575,24 @@ class AppearanceIconSearch extends Disposable {
 	}
 }
 
+/** Lays out {@link search} so that, within the window, its grid shows up to six rows. */
+function layoutIconSearch(panel: HTMLElement, search: AppearanceIconSearch): void {
+	if (!panel.isConnected) {
+		return;
+	}
+	const zoom = dom.getDomNodeZoomLevel(panel);
+	const others = panel.offsetHeight - search.picker.domNode.offsetHeight;
+	const available = Math.floor(dom.getWindow(panel).innerHeight / zoom) - others - iconSearchHeight;
+	search.layout(Math.max(36, Math.min(iconGridHeight, available)));
+}
+
 abstract class AppearancePanel extends Disposable implements IMenuContent {
 	readonly domNode: HTMLElement;
 	protected readonly groupId = generateUuid();
-	protected readonly resetRow: HTMLButtonElement;
-	protected readonly footer: HTMLElement;
-	protected readonly footerActionsContainer: HTMLElement;
 	private restoredFocus: number | undefined;
 
 	constructor(
-		readonly property: AppearanceCustomizationProperty,
+		readonly kind: AppearancePanelKind,
 		container: HTMLElement,
 		label: string,
 		protected readonly model: AppearanceCustomizationModel,
@@ -561,31 +601,11 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 		protected readonly services: IAppearanceServices,
 	) {
 		super();
-		this.domNode = dom.append(container, dom.$(`.appearance-panel.appearance-${property}-panel`, { role: 'dialog', 'aria-label': label, tabindex: '-1' }));
-		this.domNode.dataset.appearanceProperty = property;
+		this.domNode = dom.append(container, dom.$(`.appearance-panel.appearance-${kind}-panel`, { role: 'dialog', 'aria-label': label, tabindex: '-1' }));
+		this.domNode.dataset.appearanceProperty = kind;
 		if (delegate.accessibilityHint) {
 			this.domNode.setAttribute('aria-description', delegate.accessibilityHint);
 		}
-		this.footer = dom.$('.appearance-footer');
-		dom.append(this.footer, dom.$('.appearance-separator', { role: 'separator' }));
-		const footerMenu = dom.append(this.footer, dom.$('.monaco-menu.appearance-footer-menu'));
-		const actions = dom.append(footerMenu, dom.$('.monaco-action-bar.vertical.appearance-footer-actions'));
-		this.footerActionsContainer = dom.append(actions, dom.$('.actions-container'));
-		// Mark the focused row's item as the menu marks its own, so the menu's selection border paints it in high contrast
-		for (const [type, focused] of [[dom.EventType.FOCUS_IN, true], [dom.EventType.FOCUS_OUT, false]] as const) {
-			this._register(dom.addDisposableListener(this.footerActionsContainer, type, e => {
-				if (dom.isHTMLElement(e.target) && e.target.classList.contains('appearance-menu-row')) {
-					e.target.parentElement?.classList.toggle('focused', focused);
-				}
-			}));
-		}
-		this.resetRow = createMenuRow(this.footerActionsContainer, localize('resetToDefault', "Reset to Default"));
-		this._register(dom.addDisposableListener(this.resetRow, dom.EventType.CLICK, e => {
-			if (!isDisabled(this.resetRow)) {
-				model.interact(e);
-				model.resetProperty(property);
-			}
-		}));
 		this._register(dom.addDisposableListener(this.domNode, dom.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 		this._register(model.onDidChange(() => this.update()));
 		this._register(services.themeService.onDidColorThemeChange(() => this.update()));
@@ -603,10 +623,6 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 				dom.EventHelper.stop(e, true);
 				focusable[e.shiftKey ? focusable.length - 1 : 0].focus();
 			}
-		} else if (e.key === 'ArrowLeft' && !e.shiftKey && e.target === this.resetRow) {
-			// Like a submenu, Left returns to the item of the first menu that opened the panel
-			dom.EventHelper.stop(e, true);
-			this.menu.close();
 		}
 	}
 
@@ -654,10 +670,6 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 		return !!target;
 	}
 
-	protected updateReset(disabled: boolean): void {
-		setMenuRowEnabled(this.resetRow, !disabled);
-	}
-
 	abstract focus(selectFirst?: boolean): void;
 	abstract layout(): void;
 	protected abstract update(): void;
@@ -672,11 +684,63 @@ abstract class AppearancePanel extends Disposable implements IMenuContent {
 	}
 }
 
+/** A panel of one property, which ends with Reset to Default for that property. */
+abstract class AppearanceFooterPanel extends AppearancePanel {
+	protected readonly resetRow: HTMLButtonElement;
+	protected readonly footer: HTMLElement;
+	protected readonly footerActionsContainer: HTMLElement;
+
+	constructor(
+		readonly property: AppearanceCustomizationProperty,
+		container: HTMLElement,
+		label: string,
+		model: AppearanceCustomizationModel,
+		delegate: IAppearanceCustomizationDelegate,
+		menu: IMenuContentDelegate,
+		services: IAppearanceServices,
+	) {
+		super(property, container, label, model, delegate, menu, services);
+		this.footer = dom.$('.appearance-footer');
+		dom.append(this.footer, dom.$('.appearance-separator', { role: 'separator' }));
+		const footerMenu = dom.append(this.footer, dom.$('.monaco-menu.appearance-footer-menu'));
+		const actions = dom.append(footerMenu, dom.$('.monaco-action-bar.vertical.appearance-footer-actions'));
+		this.footerActionsContainer = dom.append(actions, dom.$('.actions-container'));
+		// Mark the focused row's item as the menu marks its own, so the menu's selection border paints it in high contrast
+		for (const [type, focused] of [[dom.EventType.FOCUS_IN, true], [dom.EventType.FOCUS_OUT, false]] as const) {
+			this._register(dom.addDisposableListener(this.footerActionsContainer, type, e => {
+				if (dom.isHTMLElement(e.target) && e.target.classList.contains('appearance-menu-row')) {
+					e.target.parentElement?.classList.toggle('focused', focused);
+				}
+			}));
+		}
+		this.resetRow = createMenuRow(this.footerActionsContainer, localize('resetToDefault', "Reset to Default"));
+		this._register(dom.addDisposableListener(this.resetRow, dom.EventType.CLICK, e => {
+			if (!isDisabled(this.resetRow)) {
+				model.interact(e);
+				model.resetProperty(property);
+			}
+		}));
+	}
+
+	protected override onKeyDown(e: KeyboardEvent): void {
+		super.onKeyDown(e);
+		if (!e.defaultPrevented && !hasModifier(e) && e.key === 'ArrowLeft' && e.target === this.resetRow) {
+			// Like a submenu, Left returns to the item of the first menu that opened the panel
+			dom.EventHelper.stop(e, true);
+			this.menu.close();
+		}
+	}
+
+	protected updateReset(disabled: boolean): void {
+		setMenuRowEnabled(this.resetRow, !disabled);
+	}
+}
+
 /**
  * The color choices: the consumer's theme colors as presets, then, when custom colors are supported, the hex color and the
  * editor color picker, then Reset to Default.
  */
-export class AppearanceColorPanel extends AppearancePanel {
+export class AppearanceColorPanel extends AppearanceFooterPanel {
 	private readonly presets: AppearancePresetRow;
 	private readonly editor: AppearanceColorEditor | undefined;
 	private restoredSwatch: number | undefined;
@@ -747,7 +811,7 @@ export class AppearanceColorPanel extends AppearancePanel {
 }
 
 /** Searchable codicons; when supported, one emoji typed or pasted in the search. */
-export class AppearanceIconPanel extends AppearancePanel {
+export class AppearanceIconPanel extends AppearanceFooterPanel {
 	private readonly search: AppearanceIconSearch;
 
 	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
@@ -784,18 +848,228 @@ export class AppearanceIconPanel extends AppearancePanel {
 	}
 
 	layout(): void {
-		if (!this.domNode.isConnected) {
+		layoutIconSearch(this.domNode, this.search);
+	}
+}
+
+/**
+ * Both properties in one panel: a row of preset colors above a row of preset icons. Each row ends with Reset to Default
+ * for its property and, where there are more choices, More, which expands them below the rows: the hex color and the
+ * editor color picker, or the icon search. One section is expanded at a time.
+ */
+export class AppearanceCombinedPanel extends AppearancePanel {
+	private readonly colorRow: AppearancePresetRow;
+	private readonly iconRow: AppearancePresetRow;
+	private readonly divider: HTMLElement;
+	private readonly colorSection: HTMLElement | undefined;
+	private readonly colorMore: HTMLButtonElement | undefined;
+	private readonly iconSection: HTMLElement;
+	private readonly iconMore: HTMLButtonElement;
+	private editor: AppearanceColorEditor | undefined;
+	private search: AppearanceIconSearch | undefined;
+	private expanded: AppearanceCustomizationProperty | undefined;
+	private restoredPreset: IAppearancePanelState['preset'];
+
+	constructor(container: HTMLElement, model: AppearanceCustomizationModel, delegate: IAppearanceCustomizationDelegate, menu: IMenuContentDelegate, services: IAppearanceServices) {
+		super('combined', container, localize('appearance', "Appearance"), model, delegate, menu, services);
+		const resetHover = localize('resetToDefault', "Reset to Default");
+		const moreHover = localize('more', "More");
+
+		this.colorRow = this._register(new AppearancePresetRow(this.domNode, localize('color', "Color"), 'appearance-swatches', services, this.groupId, {
+			leave: () => menu.close(),
+			moveVertically: (element, offset) => {
+				if (offset === 1) {
+					this.focusPreset(this.iconRow, this.colorRow.elements.indexOf(element as HTMLButtonElement));
+				}
+			},
+		}));
+		for (const color of model.options.palette) {
+			appendInk(this.colorRow.addRadio(color.label, 'appearance-swatch', () => model.color === color.id, e => {
+				model.interact(e);
+				model.apply({ color: color.id });
+			}), color.id);
+		}
+		appendIcon(this.colorRow.addRadio(localize('resetColor', "Reset Color to Default"), 'appearance-reset', () => model.isDefaultProperty('color'), e => {
+			model.interact(e);
+			model.resetProperty('color');
+		}, resetHover), Codicon.circleSlash);
+
+		this.iconRow = this._register(new AppearancePresetRow(this.domNode, localize('icon', "Icon"), 'appearance-icon-presets', services, this.groupId, {
+			leave: () => menu.close(),
+			moveVertically: (element, offset) => {
+				if (offset === -1) {
+					this.focusPreset(this.colorRow, this.iconRow.elements.indexOf(element as HTMLButtonElement));
+				} else if (this.expanded === 'color') {
+					this.editor?.focus();
+				} else if (this.expanded === 'icon') {
+					this.search?.focus();
+				}
+			},
+		}));
+		for (const icon of presetIcons) {
+			appendIcon(this.iconRow.addRadio(icon.id, 'appearance-icon-preset', () => model.icon === icon.id, e => {
+				model.interact(e);
+				model.apply({ icon: icon.id });
+			}), icon);
+		}
+		appendIcon(this.iconRow.addRadio(localize('resetIcon', "Reset Icon to Default"), 'appearance-reset', () => model.isDefaultProperty('icon'), e => {
+			model.interact(e);
+			model.resetProperty('icon');
+		}, resetHover), Codicon.circleSlash);
+
+		this.divider = dom.append(this.domNode, dom.$('.appearance-divider', { 'aria-hidden': 'true' }));
+		if (model.options.capabilities.customColor) {
+			const label = localize('moreColors', "More Colors");
+			this.colorSection = this.createSection('appearance-color-section', label);
+			this.colorMore = this.createMore(this.colorRow, 'color', this.colorSection, label, moreHover);
+		}
+		const label = localize('moreIcons', "More Icons");
+		this.iconSection = this.createSection('appearance-icon-section', label);
+		this.iconMore = this.createMore(this.iconRow, 'icon', this.iconSection, label, moreHover);
+		this.setExpanded(undefined);
+		this.update();
+	}
+
+	private createSection(className: string, label: string): HTMLElement {
+		return dom.append(this.domNode, dom.$(`.appearance-section.${className}`, { id: generateUuid(), role: 'group', 'aria-label': label }));
+	}
+
+	private createMore(row: AppearancePresetRow, property: AppearanceCustomizationProperty, section: HTMLElement, label: string, hover: string): HTMLButtonElement {
+		const more = row.addButton(label, hover, 'appearance-more', () => this.toggle(property));
+		appendIcon(more, Codicon.ellipsis);
+		more.setAttribute('aria-controls', section.id);
+		return more;
+	}
+
+	/** Focuses the preset in {@link row} at {@link index}, or its last one, so Up and Down keep the column. */
+	private focusPreset(row: AppearancePresetRow, index: number): void {
+		const cell = row.elements[Math.max(0, Math.min(index, row.elements.length - 1))];
+		row.setTabStop(cell);
+		cell?.focus();
+	}
+
+	private toggle(property: AppearanceCustomizationProperty): void {
+		this.setExpanded(this.expanded === property ? undefined : property);
+		// The panel grows or shrinks; the menu lays it out again so it stays within the window
+		if (this.menu.layout) {
+			this.menu.layout();
+		} else {
+			this.layout();
+		}
+	}
+
+	private setExpanded(property: AppearanceCustomizationProperty | undefined): void {
+		this.expanded = property;
+		if (property === 'color' && this.colorSection && !this.editor) {
+			this.editor = this._register(new AppearanceColorEditor(this.colorSection, this.model, this.services, (_element, offset) => {
+				if (offset === -1) {
+					this.iconRow.focus();
+				}
+			}));
+			this.editor.update();
+		} else if (property === 'icon' && !this.search) {
+			this.search = this.createSearch();
+		}
+		this.colorMore?.setAttribute('aria-expanded', `${property === 'color'}`);
+		this.iconMore.setAttribute('aria-expanded', `${property === 'icon'}`);
+		dom.setVisibility(property !== undefined, this.divider);
+		if (this.colorSection) {
+			dom.setVisibility(property === 'color', this.colorSection);
+		}
+		dom.setVisibility(property === 'icon', this.iconSection);
+	}
+
+	private createSearch(): AppearanceIconSearch {
+		const search = this._register(new AppearanceIconSearch(this.iconSection, this.model, this.delegate, this.services, this.groupId));
+		// The search is the top of its section; Up returns to the icon presets above it, as Up from the grid returns to the search
+		this._register(dom.addDisposableListener(search.domNode, dom.EventType.KEY_DOWN, e => {
+			if (e.key === 'ArrowUp' && !hasModifier(e) && !e.isComposing && dom.getActiveElement() === search.picker.searchBox.inputElement) {
+				dom.EventHelper.stop(e, true);
+				this.iconRow.focus();
+			}
+		}, true));
+		search.update();
+		return search;
+	}
+
+	protected update(): void {
+		const { model } = this;
+		describe(this.colorRow.group, model.color === mixedAppearanceValue ? localize('mixedColors', "The selected items use different colors.") : undefined);
+		describe(this.iconRow.group, model.icon === mixedAppearanceValue ? localize('mixedIcons', "The selected items use different icons.") : undefined);
+		this.colorRow.update();
+		this.iconRow.update();
+		this.editor?.update();
+		this.search?.update();
+	}
+
+	override retainOnWindowBlur(): boolean {
+		return this.expanded === 'icon' && !!this.search?.retainOnWindowBlur();
+	}
+
+	protected override saveControls(): Omit<IAppearancePanelState, 'focusIndex'> {
+		const active = dom.getActiveElement() as HTMLButtonElement;
+		const row = this.colorRow.elements.includes(active) ? 'color' : this.iconRow.elements.includes(active) ? 'icon' : undefined;
+		return {
+			expanded: this.expanded,
+			hexDraft: this.editor?.keepDraft(),
+			...this.search?.saveState(),
+			preset: row && { row, index: this.getRow(row).elements.indexOf(active) },
+		};
+	}
+
+	protected override restoreControls(state: IAppearancePanelState): void {
+		this.restoredPreset = state.preset;
+		this.setExpanded(state.expanded);
+		if (state.hexDraft !== undefined) {
+			// Restoring shows the draft as it was; it must not apply a color the user did not commit
+			this.editor?.startEdit(state.hexDraft, false);
+		}
+		this.search?.restoreState(state);
+	}
+
+	private getRow(property: AppearanceCustomizationProperty): AppearancePresetRow {
+		return property === 'color' ? this.colorRow : this.iconRow;
+	}
+
+	focus(selectFirst?: boolean): void {
+		this.layout();
+		if (selectFirst === false) {
+			this.domNode.focus();
 			return;
 		}
-		// Within the window, the grid shows up to six rows
-		const zoom = dom.getDomNodeZoomLevel(this.domNode);
-		const others = this.domNode.offsetHeight - this.search.picker.domNode.offsetHeight;
-		const available = Math.floor(dom.getWindow(this.domNode).innerHeight / zoom) - others - iconSearchHeight;
-		this.search.layout(Math.max(36, Math.min(iconGridHeight, available)));
+		// The saved focus index counts the focused preset as its row's tab stop
+		const preset = this.restoredPreset;
+		this.restoredPreset = undefined;
+		if (preset) {
+			this.getRow(preset.row).setTabStop(this.getRow(preset.row).elements[preset.index]);
+		}
+		if (!this.focusRestored()) {
+			this.getRow(this.model.options.initialControl === 'icon' ? 'icon' : 'color').focus();
+		}
+	}
+
+	layout(): void {
+		if (this.expanded === 'color') {
+			this.editor?.layout();
+		} else if (this.expanded === 'icon' && this.search) {
+			layoutIconSearch(this.domNode, this.search);
+		}
 	}
 }
 
 export function getAppearanceAccessibleContent(model: AppearanceCustomizationModel, type: AccessibleViewType): string {
+	if (type === AccessibleViewType.Help && model.layout === 'combined') {
+		const { customColor, emoji } = model.options.capabilities;
+		return [
+			localize('appearanceHelp', "Change the color and icon of this item."),
+			localize('appearanceCombinedHelpMenu', "Appearance opens its choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape, or Left on the first choice of a row, returns to the menu."),
+			localize('appearanceCombinedHelpRows', "The first row offers preset colors and the second preset icons. Use the Left and Right arrow keys to move within a row and the Up and Down arrow keys to move between rows. Choices apply immediately and the menu stays open. Each row ends with Reset to Default, which clears only that property, and More where there are more choices."),
+			...customColor ? [localize('appearanceCombinedHelpColor', "More Colors shows the hex color and the color picker below the rows; press Down or Tab to reach them. Press Enter or F2 on the hex color to type a hex color, then Enter to apply it or Escape to cancel.")] : [],
+			emoji
+				? localize('appearanceCombinedHelpIcons', "More Icons shows an icon search below the rows: search icons and choose one from the grid, or type or paste one emoji to use it right away. With an emoji icon, the color applies to the label.")
+				: localize('appearanceCombinedHelpIconsOnly', "More Icons shows an icon search below the rows: search icons and choose one from the grid."),
+		].join('\n');
+	}
 	if (type === AccessibleViewType.Help) {
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),

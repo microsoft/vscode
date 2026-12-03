@@ -56,6 +56,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { logAppearanceCustomizationClosed } from '../../../../browser/appearanceCustomization/appearanceCustomizationTelemetry.js';
+import { APPEARANCE_OTHER_COLORS, APPEARANCE_PRESET_COLORS } from '../../../../common/appearanceCustomization/appearanceValue.js';
 import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -539,32 +540,11 @@ interface IWorkspaceKeyInventory {
 }
 
 /**
- * The preset colors of session groups and sections, in the order of the Group editor's colors, then gray and white. The
- * other ANSI colors only name a color a group already has, for example from before the presets.
+ * The preset colors of session groups and sections, which the Group editor also offers. The other ANSI colors only name
+ * a color a group already has, for example from before the presets.
  */
 function getSessionGroupColors(): Pick<IAppearanceMenuOptions, 'palette' | 'otherColors'> {
-	return {
-		palette: [
-			{ id: 'terminal.ansiRed', label: localize('groupColor.red', "Red") },
-			{ id: 'terminal.ansiYellow', label: localize('groupColor.yellow', "Yellow") },
-			{ id: 'terminal.ansiGreen', label: localize('groupColor.green', "Green") },
-			{ id: 'terminal.ansiCyan', label: localize('groupColor.cyan', "Cyan") },
-			{ id: 'terminal.ansiBlue', label: localize('groupColor.blue', "Blue") },
-			{ id: 'terminal.ansiMagenta', label: localize('groupColor.magenta', "Magenta") },
-			{ id: 'terminal.ansiBrightBlack', label: localize('groupColor.gray', "Gray") },
-			{ id: 'terminal.ansiBrightWhite', label: localize('groupColor.white', "White") },
-		],
-		otherColors: [
-			{ id: 'terminal.ansiBlack', label: localize('groupColor.black', "Black") },
-			{ id: 'terminal.ansiWhite', label: localize('groupColor.lightGray', "Light Gray") },
-			{ id: 'terminal.ansiBrightRed', label: localize('groupColor.brightRed', "Bright Red") },
-			{ id: 'terminal.ansiBrightYellow', label: localize('groupColor.brightYellow', "Bright Yellow") },
-			{ id: 'terminal.ansiBrightGreen', label: localize('groupColor.brightGreen', "Bright Green") },
-			{ id: 'terminal.ansiBrightCyan', label: localize('groupColor.brightCyan', "Bright Cyan") },
-			{ id: 'terminal.ansiBrightBlue', label: localize('groupColor.brightBlue', "Bright Blue") },
-			{ id: 'terminal.ansiBrightMagenta', label: localize('groupColor.brightMagenta', "Bright Magenta") },
-		],
-	};
+	return { palette: APPEARANCE_PRESET_COLORS, otherColors: APPEARANCE_OTHER_COLORS };
 }
 
 export class SessionsList extends Disposable implements ISessionsList {

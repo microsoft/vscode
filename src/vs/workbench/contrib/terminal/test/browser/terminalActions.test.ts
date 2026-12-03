@@ -39,8 +39,6 @@ import { IContextMenuService } from '../../../../../platform/contextview/browser
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
-import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
-import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization, mixedAppearanceValue } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
 import { getEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { ResourceContextKey } from '../../../../common/contextkeys.js';
@@ -49,7 +47,6 @@ import { InstanceContext, withTerminalAppearanceActions } from '../../browser/te
 import { TerminalEditorInput } from '../../browser/terminalEditorInput.js';
 import { setupTerminalMenus, TerminalContextMenuGroup } from '../../browser/terminalMenus.js';
 import { ITerminalProfileResolverService, ITerminalProfileService, TerminalCommandId } from '../../common/terminal.js';
-import { ansiColorMap } from '../../common/terminalColorRegistry.js';
 
 if (!MenuRegistry.getMenuItems(MenuId.TerminalTabContext).some(item => isIMenuItem(item) && item.command.id === TerminalCommandId.ChangeColorActiveTab)) {
 	setupTerminalMenus();
@@ -93,11 +90,8 @@ suite('terminalActions', () => {
 			};
 		}
 
-		// A theme that defines every ANSI color except yellow
-		const colorTheme = new TestColorTheme(Object.fromEntries(Object.keys(ansiColorMap).filter(id => id !== 'terminal.ansiYellow').map(id => [id, '#808080'])));
-
 		function options(instances: ITerminalInstance[]) {
-			return getTerminalAppearanceOptions(instances, $('div'), 'terminal', colorTheme, 'command', error => { throw error; }, () => { });
+			return getTerminalAppearanceOptions(instances, $('div'), 'terminal', 'command', error => { throw error; }, () => { });
 		}
 
 		test('menus place the appearance items before Rename... and explicitly order editing actions', () => {
@@ -114,18 +108,22 @@ suite('terminalActions', () => {
 			});
 		});
 
-		test('the Change Color and Change Icon items replace their menu items in place', () => {
+		test('the appearance items replace the Change Color... and Change Icon... items in place', () => {
 			const item = (id: string) => store.add(new Action(id));
-			const [color, icon] = [item('color'), item('icon')];
+			const [color, icon, appearance] = [item('color'), item('icon'), item('appearance')];
 			const ids = (actions: readonly IAction[]) => actions.map(action => action instanceof Separator ? '---' : action.id);
 			deepStrictEqual({
 				tab: ids(withTerminalAppearanceActions([item(TerminalCommandId.ChangeColorActiveTab), item(TerminalCommandId.ChangeIconActiveTab), item(TerminalCommandId.RenameActiveTab)], [color, icon])),
 				editor: ids(withTerminalAppearanceActions([item('contributed'), new Separator(), item(TerminalCommandId.ChangeColor), item(TerminalCommandId.ChangeIcon), item(TerminalCommandId.Rename), item(TerminalCommandId.MoveToTerminalPanel)], [color, icon])),
 				separated: ids(withTerminalAppearanceActions([item(TerminalCommandId.ChangeColorActiveTab), item(TerminalCommandId.ChangeIconActiveTab), new Separator(), item(TerminalCommandId.Kill)], [color, icon])),
+				combinedTab: ids(withTerminalAppearanceActions([item(TerminalCommandId.ChangeColorActiveTab), item(TerminalCommandId.ChangeIconActiveTab), item(TerminalCommandId.RenameActiveTab)], [appearance])),
+				combinedEditor: ids(withTerminalAppearanceActions([item('contributed'), new Separator(), item(TerminalCommandId.ChangeColor), item(TerminalCommandId.ChangeIcon), item(TerminalCommandId.Rename)], [appearance])),
 			}, {
 				tab: ['color', 'icon', TerminalCommandId.RenameActiveTab],
 				editor: ['contributed', '---', 'color', 'icon', TerminalCommandId.Rename, TerminalCommandId.MoveToTerminalPanel],
 				separated: ['color', 'icon', '---', TerminalCommandId.Kill],
+				combinedTab: ['appearance', TerminalCommandId.RenameActiveTab],
+				combinedEditor: ['contributed', '---', 'appearance', TerminalCommandId.Rename],
 			});
 		});
 
@@ -210,16 +208,20 @@ suite('terminalActions', () => {
 			});
 		});
 
-		test('offers the normal ANSI colors the theme defines, in their previous order, and names the others', () => {
+		test('offers the shared bright presets and names the normal ANSI colors', () => {
 			const result = options([createTerminal(Codicon.tools)]);
 			deepStrictEqual({
-				palette: result.palette.map(color => color.label),
-				paletteIds: result.palette.map(color => color.id),
-				otherColors: result.otherColors?.map(color => color.label),
+				palette: result.palette.map(color => `${color.id} ${color.label}`),
+				otherColors: result.otherColors?.map(color => `${color.id} ${color.label}`),
 			}, {
-				palette: ['Black', 'Red', 'Green', 'Blue', 'Magenta', 'Cyan', 'White'],
-				paletteIds: ['terminal.ansiBlack', 'terminal.ansiRed', 'terminal.ansiGreen', 'terminal.ansiBlue', 'terminal.ansiMagenta', 'terminal.ansiCyan', 'terminal.ansiWhite'],
-				otherColors: ['Yellow', 'Bright Black', 'Bright Red', 'Bright Green', 'Bright Yellow', 'Bright Blue', 'Bright Magenta', 'Bright Cyan', 'Bright White'],
+				palette: [
+					'terminal.ansiBrightRed Red', 'terminal.ansiBrightYellow Yellow', 'terminal.ansiBrightGreen Green', 'terminal.ansiBrightCyan Cyan',
+					'terminal.ansiBrightBlue Blue', 'terminal.ansiBrightMagenta Magenta', 'terminal.ansiBrightBlack Gray', 'terminal.ansiBrightWhite White',
+				],
+				otherColors: [
+					'terminal.ansiBlack Black', 'terminal.ansiRed Dark Red', 'terminal.ansiGreen Dark Green', 'terminal.ansiYellow Dark Yellow',
+					'terminal.ansiBlue Dark Blue', 'terminal.ansiMagenta Dark Magenta', 'terminal.ansiCyan Dark Cyan', 'terminal.ansiWhite Light Gray',
+				],
 			});
 		});
 
@@ -271,7 +273,6 @@ suite('terminalActions', () => {
 			instantiationService.stub(IConfigurationService, new TestConfigurationService());
 			instantiationService.stub(INotificationService, {});
 			instantiationService.stub(IContextMenuService, { onDidShowContextMenu: shown.event, onDidHideContextMenu: hidden.event });
-			instantiationService.stub(IThemeService, new TestThemeService(colorTheme));
 			instantiationService.stub(ITelemetryService, new class extends NullTelemetryServiceShape {
 				override publicLog2(name?: string, data?: object): void { events.push({ name, data }); }
 			});
@@ -279,7 +280,7 @@ suite('terminalActions', () => {
 			sinon.stub(AppearanceCustomization.prototype, 'show').callsFake(options => {
 				options.onClose({
 					hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100,
-					interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
+					interactionCount: 2, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined',
 				});
 				return store.add(toDisposable(() => { }));
 			});
@@ -308,7 +309,7 @@ suite('terminalActions', () => {
 			hidden.fire();
 			deepStrictEqual(events, ['keyboardContext', 'pointerContext', 'pointerContext', 'command'].map(entryPoint => ({
 				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'terminalEditor', entryPoint, durationMs: 100, hadChanges: false },
+				data: { surface: 'terminalEditor', entryPoint, layout: 'combined', durationMs: 100, hadChanges: false },
 			})));
 		});
 
@@ -320,8 +321,7 @@ suite('terminalActions', () => {
 			instantiationService.stub(ITelemetryService, new class extends NullTelemetryServiceShape {
 				override publicLog2(name?: string, data?: object): void { events.push({ name, data }); }
 			});
-			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false } as const;
-			instantiationService.stub(IThemeService, new TestThemeService(colorTheme));
+			const summary = { hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 100, interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined' } as const;
 			const closes = [summary, { ...summary, interactionCount: 2, pointerInteractionCount: 1 }];
 			sinon.stub(AppearanceCustomization.prototype, 'createMenuActions').callsFake(getOptions => {
 				getOptions().onClose(closes.shift()!);
@@ -334,7 +334,7 @@ suite('terminalActions', () => {
 			customization.createMenuActions([terminal], $('div'), 'keyboardContext');
 			deepStrictEqual(events, [{
 				name: 'appearanceCustomizationDismissed',
-				data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', durationMs: 100, hadChanges: false },
+				data: { surface: 'terminalPanel', entryPoint: 'keyboardContext', layout: 'combined', durationMs: 100, hadChanges: false },
 			}]);
 		});
 	});

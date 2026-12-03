@@ -196,7 +196,7 @@ suite('SessionWorkspaceEditor', () => {
 			footer: false,
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
-				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBrightBlue"}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff8800"}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode"]}',
 			],
@@ -244,7 +244,7 @@ suite('SessionWorkspaceEditor', () => {
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff0000"}',
 			],
-			preset: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}'],
+			preset: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBrightBlue"}'],
 			presetShown: { checked: 'Blue', custom: 'hidden' },
 		});
 	});
@@ -349,7 +349,7 @@ suite('SessionWorkspaceEditor', () => {
 			beforeCreate: [],
 			closes: 1,
 			created: ['created'],
-			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBlue', 'renameGroup created Release work'],
+			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBrightBlue', 'renameGroup created Release work'],
 		});
 	});
 

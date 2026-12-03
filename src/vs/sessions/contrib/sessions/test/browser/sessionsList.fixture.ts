@@ -997,7 +997,7 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 		interaction: { contextMenu: { group: 'hotfixes' } },
 	}, {
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then Color and Icon rows with their current choices, then Rename... and Delete Group.'],
+		expectedVisualDescriptions: ['The context menu of the Hotfixes subgroup is open, offering New Session, then Mark All as Read and Archive All, then Create Subgroup, then an Appearance item that opens the color and icon flyout, then Rename... and Delete Group.'],
 	}),
 	SessionsList_NestedGroups_DragIntoGroup: defineSessionsListFixture({
 		sessions: NESTED_GROUP_SESSIONS,

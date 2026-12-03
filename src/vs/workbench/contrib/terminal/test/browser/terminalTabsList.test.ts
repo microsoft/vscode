@@ -69,11 +69,11 @@ suite('TerminalTabsAccessibilityProvider', () => {
 suite('TerminalTabbedView', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('generates tab icon styles for every normal ANSI color the theme defines', () => {
+	test('generates tab icon styles for every normal and bright ANSI color the theme defines', () => {
 		const ids = ['', 'Bright'].flatMap(intensity => ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(color => `terminal.ansi${intensity}${color}`));
-		const theme = new TestColorTheme(Object.fromEntries(ids.filter(id => id !== 'terminal.ansiYellow').map(id => [id, '#123456'])));
+		const expected = ids.filter(id => id !== 'terminal.ansiYellow');
+		const theme = new TestColorTheme(Object.fromEntries(expected.map(id => [id, '#123456'])));
 		const styled = (css: string) => ids.filter(id => css.includes(`.${getColorClass(id)}`));
-		const expected = ['terminal.ansiBlack', 'terminal.ansiRed', 'terminal.ansiGreen', 'terminal.ansiBlue', 'terminal.ansiMagenta', 'terminal.ansiCyan', 'terminal.ansiWhite'];
 		assert.deepStrictEqual({
 			palette: getStandardColors(theme),
 			tabStyles: styled(getColorStyleContent(theme)),

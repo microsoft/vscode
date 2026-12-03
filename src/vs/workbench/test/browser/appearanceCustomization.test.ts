@@ -14,6 +14,8 @@ import { isMacintosh, isWeb, isWindows } from '../../../base/common/platform.js'
 import { mock } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { AccessibleContentProvider, AccessibleViewType, AccesibleViewContentProvider, IAccessibleViewService } from '../../../platform/accessibility/browser/accessibleView.js';
+import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextViewDelegate, IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { InstantiationService } from '../../../platform/instantiation/common/instantiationService.js';
@@ -21,7 +23,7 @@ import { ServiceCollection } from '../../../platform/instantiation/common/servic
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization } from '../../browser/appearanceCustomization/appearanceCustomization.js';
-import { AppearanceCustomizationModel, AppearanceCustomizationProperty, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
+import { AppearanceCustomizationLayout, AppearanceCustomizationModel, AppearanceCustomizationProperty, AppearanceCustomizationSettings, IAppearanceCustomizationPatch, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { AppearanceIconPanel, IAppearanceEmojiPicker } from '../../browser/appearanceCustomization/appearanceCustomizationWidget.js';
 import { getPickableIcons } from '../../services/userDataProfile/browser/iconPicker.js';
 
@@ -42,7 +44,7 @@ suite('AppearanceCustomization', () => {
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
 	const otherColors = palette.map(color => ({ id: color.id.replace('terminal.ansi', 'terminal.ansiBright'), label: `Bright ${color.label}` }));
 
-	function setup(overrides: Partial<IAppearanceMenuOptions> = {}) {
+	function setup(overrides: Partial<IAppearanceMenuOptions> = {}, layout: AppearanceCustomizationLayout = 'separate') {
 		const host = dom.append(document.body, dom.$('div'));
 		host.style.cssText = 'position: fixed; top: 40px; left: 40px; width: 900px; height: 700px;';
 		const target = dom.append(host, dom.$('button', undefined, 'Builds'));
@@ -74,6 +76,7 @@ suite('AppearanceCustomization', () => {
 				return { close: () => view.hide() };
 			}
 			override hideContextView(data?: unknown) { view.hide(data); }
+			override layout() { view.layout(); }
 		}();
 		const providers: AccessibleContentProvider[] = [];
 		const accessibility = new class extends mock<IAccessibleViewService>() {
@@ -91,10 +94,11 @@ suite('AppearanceCustomization', () => {
 				override setupManagedHover() { return { dispose: () => { }, show: () => { }, hide: () => { }, update: () => { } }; }
 			}()],
 			[IThemeService, theme],
+			[IConfigurationService, new TestConfigurationService({ [AppearanceCustomizationSettings.LAYOUT]: layout })],
 		), true));
 		const controller = store.add(services.createInstance(AppearanceCustomization));
 
-		/** Renders Change Color (0) and Change Icon (1) in a menu with Rename (2), and disposes the items with the menu, as a consumer's context menu does. */
+		/** Renders the appearance items (Change Color (0) and Change Icon (1), or Appearance (0)) in a menu with Rename, and disposes the items with the menu, as a consumer's context menu does. */
 		const openMenu = (styles = unthemedMenuStyles) => {
 			const owned = store.add(new DisposableStore());
 			const actions = controller.createMenuActions(() => options).map(action => owned.add(action));
@@ -884,6 +888,225 @@ suite('AppearanceCustomization', () => {
 			afterReset: { value: 'Hex Color', focused: true },
 			afterDraft: { value: '#12', editing: true, focused: true },
 			patches: [], resets: ['color'], summaries: 1,
+		});
+	});
+
+	suite('combined layout', () => {
+		const presetIcons = ['github-alt', 'lightbulb', 'bell', 'beaker', 'book', 'symbol-method', 'heart', 'globe'];
+		const shown = (element: HTMLElement | null | undefined) => !!element && element.style.display !== 'none';
+
+		function combined(overrides: Partial<IAppearanceMenuOptions> = {}) {
+			const env = setup(overrides, 'combined');
+			const colorRow = () => env.queryAll<HTMLButtonElement>('.appearance-swatches .appearance-choice');
+			const iconRow = () => env.queryAll<HTMLButtonElement>('.appearance-icon-presets .appearance-choice');
+			const more = (property: 'color' | 'icon') => (property === 'color' ? colorRow() : iconRow()).find(cell => cell.classList.contains('appearance-more'));
+			const sections = () => ({
+				divider: shown(env.query('.appearance-divider')),
+				color: shown(env.query('.appearance-color-section')),
+				icon: shown(env.query('.appearance-icon-section')),
+				colorExpanded: more('color')?.getAttribute('aria-expanded') ?? null,
+				iconExpanded: more('icon')?.getAttribute('aria-expanded') ?? null,
+			});
+			const focused = () => {
+				const active = dom.getActiveElement() as HTMLButtonElement;
+				const color = colorRow().indexOf(active);
+				const icon = iconRow().indexOf(active);
+				return color >= 0 ? `color ${color}` : icon >= 0 ? `icon ${icon}` : active === env.query('.appearance-hex-header') ? 'hex' : active === env.query('.icon-select-input-container input') ? 'search' : active?.className;
+			};
+			return { ...env, colorRow, iconRow, more, sections, focused };
+		}
+
+		test('the menu has one Appearance item, whose flyout offers a color row and an icon row that apply choices, stay open and report one close', () => {
+			const { openMenu, queryAll, panel, colorRow, iconRow, sections, item, patches, summaries } = combined();
+			const menu = openMenu();
+			const firstLevel = queryAll('.action-menu-item').map(row => [row.textContent, row.getAttribute('role'), row.getAttribute('aria-haspopup')]);
+
+			menu.trigger(0);
+			const flyout = {
+				property: panel()?.dataset.appearanceProperty, label: panel()?.getAttribute('aria-label'),
+				groups: queryAll('.appearance-panel [role="radiogroup"]').map(group => group.getAttribute('aria-label')),
+				colors: colorRow().map(cell => [cell.getAttribute('role'), cell.getAttribute('aria-label')]),
+				icons: iconRow().map(cell => [cell.getAttribute('role'), cell.getAttribute('aria-label')]),
+				sections: sections(),
+			};
+			click(colorRow()[1], true);
+			click(iconRow()[2], true);
+			const afterChoices = { open: !!panel(), color: checked(colorRow()), icon: checked(iconRow()) };
+			press(panel()!, 'Escape', 27);
+			const escaped = { open: !!panel(), focused: dom.getActiveElement() === item('Appearance') };
+			const beforeClose = summaries.length;
+			menu.dispose();
+
+			assert.deepStrictEqual({
+				firstLevel, flyout, afterChoices, escaped, patches, beforeClose,
+				summaries: summaries.map(({ layout, changedParts, pointerInteractionCount }) => ({ layout, changedParts, pointerInteractionCount })),
+			}, {
+				firstLevel: [['Appearance', 'menuitem', 'dialog'], ['Rename...', 'menuitem', null]],
+				flyout: {
+					property: 'combined', label: 'Appearance', groups: ['Color', 'Icon'],
+					colors: [...palette.map(color => ['radio', color.label]), ['radio', 'Reset Color to Default'], [null, 'More Colors']],
+					icons: [...presetIcons.map(icon => ['radio', icon]), ['radio', 'Reset Icon to Default'], [null, 'More Icons']],
+					sections: { divider: false, color: false, icon: false, colorExpanded: 'false', iconExpanded: 'false' },
+				},
+				afterChoices: { open: true, color: [1], icon: [2] },
+				escaped: { open: false, focused: true },
+				patches: [{ color: 'terminal.ansiRed' }, { icon: 'bell' }], beforeClose: 0,
+				summaries: [{ layout: 'combined', changedParts: ['icon', 'color'], pointerInteractionCount: 2 }],
+			});
+		});
+
+		test('Reset to Default in each row clears only its property and is checked while that property is the default', () => {
+			const { openMenu, colorRow, iconRow, resets } = combined({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
+			const menu = openMenu();
+			menu.trigger(0);
+			const before = { color: checked(colorRow()), icon: checked(iconRow()) };
+			click(colorRow()[palette.length], true);
+			const afterColor = { resets: [...resets], color: checked(colorRow()), icon: checked(iconRow()) };
+			click(iconRow()[presetIcons.length], true);
+			const afterIcon = { resets: [...resets], icon: checked(iconRow()) };
+			menu.dispose();
+			assert.deepStrictEqual({ before, afterColor, afterIcon }, {
+				before: { color: [1], icon: [] },
+				afterColor: { resets: ['color'], color: [palette.length], icon: [] },
+				afterIcon: { resets: ['color', 'icon'], icon: [presetIcons.length] },
+			});
+		});
+
+		test('More expands one section at a time below the rows, and Up and Down move between the rows and into the section', () => {
+			const { openMenu, query, colorRow, iconRow, more, sections, focused } = combined({ appearance: { icon: undefined, color: '#123456' } });
+			const menu = openMenu();
+			menu.trigger(0);
+			const opened = focused();
+			press(colorRow()[2], 'ArrowDown', 40);
+			const down = focused();
+			press(iconRow()[2], 'ArrowUp', 38);
+			const up = focused();
+			// The column is kept where the other row is shorter
+			press(colorRow()[9], 'ArrowDown', 40);
+			const downFromMore = focused();
+
+			click(more('color')!, true);
+			const color = { ...sections(), hex: query('.appearance-hex-value')?.textContent };
+			press(iconRow()[0], 'ArrowDown', 40);
+			const intoColor = focused();
+			press(query('.appearance-hex-header')!, 'ArrowUp', 38);
+			const outOfColor = focused();
+
+			click(more('icon')!, true);
+			const icon = { ...sections(), search: !!query('.icon-select-input-container input') };
+			press(iconRow()[0], 'ArrowDown', 40);
+			const intoIcon = focused();
+			press(query('.icon-select-input-container input')!, 'ArrowUp', 38);
+			const outOfIcon = focused();
+
+			click(more('icon')!, true);
+			const collapsed = sections();
+			menu.dispose();
+			assert.deepStrictEqual({ opened, down, up, downFromMore, color, intoColor, outOfColor, icon, intoIcon, outOfIcon, collapsed }, {
+				opened: 'color 0', down: 'icon 2', up: 'color 2', downFromMore: 'icon 9',
+				color: { divider: true, color: true, icon: false, colorExpanded: 'true', iconExpanded: 'false', hex: '#123456' },
+				intoColor: 'hex', outOfColor: 'icon 0',
+				icon: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', search: true },
+				intoIcon: 'search', outOfIcon: 'icon 0',
+				collapsed: { divider: false, color: false, icon: false, colorExpanded: 'false', iconExpanded: 'false' },
+			});
+		});
+
+		test('the hex color edits as in the Color flyout, and Escape cancels only the edit with the flyout open', () => {
+			const { openMenu, query, panel, more, item, patches } = combined({ appearance: { icon: undefined, color: '#123456' } });
+			const menu = openMenu();
+			menu.trigger(0);
+			click(more('color')!, true);
+			const header = query('.appearance-hex-header')!;
+			const input = query<HTMLInputElement>('.appearance-hex-input')!;
+			press(header, 'Enter', 13);
+			type(input, 'ab12cd');
+			press(input, 'Enter', 13);
+			const applied = { value: query('.appearance-hex-value')!.textContent, headerFocused: dom.getActiveElement() === header, open: !!panel() };
+			press(header, 'F2', 113);
+			type(input, '#ff0000');
+			press(input, 'Escape', 27);
+			const cancelled = { value: query('.appearance-hex-value')!.textContent, headerFocused: dom.getActiveElement() === header, open: !!panel() };
+			press(header, 'Escape', 27);
+			const closed = { open: !!panel(), focused: dom.getActiveElement() === item('Appearance') };
+			menu.dispose();
+			assert.deepStrictEqual({ applied, cancelled, closed, patches }, {
+				applied: { value: '#ab12cd', headerFocused: true, open: true },
+				cancelled: { value: '#ab12cd', headerFocused: true, open: true },
+				closed: { open: false, focused: true },
+				patches: [{ color: '#ab12cd' }],
+			});
+		});
+
+		test('terminals offer the color presets and Reset without More Colors, and More Icons searches Codicons only', () => {
+			const { openMenu, query, colorRow, iconRow, more, sections } = combined({ name: undefined, capabilities: { name: false, customColor: false, emoji: false } });
+			const menu = openMenu();
+			menu.trigger(0);
+			const rows = { colors: colorRow().length, icons: iconRow().length, colorMore: !!more('color'), colorSection: !!query('.appearance-color-section') };
+			click(more('icon')!, true);
+			const expanded = { ...sections(), placeholder: query<HTMLInputElement>('.icon-select-input-container input')?.placeholder };
+			menu.dispose();
+			assert.deepStrictEqual({ rows, expanded }, {
+				rows: { colors: palette.length + 1, icons: presetIcons.length + 2, colorMore: false, colorSection: false },
+				expanded: { divider: true, color: false, icon: true, colorExpanded: null, iconExpanded: 'true', placeholder: 'Search icons' },
+			});
+		});
+
+		test('the layout setting is read when a menu opens: separate offers Change Color and Change Icon', async () => {
+			const { controller, services, options } = combined();
+			const labels = () => {
+				const actions = controller.createMenuActions(() => options);
+				const result = actions.map(action => [action.id, action.label]);
+				actions.forEach(action => action.dispose());
+				return result;
+			};
+			const before = labels();
+			const configuration = services.invokeFunction(accessor => accessor.get(IConfigurationService)) as TestConfigurationService;
+			await configuration.setUserConfiguration(AppearanceCustomizationSettings.LAYOUT, 'separate');
+			assert.deepStrictEqual({ before, after: labels() }, {
+				before: [['appearanceCustomization.appearance', 'Appearance']],
+				after: [['appearanceCustomization.color', 'Change Color'], ['appearanceCustomization.icon', 'Change Icon']],
+			});
+		});
+
+		test('a native Appearance item opens the combined panel on its own; the icon entry point focuses the icon row, and Escape returns to the target', async () => {
+			const { controller, options, target, panel, iconRow, more, sections, focused, summaries } = combined();
+			const [action] = controller.createMenuActions(() => options).map(action => store.add(action));
+			await action.run();
+			const fromMenu = { property: panel()?.dataset.appearanceProperty, focus: focused() };
+			press(panel()!, 'Escape', 27);
+			const afterMenu = { open: !!panel(), focus: dom.getActiveElement() === target };
+
+			store.add(controller.show({ ...options, initialControl: 'icon' }));
+			const fromIcon = focused();
+			click(more('icon')!, true);
+			const expanded = { ...sections(), open: !!panel(), focusInRow: iconRow().includes(dom.getActiveElement() as HTMLButtonElement) };
+			press(panel()!, 'Escape', 27);
+			assert.deepStrictEqual({ fromMenu, afterMenu, fromIcon, expanded, open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.map(summary => summary.layout) }, {
+				// With the default appearance, focus starts on the checked Reset to Default of the row
+				fromMenu: { property: 'combined', focus: `color ${palette.length}` },
+				afterMenu: { open: false, focus: true },
+				fromIcon: `icon ${presetIcons.length}`,
+				expanded: { divider: true, color: false, icon: true, colorExpanded: 'false', iconExpanded: 'true', open: true, focusInRow: true },
+				open: false, focus: true, summaries: ['combined', 'combined'],
+			});
+		});
+
+		test('the help describes the two rows, Reset and More, and the hex color', () => {
+			const { openMenu, panel, providers } = combined();
+			const menu = openMenu();
+			menu.trigger(0);
+			press(panel()!, 'F1', 112, { altKey: true });
+			const content = providers[0].provideContent();
+			menu.dispose();
+			providers[0].dispose();
+			assert.deepStrictEqual(content.split('\n'), [
+				'Change the color and icon of this item.',
+				'Appearance opens its choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape, or Left on the first choice of a row, returns to the menu.',
+				'The first row offers preset colors and the second preset icons. Use the Left and Right arrow keys to move within a row and the Up and Down arrow keys to move between rows. Choices apply immediately and the menu stays open. Each row ends with Reset to Default, which clears only that property, and More where there are more choices.',
+				'More Colors shows the hex color and the color picker below the rows; press Down or Tab to reach them. Press Enter or F2 on the hex color to type a hex color, then Enter to apply it or Escape to cancel.',
+				'More Icons shows an icon search below the rows: search icons and choose one from the grid, or type or paste one emoji to use it right away. With an emoji icon, the color applies to the label.',
+			]);
 		});
 	});
 });

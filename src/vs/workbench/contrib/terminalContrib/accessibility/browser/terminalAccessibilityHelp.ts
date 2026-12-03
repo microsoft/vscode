@@ -23,6 +23,7 @@ import { TerminalSuggestCommandId } from '../../suggest/common/terminal.suggest.
 import { TerminalSuggestSettingId } from '../../suggest/common/terminalSuggestConfiguration.js';
 import { HasSpeechProvider } from '../../../speech/common/speechService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 
 export const enum ClassName {
 	Active = 'active',
@@ -64,7 +65,9 @@ export class TerminalAccessibilityHelpProvider extends Disposable implements IAc
 			localize('openDetectedLink', 'The Open Detected Link command<keybinding:{0}> enables screen readers to easily open links found in the terminal.', TerminalLinksCommandId.OpenDetectedLink),
 			localize('newWithProfile', 'The Create New Terminal (With Profile) command<keybinding:{0}> allows for easy terminal creation using a specific profile.', TerminalCommandId.NewWithProfile),
 			localize('focusAfterRun', 'Configure what gets focused after running selected text in the terminal with `{0}`.', TerminalSettingId.FocusAfterRun),
-			localize('customize', "A terminal tab's context menu has Color and Icon rows. Up and Down Arrow move between rows; Left and Right Arrow move between a row's quick choices and its trailing button, and Enter applies the focused choice. Right Arrow or Enter on the trailing button opens all colors or a searchable icon grid, where Reset to Default clears only that property; Left Arrow or Escape closes it. Use Rename... or F2 to change the name. The Terminal: Change Color and Terminal: Change Icon commands open the same rows."),
+			this._configurationService.getValue(AppearanceCustomizationSettings.LAYOUT) === 'separate'
+				? localize('customizeSeparate', "A terminal tab's context menu has Change Color and Change Icon items. Right Arrow or Enter on one opens its choices beside the menu: color swatches, or a searchable icon grid. Choices apply immediately, Reset to Default clears only that property, and Escape returns to the menu. Use Rename... or F2 to change the name. The Terminal: Change Color and Terminal: Change Icon commands open the same choices.")
+				: localize('customizeCombined', "A terminal tab's context menu has an Appearance item. Right Arrow or Enter on it opens a Color row and an Icon row beside the menu; Up and Down Arrow move between the rows and Left and Right Arrow within a row. Choices apply immediately. Each row ends with Reset to Default, which clears only that property, and the Icon row with More Icons, which shows a searchable icon grid. Escape returns to the menu. Use Rename... or F2 to change the name. The Terminal: Change Color and Terminal: Change Icon commands open the same choices."),
 		];
 
 		if (!this._configurationService.getValue(TerminalAccessibilitySettingId.AccessibleViewFocusOnCommandExecution)) {

@@ -6,7 +6,6 @@
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Color } from '../../../../base/common/color.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { localize } from '../../../../nls.js';
 import { asCssVariable } from '../../../../platform/theme/common/colorUtils.js';
 import { foreground } from '../../../../platform/theme/common/colors/baseColors.js';
 import { editorBackground } from '../../../../platform/theme/common/colors/editorColors.js';
@@ -15,6 +14,7 @@ import { quickInputBackground } from '../../../../platform/theme/common/colors/q
 import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
+import { APPEARANCE_PRESET_COLORS } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 
 /** A color that a workspace's icon can have. */
@@ -24,15 +24,8 @@ export interface ISessionWorkspaceColor {
 	readonly label: string;
 }
 
-/** The colors that the Workspace editor offers, besides a custom color. */
-export const SESSION_WORKSPACE_COLORS: readonly ISessionWorkspaceColor[] = [
-	{ id: 'terminal.ansiRed', label: localize('workspaceColor.red', "Red") },
-	{ id: 'terminal.ansiYellow', label: localize('workspaceColor.yellow', "Yellow") },
-	{ id: 'terminal.ansiGreen', label: localize('workspaceColor.green', "Green") },
-	{ id: 'terminal.ansiCyan', label: localize('workspaceColor.cyan', "Cyan") },
-	{ id: 'terminal.ansiBlue', label: localize('workspaceColor.blue', "Blue") },
-	{ id: 'terminal.ansiMagenta', label: localize('workspaceColor.magenta', "Magenta") },
-];
+/** The colors that the Workspace and Group editors offer, besides a custom color: the appearance presets. */
+export const SESSION_WORKSPACE_COLORS: readonly ISessionWorkspaceColor[] = APPEARANCE_PRESET_COLORS;
 
 /** Whether a workspace color is a custom `#rrggbb` color rather than a theme color ID. */
 export function isCustomSessionWorkspaceColor(color: string): boolean {

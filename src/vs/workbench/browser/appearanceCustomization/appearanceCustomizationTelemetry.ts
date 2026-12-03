@@ -11,6 +11,7 @@ type AppearanceCustomizationEntryPoint = 'pointerContext' | 'keyboardContext' | 
 type AppearanceCustomizationCloseEvent = {
 	surface: AppearanceCustomizationSurface;
 	entryPoint: AppearanceCustomizationEntryPoint;
+	layout: IAppearanceCustomizationSummary['layout'];
 	durationMs: number;
 };
 type AppearanceCustomizationCloseClassification = {
@@ -18,6 +19,7 @@ type AppearanceCustomizationCloseClassification = {
 	comment: 'Measures appearance customization usage without collecting appearance values.';
 	surface: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The kind of target and window being customized.' };
 	entryPoint: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether customization was opened through a pointer menu, keyboard menu, or command.' };
+	layout: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether customization used the combined Appearance flyout or separate Change Color and Change Icon flyouts.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Elapsed milliseconds from opening to closing customization.' };
 };
 type AppearanceCustomizationAppliedEvent = AppearanceCustomizationCloseEvent & {
@@ -46,7 +48,7 @@ type AppearanceCustomizationDismissedClassification = AppearanceCustomizationClo
 };
 
 export function logAppearanceCustomizationClosed(telemetryService: ITelemetryService, surface: AppearanceCustomizationSurface, entryPoint: AppearanceCustomizationEntryPoint, summary: IAppearanceCustomizationSummary): void {
-	const common: AppearanceCustomizationCloseEvent = { surface, entryPoint, durationMs: summary.durationMs };
+	const common: AppearanceCustomizationCloseEvent = { surface, entryPoint, layout: summary.layout, durationMs: summary.durationMs };
 	if (summary.hadChanges) {
 		telemetryService.publicLog2<AppearanceCustomizationAppliedEvent, AppearanceCustomizationAppliedClassification>('appearanceCustomizationApplied', {
 			...common,

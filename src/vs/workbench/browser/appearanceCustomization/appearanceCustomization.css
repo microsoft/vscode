@@ -99,6 +99,13 @@
 	width: 292px;
 }
 
+/* Ten presets wide: the presets, Reset to Default and More of each row */
+.appearance-panel.appearance-combined-panel {
+	width: 258px;
+	padding: var(--vscode-spacing-size40) 0;
+	border-radius: var(--vscode-cornerRadius-medium);
+}
+
 .appearance-panel:focus {
 	outline: none;
 }
@@ -113,6 +120,39 @@
 .appearance-panel > :not(.appearance-footer, .appearance-icon-search),
 .appearance-panel .appearance-icon-search > :not(.appearance-icons) {
 	margin-inline: var(--vscode-spacing-size80);
+}
+
+/* The combined panel's expanded section spans the panel below a full-width divider */
+.appearance-panel.appearance-combined-panel > :is(.appearance-divider, .appearance-section) {
+	margin-inline: 0;
+}
+
+.appearance-panel.appearance-combined-panel > .appearance-divider {
+	flex: none;
+	margin-block: var(--vscode-spacing-size20);
+	border-top: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
+}
+
+.appearance-panel.appearance-combined-panel > .appearance-color-section {
+	padding: var(--vscode-spacing-size80);
+}
+
+.appearance-panel.appearance-combined-panel > .appearance-icon-section {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.appearance-panel.appearance-combined-panel .appearance-icon-search {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* More shows its section as open in high contrast, where the section has no fill to set it apart */
+.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-more[aria-expanded='true']:not(:focus-visible, :hover, .hovered) {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 .appearance-panel .appearance-description {
@@ -224,6 +264,15 @@
 .appearance-panel .appearance-icons {
 	min-height: 0;
 	margin-inline: calc(var(--vscode-spacing-size80) - 15px);
+}
+
+/* Below the divider, the search starts as far down as the hex color: IconSelectBox adds 10px above it */
+.appearance-panel.appearance-combined-panel .appearance-icons {
+	margin-top: calc(var(--vscode-spacing-size80) - 10px);
+}
+
+.appearance-panel.appearance-combined-panel .appearance-color-editor {
+	margin-top: 0;
 }
 
 .appearance-panel .appearance-footer {

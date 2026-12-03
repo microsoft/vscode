@@ -1,40 +1,53 @@
 <!-- Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License. -->
 
-# Change Color and Change Icon for a group, section or terminal tab
+# Color and icon for a group, section or terminal tab
 
 **[#350096](https://github.com/microsoft/vscode/issues/350096): change an item's color and icon without opening its context menu twice.**
 
 ## What opens
 
-Right-click the item, or use its keyboard context gesture. Its existing menu shows two standard submenu items in place of the separate Change Color... and Change Icon... commands: **Change Color** and **Change Icon**, in that order. They are ordinary menu rows, with the same height, hover, focus ring and trailing submenu chevron as any other submenu item.
+Right-click the item, or use its keyboard context gesture. By default its existing menu shows one standard submenu item, **Appearance**, in place of the separate Change Color... and Change Icon... commands. With the hidden setting `workbench.appearanceCustomization.layout` set to `separate`, it shows two items instead: **Change Color** and **Change Icon**, in that order. They are ordinary menu rows, with the same height, hover, focus ring and trailing submenu chevron as any other submenu item.
+
+| Layout | Setting value | Menu items |
+|---|---|---|
+| Combined (default) | `combined` | **Appearance** |
+| Separate | `separate` | **Change Color**, **Change Icon** |
+
+The setting is tagged `experimental` and `advanced`, so the Settings editor shows it only for `@tag:advanced` or a search for its ID. It is read each time a menu or panel opens; a change applies to the next menu.
 
 Hovering, clicking or pressing Right Arrow or Enter on an item opens its flyout beside the menu:
 
-- **Change Color:** one row of eight theme color swatches chosen by the consumer, then (in sessions) the hex color header and the editor color picker, then **Reset to Default**.
-- **Change Icon:** the searchable icon grid, then (in sessions, where the OS has an emoji picker) the emoji hint, then **Reset to Default**.
+- **Appearance:** a **Color** row of the eight theme color swatches, then **Reset Color to Default** and, in sessions, **More Colors**; below it an **Icon** row of eight preset codicons (`github-alt`, `lightbulb`, `bell`, `beaker`, `book`, `symbol-method`, `heart`, `globe`), then **Reset Icon to Default** and **More Icons**. The reset and More buttons are icon buttons (circle-slash and ellipsis) whose hover reads **Reset to Default** or **More**, and they line up in the same columns. More expands one section below a divider: the hex color header and the editor color picker, or the searchable icon grid with (in sessions, where the OS has an emoji picker) the emoji hint. Only one section is expanded at a time; activating the other More switches to it, and activating the same More again collapses it. The flyout lays itself out again to stay within the window as it grows or shrinks.
+- **Change Color** (`separate`): one row of eight theme color swatches, then (in sessions) the hex color header and the editor color picker, then **Reset to Default**.
+- **Change Icon** (`separate`): the searchable icon grid, then (in sessions, where the OS has an emoji picker) the emoji hint, then **Reset to Default**.
 
-There is no Customize submenu, Back navigation or third popup. The flyouts are the shared panels of [appearanceCustomizationWidget.ts](appearanceCustomizationWidget.ts); one implementation serves sessions and terminals, with capabilities (custom color, emoji) offered per consumer.
+There is no Customize submenu, Back navigation or third popup. The flyouts are the shared panels of [appearanceCustomizationWidget.ts](appearanceCustomizationWidget.ts); one implementation serves sessions and terminals, with capabilities (custom color, emoji) offered per consumer. Terminals have no custom color, so their Appearance color row has no More Colors.
 
 ### Staying open
 
-Color, codicon and emoji choices apply immediately and close nothing, so both properties can be changed in one visit: pick a color, move to **Change Icon** and pick an icon. Dismissal follows where the cursor is:
+Color, codicon and emoji choices apply immediately and close nothing, so both properties can be changed in one visit: in **Appearance**, pick a color and then an icon; with `separate`, pick a color, move to **Change Icon** and pick an icon. Dismissal follows where the cursor is:
 
 - Pointer inside the flyout: the flyout and the menu both stay open.
-- Pointer back in the menu: the flyout closes after a short grace period (about 300ms) unless the pointer returns; while the pointer travels toward an open flyout it stays open. The menu stays open, and hovering the other item opens its flyout.
-- Keyboard focus follows the same rule: focus in the flyout keeps both open; Escape, or Left Arrow on the first swatch or on Reset to Default, closes the flyout and returns focus to its item. A flyout opened from the keyboard does not close when the pointer leaves it.
+- Pointer back in the menu: the flyout closes after a short grace period (about 300ms) unless the pointer returns; while the pointer travels toward an open flyout it stays open. The menu stays open, and hovering another submenu item opens its flyout.
+- Keyboard focus follows the same rule: focus in the flyout keeps both open; Escape, or Left Arrow on the first choice of a row or on Reset to Default, closes the flyout and returns focus to its item. A flyout opened from the keyboard does not close when the pointer leaves it.
 - The whole menu closes only on Escape in the first level, a click outside, or choosing a regular action. Enter in the hex input applies the color and returns focus to the hex header; the flyout stays open.
 
-Each flyout's **Reset to Default** clears only its own property; it and its separator are spaced like the menu's own rows and separators. Other commands keep their groups and order; **Rename...** remains a normal menu entry that starts the existing inline rename.
+Each **Reset to Default** clears only its own property. In the separate flyouts it and its separator are spaced like the menu's own rows and separators; in **Appearance** it is the checked choice of its row while that property is at its default. Other commands keep their groups and order; **Rename...** remains a normal menu entry that starts the existing inline rename.
 
 ### Detailed choices
 
-- **Color:** each consumer supplies its eight swatches. Session groups and sections offer Red, Yellow, Green, Cyan, Blue, Magenta, Gray and White (`terminal.ansiBrightBlack` and `terminal.ansiBrightWhite` for the last two); terminals keep the colors their earlier picker offered, the theme's normal ANSI colors Black, Red, Green, Yellow, Blue, Magenta, Cyan and White in that order (fewer when a theme leaves one undefined). The swatches are one radio group: Left and Right move between them. In sessions, the hex color header follows: it shows the current color as `#rrggbb` on that color, **Mixed**, or **Hex Color** when unset. Double-click, Enter, Space or F2 turns it into a text input; Enter or Tab applies a valid six-digit hex value (the `#` is optional) and Escape cancels, leaving the flyout open in both cases; invalid text reverts and announces **Enter a color as # followed by six hexadecimal digits.** The editor color picker follows the header. Terminals offer the swatches and Reset to Default only. Any other stored ANSI color still renders and can be reset: sessions show it in the header and picker, terminals check no swatch, and opening the menu never rewrites it. Color stays available when the icon is an emoji (see [Choosing and storing appearance](#choosing-and-storing-appearance)).
+- **Color:** session groups, sections and terminals offer the same eight swatches, the bright ANSI colors `APPEARANCE_PRESET_COLORS`: Red, Yellow, Green, Cyan, Blue, Magenta, Gray and White (`terminal.ansiBrightRed` ... `terminal.ansiBrightMagenta`, then `terminal.ansiBrightBlack` and `terminal.ansiBrightWhite`). The Workspace and Group editors offer the same list. The swatches are one radio group: Left and Right move between them. In sessions, the hex color header follows: it shows the current color as `#rrggbb` on that color, **Mixed**, or **Hex Color** when unset. Double-click, Enter, Space or F2 turns it into a text input; Enter or Tab applies a valid six-digit hex value (the `#` is optional) and Escape cancels, leaving the flyout open in both cases; invalid text reverts and announces **Enter a color as # followed by six hexadecimal digits.** The editor color picker follows the header. Terminals offer the swatches and Reset to Default only. Any other stored ANSI color still renders and can be reset: sessions show it in the header and picker, terminals check no swatch, and opening the menu never rewrites it. Color stays available when the icon is an emoji (see [Choosing and storing appearance](#choosing-and-storing-appearance)).
 - **Icons:** browse the same registered glyphs as the workbench icon picker, one entry per glyph. An existing alias remains selected by its exact ID, and typing an alias ID finds it without filling the grid with duplicate glyphs. Only the grid scrolls; search and Reset stay fixed. Sessions also accept one emoji typed or pasted in the search; terminals have codicons only.
 - **Emoji (sessions):** the placeholder reads **Search icons or enter an emoji**. Where the desktop app has an OS emoji picker (Windows and macOS), a muted, non-interactive hint above Reset to Default (the search input's `aria-describedby`, not a tab stop) reads **Press {0} to open the emoji picker.** with its shortcut (Windows+. or ⌃⌘Space); elsewhere (Linux, web) there is no hint. No character in the search opens a picker; `:` is ordinary text. When the search's value becomes exactly one emoji, from the OS emoji picker, paste, a keyboard or an input method, it is applied as the icon at once: the search clears and focus moves to the selected icon in the grid, so the OS picker dismisses while the menu stays open. An emoji inserted after typed search text, such as `roc🚀`, is applied the same way, judged by the inserted text alone. Nothing is applied during an input method composition. Surrounding whitespace is ignored, and an emoji with a missing or lone presentation selector (U+FE0F), such as `❤`, is accepted and stored in its fully-qualified form when one exists. Digits and other ASCII text are searched, not applied. When the current icon is an emoji, the empty search leads with it as the option **Emoji: {0}**, marked current like the current codicon. The flyout survives an OS picker taking window focus, and stays open with the search focused while the pointer is outside the window, as over the OS picker; when the pointer comes back elsewhere than the flyout, the flyout closes after the usual grace period. This is not a catalog: there is no emoji browsing or name search, and the empty search shows codicons only. Terminals use the **Search icons** placeholder with no hint, and show **No results** for a typed emoji.
 
 ### Keyboard
 
-Up and Down move between menu items. Right Arrow or Enter on **Change Color** or **Change Icon** opens the flyout and focuses the current swatch (or the first) or the search. In the color flyout, Left and Right move between swatches, Up and Down move between the swatches, hex header and Reset, and Enter or Space applies the focused swatch. Escape (or Left Arrow on the first swatch or Reset to Default) closes the flyout and returns to its item; Escape in the hex input only cancels the edit. Escape on the menu closes it and keeps the edits. Alt+F1 opens help and Accessible View reads the current choices, both respecting accessibility verbosity.
+Up and Down move between menu items. Right Arrow, Enter or Space on a submenu item opens its flyout.
+
+- **Appearance:** focus starts on the checked choice of the Color row, which is **Reset Color to Default** while the color is at its default (the Icon row when a Change Icon command opened the panel). Left and Right move within a row; Up and Down move between the rows and keep the column. Down from the Icon row reaches the expanded section's hex header or search, and Up from the search returns to the Icon row. Enter or Space applies the focused choice. **More Colors** and **More Icons** are disclosure buttons: Enter or Space toggles the section and focus stays on the button. Escape, or Left Arrow on the first choice of a row, closes the flyout and returns to **Appearance**.
+- **Change Color** and **Change Icon** (`separate`): focus starts on the current swatch (or the first) or on the search. In the color flyout, Left and Right move between swatches, Up and Down move between the swatches, hex header and Reset, and Enter or Space applies the focused swatch. Escape (or Left Arrow on the first swatch or Reset to Default) closes the flyout and returns to its item.
+
+Escape in the hex input only cancels the edit. Escape on the menu closes it and keeps the edits. Alt+F1 opens help and Accessible View reads the current choices, both respecting accessibility verbosity; the help describes the active layout.
 
 With a custom group row focused in either the Agents window or the editor-window Sessions view, F2 starts **Rename...**. In the Agents window, Ctrl+N (Cmd+N on macOS) starts **New Session** in that group when Chat is enabled. The group menu shows the active shortcuts as trailing labels, including user remaps, and keeps the action icons of New Session, Mark All as Done and Delete Group (an explicit `actionIcons` opt-in of that menu; other menus are unchanged). Enter commits a group rename and Escape cancels it, returning focus to the group row; clicking elsewhere commits and leaves focus there.
 
@@ -44,31 +57,35 @@ Terminal tab rename is unchanged: with one tab selected, F2 on the focused tab (
 
 Prefer a flyout beside the menu, aligned to the invoking row. If neither side has room, open it below or above the row. When its full height will not fit, let the flyout scroll in the larger space so Reset remains reachable. In very small windows, where neither space can show half the panel, use the available window rather than an unusably short strip.
 
+The table shows the default layout. With `separate`, **Change Color** and **Change Icon**, in that order, take the place of **Appearance**.
+
 | Context | Menu |
 |---|---|
-| Custom group header | `4_manage`: Change Color, Change Icon, separator, Rename... (or **Edit Group...** where the window has the Workspace editor), Delete Group (last). New Session, Mark All as Read/Done, Create Subgroup and `Menus.SessionGroupContext` contributions stay in their groups. |
-| Eligible workspace/folder, worktree, environment or repository section | `4_manage`: Change Color, Change Icon. Move to Group, Remove from Group, Create Group and `Menus.SessionSectionContext` contributions stay. No Rename... or Delete Group. |
+| Custom group header | `4_manage`: Appearance, separator, Rename... (or **Edit Group...** where the window has the Workspace editor), Delete Group (last). New Session, Mark All as Read/Done, Create Subgroup and `Menus.SessionGroupContext` contributions stay in their groups. |
+| Eligible workspace/folder, worktree, environment or repository section | `4_manage`: Appearance. Move to Group, Remove from Group, Create Group and `Menus.SessionSectionContext` contributions stay. No Rename... or Delete Group. |
 | Sessions in the editor window | The same items on the same eligible headers. The Agents-only New Session action is not added. The experimental list keeps its existing enablement. |
-| Terminal tab menu and single-tab inline view | `TerminalTabContext`, `3_edit`: Change Color, Change Icon, Rename..., Toggle Size to Content Width. Split, Move, Kill, Join, Unsplit, chat and extension contributions keep their groups. |
-| Terminal editor tab menu | `EditorTitleContext`, `2_files`, terminal scheme only: Change Color, Change Icon, Rename..., Move Terminal into Panel, Toggle Size to Content Width. The items replace, in place, the registered Change Color... and Change Icon... items for the clicked tab's terminal, even when another editor is active. Other entries and contributions keep their groups and order. |
+| Terminal tab menu and single-tab inline view | `TerminalTabContext`, `3_edit`: Appearance, Rename..., Toggle Size to Content Width. Split, Move, Kill, Join, Unsplit, chat and extension contributions keep their groups. |
+| Terminal editor tab menu | `EditorTitleContext`, `2_files`, terminal scheme only: Appearance, Rename..., Move Terminal into Panel, Toggle Size to Content Width. The items replace, in place, the registered Change Color... and Change Icon... items for the clicked tab's terminal, even when another editor is active. Other entries and contributions keep their groups and order. |
+
+In terminal menus the appearance items take the position of the first registered Change Color... or Change Icon... item, and the other one is removed, so one **Appearance** item replaces the pair.
 
 Comparison groups, ordinary session rows, Date and fixed sections, other ineligible headers, ordinary editor tabs and the mobile bottom sheet are unchanged.
 
 ### Native and registry-built menus
 
-Native OS menus cannot host HTML. In them, the first level is the native menu with the same **Change Color** and **Change Icon** items. Choosing one closes the native menu and opens that item's panel on its own at the invocation point: the same content as the custom flyout, with the same keep-open behavior. Escape, a click outside or focus leaving it closes the panel.
+Native OS menus cannot host HTML. In them, the first level is the native menu with the same items; the combined item reads **Appearance...** there, because choosing it asks for more input. Choosing an item closes the native menu and opens that item's panel on its own at the invocation point: the same content as the custom flyout, with the same keep-open behavior. Escape, a click outside or focus leaving it closes the panel.
 
 Whether context menus are native follows `window.menuStyle`, as decided by `hasNativeContextMenu` in [window.ts](../../../platform/window/common/window.ts). The web never uses them. With `native`, they are used on macOS, or on Windows and Linux only with a native title bar: there, `native` is ignored with the default custom title bar. With `inherit`, they follow a native title bar; `custom` never uses them. The default, in [desktop.contribution.ts](../../electron-browser/desktop.contribution.ts), is `inherit` in Insiders and other non-Stable builds; Stable uses `native` on macOS and `inherit` elsewhere. The Agents window defaults to `custom`. On Windows and Linux a `menuStyle` change needs a full restart.
 
-The editor tab context menu is built from `MenuId.EditorTitleContext` registry items. An editor type can adapt it for its clicked tab with `registerEditorTabContextMenuAdapter` in [editorTabContextMenu.ts](../parts/editor/editorTabContextMenu.ts), which registers an adapter class whose constructor receives only injected services. Each time the menu opens, the tabs control instantiates the class and passes the clicked editor, the flattened registry actions (including contributions), the tab, the anchor and whether the keyboard opened it. It then shows the returned actions and disposes them when the menu hides. Terminal editors use it to substitute the items. Without a terminal instance, the registered Change Color... and Change Icon... commands remain and open the standalone panels.
+The editor tab context menu is built from `MenuId.EditorTitleContext` registry items. An editor type can adapt it for its clicked tab with `registerEditorTabContextMenuAdapter` in [editorTabContextMenu.ts](../parts/editor/editorTabContextMenu.ts), which registers an adapter class whose constructor receives only injected services. Each time the menu opens, the tabs control instantiates the class and passes the clicked editor, the flattened registry actions (including contributions), the tab, the anchor and whether the keyboard opened it. It then shows the returned actions and disposes them when the menu hides. Terminal editors use it to substitute the items. Without a terminal instance, the registered Change Color... and Change Icon... commands remain and open the panel on its own.
 
 ### Reusing the items
 
-`AppearanceCustomization.createMenuActions(getOptions)` returns the Change Color and Change Icon actions, in that order. Insert them in the consumer's own menu group and dispose them when the menu hides; one close summary is reported then, however many flyouts were opened. `getOptions` is read when a flyout first opens and returns the target label, current appearance (or **Mixed**), the consumer's `palette` of swatches and `otherColors` (labels for stored colors it does not offer), capabilities, `apply(patch)`, `reset()`, `resetProperty(property)` and `onClose(summary)`. `show(options)` opens the Color panel (or the Icon panel for `initialControl: 'icon'`) on its own, for commands.
+`AppearanceCustomization.createMenuActions(getOptions)` returns the **Appearance** action, or with `separate` the Change Color and Change Icon actions, in that order. Insert them in the consumer's own menu group and dispose them when the menu hides; one close summary is reported then, however many flyouts were opened. `getOptions` is read when a flyout first opens and returns the target label, current appearance (or **Mixed**), the consumer's `palette` of swatches and `otherColors` (labels for stored colors it does not offer), capabilities, `apply(patch)`, `reset()`, `resetProperty(property)` and `onClose(summary)`. `show(options)` opens the Appearance panel on its own, for commands, with its Icon row focused for `initialControl: 'icon'`; with `separate`, it opens the Color panel, or the Icon panel for `initialControl: 'icon'`.
 
 ## Multiple selection and terminals
 
-- Terminals offer the eight normal ANSI colors and codicons only; no bright colors, custom color or emoji.
+- Terminals offer the eight shared swatches and codicons only; no custom color or emoji.
 - For several selected tabs, a differing property shows **Mixed** with no checked choice. A choice changes that property on every selected tab; Reset to Default clears it on every selected tab. Profile and URI icons are kept when only the color changes.
 - Rename... and F2 (Enter on macOS) keep the existing inline rename and automatic-title reset. Right-clicking an inactive terminal editor tab targets that tab.
 
@@ -91,7 +108,7 @@ The Windows Code OSS walkthrough counts pointer clicks and non-modifier key pres
 | Rename group with F2 | F2 unavailable | 0 clicks + F2 + typing + Enter (derived) |
 | Rename terminal with F2 | 0 clicks + F2 + typing + Enter (derived) | 0 clicks + F2 + typing + Enter (derived) |
 
-The After column was measured with the previous design, whose first-level menu held the swatches and quick icons. In the flyout design, hovering **Change Color** or **Change Icon** opens its flyout without a click, so a single theme color is still two clicks; a single icon from the grid is two clicks when it is visible without searching. Derived values use the earlier flow or recorded event segments rather than separately measured journeys. The combined examples replace the names with "Design Review" and "Build"; key counts include Select All, Enter and F2 where used. Terminal F2 is Enter on macOS. Measurements cover an Agents-window group and a terminal panel tab, not the native menu fallback.
+The After column was measured with the previous design, whose first-level menu held the swatches and quick icons. In the flyout design, hovering **Appearance**, **Change Color** or **Change Icon** opens its flyout without a click, so a single theme color is still two clicks; a single icon from the grid is two clicks when it is visible without searching. In **Appearance**, a preset color and a preset icon together are three clicks (derived): open the menu, then one click in each row, with no move between flyouts. Derived values use the earlier flow or recorded event segments rather than separately measured journeys. The combined examples replace the names with "Design Review" and "Build"; key counts include Select All, Enter and F2 where used. Terminal F2 is Enter on macOS. Measurements cover an Agents-window group and a terminal panel tab, not the native menu fallback.
 
 Quick choices save one click, or stay equal if the new menu is dismissed with a click. The combined menu paths save three clicks; menu rename stays equal. The terminal search path clicked both the chevron and the search field, adding one click compared with the earlier picker. The group search used hover and keyboard navigation, so its click and key counts are not directly comparable with the pointer baseline. Telemetry counts instrumented interactions, not complete pointer or keyboard journeys.
 
@@ -101,7 +118,7 @@ Quick choices save one click, or stay equal if the new menu is dismissed with a 
 |---|---|---|
 | Codicon | Choose or filter the [icon grid](../../../base/browser/ui/icons/iconSelectBox.ts). Use **No results** for an empty search. | Registered codicon ID. |
 | Emoji (sessions) | Accept one emoji grapheme typed or pasted in the icon search, including flags, modifiers and joined families, and a missing or lone presentation selector. Render it as text; the emoji glyph keeps its own colors. **Change Color** stays available: in sessions a color tints the label text but not the emoji. | Literal emoji, fully qualified when that form exists; the color is stored independently. |
-| ANSI | Tint both glyph and label for sessions, only the tab icon for terminals. Resolve theme colors again when the theme changes. | Theme ID, e.g. `terminal.ansiBlue`. A stored ANSI ID the consumer does not offer, e.g. `terminal.ansiBrightBlue` for a terminal, stays valid and renders. |
+| ANSI | Tint both glyph and label for sessions, only the tab icon for terminals. Resolve theme colors again when the theme changes. | Theme ID, e.g. `terminal.ansiBlue`. A stored ANSI ID that is not a swatch, e.g. `terminal.ansiBlue` saved by an earlier version, stays valid and renders. |
 | Custom color (sessions) | Keep the hex header and [editor color picker](../../../editor/contrib/colorPicker/browser/colorPickerWidget.ts) in sync. Accept six hex digits with an optional leading `#`, case-insensitive; no alpha. Typing in the hex header is the keyboard alternative to dragging. | Lowercase `#rrggbb`. Use it directly for the glyph. Apply the existing 4.5:1 rule for the session label; retain the theme foreground in HC or on translucent shells. Do not persist adjusted colors. |
 
 The [groups service](../../contrib/sessions/browser/sessionGroupsService.ts) loads optional `icon` and `color` strings from `sessionsListControl.groups`. Keep existing IDs, storage keys and missing values. No write on open or migration; unknown values fall back visually without data loss. The widened meanings are documented in [SESSIONS_LIST.md](../../../sessions/SESSIONS_LIST.md). [Terminal instances](../../contrib/terminal/browser/terminalInstance.ts) retain `TerminalIcon` and `shellLaunchConfig.color`; [terminal icon styles](../../contrib/terminal/browser/terminalIcon.ts) also cover stored bright colors. Preserve profile/URI icons on unrelated edits and honor Reset on restored tabs. No extension API, profile schema or contrast-policy change.
@@ -113,8 +130,9 @@ Localize whole strings with placeholders (`{0}`); never concatenate fragments. U
 
 | Element | Visible / accessible wording | State rules |
 |---|---|---|
-| Menu items | **Change Color**, **Change Icon** in custom and native menus | Standard submenu items (`aria-haspopup`, expanded state). The flyouts are named **Color** and **Icon** for screen readers. |
-| Colors | A **Theme Colors** radio group of the consumer's eight colors: sessions Red, Yellow, Green, Cyan, Blue, Magenta, Gray, White; terminals Black, Red, Green, Yellow, Blue, Magenta, Cyan, White. Other stored ANSI colors are only named, e.g. **Bright {0}** or **Light Gray** in Accessible View. Sessions add the hex header (button **Hex color {0}**, **Hex color, mixed** or **Hex color, not set**, described by **Press Enter or F2 to edit.**; visible text the hex value, **Mixed** or **Hex Color**), its **Hex color** input and the color picker. | No checked swatch at defaults, when mixed or for a color the consumer does not offer. Invalid hex text announces **Enter a color as # followed by six hexadecimal digits.** |
+| Menu items | **Appearance** (**Appearance...** in native menus); with `separate`, **Change Color**, **Change Icon** in custom and native menus | Standard submenu items (`aria-haspopup`, expanded state). The flyouts are named **Appearance**, **Color** and **Icon** for screen readers. |
+| Appearance rows | Radio groups **Color** and **Icon**; their last radios **Reset Color to Default** and **Reset Icon to Default** (hover **Reset to Default**); preset icons named by their codicon IDs; buttons **More Colors** and **More Icons** (hover **More**), which name the sections they control | Only one radio of each row is a tab stop. Reset is checked while its property is at its default. More exposes `aria-expanded` and `aria-controls`; the divider is decorative. |
+| Colors | A **Theme Colors** radio group of the eight shared colors: Red, Yellow, Green, Cyan, Blue, Magenta, Gray, White. The normal ANSI colors are only named, e.g. **Dark Red**, **Black** or **Light Gray** in Accessible View. Sessions add the hex header (button **Hex color {0}**, **Hex color, mixed** or **Hex color, not set**, described by **Press Enter or F2 to edit.**; visible text the hex value, **Mixed** or **Hex Color**), its **Hex color** input and the color picker. | No checked swatch at defaults, when mixed or for a color that is not a swatch. Invalid hex text announces **Enter a color as # followed by six hexadecimal digits.** |
 | Icons | **Icon name: {0}**, **Search icons** (the search's accessible name; placeholders **Search icons**, **Search icons or enter an emoji**), **No results**; where an OS emoji picker exists, the hint **Press {0} to open the emoji picker.** is the search's description; in sessions, a typed or current emoji is the option **Emoji: {0}**. | Codicon identifiers are not translated. The emoji option is a grid option like a codicon, counted in its set size and position; Enter during composition does not apply. |
 | Mixed values | **The selected items use different colors.** / **icons.** | Exposed as flyout descriptions, not hue alone or a hover. |
 | Reset | **Reset to Default** in each flyout | Clears only that property; disabled at its default. Never changes the name or the other property. |
@@ -127,13 +145,13 @@ The terminal prefix below is `workbench.action.terminal.`. Terminal palette entr
 
 | ID(s) | Behavior |
 |---|---|
-| `changeColor`, `changeIcon` | Open the Color or Icon panel on its own for the specified resource or active terminal. Used by the palette and automation; in the terminal editor tab menu their positions are replaced by the Change Color and Change Icon items. |
-| `changeColorActiveTab`, `changeIconActiveTab` | `f1: false`. In tab menus their positions are replaced by the Change Color and Change Icon items; invoked directly, they open the panel on its own for the selected tabs. |
+| `changeColor`, `changeIcon` | Open the Appearance panel on its own (with `separate`, the Color or Icon panel) for the specified resource or active terminal. Used by the palette and automation; in the terminal editor tab menu their positions are replaced by the appearance items. |
+| `changeColorActiveTab`, `changeIconActiveTab` | `f1: false`. In tab menus their positions are replaced by the appearance items; invoked directly, they open the panel on its own for the selected tabs. |
 | `rename`, `renameActiveTab`, `renameWithArg` | Unchanged: quick-input rename, inline tab rename (F2, or Enter on macOS) and the argument-taking command. |
 | `sessions.renameGroupAction` | Group header **Rename...**; F2 in either Sessions view when a custom group is focused. |
 | `sessionsView.newSessionInGroup` | Group header **New Session**; Ctrl+N (Cmd+N on macOS) in the Agents window when Chat is enabled and a custom group is focused. |
 
-No Customize command or Customize-specific keybinding is added. The items are list-built actions with IDs `appearanceCustomization.color` and `appearanceCustomization.icon`, not registered commands.
+No Customize command or Customize-specific keybinding is added. The items are list-built actions with IDs `appearanceCustomization.appearance`, `appearanceCustomization.color` and `appearanceCustomization.icon`, not registered commands.
 
 </details>
 
@@ -142,7 +160,7 @@ No Customize command or Customize-specific keybinding is added. The items are li
 
 ### Shared component
 
-`appearanceCustomization` lives in **workbench/browser**: it composes editor UI and platform services for two consumers. `vs/sessions` may import workbench, never the reverse. Consumers inject the palette; the component imports neither consumer. The items are `MenuContentAction`s whose flyouts are hosted by the HTML context menu, so focus and pointer activity in a flyout stay inside the menu's dismissal boundary.
+`appearanceCustomization` lives in **workbench/browser**: it composes editor UI and platform services for two consumers. `vs/sessions` may import workbench, never the reverse. Consumers pass the shared palette from `workbench/common/appearanceCustomization/appearanceValue.ts`; the component imports neither consumer. The items are `MenuContentAction`s whose flyouts are hosted by the HTML context menu, so focus and pointer activity in a flyout stay inside the menu's dismissal boundary.
 
 ### Measuring the change
 
@@ -152,12 +170,12 @@ Because the items appear in every eligible context menu, opening the menu is not
 
 | Event | String properties (closed sets) | Measurements (`isMeasurement: true`) |
 |---|---|---|
-| Both | `surface`: `agentsGroup`, `agentsSection`, `editorGroup`, `editorSection`, `terminalPanel`, `terminalEditor`; `entryPoint`: `pointerContext`, `keyboardContext`, `command` | `durationMs`: elapsed from open to close |
+| Both | `surface`: `agentsGroup`, `agentsSection`, `editorGroup`, `editorSection`, `terminalPanel`, `terminalEditor`; `entryPoint`: `pointerContext`, `keyboardContext`, `command`; `layout`: `combined`, `separate` (the `workbench.appearanceCustomization.layout` value when the menu or panel opened) | `durationMs`: elapsed from open to close |
 | Applied only | `changedParts`: `icon`, `color`, `icon+color` (the schema's `name` values are not emitted: names change through rename, which is not counted); `iconKind`: `default`, `codicon`, `emoji`, `other`, `mixed`; `colorKind`: `default`, `ansi`, `hex`, `other`, `mixed` | `interactionCount`; `usedIconFilter`, `usedCustomColor`, `isNewGroup`: booleans |
 | Dismissed only | No additional strings | `hadChanges`: boolean, same net-change test as Applied |
 
-`interactionCount` starts at 1 for a `pointerContext` or `keyboardContext` entry point and 0 for `command`, then adds instrumented choice, reset, color-picker and confirmation interactions. It does not count every focus or search click or typed key. The removed Customize activation is no longer counted; choosing Change Icon or Change Color in a native menu is not observed and not counted. Use `publicLog2`, existing consent, `SystemMetaData` / `FeatureInsight`, per-field comments and owner `chryw`. Never send names, filters, emoji, color values, target IDs or command arguments. `isNewGroup` is currently always false. The terminal editor tab menu reports `keyboardContext` when opened by keyboard. When the editor-title Change Color... or Change Icon... commands open a panel, they report the last keyboard or pointer activation observed while the menu was open; native menus and menus opened before the lightweight modality contribution starts at the `Eventually` phase fall back to `pointerContext`. The customization service remains delayed.
-**Week 1:** per surface and entry point, count used closes (all Dismissed events) and telemetry sessions with a used close; applied rate = Dismissed events with `hadChanges` / all Dismissed events, computed from one event so the numerator is a subset of the denominator; median `interactionCount` per Applied event; median `durationMs` per close. **Week 2:** compare the next complete week with week 1 for the same shipping builds/channel. These are usage counts, not a population-wide adoption rate: the events do not count every opened menu, eligible targets, all product sessions, or created sessions/tabs. Compare context-menu and command entry points separately, noting that an editor-title command can carry a context-menu entry point without the use filter. A dismissed event means a close, not cancellation or reverting live edits.
+`interactionCount` starts at 1 for a `pointerContext` or `keyboardContext` entry point and 0 for `command`, then adds instrumented choice, reset, color-picker and confirmation interactions. It does not count every focus or search click or typed key. The removed Customize activation is no longer counted; choosing Appearance, Change Icon or Change Color in a native menu is not observed and not counted. Use `publicLog2`, existing consent, `SystemMetaData` / `FeatureInsight`, per-field comments and owner `chryw`. Never send names, filters, emoji, color values, target IDs or command arguments. `isNewGroup` is currently always false. The terminal editor tab menu reports `keyboardContext` when opened by keyboard. When the editor-title Change Color... or Change Icon... commands open a panel, they report the last keyboard or pointer activation observed while the menu was open; native menus and menus opened before the lightweight modality contribution starts at the `Eventually` phase fall back to `pointerContext`. The customization service remains delayed.
+**Week 1:** per surface, entry point and layout, count used closes (all Dismissed events) and telemetry sessions with a used close; applied rate = Dismissed events with `hadChanges` / all Dismissed events, computed from one event so the numerator is a subset of the denominator; median `interactionCount` per Applied event; median `durationMs` per close. **Week 2:** compare the next complete week with week 1 for the same shipping builds/channel. These are usage counts, not a population-wide adoption rate: the events do not count every opened menu, eligible targets, all product sessions, or created sessions/tabs. Compare context-menu and command entry points separately, noting that an editor-title command can carry a context-menu entry point without the use filter. Compare `combined` and `separate` closes only within the same surface and entry point: `separate` is opt-in, so its users are self-selected rather than randomly assigned. A dismissed event means a close, not cancellation or reverting live edits.
 
 The following queries are illustrative and have not been run against real data. Set `start` to the UTC start of observation and replace `shippingBuilds` with the deployed commit hashes for the desired channel; `version` and `build` retain build-level comparisons without assuming a channel property. Use two complete weeks after deployment; partial periods and transmission loss can bias the applied rate.
 
@@ -180,9 +198,9 @@ database("VSCode").RawEventsVSCode
     changedCloses = countif(changedClose),
     medianInteractionCount = percentile(iff(isApplied, todouble(Measures["interactioncount"]), real(null)), 50),
     medianDurationMs = percentile(iff(isClose, todouble(Measures["durationms"]), real(null)), 50)
-    by surface, entryPoint = tostring(Properties["entrypoint"]), week, version, build
+    by surface, entryPoint = tostring(Properties["entrypoint"]), layout = tostring(Properties["layout"]), week, version, build
 | extend appliedRate = iff(usedCloses > 0, todouble(changedCloses) / usedCloses, real(null))
-| order by surface asc, week asc
+| order by surface asc, layout asc, week asc
 ```
 
 Compare the final icon/color mix among applied closes in both weeks. Keep every emitted category, including `emoji`, `hex` and `mixed` for multi-selection. This describes changed closes, not the distribution of all existing appearances.
@@ -198,16 +216,17 @@ let mixes = materialize(
     | where build in (shippingBuilds)
     | summarize appliedCloses = count()
         by surface = tostring(Properties["surface"]),
+        layout = tostring(Properties["layout"]),
         week = iff(ServerUploadTimestamp < start + 7d, "week1", "week2"),
         version, build,
         iconKind = tostring(Properties["iconkind"]), colorKind = tostring(Properties["colorkind"])
 );
 mixes
-| join kind=inner (mixes | summarize totalApplied = sum(appliedCloses) by surface, week, version, build)
-    on surface, week, version, build
-| project surface, week, version, build, iconKind, colorKind, appliedCloses,
+| join kind=inner (mixes | summarize totalApplied = sum(appliedCloses) by surface, layout, week, version, build)
+    on surface, layout, week, version, build
+| project surface, layout, week, version, build, iconKind, colorKind, appliedCloses,
     appliedShare = todouble(appliedCloses) / totalApplied
-| order by surface asc, week asc, appliedCloses desc
+| order by surface asc, layout asc, week asc, appliedCloses desc
 ```
 
 </details>

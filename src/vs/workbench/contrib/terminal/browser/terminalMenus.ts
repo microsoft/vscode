@@ -633,7 +633,7 @@ export function setupTerminalMenus(): void {
 			{
 				id: MenuId.TerminalTabContext,
 				item: {
-					// Panel context menus replace this and Change Icon... with the shared Change Color and Change Icon items
+					// Panel context menus replace this and Change Icon... with the shared appearance items
 					command: {
 						id: TerminalCommandId.ChangeColorActiveTab,
 						title: localize('workbench.action.terminal.changeColor', "Change Color...")
@@ -720,7 +720,7 @@ export function setupTerminalMenus(): void {
 		order: 4
 	});
 
-	// The terminal editor tab context menu replaces these commands with the shared Change Color and Change Icon items (see
+	// The terminal editor tab context menu replaces these commands with the shared appearance items (see
 	// registerTerminalAppearanceActions); they remain when the tab has no terminal instance.
 	MenuRegistry.appendMenuItem(MenuId.EditorTitleContext, {
 		command: {

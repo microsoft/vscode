@@ -50,26 +50,31 @@ export class TerminalContextActionRunner extends ActionRunner {
 	}
 }
 
+const appearanceCommandIds: ReadonlySet<string> = new Set([TerminalCommandId.ChangeColorActiveTab, TerminalCommandId.ChangeColor, TerminalCommandId.ChangeIconActiveTab, TerminalCommandId.ChangeIcon]);
+
 /**
- * Replaces the Change Color... and Change Icon... items of a terminal tab or terminal editor tab
- * context menu, in place, with the Change Color and Change Icon items of {@link ITerminalAppearanceCustomization}.
+ * Replaces the adjacent Change Color... and Change Icon... items of a terminal tab or terminal editor tab context menu
+ * with the appearance items of {@link ITerminalAppearanceCustomization}: one Appearance item, or Change Color and
+ * Change Icon.
  */
-export function withTerminalAppearanceActions(actions: readonly IAction[], [colorItem, iconItem]: readonly IAction[]): IAction[] {
-	return actions.map(action => {
-		if (action.id === TerminalCommandId.ChangeColorActiveTab || action.id === TerminalCommandId.ChangeColor) {
-			return colorItem;
+export function withTerminalAppearanceActions(actions: readonly IAction[], appearanceItems: readonly IAction[]): IAction[] {
+	const result: IAction[] = [];
+	let replaced = false;
+	for (const action of actions) {
+		if (!appearanceCommandIds.has(action.id)) {
+			result.push(action);
+		} else if (!replaced) {
+			replaced = true;
+			result.push(...appearanceItems);
 		}
-		if (action.id === TerminalCommandId.ChangeIconActiveTab || action.id === TerminalCommandId.ChangeIcon) {
-			return iconItem;
-		}
-		return action;
-	});
+	}
+	return result;
 }
 
 /**
  * @param anchor The mouse event that requested the menu, or the element to show the menu at.
- * @param appearanceActions The Change Color and Change Icon items to show in place of their menu items. They are
- * disposed when the menu hides.
+ * @param appearanceActions The appearance items to show in place of the Change Color... and Change Icon... items. They
+ * are disposed when the menu hides.
  */
 export function openContextMenu(targetWindow: Window, anchor: MouseEvent | HTMLElement, contextInstances: SingleOrMany<ITerminalInstance> | undefined, menu: IMenu, contextMenuService: IContextMenuService, extraActions?: IAction[], appearanceActions?: readonly (IAction & IDisposable)[]): void {
 	const menuAnchor = isHTMLElement(anchor) ? anchor : new StandardMouseEvent(targetWindow, anchor);

@@ -6,11 +6,18 @@
 import { IAnchor } from '../../../base/browser/ui/contextview/contextview.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
-import { AppearanceColorKind, AppearanceIconKind, getAppearanceColorKind, getAppearanceIconKind } from '../../common/appearanceCustomization/appearanceValue.js';
+import { AppearanceColorKind, AppearanceIconKind, getAppearanceColorKind, getAppearanceIconKind, IAppearanceColor } from '../../common/appearanceCustomization/appearanceValue.js';
 
 export const mixedAppearanceValue = Symbol('mixedAppearanceValue');
 export type AppearanceCustomizationValue = string | undefined | typeof mixedAppearanceValue;
 export type AppearanceCustomizationControl = 'name' | 'color' | 'icon';
+
+export const enum AppearanceCustomizationSettings {
+	LAYOUT = 'workbench.appearanceCustomization.layout',
+}
+
+/** Whether context menus offer one combined Appearance item or separate Change Color and Change Icon items. */
+export type AppearanceCustomizationLayout = 'combined' | 'separate';
 
 export interface IAppearanceCustomizationPatch {
 	readonly name?: string;
@@ -28,13 +35,8 @@ export interface IAppearanceCustomizationSummary {
 	readonly keyboardInteractionCount: number;
 	readonly usedIconFilter: boolean;
 	readonly usedCustomColor: boolean;
+	readonly layout: AppearanceCustomizationLayout;
 	readonly durationMs: number;
-}
-
-/** A theme color an appearance can use, identified by its color id. */
-export interface IAppearanceColor {
-	readonly id: string;
-	readonly label: string;
 }
 
 export interface IAppearanceCustomizationOptions {
@@ -57,11 +59,11 @@ export interface IAppearanceCustomizationOptions {
 		readonly customColor: boolean;
 		readonly emoji: boolean;
 	};
-	/** The theme colors offered as presets, in order. Each consumer supplies its own. */
+	/** The theme colors offered as presets, in order; session groups, workspaces and terminals pass `APPEARANCE_PRESET_COLORS`. */
 	readonly palette: readonly IAppearanceColor[];
 	/**
-	 * Theme colors that are not offered but that a target can already have, for example a bright terminal color. They
-	 * only name the current color, for example in the accessible view.
+	 * Theme colors that are not offered but that a target can already have, for example a normal ANSI color stored
+	 * before the presets. They only name the current color, for example in the accessible view.
 	 */
 	readonly otherColors?: readonly IAppearanceColor[];
 	readonly initialControl?: AppearanceCustomizationControl;
@@ -92,6 +94,7 @@ export class AppearanceCustomizationModel {
 	private keyboardInteractions = 0;
 	usedIconFilter = false;
 	usedCustomColor = false;
+	layout: AppearanceCustomizationLayout = 'separate';
 	name: string | undefined;
 	icon: AppearanceCustomizationValue;
 	color: AppearanceCustomizationValue;
@@ -176,6 +179,7 @@ export class AppearanceCustomizationModel {
 			keyboardInteractionCount: this.keyboardInteractions,
 			usedIconFilter: this.usedIconFilter,
 			usedCustomColor: this.usedCustomColor,
+			layout: this.layout,
 			durationMs: this.stopwatch.elapsed(),
 		};
 	}

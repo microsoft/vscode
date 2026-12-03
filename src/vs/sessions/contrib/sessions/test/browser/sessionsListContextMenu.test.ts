@@ -752,7 +752,7 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
-	test('group header Color and Icon rows are owned by the menu and precede Rename... and Delete Group', () => {
+	test('group header Appearance row is owned by the menu and precedes Rename... and Delete Group', () => {
 		const { container, contextMenuService } = createList(true, false);
 		const groupHeader = container.querySelector<HTMLElement>('.session-group');
 		assert.ok(groupHeader);
@@ -760,12 +760,12 @@ suite('Sessions list context menus', () => {
 		dispatchContextMenu(groupHeader);
 
 		assert.deepStrictEqual(snapshotActions(contextMenuService.delegate!.getActions()), {
-			ids: ['sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.color', 'appearanceCustomization.icon', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
-			disposableIds: ['appearanceCustomization.color', 'appearanceCustomization.icon'],
+			ids: ['sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.appearance', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
+			disposableIds: ['appearanceCustomization.appearance'],
 		});
 	});
 
-	test('where the window has the Workspace editor, group header Color and Icon rows precede Edit Group... and Delete Group', () => {
+	test('where the window has the Workspace editor, group header Appearance row precedes Edit Group... and Delete Group', () => {
 		const { container, contextMenuService, contextKeyService } = createList(true, false);
 		for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
 			key.bindTo(contextKeyService).set(true);
@@ -776,14 +776,14 @@ suite('Sessions list context menus', () => {
 		dispatchContextMenu(groupHeader);
 
 		assert.deepStrictEqual(snapshotActions(contextMenuService.delegate!.getActions()), {
-			ids: ['sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.color', 'appearanceCustomization.icon', 'vs.actions.separator', 'sessions.editGroupAction', 'sessions.deleteGroupAction'],
-			disposableIds: ['appearanceCustomization.color', 'appearanceCustomization.icon'],
+			ids: ['sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.appearance', 'vs.actions.separator', 'sessions.editGroupAction', 'sessions.deleteGroupAction'],
+			disposableIds: ['appearanceCustomization.appearance'],
 		});
 	});
 
 	for (const isSessionsWindow of [true, false]) {
 		for (const grouped of [true, false]) {
-			test(`Color and Icon rows for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window apply patches and reset one property at a time`, async () => {
+			test(`the Appearance row for a ${grouped ? 'group' : 'section'} in the ${isSessionsWindow ? 'Agents' : 'editor'} window applies patches and resets one property at a time`, async () => {
 				const session = createTestSession('Session', { workspaceLabel: 'Workspace' }).session;
 				const harness = createListHarness(disposables, [session]);
 				const { instantiationService, store } = harness;
@@ -810,7 +810,7 @@ suite('Sessions list context menus', () => {
 				}
 				sinon.stub(AppearanceCustomization.prototype, 'createMenuActions').callsFake(value => {
 					getOptions = value;
-					return ['color', 'icon'].map(property => new Row(`appearanceCustomization.${property}`, property, () => ({ focus: () => { }, dispose: () => { } }), async () => { }));
+					return [new Row('appearanceCustomization.appearance', 'Appearance', () => ({ focus: () => { }, dispose: () => { } }), async () => { })];
 				});
 				const container = harness.createContainer();
 				const list = store.add(instantiationService.createInstance(SessionsList, container, {
@@ -853,7 +853,7 @@ suite('Sessions list context menus', () => {
 				const iconReset = appearance();
 				const summary = {
 					hadChanges: false, changedParts: [], iconKind: 'default', colorKind: 'default', durationMs: 200,
-					interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false,
+					interactionCount: 1, pointerInteractionCount: 0, keyboardInteractionCount: 0, usedIconFilter: false, usedCustomColor: false, layout: 'combined',
 				} as const;
 				// Rows report every menu close; menus in which they were not used are not reported
 				opened.onClose(summary);
@@ -884,14 +884,14 @@ suite('Sessions list context menus', () => {
 					sectionRename: false,
 					group: 'Builds',
 					newSession: false,
-					lastAction: grouped ? 'sessions.deleteGroupAction' : 'appearanceCustomization.icon',
+					lastAction: grouped ? 'sessions.deleteGroupAction' : 'appearanceCustomization.appearance',
 					actionIcons: true,
-					disposed: ['appearanceCustomization.color', 'appearanceCustomization.icon'],
+					disposed: ['appearanceCustomization.appearance'],
 					telemetry: [{
 						name: 'appearanceCustomizationApplied',
 						data: {
 							surface: isSessionsWindow ? grouped ? 'agentsGroup' : 'agentsSection' : grouped ? 'editorGroup' : 'editorSection',
-							entryPoint: grouped ? 'keyboardContext' : 'pointerContext',
+							entryPoint: grouped ? 'keyboardContext' : 'pointerContext', layout: 'combined',
 							durationMs: 200, changedParts: 'icon', iconKind: 'default', colorKind: 'default',
 							interactionCount: 2, usedIconFilter: false, usedCustomColor: false, isNewGroup: false,
 						},
@@ -899,7 +899,7 @@ suite('Sessions list context menus', () => {
 						name: 'appearanceCustomizationDismissed',
 						data: {
 							surface: isSessionsWindow ? grouped ? 'agentsGroup' : 'agentsSection' : grouped ? 'editorGroup' : 'editorSection',
-							entryPoint: grouped ? 'keyboardContext' : 'pointerContext',
+							entryPoint: grouped ? 'keyboardContext' : 'pointerContext', layout: 'combined',
 							durationMs: 200, hadChanges: true,
 						},
 					}],
@@ -1186,7 +1186,7 @@ suite('Sessions list context menus', () => {
 			moveToGroup: { label: moveToGroup?.label, targets: moveToGroup?.actions.map(action => action.label) },
 			created: harness.createdGroups,
 		}, {
-			groupMenu: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.color', 'appearanceCustomization.icon', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
+			groupMenu: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.appearance', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction'],
 			moveToGroup: { label: 'Move to Group', targets: ['Release work', 'Release work › Hotfixes › Urgent', 'Triage'] },
 			created: [
 				{ name: 'New Group', sessionIds: [], parentId: hotfixes.id },
@@ -1427,9 +1427,9 @@ suite('Sessions list context menus', () => {
 				grouped,
 				actions: {
 					ids: grouped
-						? ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.color', 'appearanceCustomization.icon', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction']
-						: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.moveSectionToGroup', 'sessions.moveSectionToGroup.target', 'sessions.moveSectionToGroup.group', 'sessions.createGroup', 'vs.actions.separator', 'appearanceCustomization.color', 'appearanceCustomization.icon'],
-					disposableIds: ['appearanceCustomization.color', 'appearanceCustomization.icon'],
+						? ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.createSubgroup', 'vs.actions.separator', 'appearanceCustomization.appearance', 'vs.actions.separator', 'sessions.renameGroupAction', 'sessions.deleteGroupAction']
+						: ['sessionsViewPane.markAllInSectionRead', 'vs.actions.separator', 'sessions.pinHeader', 'sessions.moveSectionToGroup', 'sessions.moveSectionToGroup.target', 'sessions.moveSectionToGroup.group', 'sessions.createGroup', 'vs.actions.separator', 'appearanceCustomization.appearance'],
+					disposableIds: ['appearanceCustomization.appearance'],
 				},
 				readSessions: ['Visible', 'Filtered'],
 			});
