@@ -74,6 +74,7 @@ export {
 } from './agent.js';
 
 // IPC contract between clients and the agent host process.
+import type { IAgentHostCustomizationManagementService } from './agentHostCustomizationManagement.js';
 
 export const enum AgentHostIpcChannels {
 	/** Channel for the agent host service on the main-process side */
@@ -1449,7 +1450,7 @@ export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver
  * Implementations wrap an {@link IAgentService} and layer subscription
  * management and optimistic write-ahead on top.
  */
-export interface IAgentConnection {
+export interface IAgentConnection extends Partial<IAgentHostCustomizationManagementService> {
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;

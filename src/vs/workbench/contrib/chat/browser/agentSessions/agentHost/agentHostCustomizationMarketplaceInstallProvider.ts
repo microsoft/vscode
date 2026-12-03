@@ -16,7 +16,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation } from '../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CustomizationMarketplaceMediaType, CustomizationMarketplaceRecoveryGroup, ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceSources } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
@@ -50,7 +50,16 @@ function formatCommandLine(parts: readonly string[]): string {
 }
 
 type AppliedPluginIdentity = Extract<IAgentCustomizationInstallationApplyResult, { readonly kind: 'plugin' }>;
+type MarketplaceConnection = Pick<IAgentHostService, 'installPlugin' | 'uninstallPlugin' | 'listPluginInstallations' | 'listPluginMarketplaces' | 'addPluginMarketplace' | 'browsePluginMarketplace' | 'removePluginMarketplace' | 'refreshPluginMarketplaces' | 'searchCustomizationMarketplace' | 'listCustomizationInstallations' | 'prepareCustomizationInstallation' | 'applyCustomizationInstallation' | 'recoverCustomizationInstallations' | 'addMcpServerConfiguration'>;
+
+export interface IAgentHostCustomizationMarketplaceTarget {
+	readonly connection: IAgentConnection;
+	readonly connectionAuthority: string;
+	readonly onDidChange: Event<void>;
+}
+
 export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements ICustomizationMarketplaceInstallProvider, ICustomizationMarketplaceSearchProvider, ICustomizationMarketplaceManagementProvider, ICustomizationMcpConfigurationProvider, ICustomizationPluginInstallProvider {
+	private readonly agentHostService: MarketplaceConnection;
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	private readonly _onDidChangeMarketplaces = this._register(new Emitter<void>());
 	private readonly receiptInstallations = new ResourceMap<readonly IRecordedCustomizationMarketplaceResource[]>();
@@ -70,7 +79,8 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	constructor(
 		private readonly providerId: string,
 		private readonly resolveAuthentication: () => Promise<boolean>,
-		@IAgentHostService private readonly agentHostService: IAgentHostService,
+		private readonly target: IAgentHostCustomizationMarketplaceTarget | undefined,
+		@IAgentHostService agentHostService: IAgentHostService,
 		@IAgentHostConnectionsService private readonly agentHostConnectionsService: IAgentHostConnectionsService,
 		@IAgentHostCustomizationService private readonly agentHostCustomizationService: IAgentHostCustomizationService,
 		@IDialogService private readonly dialogService: IDialogService,
@@ -83,22 +93,22 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		@IMcpGalleryManifestService mcpGalleryManifestService: IMcpGalleryManifestService,
 	) {
 		super();
+		this.agentHostService = target ? target.connection : agentHostService;
 		// Fires only when the registry's address or version changes.
 		this._register(mcpGalleryManifestService.onDidChangeMcpGalleryManifest(() => {
 			this.registryNames = new Map();
 			this._onDidChange.fire();
 		}));
+		const hostChanged = target?.onDidChange ?? Event.any(agentHostService.onAgentHostStart, Event.map(agentHostService.onAgentHostExit, () => undefined));
 		this.onDidChange = Event.any(
 			this._onDidChange.event,
 			this.agentHostCustomizationService.onDidChangeCustomizations,
-			this.agentHostService.onAgentHostStart,
-			Event.map(this.agentHostService.onAgentHostExit, () => undefined),
-			Event.fromObservableLight(this.agentPluginService.plugins),
+			hostChanged,
+			...(target ? [] : [Event.fromObservableLight(this.agentPluginService.plugins)]),
 		);
 		this.onDidChangeMarketplaces = Event.any(
 			this._onDidChangeMarketplaces.event,
-			this.agentHostService.onAgentHostStart,
-			Event.map(this.agentHostService.onAgentHostExit, () => undefined),
+			hostChanged,
 		);
 	}
 
@@ -109,6 +119,9 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 
 	getInstallUnavailableMessage(resource: ICustomizationMarketplaceResource): string | undefined {
 		const installation = resource.installation;
+		if (this.target && installation?.kind !== 'providerPlugin' && installation?.kind !== 'configuredPlugin') {
+			return localize('agentHost.customizationInstall.remoteUnsupported', "The selected remote agent does not support installing this customization.");
+		}
 		if (installation?.kind === 'providerCatalog') {
 			return this.unavailableCatalogItems.get(installation.selectionId);
 		}
@@ -380,6 +393,12 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 
 	async install(sessionResource: URI, resource: ICustomizationMarketplaceResource, token: CancellationToken): Promise<void> {
 		this.throwIfCancelled(token);
+		if (this.target) {
+			const unavailable = this.getInstallUnavailableMessage(resource);
+			if (unavailable) {
+				throw new Error(unavailable);
+			}
+		}
 		const installation = resource.installation;
 		if (installation?.kind === 'providerCatalog') {
 			if (!await this.resolveAuthentication()) {
@@ -839,6 +858,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 				this.associatePluginCatalogResource(plugin);
 			}
 			const resource = this.catalogAssociations.get(installationId);
+			const uri = plugin?.uri ?? (this.target ? installation.resource : undefined);
 			const uninstallUnavailableMessage = (!installation.marketplace && !installation.directSourceId || matchCounts.get(installationId) !== 1)
 				? localize('agentHost.customizationInstall.pluginRemovalIdentityUnavailable', "Uninstall is unavailable because the runtime has not reported a unique plugin installation identity. Refresh the plugin inventory and try again.")
 				: undefined;
@@ -847,7 +867,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 				resource: resource ?? toPluginMarketplaceResource(installation, this.logService, plugin),
 				state: {
 					kind: 'installed',
-					target: { kind: 'plugin', name: plugin?.copilotCliInstallation?.name ?? installation.name, ...(plugin ? { uri: plugin.uri } : {}) },
+					target: { kind: 'plugin', name: plugin?.copilotCliInstallation?.name ?? installation.name, ...(uri ? { uri } : {}) },
 					...(uninstallUnavailableMessage ? { uninstallUnavailableMessage } : {}),
 				},
 			});
@@ -856,6 +876,9 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	}
 
 	private findDiscoveredPlugin(installation: IAgentPluginInstallation): IAgentPlugin | undefined {
+		if (this.target) {
+			return undefined;
+		}
 		if (!installation.marketplace && !installation.directSourceId) {
 			return undefined;
 		}
@@ -902,10 +925,15 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	private getBackendSession(sessionResource: URI): URI {
 		const identity = this.agentHostConnectionsService.resolveSessionResourceIdentity(sessionResource);
 		if (!identity) {
+			if (this.target) {
+				throw new Error(localize('agentHost.customizationInstall.remoteSessionUnavailable', "The selected remote Agent Host session is unavailable."));
+			}
 			return sessionResource;
 		}
-		if (identity.connectionAuthority !== AMBIENT_AGENT_HOST_AUTHORITY) {
-			throw new Error(localize('agentHost.customizationInstall.sessionUnavailable', "The selected local Agent Host session is unavailable."));
+		if (identity.connectionAuthority !== (this.target?.connectionAuthority ?? AMBIENT_AGENT_HOST_AUTHORITY)) {
+			throw new Error(this.target
+				? localize('agentHost.customizationInstall.wrongConnection', "The selected Agent Host session belongs to another connection.")
+				: localize('agentHost.customizationInstall.sessionUnavailable', "The selected local Agent Host session is unavailable."));
 		}
 		return identity.backendSession;
 	}
