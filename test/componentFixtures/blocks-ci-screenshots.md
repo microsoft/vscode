@@ -49,7 +49,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/03b0a2b0bbb0f4c8bb71b03e9e89f40ec638856278b4cfbc9b3b0ecd5bbd0f7e)
 
 #### chat/widget/chatWidget/PendingMessages/SystemNotification/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/b2a8bd086e9cdf230f1d27b9ed6e298ca5a20b01c8996e95d50fabd752147259)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/851c4fa26ce8a35c59be03597c623c839722086a951721c065e7d159a791dce4)
 
 #### comments/commentTree/CommentTreeMetadataZoomed/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/6d5495edd4ecfab4d2f0e0ee8788176703ca726388ac1b9e683514c99de21d7a)
