@@ -200,8 +200,15 @@ export function answerInputId(clientId: string, runtimeRequestId: string, questi
 	return `ahp-answer:${clientId}:${runtimeRequestId}:${questionId}`;
 }
 
+/** A question's answer box: the pending request, by the runtime's id, and its form field or only question. */
+interface IAnswerBox {
+	readonly requestId: string;
+	readonly questionId: string;
+}
+
 interface ITrackedInput {
 	readonly clientId: string;
+	readonly box: IAnswerBox | undefined;
 	readonly request: NextActionPredictionUpdateInputRequest;
 }
 
@@ -409,7 +416,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (focused(previous?.presence) !== focused(presence)) {
 			const tracked = this._inputs.get(composerInputId(clientId));
 			if (tracked) {
-				this._sendInput(clientId, tracked.request.target, tracked.request.text ?? '', focused(presence), tracked.request.length);
+				this._sendInput(clientId, tracked.box, tracked.request.text ?? '', focused(presence), tracked.request.length);
 			}
 		}
 	}
@@ -418,7 +425,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	updateInput(clientId: string, input: AgentHostNextActionPredictionInput): void {
 		if (input.kind === 'composer') {
 			const presence = this._presence.get(clientId)?.presence;
-			this._sendInput(clientId, 'composer', input.text, !!presence?.clientFocused && !!presence.inputFocused);
+			this._sendInput(clientId, undefined, input.text, !!presence?.clientFocused && !!presence.inputFocused);
 			return;
 		}
 		const runtimeRequestId = this._ahpToRuntime.get(input.requestId);
@@ -428,27 +435,29 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
-	private _sendInput(clientId: string, target: NextActionPredictionUpdateInputRequest['target'], text: string, focused: boolean, length = text.length): void {
-		const inputId = target === 'composer' ? composerInputId(clientId) : answerInputId(clientId, target.requestId, target.questionId);
+	/** Sends the composer's input, or with `box` an answer box's, with its text. */
+	private _sendInput(clientId: string, box: IAnswerBox | undefined, text: string, focused: boolean, length = text.length): void {
+		const inputId = box ? answerInputId(clientId, box.requestId, box.questionId) : composerInputId(clientId);
 		// Versions only grow for the connection's life, across bridges: a relaunched session's start below the old one's would be ignored.
 		this._lastVersion = Math.max(this._lastVersion + 1, Date.now());
+		const where = box ? { requestId: box.requestId, questionId: box.questionId } : {};
 		const request: NextActionPredictionUpdateInputRequest = {
 			inputId,
 			version: this._lastVersion,
-			target,
+			...where,
 			length,
 			focused,
 			...(length > 0 ? { text } : {}),
 		};
 		if (length > 0) {
-			this._inputs.set(inputId, { clientId, request: { ...request, ...(text ? { text } : {}) } });
+			this._inputs.set(inputId, { clientId, box, request: { ...request, ...(text ? { text } : {}) } });
 		} else {
 			this._inputs.delete(inputId);
 		}
 		if (!this.served) {
 			// Nothing may be sent now, but the runtime keeps the last text it got until a newer update: withdrawn once.
 			if (this._textHeld.delete(inputId)) {
-				this._updateInput({ inputId, version: this._lastVersion, target, length: 0, focused: false });
+				this._updateInput({ inputId, version: this._lastVersion, ...where, length: 0, focused: false });
 			}
 			return;
 		}
@@ -475,9 +484,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			return;
 		}
 		for (const tracked of [...this._inputs.values()]) {
-			const target = tracked.request.target;
-			if (target !== 'composer' && target.requestId === runtimeRequestId) {
-				this._sendInput(tracked.clientId, target, '', false, 0);
+			if (tracked.box?.requestId === runtimeRequestId) {
+				this._sendInput(tracked.clientId, tracked.box, '', false, 0);
 			}
 		}
 	}
@@ -486,7 +494,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	clientDisconnected(clientId: string): void {
 		for (const tracked of [...this._inputs.values()]) {
 			if (tracked.clientId === clientId) {
-				this._sendInput(clientId, tracked.request.target, '', false, 0);
+				this._sendInput(clientId, tracked.box, '', false, 0);
 			}
 		}
 		this.updatePresence(clientId, undefined);
@@ -495,7 +503,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** After the state changed: the inputs as they now may be sent. */
 	private _resendInputs(): void {
 		for (const tracked of [...this._inputs.values()]) {
-			this._sendInput(tracked.clientId, tracked.request.target, tracked.request.text ?? '', tracked.request.focused, tracked.request.length);
+			this._sendInput(tracked.clientId, tracked.box, tracked.request.text ?? '', tracked.request.focused, tracked.request.length);
 		}
 	}
 

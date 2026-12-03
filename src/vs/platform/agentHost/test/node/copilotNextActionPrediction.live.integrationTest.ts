@@ -608,8 +608,8 @@ class LiveHost {
 			notes.redraft = { id: redraft.id, text: redraft.text, continues: redraft.continues };
 			assert.deepStrictEqual({ inputId: redraft.continues?.inputId, text: redraft.continues?.text }, { inputId: composerInputId(WINDOW), text: typed });
 			const inputs = host.agent.observer.callsOf('updateInput', since);
-			assert.deepStrictEqual(inputs.map(c => ({ inputId: c.params.inputId, text: c.params.text, length: c.params.length, focused: c.params.focused, target: c.params.target, outcome: c.outcome })).slice(0, 1),
-				[{ inputId: composerInputId(WINDOW), text: typed, length: typed.length, focused: true, target: 'composer', outcome: 'ok' }]);
+			assert.deepStrictEqual(inputs.map(c => ({ inputId: c.params.inputId, text: c.params.text, length: c.params.length, focused: c.params.focused, requestId: c.params.requestId, outcome: c.outcome })).slice(0, 1),
+				[{ inputId: composerInputId(WINDOW), text: typed, length: typed.length, focused: true, requestId: undefined, outcome: 'ok' }]);
 
 			// The decision prompts show what VS Code reported: the typed text.
 			const prompts = decisionPrompts(host.napHome, a.sdkSessionId).join('\n');

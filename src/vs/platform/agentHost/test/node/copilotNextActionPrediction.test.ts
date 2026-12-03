@@ -183,8 +183,8 @@ suite('CopilotNextActionPrediction', () => {
 		const count = session.inputs.length;
 		bridge.settleRequest('rt-1');
 		bridge.settleRequest('rt-unknown');
-		assert.deepStrictEqual(session.inputs.slice(count).map(i => ({ target: i.target, length: i.length, text: i.text, focused: i.focused })), [
-			{ target: { requestId: 'rt-1', questionId: 'color' }, length: 0, text: undefined, focused: false },
+		assert.deepStrictEqual(session.inputs.slice(count).map(i => ({ requestId: i.requestId, questionId: i.questionId, length: i.length, text: i.text, focused: i.focused })), [
+			{ requestId: 'rt-1', questionId: 'color', length: 0, text: undefined, focused: false },
 		]);
 	});
 
@@ -309,7 +309,7 @@ suite('CopilotNextActionPrediction', () => {
 		]);
 
 		bridge.updateInput('client-a', { kind: 'answer', requestId: 'ahp-1', questionId: 'color', text: 'blu' });
-		assert.deepStrictEqual(session.inputs.at(-1)?.target, { requestId: 'rt-1', questionId: 'color' });
+		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-answer:client-a:rt-1:color', version: session.inputs.at(-1)!.version, requestId: 'rt-1', questionId: 'color', length: 3, focused: true, text: 'blu' });
 	});
 
 	test('an answer waits for its used report, and gives up after a second', async () => {
@@ -352,7 +352,7 @@ suite('CopilotNextActionPrediction', () => {
 		assert.ok(session.inputs[1].version > session.inputs[0].version);
 
 		bridge.clientDisconnected('a');
-		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, target: 'composer', length: 0, focused: false });
+		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-draft:a', version: session.inputs.at(-1)!.version, length: 0, focused: false });
 	});
 
 	test('re-sends the composer when its focus changes, and empties it when its window goes', () => {
