@@ -11,6 +11,13 @@ import { MarkdownPreviewLineDiffProvider } from '../preview/lineDiff';
 import { navigateDiffSession } from '../preview/previewManager';
 
 suite('Markdown preview diff navigation', () => {
+	test('exposes custom editor diff navigation direction values at runtime', () => {
+		assert.deepStrictEqual([
+			vscode.CustomEditorDiffChangeDirection.Next,
+			vscode.CustomEditorDiffChangeDirection.Previous,
+		], [1, 2]);
+	});
+
 	test('chooses next and previous stops with wraparound and rounded top lines', () => {
 		const stops = [
 			{ originalLine: 0, modifiedLine: 2 },

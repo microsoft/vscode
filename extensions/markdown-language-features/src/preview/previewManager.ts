@@ -345,10 +345,11 @@ export class MarkdownPreviewManager extends Disposable implements vscode.Webview
 	/** Navigates to the next or previous change in a side-by-side Markdown diff. */
 	public navigateCustomTextEditorDiffChange(
 		webviewPanel: vscode.WebviewPanel,
-		direction: 'next' | 'previous',
+		direction: vscode.CustomEditorDiffChangeDirection,
 		token: vscode.CancellationToken,
 	): Promise<void> {
-		return navigateDiffSession(this.#diffSessions.get(webviewPanel), direction, token);
+		const navigationDirection = direction === vscode.CustomEditorDiffChangeDirection.Next ? 'next' : 'previous';
+		return navigateDiffSession(this.#diffSessions.get(webviewPanel), navigationDirection, token);
 	}
 
 	#resolveCustomTextEditor(

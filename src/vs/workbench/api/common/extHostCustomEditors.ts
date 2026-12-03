@@ -410,7 +410,10 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 			return;
 		}
 
-		await entry.provider.navigateCustomTextEditorDiffChange(panel, direction, token);
+		const apiDirection = direction === 'next'
+			? extHostTypes.CustomEditorDiffChangeDirection.Next
+			: extHostTypes.CustomEditorDiffChangeDirection.Previous;
+		await entry.provider.navigateCustomTextEditorDiffChange(panel, apiDirection, token);
 	}
 
 	async $resolveCustomEditorInlineDiff(
