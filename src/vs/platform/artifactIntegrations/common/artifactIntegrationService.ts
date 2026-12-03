@@ -34,10 +34,17 @@ interface IModelEntry {
 	references: number;
 }
 
+interface ISessionEntry {
+	/** Settles once the session has loaded. */
+	readonly promise: Promise<IReference<IObservable<ArtifactSessionState>>>;
+	references: number;
+}
+
 export class ArtifactIntegrationService extends Disposable implements IArtifactIntegrationAccess {
 	readonly ledger: ArtifactIntegrationStore;
 	private readonly executor: ArtifactExecutionService;
 	private readonly models = new Map<string, IModelEntry>();
+	private readonly sessions = new Map<string, ISessionEntry>();
 	/** Whether sessions are archived, as read before restoring their bindings or as the runtime reported since. */
 	private readonly archivedSessions = new Map<string, boolean>();
 	private readonly lifetimeToken = this._register(new CancellationTokenSource());
@@ -266,10 +273,54 @@ export class ArtifactIntegrationService extends Disposable implements IArtifactI
 		}
 	}
 
-	private async createModel(session: string, artifactId: string): Promise<ArtifactModel> {
+	/**
+	 * Acquires a session once for all of its artifact models. Every acquisition from the runtime observes the session
+	 * on its own, so a session with hundreds of artifacts would otherwise add a listener, and recompute its artifacts
+	 * on every change, per artifact.
+	 */
+	private async acquireSession(session: string): Promise<IReference<IObservable<ArtifactSessionState>>> {
+		let entry = this.sessions.get(session);
+		if (!entry) {
+			entry = { promise: this.loadSession(session), references: 0 };
+			this.sessions.set(session, entry);
+		}
+		entry.references++;
+		const current = entry;
+		const release = toDisposable(() => {
+			if (--current.references === 0 && this.sessions.get(session) === current) {
+				this.sessions.delete(session);
+				void current.promise.then(reference => reference.dispose(), () => { /* Loading disposed the reference. */ });
+			}
+		});
+		try {
+			const reference = await current.promise;
+			return { object: reference.object, dispose: () => release.dispose() };
+		} catch (error) {
+			// The next acquisition loads the session again.
+			if (this.sessions.get(session) === current) {
+				this.sessions.delete(session);
+			}
+			release.dispose();
+			throw error;
+		}
+	}
+
+	private async loadSession(session: string): Promise<IReference<IObservable<ArtifactSessionState>>> {
 		const reference = await this.runtime.acquireSession(session);
+		try {
+			await waitForState(reference.object, value => value.availability.kind !== 'loading', undefined, this.lifetimeToken.token);
+			return reference;
+		} catch (error) {
+			reference.dispose();
+			throw error;
+		}
+	}
+
+	private async createModel(session: string, artifactId: string): Promise<ArtifactModel> {
+		const reference = await this.acquireSession(session);
 		let sessionState: ArtifactSessionState;
 		try {
+			// The session has loaded, but can be loading again, such as while its host reconnects.
 			sessionState = await waitForState(reference.object, value => value.availability.kind !== 'loading', undefined, this.lifetimeToken.token);
 		} catch (error) {
 			reference.dispose();
