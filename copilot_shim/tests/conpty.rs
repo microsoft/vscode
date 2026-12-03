@@ -357,6 +357,28 @@ impl ConPtyProcess {
 		code as i32
 	}
 
+	/// Waits for the process to exit, then closes the pseudoconsole and reads its remaining output, so the transcript
+	/// also has what the process printed after the last [`Self::wait_for`].
+	fn wait_for_exit_and_output(&mut self) -> i32 {
+		let code = self.wait_for_exit();
+		self.input.take();
+		self.pseudo_console.take();
+		let deadline = Instant::now() + IO_TIMEOUT;
+		loop {
+			let remaining = deadline.saturating_duration_since(Instant::now());
+			match self.receiver.recv_timeout(remaining) {
+				Ok(ReaderEvent::Data(bytes)) => self.transcript.extend(bytes),
+				Ok(ReaderEvent::Closed) | Err(RecvTimeoutError::Disconnected) => return code,
+				Ok(ReaderEvent::Failed(error)) => {
+					self.fail(&format!("read ConPTY output failed: {error}"))
+				}
+				Err(RecvTimeoutError::Timeout) => {
+					self.fail("ConPTY output did not close after the process exited")
+				}
+			}
+		}
+	}
+
 	fn transcript(&self) -> &[u8] {
 		&self.transcript
 	}
@@ -556,18 +578,20 @@ fn windows_conpty_waits_for_enter_after_a_failure_only_when_vs_code_asks() {
 
 	// Without the variable the shim exits on its own; if it waited for Enter, this would time out.
 	let mut quiet = ConPtyProcess::spawn(&[], cli_path.as_os_str(), &working_directory, &[]);
-	let quiet_exit = quiet.wait_for_exit();
+	let quiet_exit = quiet.wait_for_exit_and_output();
 
 	assert_eq!(
 		(
 			contains_bytes(waiting.transcript(), b"exited with code 1."),
 			still_waiting,
 			waiting_exit,
+			contains_bytes(quiet.transcript(), WAIT_ON_ERROR_PROMPT),
 			quiet_exit,
 		),
-		(true, true, 1, 1),
-		"ConPTY transcript:\n{}",
-		String::from_utf8_lossy(waiting.transcript())
+		(true, true, 1, false, 1),
+		"waiting transcript:\n{}\nquiet transcript:\n{}",
+		String::from_utf8_lossy(waiting.transcript()),
+		String::from_utf8_lossy(quiet.transcript())
 	);
 }
 
@@ -592,8 +616,9 @@ fn windows_conpty_ctrl_c_in_the_cli_closes_without_waiting() {
 	);
 	process.wait_for(b"CLI_READY");
 	process.write(&[3]);
-	// The shim exits on its own; if it waited for Enter, this would time out.
-	let exit_code = process.wait_for_exit();
+	// The shim exits on its own; if it waited for Enter, this would time out. Reading the output after it exits also
+	// catches a prompt that the shim shows without waiting.
+	let exit_code = process.wait_for_exit_and_output();
 
 	assert_eq!(
 		(
