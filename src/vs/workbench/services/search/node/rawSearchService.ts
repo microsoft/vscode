@@ -8,7 +8,7 @@ import { CancelablePromise, createCancelablePromise } from '../../../../base/com
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { canceled } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { createItemsByFuzzyScoreComparator, FuzzyScorerCache, IItemAccessor, prepareQuery } from '../../../../base/common/fuzzyScorer.js';
+import { createItemsByFuzzyScoreComparator, IItemAccessor, prepareQuery } from '../../../../base/common/fuzzyScorer.js';
 import { revive } from '../../../../base/common/marshalling.js';
 import { basename, dirname, join, sep } from '../../../../base/common/path.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -166,9 +166,8 @@ export class SearchService implements IRawSearchService {
 				});
 		});
 
-		let cache: Cache;
 		if (config.cacheKey) {
-			cache = this.getOrCreateCache(config.cacheKey);
+			const cache = this.getOrCreateCache(config.cacheKey);
 			const cacheRow: ICacheRow = {
 				promise: allResultsPromise,
 				event: emitter.event,
@@ -185,9 +184,8 @@ export class SearchService implements IRawSearchService {
 		}
 
 		return allResultsPromise.then(([result, results]) => {
-			const scorerCache: FuzzyScorerCache = cache ? cache.scorerCache : Object.create(null);
 			const sortSW = (typeof config.maxResults !== 'number' || config.maxResults > 0) && StopWatch.create(false);
-			return this.sortResults(config, results, scorerCache, token)
+			return this.sortResults(config, results, token)
 				.then<[ISerializedSearchSuccess, IRawFileMatch[]]>(sortedResults => {
 					// sortingTime: -1 indicates a "sorted" search that was not sorted, i.e. populating the cache when quickaccess is opened.
 					// Contrasting with findFiles which is not sorted and will have sortingTime: undefined
@@ -227,7 +225,7 @@ export class SearchService implements IRawSearchService {
 		if (cached) {
 			return cached.then(([result, results, cacheStats]) => {
 				const sortSW = StopWatch.create(false);
-				return this.sortResults(config, results, cache.scorerCache, token)
+				return this.sortResults(config, results, token)
 					.then<[ISerializedSearchSuccess, IRawFileMatch[]]>(sortedResults => {
 						const sortingTime = sortSW.elapsed();
 						const stats: IFileSearchStats = {
@@ -253,13 +251,13 @@ export class SearchService implements IRawSearchService {
 		return undefined;
 	}
 
-	private sortResults(config: IFileQuery, results: IRawFileMatch[], scorerCache: FuzzyScorerCache, token?: CancellationToken): Promise<IRawFileMatch[]> {
+	private sortResults(config: IFileQuery, results: IRawFileMatch[], token?: CancellationToken): Promise<IRawFileMatch[]> {
 		// we use the same compare function that is used later when showing the results using fuzzy scoring
 		// this is very important because we are also limiting the number of results by config.maxResults
 		// and as such we want the top items to be included in this result set if the number of items
 		// exceeds config.maxResults.
 		const query = prepareQuery(config.filePattern || '');
-		const compare = createItemsByFuzzyScoreComparator(query, true, FileMatchItemAccessor, scorerCache);
+		const compare = createItemsByFuzzyScoreComparator(query, true, FileMatchItemAccessor);
 
 		const maxResults = typeof config.maxResults === 'number' ? config.maxResults : DEFAULT_MAX_SEARCH_RESULTS;
 		return arrays.topAsync(results, compare, maxResults, 10000, token);
@@ -413,8 +411,6 @@ interface ICacheRow {
 class Cache {
 
 	resultsToSearchCache: { [searchValue: string]: ICacheRow } = Object.create(null);
-
-	scorerCache: FuzzyScorerCache = Object.create(null);
 }
 
 const FileMatchItemAccessor = new class implements IItemAccessor<IRawFileMatch> {
