@@ -9,10 +9,12 @@ import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IAccessibleViewService } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { Action2 } from '../../../../../platform/actions/common/actions.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { ISessionPortItem, ISessionPorts, ISessionPortsService, SessionPortOperationResult, SessionPortsState } from '../../../../../workbench/contrib/sessions/common/sessionPorts.js';
@@ -23,7 +25,7 @@ import { ISessionHost, ISessionHostService } from '../../../../../workbench/serv
 import { ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { OpenSessionDesktopAction, ViewSessionDesktopAction } from '../../browser/sessionDesktop.contribution.js';
-import { SessionDesktopEditor, SessionDesktopEditorInput } from '../../browser/sessionDesktopEditor.js';
+import { SESSION_DESKTOP_ENABLED_SETTING, SessionDesktopEditor, SessionDesktopEditorInput } from '../../browser/sessionDesktopEditor.js';
 import { SessionDesktopViewer, SessionDesktopViewerState } from '../../browser/sessionDesktopViewer.js';
 
 class TestRfb extends EventTarget {
@@ -82,12 +84,18 @@ function portsService(ports: ISessionPorts): ISessionPortsService {
 	return { _serviceBrand: undefined, current: constObservable(ports), registerProvider: () => Disposable.None };
 }
 
+function setDesktopEnabled(configuration: TestConfigurationService, enabled: boolean): void {
+	configuration.setUserConfiguration(SESSION_DESKTOP_ENABLED_SETTING, enabled);
+	configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === SESSION_DESKTOP_ENABLED_SETTING }));
+}
+
 suite('SessionDesktopEditor', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** Creates a Desktop editor for the ports, whose session has the given status, in a container added to the window. */
-	function createEditor(ports: ISessionPorts, sessionStatus = SessionStatus.Completed) {
-		const instantiationService = workbenchInstantiationService(undefined, store);
+	function createEditor(ports: ISessionPorts, sessionStatus = SessionStatus.Completed, enabled = true) {
+		const configuration = new TestConfigurationService({ [SESSION_DESKTOP_ENABLED_SETTING]: enabled });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
 		instantiationService.stub(ISessionPortsService, portsService(ports));
 		instantiationService.stub(IAccessibleViewService, new class extends mock<IAccessibleViewService>() { }());
 		const session = new class extends mock<ISession>() {
@@ -126,8 +134,42 @@ suite('SessionDesktopEditor', () => {
 		const parent = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		store.add({ dispose: () => parent.remove() });
 		editor.create(parent);
-		return { editor, parent, rfbs, session, stoppedSessions };
+		return { editor, parent, rfbs, session, stoppedSessions, configuration };
 	}
+
+	test('connects only while the setting is on, and disconnects when it is turned off', async () => {
+		const ports = new TestSessionPorts('environment-1');
+		const desktop: ISessionPortItem = { portsId: ports.id, port: 6080, url: 'https://desktop.example/' };
+		ports.state.set({ kind: 'loaded', ports: [desktop] }, undefined);
+		const { editor, parent, rfbs, configuration } = createEditor(ports, SessionStatus.Completed, false);
+		const input = store.add(new SessionDesktopEditorInput());
+		await editor.setInput(input, undefined, {}, CancellationToken.None);
+		const button = parent.querySelector<HTMLElement>('.session-desktop-editor-toolbar .monaco-button')!;
+		const control = parent.querySelector<HTMLElement>('.session-desktop-editor-control')!;
+		const screen = parent.querySelector<HTMLElement>('.session-desktop-editor-screen')!;
+		const snapshot = () => ({
+			status: editor.status,
+			buttons: [button, control].filter(element => !element.hidden).map(element => element.textContent),
+			screenShown: !screen.hidden,
+			viewers: rfbs.map(rfb => ({ url: rfb.url, disconnectCount: rfb.disconnectCount })),
+		});
+
+		const off = snapshot();
+		setDesktopEnabled(configuration, true);
+		await timeout(0);
+		rfbs[0].dispatchEvent(new CustomEvent('connect'));
+		const on = snapshot();
+		setDesktopEnabled(configuration, false);
+		const turnedOff = snapshot();
+		editor.clearInput();
+
+		const offStatus = 'The Desktop tab is turned off. Turn on the sessions.sessionDesktop.enabled setting to show the desktop of the current session.';
+		assert.deepStrictEqual({ off, on, turnedOff }, {
+			off: { status: offStatus, buttons: [], screenShown: false, viewers: [] },
+			on: { status: 'Showing the desktop. Input is not sent to it.', buttons: ['Reconnect', 'Take Control'], screenShown: true, viewers: [{ url: 'wss://desktop.example/', disconnectCount: 0 }] },
+			turnedOff: { status: offStatus, buttons: [], screenShown: false, viewers: [{ url: 'wss://desktop.example/', disconnectCount: 1 }] },
+		});
+	});
 
 	test('offers to forward port 6080, shows its desktop once forwarded, and disconnects when it is no longer forwarded', async () => {
 		const ports = new TestSessionPorts('environment-1');
@@ -237,12 +279,13 @@ suite('SessionDesktopEditor', () => {
 		});
 	});
 
-	test('the Desktop entry and View Desktop open one Desktop tab, View Desktop only for port 6080 of the current session', async () => {
+	test('the Desktop entry and View Desktop open one Desktop tab while the setting is on, View Desktop only for port 6080 of the current session', async () => {
 		const ports = new TestSessionPorts('environment-1');
 		const desktop: ISessionPortItem = { portsId: ports.id, port: 6080, url: 'https://desktop.example/' };
 		const other: ISessionPortItem = { portsId: ports.id, port: 3000, url: 'https://app.example/' };
 		ports.state.set({ kind: 'loaded', ports: [other, desktop] }, undefined);
-		const instantiationService = workbenchInstantiationService(undefined, store);
+		const configuration = new TestConfigurationService({ [SESSION_DESKTOP_ENABLED_SETTING]: false });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
 		instantiationService.stub(ISessionPortsService, portsService(ports));
 		const editors: EditorInput[] = [];
 		const opened: { readonly input: EditorInput; readonly options: IEditorOptions | undefined }[] = [];
@@ -270,15 +313,22 @@ suite('SessionDesktopEditor', () => {
 		const run = (action: Action2, arg?: unknown) => instantiationService.invokeFunction(accessor => action.run(accessor, arg));
 
 		await run(new OpenSessionDesktopAction());
+		await run(new ViewSessionDesktopAction(), desktop);
+		const openedWhileOff = opened.length;
+		setDesktopEnabled(configuration, true);
+		await run(new OpenSessionDesktopAction());
 		await run(new OpenSessionDesktopAction());
 		await run(new ViewSessionDesktopAction(), other);
 		await run(new ViewSessionDesktopAction(), { ...desktop, portsId: 'environment-2' });
 		await run(new ViewSessionDesktopAction(), desktop);
 
-		assert.deepStrictEqual(opened.map(({ input, options }) => ({ desktopTab: input instanceof SessionDesktopEditorInput, sameTab: input === editors[0], pinned: options?.pinned })), [
-			{ desktopTab: true, sameTab: true, pinned: true },
-			{ desktopTab: true, sameTab: true, pinned: true },
-			{ desktopTab: true, sameTab: true, pinned: true },
-		]);
+		assert.deepStrictEqual({ openedWhileOff, opened: opened.map(({ input, options }) => ({ desktopTab: input instanceof SessionDesktopEditorInput, sameTab: input === editors[0], pinned: options?.pinned })) }, {
+			openedWhileOff: 0,
+			opened: [
+				{ desktopTab: true, sameTab: true, pinned: true },
+				{ desktopTab: true, sameTab: true, pinned: true },
+				{ desktopTab: true, sameTab: true, pinned: true },
+			],
+		});
 	});
 });

@@ -18,10 +18,12 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IAccessibleViewService } from '../../../../platform/accessibility/browser/accessibleView.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -36,6 +38,9 @@ import { IEditorGroup } from '../../../../workbench/services/editor/common/edito
 import { ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { SESSION_DESKTOP_CONTROL_PORT, SESSION_DESKTOP_PORT, SessionDesktopViewer, SessionDesktopViewerState } from './sessionDesktopViewer.js';
+
+/** Whether the Desktop tab can be opened, and connects to the desktop of the current session. Off by default. */
+export const SESSION_DESKTOP_ENABLED_SETTING = 'sessions.sessionDesktop.enabled';
 
 export const SessionDesktopEditorFocusedContext = new RawContextKey<boolean>('sessionDesktopEditorFocused', false, localize('sessionDesktopEditorFocused', "Whether focus is in the Desktop editor."));
 
@@ -148,6 +153,7 @@ export class SessionDesktopEditor extends EditorPane {
 		@IAccessibleViewService private readonly accessibleViewService: IAccessibleViewService,
 		@ISessionHostService private readonly sessionHostService: ISessionHostService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super(SessionDesktopEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -209,7 +215,17 @@ export class SessionDesktopEditor extends EditorPane {
 
 		const store = new DisposableStore();
 		this.inputDisposables.value = store;
+		const enabled = observableConfigValue(SESSION_DESKTOP_ENABLED_SETTING, false, this.configurationService);
 		store.add(autorun(reader => {
+			// A Desktop tab restored, or left open, after the setting was turned off doesn't connect.
+			if (!enabled.read(reader)) {
+				this.disconnect();
+				// Also stops a forward that is in progress from connecting when it completes.
+				this.ports = undefined;
+				this.forwarding = false;
+				this.showMessage(localize('sessionDesktopEditor.disabled', "The Desktop tab is turned off. Turn on the {0} setting to show the desktop of the current session.", SESSION_DESKTOP_ENABLED_SETTING), undefined);
+				return;
+			}
 			const ports = this.portsService.current.read(reader);
 			this.update(ports, ports?.state.read(reader));
 		}));

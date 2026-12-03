@@ -7,6 +7,8 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -20,9 +22,9 @@ import { ISessionPortItem, ISessionPortsService, SessionPortsAvailable } from '.
 import { IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
-import { SessionDesktopEditor, SessionDesktopEditorInput, SessionDesktopEditorSerializer } from './sessionDesktopEditor.js';
+import { SESSION_DESKTOP_ENABLED_SETTING, SessionDesktopEditor, SessionDesktopEditorInput, SessionDesktopEditorSerializer } from './sessionDesktopEditor.js';
 import { SessionDesktopEditorAccessibilityHelp, SessionDesktopEditorAccessibleView } from './sessionDesktopEditorAccessibility.js';
-import { SESSION_DESKTOP_PORT } from './sessionDesktopViewer.js';
+import { SESSION_DESKTOP_CONTROL_PORT, SESSION_DESKTOP_PORT } from './sessionDesktopViewer.js';
 
 export const OPEN_SESSION_DESKTOP_COMMAND_ID = 'workbench.action.agentSessions.openDesktop';
 export const VIEW_SESSION_DESKTOP_COMMAND_ID = 'sessions.ports.viewDesktop';
@@ -30,10 +32,26 @@ export const VIEW_SESSION_DESKTOP_COMMAND_ID = 'sessions.ports.viewDesktop';
 const sessionDesktopWhen = ContextKeyExpr.and(
 	IsSessionsWindowContext,
 	IsAuxiliaryWindowContext.toNegated(),
+	ContextKeyExpr.equals(`config.${SESSION_DESKTOP_ENABLED_SETTING}`, true),
 	SessionPortsAvailable);
 
-/** Activates the Desktop tab of the active group of the main part, or opens one. */
+Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+	properties: {
+		[SESSION_DESKTOP_ENABLED_SETTING]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			markdownDescription: localize('sessions.sessionDesktop.enabled', "Show the desktop of the current session in a Desktop tab of the Agents window, and let you take control of it. Requires a session that can forward ports, such as a cloud sandbox with {0}, and that serves its desktop over VNC on ports {1} and {2}.", '`#chat.agentHost.cloudSandbox.portForwarding.enabled#`', SESSION_DESKTOP_PORT, SESSION_DESKTOP_CONTROL_PORT),
+		},
+	},
+});
+
+/** Activates the Desktop tab of the active group of the main part, or opens one, while {@link SESSION_DESKTOP_ENABLED_SETTING} is on. */
 async function openSessionDesktop(accessor: ServicesAccessor): Promise<void> {
+	if (accessor.get(IConfigurationService).getValue<boolean>(SESSION_DESKTOP_ENABLED_SETTING) !== true) {
+		return;
+	}
 	const editorService = accessor.get(IEditorService);
 	const group = accessor.get(IEditorGroupsService).mainPart.activeGroup;
 	const existing = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => editor instanceof SessionDesktopEditorInput);
