@@ -120,8 +120,7 @@
 .remotes-this-computer-policy,
 .remotes-this-computer-status,
 .remotes-this-computer-failure-title,
-.remotes-this-computer-failure-detail,
-.remotes-this-computer-note {
+.remotes-this-computer-failure-detail {
 	margin: 0;
 }
 
@@ -138,20 +137,22 @@
 }
 
 .remotes-this-computer-policy,
-.remotes-this-computer-failure-detail,
-.remotes-this-computer-note {
+.remotes-this-computer-failure-detail {
 	color: var(--vscode-descriptionForeground);
 }
 
+/* Keeps a line while empty, so progress and sharing messages don't move the content below. */
 .remotes-this-computer-status {
 	display: flex;
 	align-items: flex-start;
 	gap: var(--vscode-spacing-size60);
+	min-height: 1lh;
+	margin-top: var(--vscode-spacing-size80);
 }
 
-/* An empty status takes no space, but stays rendered so that screen readers announce its next text. */
-.remotes-this-computer-status.has-text {
-	margin-top: var(--vscode-spacing-size80);
+.remotes-this-computer-status.replaced {
+	min-height: 0;
+	margin-top: 0;
 }
 
 .remotes-this-computer-status-icon {
@@ -202,13 +203,4 @@
 
 .remotes-this-computer-failure-actions > .monaco-button {
 	width: auto;
-}
-
-.remotes-this-computer-note {
-	margin-top: var(--vscode-spacing-size80);
-}
-
-.remotes-this-computer-history > .codicon {
-	margin-inline-end: var(--vscode-spacing-size40);
-	vertical-align: text-bottom;
 }

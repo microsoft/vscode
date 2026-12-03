@@ -16,11 +16,12 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
-import { GITHUB_ENVIRONMENTS_DOCS_URL, GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { Link } from '../../../../../../platform/opener/browser/link.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { CLOSE_MODAL_EDITOR_COMMAND_ID } from '../../../../../browser/parts/editor/editorCommands.js';
 import { showWindowLogActionId } from '../../../../../services/log/common/logConstants.js';
@@ -77,10 +78,9 @@ export class ThisComputerSection extends Disposable {
 	private readonly failure: HTMLElement;
 	private readonly failureTitle: HTMLElement;
 	private readonly failureDetail: HTMLElement;
-	private readonly history: HTMLElement;
+	private readonly devTunnelAvailable: boolean;
 	private readonly connectLabel = localize('thisComputer.connectFromOtherDevices', "Connect from other devices");
 	private readonly policyText = localize('thisComputer.policyDisabled', "GitHub Environments is disabled by your organization. Contact your administrator.");
-	private readonly historyText = localize('thisComputer.history', "With GitHub Environment, GitHub stores session actions for history.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
@@ -93,8 +93,11 @@ export class ThisComputerSection extends Disposable {
 		@ICommandService private readonly commandService: ICommandService,
 		@IHoverService hoverService: IHoverService,
 		@IPreferencesService preferencesService: IPreferencesService,
+		@IProductService productService: IProductService,
 	) {
 		super();
+		// Remote Tunnel Access only registers its commands when the product configures it, which builds from source don't.
+		this.devTunnelAvailable = !!productService.tunnelApplicationConfig && !!productService.tunnelApplicationName;
 		const state = this._register(instantiationService.createInstance(RemoteConnectionsState));
 		this.sharing = this._register(instantiationService.createInstance(RemoteConnectionsSharing, state, () => commandService.executeCommand(TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID), 'remotesEditor'));
 
@@ -136,7 +139,7 @@ export class ThisComputerSection extends Disposable {
 			title: localize('thisComputer.viewManagedSetting', "View the Organization-Managed GitHub Environments Setting"),
 		}, { opener: () => { void preferencesService.openSettings({ query: `@id:${GitHubEnvironmentsEnabledSettingId}` }); } }));
 
-		// Stays rendered while empty, so screen readers announce later changes.
+		// Stays rendered while empty, so screen readers announce later changes, and keeps its line so the content below doesn't move.
 		this.status = dom.append(this.domNode, dom.$('p.remotes-this-computer-status', { role: 'status' }));
 		this.statusIcon = dom.append(this.status, dom.$('span.remotes-this-computer-status-icon', { 'aria-hidden': 'true' }));
 		this.statusText = dom.append(this.status, dom.$('span.remotes-this-computer-status-text'));
@@ -162,15 +165,6 @@ export class ThisComputerSection extends Disposable {
 			href: '#',
 		}, { opener: () => { void this.openSharingLog(); } }));
 
-		const note = dom.append(this.domNode, dom.$('p.remotes-this-computer-note'));
-		this.history = dom.append(note, dom.$('span.remotes-this-computer-history'));
-		dom.append(this.history, renderIcon(Codicon.info)).setAttribute('aria-hidden', 'true');
-		dom.append(this.history, dom.$('span', undefined, `${this.historyText} `));
-		this._register(instantiationService.createInstance(Link, note, {
-			label: localize('thisComputer.learnMore', "Learn More"),
-			href: GITHUB_ENVIRONMENTS_DOCS_URL,
-		}, {}));
-
 		this._register(this.sharing.onDidChange(() => this.update()));
 		this.update();
 	}
@@ -187,8 +181,6 @@ export class ThisComputerSection extends Disposable {
 			...(this.policy.hidden ? [] : [this.policyText]),
 			...(this.statusText.textContent ? [this.statusText.textContent] : []),
 			...(this.failure.hidden ? [] : [this.failureTitle.textContent ?? '', this.failureDetail.textContent ?? '']),
-			...(this.history.hidden ? [] : [this.historyText]),
-			localize('thisComputer.accessibleLearnMore', "Learn More: {0}", GITHUB_ENVIRONMENTS_DOCS_URL),
 		].join('\n');
 	}
 
@@ -227,7 +219,9 @@ export class ThisComputerSection extends Disposable {
 		if (availability !== 'unavailable' || shown === 'githubEnvironment') {
 			methods.push('githubEnvironment');
 		}
-		methods.push('devTunnel');
+		if (this.devTunnelAvailable || shown === 'devTunnel') {
+			methods.push('devTunnel');
+		}
 		const itemsKey = `${methods.join(',')}:${availability}`;
 		const hadFocus = itemsKey !== this.itemsKey && this.radio.optionElements.some(element => dom.isActiveElement(element));
 		if (itemsKey !== this.itemsKey) {
@@ -278,7 +272,6 @@ export class ThisComputerSection extends Disposable {
 			this.statusIcon.appendChild(renderIcon(icon));
 		}
 		this.statusText.textContent = text;
-		this.status.classList.toggle('has-text', !!text);
 		this.status.classList.toggle('sharing', icon === Codicon.radioTower);
 
 		// A failure no longer applies once its choice takes effect later, for example after choosing it in the Remote Connections menu.
@@ -288,6 +281,8 @@ export class ThisComputerSection extends Disposable {
 		}
 		const failure = this.lastFailure;
 		this.failure.hidden = !failure;
+		// The failure takes the place of an empty status, so it doesn't leave a blank line above it.
+		this.status.classList.toggle('replaced', !text && !!failure);
 		this.failureTitle.textContent = !failure ? ''
 			: failure.method === 'off' ? localize('thisComputer.stopFailed', "Sharing didn't stop.")
 				: localize('thisComputer.startFailed', "Sharing via {0} didn't start.", methodLabels[failure.method]);
@@ -300,7 +295,6 @@ export class ThisComputerSection extends Disposable {
 		} else {
 			this.radio.domNode.removeAttribute('aria-describedby');
 		}
-		this.history.hidden = !methods.includes('githubEnvironment') || availability === 'policyDisabled' && shown !== 'githubEnvironment';
 	}
 
 	private getItem(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): IRadioOptionItem {

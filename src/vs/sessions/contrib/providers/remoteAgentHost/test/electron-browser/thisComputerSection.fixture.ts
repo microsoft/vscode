@@ -14,6 +14,7 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../../platform/hover/browser/hoverService.js';
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureCondition } from '../../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
@@ -47,6 +48,11 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 			reg.define(IHoverService, HoverService);
 			reg.definePartialInstance(ILayoutService, { getContainer: () => container });
 			reg.definePartialInstance(IQuickInputService, {});
+			// Shipped products configure Remote Tunnel Access, which offers Dev Tunnel.
+			reg.defineInstance(IProductService, new class extends mock<IProductService>() {
+				override readonly tunnelApplicationName = 'code-tunnel';
+				override readonly tunnelApplicationConfig = { authenticationProviders: {}, editorWebUrl: '', extension: { extensionId: 'ms-vscode.remote-server', friendlyName: 'Remote Tunnels' } };
+			}());
 			if (state.failSharing) {
 				reg.definePartialInstance(ICommandService, { executeCommand: async () => { throw new Error('The tunnel service could not be reached.'); } });
 			}

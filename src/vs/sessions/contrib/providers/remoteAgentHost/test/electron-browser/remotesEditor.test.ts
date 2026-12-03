@@ -25,6 +25,7 @@ import { IEditorOptions } from '../../../../../../platform/editor/common/editor.
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IInputOptions, IQuickInputService } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -38,6 +39,7 @@ import { IEditorService } from '../../../../../../workbench/services/editor/comm
 import { showWindowLogActionId } from '../../../../../../workbench/services/log/common/logConstants.js';
 import { IPreferencesService } from '../../../../../../workbench/services/preferences/common/preferences.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
+import { TestProductService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
 import { OPEN_REMOTES_EDITOR_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IsPhoneLayoutContext } from '../../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -120,6 +122,12 @@ suite('RemotesEditor', () => {
 		instantiation.stub(ITelemetryService, telemetry);
 		instantiation.stub(ISSHRemoteAgentHostService, {});
 		instantiation.stub(IPreferencesService, {});
+		// Shipped products configure Remote Tunnel Access; builds from source don't.
+		instantiation.stub(IProductService, {
+			...TestProductService,
+			tunnelApplicationName: 'code-tunnel',
+			tunnelApplicationConfig: { authenticationProviders: {}, editorWebUrl: '', extension: { extensionId: 'ms-vscode.remote-server', friendlyName: 'Remote Tunnels' } },
+		});
 		const tunnel = store.add(new TestRemoteTunnelService());
 		instantiation.stub(IRemoteTunnelService, tunnel);
 		const sharing = new class extends mock<IMissionControlSharingService>() {
@@ -264,6 +272,7 @@ suite('RemotesEditor', () => {
 			});
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
+			container.style.width = '900px';
 			const section = container.querySelector<HTMLElement>('.remotes-this-computer')!;
 			const off = option(container, 'off');
 			off.focus();
@@ -276,26 +285,28 @@ suite('RemotesEditor', () => {
 				options: options(container).map(button => [...button.children].map(child => child.textContent)),
 				optionNames: options(container).map(button => button.getAttribute('aria-label')),
 				arrowKeyFocus: dom.getActiveElement()?.getAttribute('data-sharing-method'),
-				note: section.querySelector('.remotes-this-computer-note')?.textContent,
 				commands: commands.length,
 			};
+			const heights = [section.offsetHeight];
 			option(container, 'devTunnel').click();
 			await timeout(0);
 			const starting = read(container);
+			heights.push(section.offsetHeight);
 			await release.complete();
 			await timeout(0);
-			assert.deepStrictEqual({ before, starting, after: read(container), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
+			heights.push(section.offsetHeight);
+			assert.deepStrictEqual({ before, starting, after: read(container), steadyHeight: heights.every(height => height === heights[0]), commands, accessible: editor.getAccessibilityContent().split('\n\n')[0] }, {
 				before: {
 					selected: 'off', status: '', failure: undefined, name: 'my-workstation',
 					label: 'Connect from other devices', labelsOptions: true,
 					options: [['Off', 'Only this computer'], ['GitHub Environment', 'Preview', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
 					optionNames: ['Off: Only this computer', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
 					arrowKeyFocus: 'githubEnvironment',
-					note: 'With GitHub Environment, GitHub stores session actions for history. Learn More',
 					commands: 0,
 				},
 				starting: { selected: 'devTunnel', status: 'Starting sharing via Dev Tunnel...', failure: undefined },
 				after: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
+				steadyHeight: true,
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				accessible: [
 					'This computer',
@@ -305,8 +316,6 @@ suite('RemotesEditor', () => {
 					'GitHub Environment, Preview: VS Code, browser, and Copilot apps',
 					'Dev Tunnel: VS Code and browser (selected)',
 					'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
-					'With GitHub Environment, GitHub stores session actions for history.',
-					'Learn More: https://aka.ms/vscode-agent-environments',
 				].join('\n'),
 			});
 		});
@@ -331,11 +340,13 @@ suite('RemotesEditor', () => {
 			});
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
+			const emptyStatusTop = container.querySelector<HTMLElement>('.remotes-this-computer-status')!.getBoundingClientRect().top;
 			option(container, 'devTunnel').click();
 			await timeout(0);
 			const failureElement = container.querySelector<HTMLElement>('.remotes-this-computer-failure')!;
 			const failed = {
 				...read(container),
+				inPlaceOfStatus: Math.abs(failureElement.getBoundingClientRect().top - emptyStatusTop) < 1,
 				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby')?.split(' ').includes(failureElement.id),
 				accessible: editor.getAccessibilityContent().includes('Sharing via Dev Tunnel didn\'t start.\nConnection failed'),
 			};
@@ -349,7 +360,7 @@ suite('RemotesEditor', () => {
 			retry.click();
 			await timeout(0);
 			assert.deepStrictEqual({ failed, retried, recovered: read(container), commands, errors: errors.length }, {
-				failed: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], describesOptions: true, accessible: true },
+				failed: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], inPlaceOfStatus: true, describesOptions: true, accessible: true },
 				retried: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], focused: 'devTunnel' },
 				recovered: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
@@ -466,7 +477,6 @@ suite('RemotesEditor', () => {
 				text: policy.textContent,
 				describesOptions: container.querySelector('.remotes-this-computer-options')?.getAttribute('aria-describedby') === policy.id,
 				githubDisabled: option(container, 'githubEnvironment').getAttribute('aria-disabled'),
-				historyHidden: container.querySelector<HTMLElement>('.remotes-this-computer-history')!.hidden,
 				opened,
 				accessible: editor.getAccessibilityContent().includes('GitHub Environments is disabled by your organization. Contact your administrator.'),
 			}, {
@@ -474,10 +484,17 @@ suite('RemotesEditor', () => {
 				text: 'GitHub Environments is disabled by your organization. Contact your administrator. View Setting',
 				describesOptions: true,
 				githubDisabled: 'true',
-				historyHidden: true,
 				opened: [{ query: `@id:${GitHubEnvironmentsEnabledSettingId}` }],
 				accessible: true,
 			});
+		});
+
+		test('offers Dev Tunnel only when the product configures Remote Tunnel Access', async () => {
+			const { editor, container, input, instantiation } = createDescribedEditor();
+			instantiation.stub(IProductService, { ...TestProductService, tunnelApplicationConfig: undefined });
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			assert.deepStrictEqual(options(container).map(button => button.dataset.sharingMethod), ['off', 'githubEnvironment']);
 		});
 
 		test('keeps the connection methods on one row when wide and stacks them when narrow', async () => {
