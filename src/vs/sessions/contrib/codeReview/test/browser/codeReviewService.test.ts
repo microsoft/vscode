@@ -8,7 +8,7 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Range } from '../../../../../editor/common/core/range.js';
-import { IObservable, constObservable, derived, observableValue } from '../../../../../base/common/observable.js';
+import { IObservable, constObservable, derived, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { Context } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -54,7 +54,11 @@ suite('CodeReviewService', () => {
 	class MockSessionsManagementService extends mock<ISessionsManagementService>() {
 		private readonly _onDidChangeSessions: Emitter<ISessionsChangeEvent>;
 		private readonly _activeSession: ReturnType<typeof observableValue<ITestSessionWithChat | undefined>>;
+		private readonly _onDidDiscardNewSession: Emitter<ISession>;
+		private readonly _onDidReplaceNewDraftSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;
 		override readonly onDidChangeSessions: Event<ISessionsChangeEvent>;
+		override readonly onDidDiscardNewSession: Event<ISession>;
+		override readonly onDidReplaceNewDraftSession: Event<{ readonly from: ISession; readonly to: ISession }>;
 		readonly activeSession: IObservable<ITestSessionWithChat | undefined>;
 
 		private readonly _sessions = new Map<string, ISession>();
@@ -63,6 +67,10 @@ suite('CodeReviewService', () => {
 			super();
 			this._onDidChangeSessions = disposables.add(new Emitter<ISessionsChangeEvent>());
 			this.onDidChangeSessions = this._onDidChangeSessions.event;
+			this._onDidDiscardNewSession = disposables.add(new Emitter<ISession>());
+			this.onDidDiscardNewSession = this._onDidDiscardNewSession.event;
+			this._onDidReplaceNewDraftSession = disposables.add(new Emitter<{ readonly from: ISession; readonly to: ISession }>());
+			this.onDidReplaceNewDraftSession = this._onDidReplaceNewDraftSession.event;
 			this._activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 			this.activeSession = this._activeSession;
 		}
@@ -147,6 +155,14 @@ suite('CodeReviewService', () => {
 				removed: event?.removed ?? [],
 				changed: event?.changed ?? [],
 			});
+		}
+
+		fireDiscardNewSession(session: ISession): void {
+			this._onDidDiscardNewSession.fire(session);
+		}
+
+		fireReplaceNewDraftSession(from: ISession, to: ISession): void {
+			this._onDidReplaceNewDraftSession.fire({ from, to });
 		}
 	}
 
@@ -345,6 +361,25 @@ suite('CodeReviewService', () => {
 		}
 	});
 
+	test('PR review state does not change when a refresh finds the same comments', async () => {
+		sessionsManagement.addSession(session);
+		sessionsManagement.setGitHubInfo(session, makeGitHubInfo());
+		gitHubService.reviewThreadsFetcher.nextThreads = [makePRThread('thread-100', 'src/a.ts', 8)];
+		sessionsManagement.setActiveSession(sessionsManagement.getSession(session));
+		await tick();
+		const changes: string[][] = [];
+		store.add(runOnChange(service.getPRReviewState(session), state => changes.push(state.kind === PRReviewStateKind.Loaded ? state.comments.map(comment => comment.id) : [state.kind])));
+		const reviewThreadsModel = gitHubService.getReviewThreadsModel('owner', 'repo', 1);
+
+		// Polling fetches the review threads again, as new objects.
+		gitHubService.reviewThreadsFetcher.nextThreads = [makePRThread('thread-100', 'src/a.ts', 8)];
+		await reviewThreadsModel.refresh(true);
+		gitHubService.reviewThreadsFetcher.nextThreads = [makePRThread('thread-100', 'src/a.ts', 8), makePRThread('thread-200', 'src/a.ts', 12)];
+		await reviewThreadsModel.refresh(true);
+
+		assert.deepStrictEqual(changes, [['thread-100', 'thread-200']]);
+	});
+
 	test('creates line-comment targets and posts a PR review comment', async () => {
 		const workspaceResource = URI.file('/workspace/src/a.ts');
 		const virtualResource = URI.parse('git:/workspace/src/a.ts?ref=head');
@@ -480,6 +515,25 @@ suite('CodeReviewService', () => {
 		const resource = toPRContentUri('src/a.ts', { owner: 'owner', repo: 'repo', prNumber: 1, commitSha: 'abc123', isBase: false, status: 'modified' });
 
 		assert.deepStrictEqual(service.getPRReviewCommentPullRequests(session, resource).map(pullRequest => `${pullRequest.owner}/${pullRequest.repo}#${pullRequest.number}`), ['Owner/Repo#1']);
+	});
+
+	test('offers the pull request of pull request content resources that the session does not track', () => {
+		sessionsManagement.addSession(session);
+		sessionsManagement.setGitHubInfo(session, makeGitHubInfo());
+		const resource = toPRContentUri('src/a.ts', { owner: 'other', repo: 'repo', prNumber: 7, commitSha: 'abc123', isBase: false, status: 'modified' });
+
+		assert.deepStrictEqual(service.getPRReviewCommentPullRequests(session, resource).map(pullRequest => `${pullRequest.owner}/${pullRequest.repo}#${pullRequest.number} ${pullRequest.uri.toString()}`), ['other/repo#7 https://github.com/other/repo/pull/7']);
+	});
+
+	test('offers no pull request for the base side of pull request content resources', async () => {
+		sessionsManagement.addSession(session);
+		sessionsManagement.setGitHubInfo(session, makeGitHubInfo());
+		const resource = toPRContentUri('src/a.ts', { owner: 'owner', repo: 'repo', prNumber: 1, commitSha: 'base123', isBase: true, status: 'modified' });
+
+		assert.deepStrictEqual({
+			pullRequests: service.getPRReviewCommentPullRequests(session, resource),
+			targets: await service.getPRReviewCommentTargets(session, resource, new Range(4, 1, 4, 1), 'context'),
+		}, { pullRequests: [], targets: [] });
 	});
 
 	test('parses right-side commentable lines from a unified patch', () => {
@@ -679,6 +733,18 @@ suite('CodeReviewService', () => {
 			state.kind === PRReviewStateKind.Loaded ? state.comments.map(c => c.id) : state.kind,
 			['thread-200'],
 		);
+	});
+
+	test('PR review state is released for discarded and replaced new-session drafts', () => {
+		const discarded = sessionsManagement.addSession(URI.parse('test://session/discarded'));
+		const replaced = sessionsManagement.addSession(URI.parse('test://session/replaced'));
+		const replacement = sessionsManagement.addSession(URI.parse('test://session/replacement'));
+		const states = [discarded, replaced, replacement].map(draft => service.getPRReviewState(draft.resource));
+
+		sessionsManagement.fireDiscardNewSession(discarded);
+		sessionsManagement.fireReplaceNewDraftSession(replaced, replacement);
+
+		assert.deepStrictEqual([discarded, replaced, replacement].map((draft, index) => service.getPRReviewState(draft.resource) === states[index]), [false, false, true]);
 	});
 });
 

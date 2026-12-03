@@ -101,7 +101,7 @@ test('sessions grid header actions update their owning state', async ({ page }) 
 	};
 	await overflow().click();
 	await expect(page.locator('.context-view .action-label:not(.separator)')).toHaveText([
-		'Close', 'Maximize', 'Session Layout', 'Show Chat Tabs', 'Mark as Unread', 'Archive', 'Unpin',
+		'Close', 'Maximize', 'Session Layout', 'Show Chat Tabs', 'Mark as Unread', 'Archive', 'Unpin', 'Open in New Window',
 	]);
 	await activate('menuitemcheckbox', 'Maximize');
 	await expect(page.locator('.session-view:visible')).toHaveCount(1);

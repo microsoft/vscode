@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { IKeyboardLayoutInfo, IKeyboardMapping, IMacLinuxKeyboardMapping, IWindowsKeyboardMapping, macLinuxKeyboardMappingEquals, windowsKeyboardMappingEquals } from '../../../../platform/keyboardLayout/common/keyboardLayout.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { OperatingSystem, OS } from '../../../../base/common/platform.js';
@@ -19,6 +20,11 @@ export interface INativeKeyboardLayoutService {
 	readonly onDidChangeKeyboardLayout: Event<void>;
 	getRawKeyboardMapping(): IKeyboardMapping | null;
 	getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null;
+	/**
+	 * Tells the main process the default value of the `keyboard.waylandKeymap` setting, which experiments assign.
+	 * It applies at the next start, unless the user's settings have a value.
+	 */
+	setWaylandKeymapDefault(enabled: boolean): void;
 }
 
 export class NativeKeyboardLayoutService extends Disposable implements INativeKeyboardLayoutService {
@@ -75,6 +81,10 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 
 	public getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null {
 		return this._keyboardLayoutInfo;
+	}
+
+	public setWaylandKeymapDefault(enabled: boolean): void {
+		this._keyboardLayoutService.setWaylandKeymapDefault(enabled).catch(onUnexpectedError);
 	}
 }
 

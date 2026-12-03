@@ -12,11 +12,10 @@ parameters:
     type: boolean
     default: false
   # Whether to include the steps and jobs that need a privileged service
-  # connection (signing, CDN uploads, Copilot test setup). Only
-  # sdk-validation-build.yml sets this to false.
+  # connection (signing, CDN uploads, Copilot test setup). Required: only
+  # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
-    default: true
   # What the job builds. The product and flaky-smoke builds build everything; a CI test job builds
   # only what its tests use (see product-build-win32-ci.yml).
   - name: VSCODE_BUILD_CLIENT
@@ -40,6 +39,10 @@ parameters:
   - name: VSCODE_COMPILE_TEST_SUITES
     type: boolean
     default: true
+  # See product-build-win32-setup.yml
+  - name: VSCODE_WORKSPACE_IMAGE
+    type: string
+    default: none
 
 steps:
   - template: product-build-win32-setup.yml@self
@@ -48,6 +51,7 @@ steps:
       VSCODE_CIBUILD: ${{ parameters.VSCODE_CIBUILD }}
       VSCODE_SKIP_FOUNDRY_LOCAL_INSTALL: ${{ parameters.VSCODE_SKIP_FOUNDRY_LOCAL_INSTALL }}
       VSCODE_TEST_IDS: ${{ parameters.VSCODE_TEST_IDS }}
+      VSCODE_WORKSPACE_IMAGE: ${{ parameters.VSCODE_WORKSPACE_IMAGE }}
 
   # Start pulling the CG-generated NOTICE from the parallel Quality stage
   # in the background (overwrites repo-root ThirdPartyNotices.txt before packaging).
@@ -192,3 +196,5 @@ steps:
         VSCODE_BUILD_SERVER_WEB: ${{ parameters.VSCODE_BUILD_SERVER_WEB }}
         VSCODE_BUILD_INTEGRATION_TESTS: ${{ parameters.VSCODE_BUILD_INTEGRATION_TESTS }}
         VSCODE_COMPILE_TEST_SUITES: ${{ parameters.VSCODE_COMPILE_TEST_SUITES }}
+
+  - template: product-build-win32-network-diagnostics.yml@self
