@@ -18,6 +18,7 @@ import { Action, IAction } from '../../../../../base/common/actions.js';
 import { RunOnceScheduler, Sequencer } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { Color } from '../../../../../base/common/color.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
@@ -632,7 +633,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	 * The Color row: Default, the colors a workspace's icon can have, and its custom color, as a radio group that arrow
 	 * keys move and select in, as native radio buttons do, with Tab reaching the selected one. The custom color is a split
 	 * button: its dot, a swatch of the radio group once there is one, and the palette, a button of its own that picks
-	 * another through the system's color panel. The last custom color picked stays, as the editor stores it.
+	 * another through the system's color panel. The last custom color picked stays, as the editor stores it. A color that no
+	 * swatch offers, such as one from an earlier palette, is the workspace's custom color.
 	 */
 	private renderColors(row: HTMLElement): void {
 		const line = DOM.append(row, DOM.$('.session-workspace-editor-color'));
@@ -655,8 +657,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			return { id: (): string | undefined => choice.id, element };
 		});
 
-		// The custom color: the workspace's, else the last one the user picked
-		const ownColor = this.model.color && isCustomSessionWorkspaceColor(this.model.color) ? this.model.color : undefined;
+		// The custom color: the workspace's, unless a swatch offers it, else the last one the user picked
+		const ownColor = this.model.color && !SESSION_WORKSPACE_COLORS.some(color => color.id === this.model.color) ? this.model.color : undefined;
+		// A theme color shows and opens in the color panel as its hex in the current theme
+		const toHex = (color: string) => {
+			if (isCustomSessionWorkspaceColor(color)) {
+				return color;
+			}
+			const value = this.themeService.getColorTheme().getColor(color);
+			return value && Color.Format.CSS.formatHex(value);
+		};
 		const lastColor = this.storageService.get(LAST_CUSTOM_COLOR_STORAGE_KEY, StorageScope.PROFILE);
 		let customColor = ownColor ?? (lastColor && isCustomSessionWorkspaceColor(lastColor) ? lastColor : undefined);
 		// One box of two parts, as a split button: the custom color's dot, ringed so that any color shows, then the palette
@@ -679,8 +689,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			// Without a custom color, only the palette shows
 			const shown = shownCustomColor();
 			customElement.hidden = !shown;
-			customElement.setAttribute('aria-label', shown ? localize('workspaceEditor.customColorSet', "Custom Color, {0}", shown) : '');
-			customDot.style.backgroundColor = shown ?? '';
+			customElement.setAttribute('aria-label', shown ? localize('workspaceEditor.customColorSet', "Custom Color, {0}", toHex(shown) ?? shown) : '');
+			customDot.style.backgroundColor = shown ? isCustomSessionWorkspaceColor(shown) ? shown : asCssVariable(shown) : '';
 			const checkedIndex = choices.findIndex(choice => choice.id() === this.shownColor);
 			for (const choice of all) {
 				const index = choices.indexOf(choice);
@@ -701,8 +711,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const select = (index: number) => {
 			const choice = radios()[index];
 			const color = choice.id();
-			// Selecting a swatch ends a preview: the custom swatch picks the previewed color, any other leaves it
-			if (choice === custom && color) {
+			// Selecting a swatch ends a preview: the custom swatch picks the previewed color, any other leaves it. Only a hex
+			// color is kept as the last one picked.
+			if (choice === custom && color && isCustomSessionWorkspaceColor(color)) {
 				pickCustomColor(color);
 			}
 			this.previewColor = undefined;
@@ -716,7 +727,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const inputContainer = DOM.append(line, DOM.$('.session-workspace-editor-color-input-container'));
 		const input = DOM.append(inputContainer, DOM.$<HTMLInputElement>('input.session-workspace-editor-color-input', { type: 'color', tabindex: '-1', 'aria-hidden': 'true' }));
 		const openColorPanel = () => {
-			input.value = customColor ?? '#3794ff';
+			input.value = (customColor && toHex(customColor)) ?? '#3794ff';
 			input.click();
 		};
 		// The color previews as the user moves through the panel, and the workspace takes it only once they pick it, so that

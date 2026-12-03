@@ -19,6 +19,8 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
@@ -70,6 +72,7 @@ suite('SessionWorkspaceEditor', () => {
 		const errors: string[] = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ 'terminal.ansiGreen': '#0dbc79' })));
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({
@@ -203,7 +206,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a new workspace\'s name follows its default folder until the user names it, and a previewed custom color is saved only once picked, and a preset picked meanwhile ends the preview', async () => {
+	test('a new workspace\'s name follows its default folder until the user names it, and a previewed custom color is saved only once picked, and a preset picked meanwhile ends the preview, and a color no swatch offers is the custom color', async () => {
 		const created = createWidget({ kind: 'new' }, [vscode, docs]);
 		created.button('Add Folder...').click();
 		await created.widget.flush();
@@ -225,19 +228,23 @@ suite('SessionWorkspaceEditor', () => {
 		colorInput.dispatchEvent(new Event('change'));
 		await edited.widget.flush();
 
-		// A preset picked while the panel previews a color, which the user never picked, ends the preview
+		// A preset picked while the panel previews a color, which the user never picked, ends the preview. The workspace's
+		// color from an earlier palette, which no swatch offers, is its custom color.
 		const preset = createWidget({ kind: 'edit', workspace: agents });
+		const customSwatch = preset.container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
+		const shown = () => ({
+			checked: preset.container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+			custom: customSwatch.hidden ? 'hidden' : customSwatch.getAttribute('aria-label'),
+		});
+		const earlierColor = shown();
 		const presetInput = preset.container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
 		presetInput.value = '#00ff00';
 		presetInput.dispatchEvent(new Event('input'));
 		Array.from(preset.container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
 		await preset.widget.flush();
-		const presetShown = {
-			checked: preset.container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
-			custom: preset.container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')?.hidden ? 'hidden' : 'shown',
-		};
+		const presetShown = shown();
 
-		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, preset: preset.calls, presetShown }, {
+		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, preset: preset.calls, earlierColor, presetShown }, {
 			named: { title: 'vscode-docs', name: 'vscode-docs' },
 			created: ['create {"name":"vscode-docs","folders":["/work/vscode-docs","/work/vscode"]}'],
 			edited: [
@@ -245,7 +252,8 @@ suite('SessionWorkspaceEditor', () => {
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff0000"}',
 			],
 			preset: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBrightBlue"}'],
-			presetShown: { checked: 'Blue', custom: 'hidden' },
+			earlierColor: { checked: 'Custom Color, #0dbc79', custom: 'Custom Color, #0dbc79' },
+			presetShown: { checked: 'Blue', custom: 'Custom Color, #0dbc79' },
 		});
 	});
 
