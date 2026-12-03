@@ -5,18 +5,18 @@
 
 import { createCommandUri, IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { raceTimeout, timeout } from '../../../../../base/common/async.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { runOnChange, waitForState } from '../../../../../base/common/observable.js';
+import { runOnChange } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
-import { AgentHostOpenOnWebAndMobileSettingId } from '../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostOpenOnWebAndMobileSettingId, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, getCloudSandboxTaskId, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
-import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentsAvailableContext, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Action2, ISubmenuItem, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -145,16 +145,22 @@ function getLocalSessionsState(availabilityService: IMissionControlAvailabilityS
  * shared. `justShared` tells whether its sessions may not have reached GitHub yet.
  */
 async function getSharedEnvironment(accessor: ServicesAccessor): Promise<{ readonly environmentId: string; readonly justShared: boolean } | undefined> {
-	const environmentService = accessor.get(IMissionControlEnvironmentService);
+	const agentHostService = accessor.get(IAgentHostService);
 	const sharingService = accessor.get(IMissionControlSharingService);
 	const commandService = accessor.get(ICommandService);
 	const justShared = sharingService.state.get() !== 'enabled';
 	if (justShared && !await commandService.executeCommand<boolean>(SHARE_THIS_COMPUTER_COMMAND_ID)) {
 		return undefined;
 	}
-	// The registration is learned shortly after sharing is enabled.
-	const environmentId = environmentService.ownEnvironmentId.get() ?? await raceTimeout(waitForState(environmentService.ownEnvironmentId, id => id !== undefined), 10_000);
-	return environmentId !== undefined ? { environmentId, justShared } : undefined;
+	// The agent host knows its current registration, also right after sharing, when inventories may still name a previous one.
+	for (let attempt = 0; attempt < 20 && sharingService.state.get() === 'enabled'; attempt++) {
+		const environmentId = await agentHostService.getMissionControlEnvironmentId?.();
+		if (environmentId) {
+			return { environmentId, justShared };
+		}
+		await timeout(500);
+	}
+	return undefined;
 }
 
 // The sessions list disables single-session actions for a multi-selection; its key is set only for its rows.

@@ -6,6 +6,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { isNumber } from '../../../../base/common/types.js';
 import { ApiPaginationOptions, ApiRequestOptions, ApiResponse } from '../client/request.js';
+import { nextPagePath } from '../client/pagination.js';
 import { pathSegment, withQuery } from '../client/routing.js';
 import { SchemaError, parse } from '../client/schema.js';
 import { PageOptions } from '../client/types.js';
@@ -193,20 +194,18 @@ export class TasksClient implements ITasksClient {
 		}, cancellationToken, response => parseTaskAhpEventsResponse(response.data));
 	}
 
-	listSessions(cancellationToken: CancellationToken, options?: ListSessionsOptions): Promise<PaginatedResponse<ListSessionsResponse>> {
-		const { query, ...requestOptions } = options ?? {};
-		return this._client.requestPages(
-			{
-				domain: 'tasks',
-				method: 'GET',
-				path: withQuery('/sessions', { ...query }),
-				expectedStatus: 200,
-				options: requestOptions,
-			},
-			cancellationToken,
-			response => paginated(response, parseListSessionsResponse(response.data)),
-			pages => ({ ...pages[pages.length - 1], data: { sessions: pages.flatMap(page => page.data.sessions) } }),
-		);
+	listSessions(cancellationToken: CancellationToken, options?: ListSessionsOptions): Promise<ListSessionsResponse> {
+		const { query, continuation, ...requestOptions } = options ?? {};
+		return this._client.request({
+			domain: 'tasks',
+			method: 'GET',
+			path: continuation ?? withQuery('/sessions', { ...query }),
+			expectedStatus: 200,
+			options: requestOptions,
+		}, cancellationToken, response => {
+			const nextPath = nextPagePath(response.metadata);
+			return { ...parseListSessionsResponse(response.data), ...(nextPath !== undefined ? { nextPath } : {}) };
+		});
 	}
 }
 
@@ -419,7 +418,7 @@ const parseTaskSessions = parse.object<Pick<GetTaskResponse, 'sessions' | 'claim
 	}))),
 });
 
-const parseListSessionsResponse = parse.object<ListSessionsResponse>({
+const parseListSessionsResponse = parse.object<Omit<ListSessionsResponse, 'nextPath'>>({
 	sessions: parse.arrayOf(parse.copyObject<SessionSummary>({
 		id: parseIdentifier,
 		task_id: parse.optional(parse.string),

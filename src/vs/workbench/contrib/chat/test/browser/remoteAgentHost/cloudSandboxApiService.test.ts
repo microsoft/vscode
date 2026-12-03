@@ -456,29 +456,37 @@ suite('CloudSandboxApiService typed reads', () => {
 		});
 	});
 
-	test('finds the task of a session that an environment mirrors by the session\'s resource on its agent host', async () => {
+	test('finds the task of a session that an environment mirrors by the session\'s resource on its agent host, page by page', async () => {
 		const h = createService(store, {
 			tasks: [], repositories: new Map(),
-			onRequest: url => url.pathname === '/agents/sessions' ? jsonResponse({
-				sessions: [
-					{ id: 'other-environment', task_id: 'task-0', environment_id: 'other', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
-					{ id: 'mc-session-1', task_id: 'task-1', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
-					{ id: 'mc-session-2', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-2', state: 'idle' },
-				],
-				has_next_page: false,
-			}) : undefined,
+			onRequest: url => {
+				if (url.pathname !== '/agents/sessions') {
+					return undefined;
+				}
+				return url.searchParams.get('cursor') === 'page-2'
+					? jsonResponse({ sessions: [{ id: 'mc-session-3', task_id: 'task-3', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-3', state: 'idle' }] })
+					: jsonResponse({
+						sessions: [
+							{ id: 'other-environment', task_id: 'task-0', environment_id: 'other', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
+							{ id: 'mc-session-1', task_id: 'task-1', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
+							{ id: 'mc-session-2', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-2', state: 'idle' },
+						],
+					}, 200, { link: '<https://api.githubcopilot.com/agents/sessions?cursor=page-2&environment_id=env-1&page_size=100>; rel="next"' });
+			},
 		});
 
 		assert.deepStrictEqual({
 			mirrored: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-1', CancellationToken.None),
 			withoutTask: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-2', CancellationToken.None),
-			notListed: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-3', CancellationToken.None),
-			requests: h.requestedUrls.map(url => `${new URL(url).pathname}${new URL(url).search}`),
+			onSecondPage: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-3', CancellationToken.None),
+			notListed: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-4', CancellationToken.None),
+			requests: h.requestedUrls.map(url => new URL(url).searchParams.get('cursor') ?? 'page-1'),
 		}, {
 			mirrored: { taskId: 'task-1', sessionId: 'mc-session-1' },
 			withoutTask: undefined,
+			onSecondPage: { taskId: 'task-3', sessionId: 'mc-session-3' },
 			notListed: undefined,
-			requests: Array(3).fill('/agents/sessions?environment_id=env-1&page_size=100'),
+			requests: ['page-1', 'page-1', 'page-1', 'page-2', 'page-1', 'page-2'],
 		});
 	});
 
