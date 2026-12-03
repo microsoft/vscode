@@ -369,6 +369,50 @@ suite('Sessions - Account Menu', () => {
 		assert.deepStrictEqual(executedCommands, [CHAT_SETUP_ACTION_ID]);
 	});
 
+	test('signs out only the account its confirmation named', async () => {
+		const command = CommandsRegistry.getCommand('workbench.action.agenticSignOut');
+		assert.ok(command);
+		const account = (providerId: string, accountName: string): IDefaultAccount => ({ authenticationProvider: { id: providerId, name: providerId, enterprise: false }, accountName, sessionId: 'session', enterprise: false });
+		const named = account('microsoft', 'Alex');
+		const cases: Record<string, { confirmed: boolean; afterDialog: IDefaultAccount | null }> = {
+			unchanged: { confirmed: true, afterDialog: named },
+			anotherName: { confirmed: true, afterDialog: account('microsoft', 'Sam') },
+			sameNameOfAnotherProvider: { confirmed: true, afterDialog: account('github', 'Alex') },
+			noDefaultAccount: { confirmed: true, afterDialog: null },
+			notConfirmed: { confirmed: false, afterDialog: named },
+		};
+
+		const signOuts: Record<string, number> = {};
+		for (const [name, { confirmed, afterDialog }] of Object.entries(cases)) {
+			let current: IDefaultAccount | null = named;
+			signOuts[name] = 0;
+			const defaultAccountService = {
+				getDefaultAccount: async () => current,
+				get currentDefaultAccount() { return current; },
+				signOut: async () => { signOuts[name]++; },
+			};
+			const dialogService = {
+				confirm: async () => {
+					current = afterDialog;
+					return { confirmed };
+				},
+			};
+			const accessor = {
+				get: (id: unknown) => id === IDefaultAccountService ? defaultAccountService : dialogService,
+			} as ServicesAccessor;
+
+			await command.handler(accessor);
+		}
+
+		assert.deepStrictEqual(signOuts, {
+			unchanged: 1,
+			anotherName: 0,
+			sameNameOfAnotherProvider: 0,
+			noDefaultAccount: 0,
+			notConfirmed: 0,
+		});
+	});
+
 	test('omits the redundant signed-out summary', () => {
 		assert.deepStrictEqual({
 			signedOut: shouldShowAccountPanelSummary({ source: 'copilot', kind: 'prominent' }, false, false),

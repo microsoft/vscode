@@ -156,6 +156,11 @@ registerAction2(class extends Action2 {
 			return;
 		}
 
+		const currentDefaultAccount = defaultAccountService.currentDefaultAccount;
+		if (currentDefaultAccount?.authenticationProvider.id !== defaultAccount.authenticationProvider.id || currentDefaultAccount.accountName !== accountLabel) {
+			return;
+		}
+
 		await defaultAccountService.signOut();
 	}
 });
