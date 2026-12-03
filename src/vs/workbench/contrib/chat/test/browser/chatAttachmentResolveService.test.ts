@@ -226,7 +226,7 @@ suite('ChatAttachmentResolveService', () => {
 		instantiationService.stub(IChatAttachmentResolveService, service);
 		instantiationService.stub(ISharedWebContentExtractorService, {});
 		const model = testDisposables.add(instantiationService.createInstance(ChatAttachmentModel));
-		const attachment: IChatRequestVariableEntry = { kind: 'directory', id: 'session-folder:test:/draft', name: 'draft', value: root };
+		const attachment: IChatRequestVariableEntry = { kind: 'directory', id: root.toString(), name: 'draft', value: root };
 		model.addContext(attachment);
 		model.clearAndSetContext(attachment);
 		model.clearAndSetContext(attachment);
