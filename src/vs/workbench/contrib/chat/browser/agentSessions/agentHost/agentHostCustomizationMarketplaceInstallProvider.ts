@@ -108,7 +108,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		);
 		this.onDidChangeMarketplaces = Event.any(
 			this._onDidChangeMarketplaces.event,
-			hostChanged,
+			...(target ? [] : [hostChanged]),
 		);
 	}
 

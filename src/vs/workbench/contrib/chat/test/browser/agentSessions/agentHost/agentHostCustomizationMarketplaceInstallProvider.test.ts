@@ -1826,6 +1826,8 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				new NullLogService(), pluginService,
 				{ target: { connection, connectionAuthority: authority, onDidChange: hostChanges.event } },
 			));
+			let marketplaceChanges = 0;
+			store.add(provider.onDidChangeMarketplaces(() => marketplaceChanges++));
 			await provider.installFromSource(frontend, 'owner/repo');
 			const marketplaces = await provider.list(frontend);
 			await provider.add(undefined, 'owner/repo');
@@ -1846,8 +1848,11 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			store.add(provider.onDidChange(() => changes++));
 			discoveredPlugins.set([], undefined);
 			discoveredPlugins.set([localPlugin], undefined);
+			const marketplaceChangesBeforeRootChange = marketplaceChanges;
 			hostChanges.fire();
-			assert.strictEqual(changes, 1);
+			assert.deepStrictEqual({ changes, marketplaceChangesBeforeRootChange, marketplaceChanges }, {
+				changes: 1, marketplaceChangesBeforeRootChange: 3, marketplaceChanges: 3,
+			});
 		}
 		assert.deepStrictEqual({ calls, targets }, {
 			calls: ['host-a', 'host-b'].flatMap(authority => [
