@@ -95,6 +95,33 @@ suite('AgentHostAuthenticationCache', () => {
 		}, { recovered: true, calls: [credential.token], scopes: credential.scopes, cached: true });
 	});
 
+	test('concurrent clientless recoveries both wait for accepted provider authentication', async () => {
+		const first = create(true);
+		await first.service.authenticate(credential, [first.provider]);
+		const second = create(true, first.storage);
+		const entered = new DeferredPromise<void>();
+		const accepted = new DeferredPromise<void>();
+		second.provider.authenticate = async () => {
+			await entered.complete();
+			await accepted.p;
+			return true;
+		};
+		let settled = 0;
+		const recover = async () => {
+			const result = await second.service.recoverCachedAuthentication([second.provider]);
+			settled++;
+			return result;
+		};
+		const recoveries = [recover(), recover()];
+		await entered.p;
+		await timeout(0);
+		const settledBeforeAuthentication = settled;
+		await accepted.complete();
+		assert.deepStrictEqual({
+			settledBeforeAuthentication, results: await Promise.all(recoveries), reads: first.storage.reads,
+		}, { settledBeforeAuthentication: 0, results: [true, true], reads: 1 });
+	});
+
 	for (const state of ['missing', 'expired', 'malformed', 'rejected'] as const) {
 		test(`${state} credentials cannot authenticate a clientless host`, async () => {
 			const storage = new TestKeychain();

@@ -152,6 +152,7 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 	private readonly _revocations = new Map<string, number>();
 	private _localCredentialPolicyGeneration = 0;
 	private readonly _cacheOperations = new Sequencer();
+	private _cacheRecovery: Promise<boolean> | undefined;
 	private _cacheGeneration = 0;
 	private _cacheNeedsClear = false;
 	private readonly _onDidChangeSessionCredentials = this._register(new Emitter<void>());
@@ -234,7 +235,13 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 	}
 
 	/** Retries only the host's unscoped credential; session-sponsored credentials never use this cache. */
-	async recoverCachedAuthentication(providers: Iterable<IAgent>): Promise<boolean> {
+	recoverCachedAuthentication(providers: Iterable<IAgent>): Promise<boolean> {
+		return this._cacheRecovery ??= this._recoverCachedAuthentication(providers).finally(() => {
+			this._cacheRecovery = undefined;
+		});
+	}
+
+	private async _recoverCachedAuthentication(providers: Iterable<IAgent>): Promise<boolean> {
 		const cache = this._cache;
 		if (!cache?.isEnabled()) {
 			return false;
