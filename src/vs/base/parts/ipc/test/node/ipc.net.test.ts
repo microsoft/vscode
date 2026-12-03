@@ -652,8 +652,8 @@ flakySuite('IPC, create handle', () => {
 		}
 
 		const short = '/portable/user-data';
-		const exactLimit = '/' + 'a'.repeat(91); // 107-byte handle
-		const long = '/' + 'a'.repeat(92);
+		const exactLimit = '/' + 'a'.repeat(92); // 108-byte handle
+		const long = '/' + 'a'.repeat(93);
 		const multibyte = '/' + '\u00e9'.repeat(50);
 		const runtimeHandle = (dir: string) => join(runtimeDir, `vscode-${createHash('sha256').update(dir).digest('hex').substr(0, 8)}-1.64-test.sock`);
 

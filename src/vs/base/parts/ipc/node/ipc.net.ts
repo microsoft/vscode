@@ -737,7 +737,7 @@ class ZlibDeflateStream extends Disposable {
 export const XDG_RUNTIME_DIR = process.env['XDG_RUNTIME_DIR'];
 
 const safeIpcPathLengths: { [platform: number]: number } = {
-	[Platform.Linux]: 107,
+	[Platform.Linux]: 108,
 	[Platform.Mac]: 103
 };
 
