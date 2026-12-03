@@ -786,16 +786,22 @@ suite('SessionWorkspaceEditor', () => {
 		nameInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
 		const { open, colors, escapeClosesColors } = view();
 		steps['a press in the name'] = { open, colors, escapeClosesColors };
+		// Tab, as the browser moves the keyboard, also where focusing fires no events as the window has no focus: the element
+		// losing it tells first, while nothing has it, and the next one gets it only if nothing took it meanwhile
+		const tab = (to: HTMLElement) => {
+			const from = focused() as HTMLElement;
+			from.blur();
+			from.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: to }));
+			if (focused() === mainWindow.document.body) {
+				to.focus();
+				to.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: from }));
+			}
+		};
 		button.click();
-		// Tab out of the colors, as the browser moves the keyboard, also where focusing fires no events as the window has no
-		// focus: the color loses it first, while nothing has it, and the name gets it only if nothing took it meanwhile
-		const swatch = focused() as HTMLElement;
-		swatch.blur();
-		swatch.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: nameInput }));
-		if (focused() === mainWindow.document.body) {
-			nameInput.focus();
-			nameInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: swatch }));
-		}
+		tab(container.querySelector<HTMLElement>('.session-workspace-editor-custom-palette')!);
+		steps['Tab to the palette'] = view();
+		// The palette is the last in the colors
+		tab(nameInput);
 		steps['Tab out of the colors'] = view();
 		pickColor(container, 'Blue');
 		steps['clicking Blue'] = view();
@@ -809,6 +815,7 @@ suite('SessionWorkspaceEditor', () => {
 			'Space on the button, then Enter on the color': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Cyan' },
 			'clicking the button twice': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Cyan' },
 			'a press in the name': { open: 'false', colors: false, escapeClosesColors: false },
+			'Tab to the palette': { open: 'true', colors: true, escapeClosesColors: true, focus: 'Choose Custom Color...', color: 'Cyan' },
 			'Tab out of the colors': { open: 'false', colors: false, escapeClosesColors: false, focus: 'name', color: 'Cyan' },
 			'clicking Blue': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Blue' },
 			keysOutside: 0,
