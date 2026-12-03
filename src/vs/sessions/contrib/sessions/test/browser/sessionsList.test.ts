@@ -292,7 +292,7 @@ suite('Sessions - SessionsList', () => {
 		assert.deepStrictEqual({ afterOtherWindow, afterOwn: retainCalls }, { afterOtherWindow: 0, afterOwn: 1 });
 	});
 
-	test('shows the labels of a session in its details row, under the header of its label without that label, and of a compact chat, which has none, next to its title', () => {
+	test('shows the labels of a session, also of one with a details row, right after its title, under the header of its label without that label', () => {
 		const session = createTestSession('Session', { workspaceLabel: 'vscode' }).session;
 		const chat = createTestSession('Hello World', { isQuickChat: true }).session;
 		const label = { id: 'private', name: 'Private', color: '#e5484d' };
@@ -313,18 +313,24 @@ suite('Sessions - SessionsList', () => {
 			list.layout(400, 400);
 			const labelsOf = (title: string) => {
 				const row = [...container.querySelectorAll<HTMLElement>('.session-item')].find(candidate => candidate.querySelector('.session-title')?.textContent === title);
+				const titleRect = row?.querySelector('.session-title')?.getBoundingClientRect();
+				const labelsRect = row?.querySelector('.session-title-labels.visible')?.getBoundingClientRect();
+				const gap = titleRect && labelsRect ? labelsRect.left - titleRect.right : undefined;
 				return {
 					details: [...row?.querySelectorAll('.session-details-row .session-label-badge') ?? []].map(badge => badge.textContent),
 					title: [...row?.querySelectorAll('.session-title-labels.visible .session-label-badge') ?? []].map(badge => badge.textContent),
+					// On the title's line, right after it, not at the end of the row
+					followsTitle: !!titleRect && !!labelsRect && titleRect.width > 0 && gap !== undefined && gap >= 0 && gap < 10
+						&& Math.abs((labelsRect.top + labelsRect.bottom) - (titleRect.top + titleRect.bottom)) < 8,
 				};
 			};
 			return { session: labelsOf('Session'), chat: labelsOf('Hello World') };
 		};
 
-		// Under the header of their primary label, rows leave that label out
+		// Labels follow the title, also of a row with a details row; under the header of their primary label, rows leave that label out
 		assert.deepStrictEqual({ time: render(SessionsGrouping.Date), label: render(SessionsGrouping.Label) }, {
-			time: { session: { details: ['Private', 'Work'], title: [] }, chat: { details: [], title: ['Private', 'Work'] } },
-			label: { session: { details: ['Work'], title: [] }, chat: { details: [], title: ['Work'] } },
+			time: { session: { details: [], title: ['Private', 'Work'], followsTitle: true }, chat: { details: [], title: ['Private', 'Work'], followsTitle: true } },
+			label: { session: { details: [], title: ['Work'], followsTitle: true }, chat: { details: [], title: ['Work'], followsTitle: true } },
 		});
 	});
 

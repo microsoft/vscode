@@ -548,7 +548,7 @@
 			}
 		}
 
-		.session-title,
+		.session-title-group,
 		.session-search-hint-title {
 			margin-right: var(--vscode-spacing-size80);
 		}
@@ -869,6 +869,18 @@
 		text-overflow: ellipsis;
 	}
 
+	/* The title with its labels right after it: the group takes the free space, so what follows lines up at the row's end. */
+	.session-title-group {
+		display: flex;
+		align-items: center;
+		flex: 1;
+		min-width: 0;
+
+		.session-title {
+			flex: 0 1 auto;
+		}
+	}
+
 	.session-external-application-badge {
 		display: flex;
 		align-items: center;
@@ -915,7 +927,7 @@
 	}
 
 	&.renaming {
-		.session-title,
+		.session-title-group,
 		.session-compact-hover-description,
 		.session-search-hint-title,
 		.session-pending-voice-indicator {
@@ -1051,7 +1063,7 @@
 		.session-title-row {
 			grid-column: 1 / -1;
 
-			.session-title {
+			.session-title-group {
 				flex: 0 1 auto;
 			}
 		}
@@ -1159,7 +1171,7 @@
 	}
 }
 
-/* A label of a session, in its details row or, without one, next to its title: a tag in the label's color and its name. */
+/* A label of a session, right after its title: a tag in the label's color and its name. */
 .session-label-badge {
 	display: flex;
 	align-items: center;
@@ -1182,12 +1194,12 @@
 	}
 }
 
-/* Rows without a details row, such as compact chats, show their labels next to the title, like the search hint. */
+/* A row's labels, right after its title: they keep their width up to a share of the row, and the title gives way. */
 .session-title-labels {
 	display: none;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
-	flex-shrink: 1;
+	flex-shrink: 0;
 	min-width: 0;
 	overflow: hidden;
 	/* Match the title row's line height so showing the labels never grows the row. */

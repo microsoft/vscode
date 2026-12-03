@@ -1435,8 +1435,12 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		const statusIcon = disposables.add(this.instantiationService.createInstance(SessionStatusIcon, iconContainer));
 		const mainCol = DOM.append(container, $('.session-main'));
 		const titleRow = DOM.append(mainCol, $('.session-title-row'));
-		const titleContainer = DOM.append(titleRow, $('.session-title'));
+		// The title and its labels right after it, which together take the row's free space
+		const titleGroup = DOM.append(titleRow, $('.session-title-group'));
+		const titleContainer = DOM.append(titleGroup, $('.session-title'));
 		const title = disposables.add(new HighlightedLabel(titleContainer));
+		// The row's ARIA label names the labels.
+		const titleLabels = DOM.append(titleGroup, $('span.session-title-labels', { 'aria-hidden': 'true' }));
 		const externalApplicationBadge = DOM.append(titleRow, $('span.session-external-application-badge.session-external-application-badge-title'));
 		externalApplicationBadge.setAttribute('aria-hidden', 'true');
 		const externalApplicationBadgeLabel = DOM.append(externalApplicationBadge, $('span.session-external-application-badge-label'));
@@ -1448,8 +1452,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		}));
 		// The row's ARIA label names the search hint.
 		const titleSearchHint = DOM.append(titleRow, $('span.session-search-hint.session-search-hint-title', { 'aria-hidden': 'true' }));
-		// The row's ARIA label names the labels.
-		const titleLabels = DOM.append(titleRow, $('span.session-title-labels', { 'aria-hidden': 'true' }));
 		const titleInputContainer = DOM.append(titleRow, $('.session-title-input.session-inline-rename-input'));
 		for (const eventType of ['pointerdown', 'pointerup', 'click', 'dblclick'] as const) {
 			disposables.add(DOM.addDisposableListener(titleInputContainer, eventType, e => e.stopPropagation()));
@@ -1866,8 +1868,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
 			}
 
-			// A row without a details row, such as a compact chat's, shows its labels next to its title.
-			const titleLabels = hasDetailsRow ? [] : this.rowConfig.getLabels?.(element, reader) ?? [];
+			// Labels follow the title, also in a row with a details row.
+			const titleLabels = this.rowConfig.getLabels?.(element, reader) ?? [];
 			template.titleLabels.classList.toggle('visible', titleLabels.length > 0);
 			if (titleLabels.length > 0) {
 				const theme = this.colorTheme.read(reader);
@@ -1938,15 +1940,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			if (!hideDetails && badgeLabel) {
 				const badgeEl = DOM.append(template.detailsRow, $('span.session-badge'));
 				badgeEl.textContent = badgeLabel;
-			}
-
-			const labels = this.rowConfig.getLabels?.(element, reader) ?? [];
-			if (labels.length > 0) {
-				appendSeparator();
-				const theme = this.colorTheme.read(reader);
-				for (const label of labels) {
-					renderSessionLabelBadge(template.detailsRow, label, theme);
-				}
 			}
 
 			const triage = this.rowConfig.getTriageDescription?.(element, reader);
