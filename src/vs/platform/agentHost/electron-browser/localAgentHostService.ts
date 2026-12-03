@@ -36,6 +36,7 @@ import { getAgentHostClientType } from '../common/agentHostClientInfo.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL, AgentHostClientProxyChannel } from '../common/agentHostClientProxyChannel.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
 import { identityAgentHostResourceUriMapper } from '../common/agentHostUri.js';
+import { supportsAgentHostPluginManagement } from '../common/meta/agentHostCustomizationManagementMeta.js';
 import type { OtlpExportLogsParams } from '../common/state/protocol/channels-otlp/notifications.js';
 import { AgentHostStartupTelemetry } from '../common/agentHostStartupTelemetry.js';
 import { reviveConnectionDiagnosticError } from '../common/connectionDiagnostics.js';
@@ -651,16 +652,39 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().willResumeWorkingChatsAfterShutdown(turnIds, restart);
 	}
 
-	uninstallPlugin(provider: string, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void> {
-		return this._getManagementService().uninstallPlugin(provider, request, session, chat);
+	private async _getPluginManagementClient(): Promise<AgentHostProtocolClient> {
+		this.startAgentHost();
+		const client = this._requireClient();
+		while (client.connectionState !== AgentHostClientState.Connected) {
+			if (client.connectionState === AgentHostClientState.Closed || client.connectionState === AgentHostClientState.Incompatible) {
+				throw new Error('Local agent host plugin management is unavailable because the connection is closed or incompatible.');
+			}
+			const store = new DisposableStore();
+			try {
+				await Event.toPromise(client.onDidChangeConnectionState, store);
+			} finally {
+				store.dispose();
+			}
+		}
+		if (!supportsAgentHostPluginManagement(client.initializeResult.get())) {
+			throw new Error('Local agent host does not support plugin management.');
+		}
+		return client;
 	}
 
-	listPluginInstallations(provider: string, session?: URI, chat?: URI) {
-		return this._getManagementService().listPluginInstallations(provider, session, chat);
+	async uninstallPlugin(provider: string, request: IAgentPluginUninstallRequest, session?: URI, chat?: URI): Promise<void> {
+		const client = await this._getPluginManagementClient();
+		return client.uninstallPlugin!(provider, request, session, chat);
 	}
 
-	setPluginEnabled(provider: string, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
-		return this._getManagementService().setPluginEnabled(provider, plugin, enabled, scope, session, chat);
+	async listPluginInstallations(provider: string, session?: URI, chat?: URI) {
+		const client = await this._getPluginManagementClient();
+		return client.listPluginInstallations!(provider, session, chat);
+	}
+
+	async setPluginEnabled(provider: string, plugin: string, enabled: boolean | null, scope: 'global' | 'repository', session?: URI, chat?: URI): Promise<void> {
+		const client = await this._getPluginManagementClient();
+		return client.setPluginEnabled!(provider, plugin, enabled, scope, session, chat);
 	}
 
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
@@ -683,32 +707,38 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().closeSessionCanvas(session, request, chat);
 	}
 
-	installPlugin(provider: string, request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void> {
-		return this._getManagementService().installPlugin(provider, request, session, chat);
+	async installPlugin(provider: string, request: IAgentPluginInstallRequest, session?: URI, chat?: URI): Promise<void> {
+		const client = await this._getPluginManagementClient();
+		return client.installPlugin!(provider, request, session, chat);
 	}
 
 	retryManagedPlugins(provider: string, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]> {
 		return this._getManagementService().retryManagedPlugins(provider, session, chat);
 	}
 
-	listPluginMarketplaces(provider: string, session?: URI, chat?: URI) {
-		return this._getManagementService().listPluginMarketplaces(provider, session, chat);
+	async listPluginMarketplaces(provider: string, session?: URI, chat?: URI) {
+		const client = await this._getPluginManagementClient();
+		return client.listPluginMarketplaces!(provider, session, chat);
 	}
 
-	addPluginMarketplace(provider: string, session: URI | undefined, source: string, chat?: URI) {
-		return this._getManagementService().addPluginMarketplace(provider, session, source, chat);
+	async addPluginMarketplace(provider: string, session: URI | undefined, source: string, chat?: URI) {
+		const client = await this._getPluginManagementClient();
+		return client.addPluginMarketplace!(provider, session, source, chat);
 	}
 
-	browsePluginMarketplace(provider: string, session: URI | undefined, name: string, chat?: URI) {
-		return this._getManagementService().browsePluginMarketplace(provider, session, name, chat);
+	async browsePluginMarketplace(provider: string, session: URI | undefined, name: string, chat?: URI) {
+		const client = await this._getPluginManagementClient();
+		return client.browsePluginMarketplace!(provider, session, name, chat);
 	}
 
-	removePluginMarketplace(provider: string, session: URI, name: string, force?: boolean, chat?: URI) {
-		return this._getManagementService().removePluginMarketplace(provider, session, name, force, chat);
+	async removePluginMarketplace(provider: string, session: URI, name: string, force?: boolean, chat?: URI) {
+		const client = await this._getPluginManagementClient();
+		return client.removePluginMarketplace!(provider, session, name, force, chat);
 	}
 
-	refreshPluginMarketplaces(provider: string, session: URI, name?: string, chat?: URI) {
-		return this._getManagementService().refreshPluginMarketplaces(provider, session, name, chat);
+	async refreshPluginMarketplaces(provider: string, session: URI, name?: string, chat?: URI) {
+		const client = await this._getPluginManagementClient();
+		return client.refreshPluginMarketplaces!(provider, session, name, chat);
 	}
 
 	searchCustomizationMarketplace(provider: string, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
