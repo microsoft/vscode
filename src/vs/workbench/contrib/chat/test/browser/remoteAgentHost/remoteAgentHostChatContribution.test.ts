@@ -16,6 +16,7 @@ import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../../pl
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostMcpAuthenticationRequest } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { ICloudSandboxAgentHostService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
@@ -49,7 +50,7 @@ import { AgentHostSessionHandler } from '../../../browser/agentSessions/agentHos
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { createCloudSandboxConnectionCustomization } from '../../../browser/remoteAgentHost/cloudSandboxConnectionCustomization.js';
 import { RemoteAgentHostAuthenticationService, IRemoteAgentHostAuthenticationService } from '../../../browser/remoteAgentHost/remoteAgentHostAuthentication.js';
-import { RemoteAgentHostContribution } from '../../../browser/remoteAgentHost/remoteAgentHostChatContribution.js';
+import { getRemoteAgentPresentation, RemoteAgentHostContribution } from '../../../browser/remoteAgentHost/remoteAgentHostChatContribution.js';
 import { IRemoteAgentHostConnectionCustomization, IRemoteAgentHostConnectionCustomizationService } from '../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
 import { RemoteAgentHostLogForwarder } from '../../../browser/remoteAgentHost/remoteAgentHostLogForwarder.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
@@ -201,6 +202,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(ITelemetryService, NullTelemetryService);
 		instantiation.stub(IWorkspaceContextService, { onDidChangeWorkspaceFolders: Event.None, onDidChangeWorkbenchState: Event.None });
 		instantiation.stub(IAgentHostConnectionsService, {});
+		instantiation.stub(IExtensionRemoteAgentHostsService, { hosts: constObservable([]) });
 		store.add(instantiation.createInstance(RemoteAgentHostContribution));
 		return {
 			initializeResult, harnesses, pluginManagementDisposals: () => pluginManagementDisposals,
@@ -436,5 +438,28 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		await sealed.complete({ resource: 'https://docs.example/mcp', token: 'copilot-sealed.v1.mcp.ciphertext' });
 		await rejected;
 		assert.deepStrictEqual(context.sent, []);
+	});
+});
+
+suite('Remote Agent Host agent presentation', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const agent = (provider: string, displayName: string): AgentInfo => ({ provider, displayName, description: '', models: [] });
+	const extensionHost = (host: Partial<IExtensionRemoteAgentHost>): IExtensionRemoteAgentHost => ({ extensionId: 'publisher.hub', extensionDisplayName: 'Hub', name: 'Hub', address: 'localhost:8445', ...host });
+
+	test('names agents after their host only when it adds something, and applies what the registering extension asked for', () => {
+		assert.deepStrictEqual([
+			getRemoteAgentPresentation(agent('copilotcli', 'Copilot'), 'Build box', undefined),
+			getRemoteAgentPresentation(agent('claude', 'Claude'), 'Build box', undefined),
+			getRemoteAgentPresentation(agent('hub', 'Hub'), 'hub', undefined),
+			getRemoteAgentPresentation(agent('hub', 'Hub'), 'Hub', extensionHost({ icon: { id: 'hub' }, hideAgentIdentityInResponses: true })),
+			getRemoteAgentPresentation(agent('claude', 'Claude'), 'Hub', extensionHost({ icon: { id: 'hub' } })),
+		], [
+			{ agentLabel: 'Copilot', displayName: 'Copilot [Build box]', icon: { id: 'copilot' }, hideResponseIdentity: false },
+			{ agentLabel: 'Claude', displayName: 'Claude [Build box]', icon: undefined, hideResponseIdentity: false },
+			{ agentLabel: 'Hub', displayName: 'Hub', icon: undefined, hideResponseIdentity: false },
+			{ agentLabel: 'Hub', displayName: 'Hub', icon: { id: 'hub' }, hideResponseIdentity: true },
+			{ agentLabel: 'Claude', displayName: 'Claude [Hub]', icon: { id: 'hub' }, hideResponseIdentity: false },
+		]);
 	});
 });
