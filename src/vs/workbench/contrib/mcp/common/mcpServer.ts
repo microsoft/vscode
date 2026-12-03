@@ -50,9 +50,9 @@ import { MCP } from './modelContextProtocol.js';
 import { McpApps } from './modelContextProtocolApps.js';
 import { UriTemplate } from '../../../../base/common/uriTemplate.js';
 
-export async function hashMcpTelemetryValue(value: string): Promise<string> {
+export async function hashMcpTelemetryValue(value: string, digestFn: (data: Uint8Array<ArrayBuffer>) => Promise<ArrayBuffer> = data => crypto.subtle.digest('SHA-256', data)): Promise<string> {
 	try {
-		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+		const digest = await digestFn(new TextEncoder().encode(value));
 		return `sha256:${encodeHex(VSBuffer.wrap(new Uint8Array(digest)))}`;
 	} catch {
 		return 'redacted';

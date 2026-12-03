@@ -56,7 +56,6 @@ import { ContributionEnablementState } from '../../../chat/common/enablement.js'
 import { IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { McpServerEditorInput } from '../../browser/mcpServerEditorInput.js';
 import { McpWorkbenchService } from '../../browser/mcpWorkbenchService.js';
-import { hashMcpTelemetryValue } from '../../common/mcpServer.js';
 import { IMcpServer, IMcpService, IWorkbenchMcpServer, McpCollectionDefinition, McpCollectionProvenance, McpServerDefinition, McpServerEditorTab, McpServerEnablementState, McpServerInstallState, McpServerLaunch } from '../../common/mcpTypes.js';
 import { InstalledMcpServersDiscovery } from '../../common/discovery/installedMcpServersDiscovery.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
@@ -1915,7 +1914,7 @@ suite('McpWorkbenchService', () => {
 		store.add(toDisposable(() => installStub.restore()));
 		await assert.rejects(service.install(failingLocal), TypeError);
 
-		const hashedLocal = await hashMcpTelemetryValue(localName);
+		const hashedLocal = 'sha256:fbe2d31726a779f7fe959e6bb8f17475fbdb907bcdaded4f75943da67447127a';
 		assert.deepStrictEqual(
 			telemetryEvents.filter(e => e.eventName === 'mcp/serverInstall').map(e => e.data),
 			[
