@@ -314,11 +314,9 @@ function trackReadableStreamLifetime(stream, onDidFinish) {
 }
 
 /**
- * @param {Request} request
- * @param {Record<string, string>} headers
  * @param {ReadableStream<Uint8Array>} stream
  */
-async function cacheResource(request, headers, stream) {
+async function readCacheableBody(stream) {
 	let bytes = 0;
 	const limitedStream = stream.pipeThrough(new TransformStream({
 		transform(chunk, controller) {
@@ -331,18 +329,32 @@ async function cacheResource(request, headers, stream) {
 		}
 	}));
 	const body = await new Response(limitedStream).blob();
-	if (bytes > maxResourceCacheEntryBytes) {
-		return;
-	}
+	return bytes <= maxResourceCacheEntryBytes ? body : undefined;
+}
 
-	await navigator.locks.request(resourceCacheName, async () => {
-		const cache = await caches.open(resourceCacheName);
-		const keys = await cache.keys(); // Cache Storage returns keys in insertion order.
-		if (keys.length >= maxResourceCacheEntries && !(await cache.keys(request)).length) {
-			await cache.delete(keys[0]);
-		}
-		await cache.put(request, new Response(body, { headers }));
-	});
+/**
+ * @param {Request} request
+ * @param {Record<string, string>} headers
+ * @param {Blob} body
+ */
+async function cacheResource(request, headers, body) {
+	const release = await resourceCacheWriter.acquire();
+	try {
+		// Different worker scopes can share this origin. Never wait for another scope or frame.
+		await navigator.locks.request(resourceCacheName, { ifAvailable: true }, async lock => {
+			if (!lock) {
+				return;
+			}
+			const cache = await caches.open(resourceCacheName);
+			const keys = await cache.keys(); // Cache Storage returns keys in insertion order.
+			if (keys.length >= maxResourceCacheEntries && !(await cache.keys(request)).length) {
+				await cache.delete(keys[0]);
+			}
+			await cache.put(request, new Response(body, { headers }));
+		});
+	} finally {
+		release();
+	}
 }
 
 /**
@@ -352,6 +364,8 @@ async function cacheResource(request, headers, stream) {
 const resourceRequestStore = new RequestStore();
 
 const hostResourceResponseBodySemaphore = new AsyncSemaphore(maxActiveHostResourceResponseBodies);
+const resourceCacheWriter = new AsyncSemaphore(1);
+let pendingResourceCacheWrites = 0;
 
 const clientRemovalWatcher = new ClientRemovalWatcher(removedClientCheckInterval);
 
@@ -666,13 +680,16 @@ async function processResourceRequest(
 				return new Response(trackReadableStreamLifetime(entry.stream, releaseHostResourceResponseBody), { status: 206, headers });
 			}
 
-			if (shouldTryCaching && entry.etag) {
+			if (shouldTryCaching && entry.etag && pendingResourceCacheWrites < maxResourceCacheEntries) {
 				const [responseStream, cacheStream] = entry.stream.tee();
 				const releaseAfterResponseAndCache = createJoinedFinalizer(releaseHostResourceResponseBody, 2);
 				const response = new Response(trackReadableStreamLifetime(responseStream, releaseAfterResponseAndCache), { status: 200, headers });
-				event.waitUntil(cacheResource(event.request, headers, cacheStream)
+				pendingResourceCacheWrites++;
+				event.waitUntil(readCacheableBody(cacheStream)
+					.finally(releaseAfterResponseAndCache)
+					.then(body => body && cacheResource(event.request, headers, body))
 					.catch(error => console.warn('Could not cache webview resource', error))
-					.finally(releaseAfterResponseAndCache));
+					.finally(() => { pendingResourceCacheWrites--; }));
 				return response;
 			}
 

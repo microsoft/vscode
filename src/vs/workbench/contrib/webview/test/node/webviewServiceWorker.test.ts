@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { readFileSync } from 'fs';
-import { timeout } from '../../../../../base/common/async.js';
+import { Barrier, raceTimeout, timeout } from '../../../../../base/common/async.js';
 import { FileAccess } from '../../../../../base/common/network.js';
 import { join, resolve } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -197,8 +197,8 @@ suite('Webview service worker', () => {
 			other.requests[0].ifNoneMatch, keysAfterReplacement.length, (await cache.match(replaced))?.headers.get('ETag'),
 		], ['original', 64, 'changed']);
 
-		await Promise.all([original.fetch(path(64)), other.fetch(path(65))].map(async response => (await response).text()));
-		await Promise.all([first.finishWrites(), restarted.finishWrites()]);
+		await Promise.all([64, 65].map(async i => (await other.fetch(path(i))).text()));
+		await restarted.finishWrites();
 		const retained = (await cache.keys()).map(key => Number(new URL(key.url).searchParams.get('t')));
 		assert.deepStrictEqual(retained.sort((a, b) => a - b), Array.from({ length: 64 }, (_, i) => i + 2));
 	});
@@ -258,6 +258,42 @@ suite('Webview service worker', () => {
 		const view = worker.addWebview('view', request => worker.answer(request, 200, { etag: 'tag' }));
 		const texts = await Promise.all(Array.from({ length: 33 }, async (_, i) => (await view.fetch(`/${i}`)).text()));
 		assert.deepStrictEqual([texts.length, [...new Set(texts)], (await worker.finishWrites()).length], [33, ['content'], 33]);
+	});
+
+	test('slow cache storage does not hold up resource loads or accumulate unbounded writes', async () => {
+		const cache = createResourceCache();
+		const writing = new Barrier();
+		const resume = new Barrier();
+		const worker = startWorker({
+			...cache,
+			put: async (request, response) => {
+				writing.open();
+				await resume.wait();
+				await cache.put(request, response);
+			},
+		});
+		const view = worker.addWebview('view', request => worker.answer(request, 200, { etag: 'tag' }));
+		await (await view.fetch('/first')).text();
+		await writing.wait();
+
+		const otherWorker = startWorker(cache);
+		const otherView = otherWorker.addWebview('other', request => otherWorker.answer(request, 200, { etag: 'tag' }));
+		const loads = (async () => {
+			await (await otherView.fetch('/other-scope')).text();
+			await otherWorker.finishWrites();
+			return Promise.all(Array.from({ length: 65 }, async (_, i) => (await view.fetch(`/${i}`)).text()));
+		})();
+		try {
+			const texts = await raceTimeout(loads, 3000);
+			assert.ok(texts, 'responses and the other worker must not wait for storage');
+			assert.deepStrictEqual([...new Set(texts)], ['content']);
+		} finally {
+			resume.open();
+			await loads;
+			await worker.finishWrites();
+		}
+		const keys = await cache.keys();
+		assert.deepStrictEqual([keys.length, keys.some(key => key.url.endsWith('/other-scope')), keys.some(key => key.url.endsWith('/first'))], [64, false, true]);
 	});
 
 	test('stops waiting for the host once the frames a request was sent to are removed', () => runWithFakedTimers({}, async () => {
