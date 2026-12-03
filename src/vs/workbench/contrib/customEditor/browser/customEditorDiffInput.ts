@@ -364,6 +364,11 @@ export class CustomEditorSideBySideDiffInput extends LazilyResolvedWebviewEditor
 		return this._changeNavigator?.(next) ?? Promise.resolve();
 	}
 
+	override dispose(): void {
+		this.setChangeNavigator(undefined);
+		super.dispose();
+	}
+
 	override getName(): string {
 		return basename(this.resource);
 	}

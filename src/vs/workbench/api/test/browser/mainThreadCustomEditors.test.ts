@@ -327,6 +327,25 @@ suite('MainThreadCustomEditors', () => {
 		assert.deepStrictEqual(unexpectedErrors, []);
 	});
 
+	test('side-by-side diff input clears its change navigator on disposal', async () => {
+		const fixture = createCustomEditors({
+			createCustomDocument: async () => ({ editable: false }),
+			textEditor: true,
+		});
+		const { originalInput, modifiedInput } = fixture.createSideBySideDiffInputs(URI.file('/workspace/original.custom'));
+		let navigationCalls = 0;
+		modifiedInput.setChangeNavigator(async () => { navigationCalls++; });
+
+		modifiedInput.dispose();
+		await modifiedInput.navigateToChange(true);
+
+		assert.strictEqual(navigationCalls, 0);
+
+		originalInput.dispose();
+		await timeout(0);
+		assert.deepStrictEqual(unexpectedErrors, []);
+	});
+
 	test('side-by-side diff navigation is cleared when its provider is unregistered', async () => {
 		const fixture = createCustomEditors({
 			createCustomDocument: async () => ({ editable: false }),

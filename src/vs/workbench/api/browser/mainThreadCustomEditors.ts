@@ -486,9 +486,15 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 								CancellationToken.None
 							));
 
-							const clearChangeNavigator = toDisposable(() => modified.input.setChangeNavigator(undefined));
-							providerDisposables.add(modified.input.onWillDispose(() => clearChangeNavigator.dispose()));
-							providerDisposables.add(clearChangeNavigator);
+							const changeNavigatorDisposables = new DisposableStore();
+							const clearChangeNavigator = () => changeNavigatorDisposables.dispose();
+							changeNavigatorDisposables.add(toDisposable(() => {
+								providerDisposables.delete(changeNavigatorDisposables);
+								modified.input.setChangeNavigator(undefined);
+							}));
+							changeNavigatorDisposables.add(modified.input.onWillDispose(clearChangeNavigator));
+							changeNavigatorDisposables.add(modified.input.webview.onDidDispose(clearChangeNavigator));
+							providerDisposables.add(changeNavigatorDisposables);
 						}
 					}
 				} finally {
