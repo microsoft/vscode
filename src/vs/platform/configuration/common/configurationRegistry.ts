@@ -74,9 +74,8 @@ export interface IAgentHostConfigurationSync {
 	readonly scope?: AgentHostConfigurationSyncScope;
 
 	/**
-	 * Mirrors only a value set in a global layer (policy, user or application), as `{ value }`, and `{}` when none
-	 * is, never the registered default: the agent host tells what the user chose from no choice, and leaves the
-	 * default to whoever owns it. {@link transform} maps the value inside; {@link derivedKeys} get the object.
+	 * Mirrors a non-null value explicitly set in a global layer as `{ value }`; null or unset sends `{}`.
+	 * {@link transform} maps the value inside; {@link derivedKeys} get the object.
 	 */
 	readonly configuredOnly?: boolean;
 }

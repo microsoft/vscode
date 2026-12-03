@@ -19,11 +19,6 @@ import { ChatSessionObserverService } from './chatSessionObserverService.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
-/**
- * The switch for Next Action Prediction (NAP), which the Copilot runtime serves to agent sessions: it drafts the next
- * message to a session and steers sessions while they run. Only a value the user sets reaches the runtime: unset, the
- * runtime's rollout decides (on for staff), so the default shown here is the one staff get (CLIENTS.md 3.1).
- */
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
 /** Whether a new steer for a session out of view raises a notification. */
 export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
@@ -38,9 +33,16 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	id: 'chat',
 	properties: {
 		[NextActionPredictionEnabledSettingId]: {
-			type: 'boolean',
-			markdownDescription: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. When you explicitly enable this setting, VS Code also shares unsent drafts and other chat sessions with the Copilot runtime for these suggestions. When unset, suggestions follow the runtime rollout without sharing this additional data."),
-			default: true,
+			type: ['boolean', 'null'],
+			default: null,
+			disallowConfigurationDefault: true,
+			enum: [null, true, false],
+			enumItemLabels: [
+				localize('chat.nextActionPrediction.followRollout', "Follow rollout"),
+				localize('chat.nextActionPrediction.on', "On"),
+				localize('chat.nextActionPrediction.off', "Off"),
+			],
+			description: localize('chat.nextActionPrediction.enabled', "Suggest the next message or a correction in Copilot agent sessions. On also shares unsent drafts from participating Copilot chats and transcripts of other chats with the Copilot runtime. Follow rollout lets the runtime decide whether to offer suggestions without sharing this additional data."),
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			agentHost: { key: AgentHostNextActionPredictionEnabledConfigKey, configuredOnly: true },

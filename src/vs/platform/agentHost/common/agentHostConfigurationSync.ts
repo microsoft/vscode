@@ -155,7 +155,7 @@ export function resolveAgentHostConfigurationSyncValue(configurationService: ICo
 	}
 	if (entry.sync.configuredOnly) {
 		const configured = inspectValue(configurationService, entry.settingId);
-		return configured ? { value: entry.sync.transform ? entry.sync.transform(configured[0]) : configured[0] } : {};
+		return configured && configured[0] !== null ? { value: entry.sync.transform ? entry.sync.transform(configured[0]) : configured[0] } : {};
 	}
 	const value = getGlobalConfigurationValue(configurationService, entry.settingId);
 	return entry.sync.transform ? entry.sync.transform(value) : value;

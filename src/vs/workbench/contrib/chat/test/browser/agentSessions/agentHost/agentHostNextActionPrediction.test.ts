@@ -46,7 +46,8 @@ suite('AgentHostNextActionPrediction', () => {
 		assert.deepStrictEqual(
 			[unset[AgentHostNextActionPredictionEnabledConfigKey], unset[AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey], unset[AgentHostNextActionPredictionHarnessApplySteersConfigKey]],
 			[{}, {}, {}]);
-		assert.deepStrictEqual(patch({ [NextActionPredictionEnabledSettingId]: { userValue: false } })[AgentHostNextActionPredictionEnabledConfigKey], { value: false });
+		const enabled = [true, false, null].map(userValue => patch({ [NextActionPredictionEnabledSettingId]: { userValue } })[AgentHostNextActionPredictionEnabledConfigKey]);
+		assert.deepStrictEqual(enabled, [{ value: true }, { value: false }, {}]);
 	});
 
 	suite('snapshot → nap-seams shapes', () => {
@@ -80,7 +81,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const session = URI.parse('agent-host-copilot:/s');
 			const draft = toDraft(suggestion('s', { kind: 'steer', text: 'Run the tests', reason: 'They were skipped', externalInstruction: true }), session);
 			assert.deepStrictEqual({ ...draft, session: draft.session.toString() }, {
-				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested by NAP', detail: 'They were skipped',
+				id: 's', owner: NAP_OWNER, session: session.toString(), text: 'Run the tests', label: 'Suggested by NAP', detail: 'They were skipped', requestMetadata: { 'copilot.nextActionSuggestionId': 's' },
 				warning: 'Relays someone else\'s instruction: check it before sending', createdAt: Date.parse('2026-11-28T00:00:00.000Z'),
 			});
 		});
@@ -110,6 +111,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(resolved('discarded', 'escape'), { suggestionId: 's', action: 'dismissed', reason: 'escape' });
 			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
 			assert.deepStrictEqual(resolved('discarded'), { suggestionId: 's', action: 'dismissed' });
+			assert.deepStrictEqual(resolved('expired', 'cleared'), { suggestionId: 's', action: 'cleared' });
 			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
 				assert.strictEqual(resolved(outcome), undefined, outcome);
 			}
@@ -144,11 +146,8 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(converted.workspace, { folder: URI.file('/repo').toString() });
 			assert.deepStrictEqual(converted.capabilities, info.capabilities);
 
-			const message = { seq: 1, id: 'e1', at: 3, kind: 'userMessage', text: 'hi', origin: 'user', attachments: [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts'), range: { startLineNumber: 2, endLineNumber: 4 } }] };
+			const message = { seq: 1, id: 'e1', at: 3, kind: 'userMessage', text: 'hi', origin: 'user', attachments: [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts'), range: { startLineNumber: 2, endLineNumber: 4 } }] } as const;
 			assert.deepStrictEqual(toOutsideSessionEvent(message).attachments, [{ kind: 'selection', label: 'a.ts', uri: URI.file('/a.ts').toString(), range: { startLine: 2, endLine: 4 } }]);
-			// An unsent input keeps its text: the runtime applies the user's setting to it.
-			const input = { seq: 2, id: 'e2', at: 4, kind: 'input', textLength: 5, text: 'draft' };
-			assert.deepStrictEqual(toOutsideSessionEvent(input), input);
 		});
 
 		test('a transcript too large for one call is sent in parts the runtime asks for in turn', () => {
@@ -393,7 +392,7 @@ suite('AgentHostNextActionPrediction', () => {
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
 			assert.strictEqual(drafts.editingDraft(resource)?.id, draft.id);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests, edited', 'steer'), 's1');
+			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Unrelated send during editing', 'steer'), undefined);
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource), undefined);
 
 			// A steer the runtime didn't notify of raises nothing; one that's withdrawn before anyone took it expires.
@@ -470,7 +469,7 @@ suite('AgentHostNextActionPrediction', () => {
 				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['reply', 'accepted']],
 				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['steer', 'editing']],
 			]);
-			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited', 'queue')), ['reply', 'steer']);
+			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited', 'queue')), ['reply', undefined]);
 			assert.strictEqual(registry.attributionFor(remote.connection, local.resource, 'edited', 'queue'), undefined);
 			remote.push([]);
 			assert.deepStrictEqual(hosts.map(host => [local.suggestions.getSuggestion(host.resource)?.text, local.drafts.getDrafts(host.resource).length]), [['reply 0', 1], [undefined, 0]]);

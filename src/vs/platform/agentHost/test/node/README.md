@@ -71,6 +71,8 @@ pnpm run build-fast --client-only
 
 ## Next Action Prediction against the live runtime
 
+Use a Copilot SDK build with the prediction API. In Settings, **Chat › Next Action Prediction: Enabled** offers three choices: **Follow rollout** (default), **On**, and **Off**. Only **On** opts this client into sharing drafts from its Copilot chats and transcripts from other sessions. Resetting the setting returns to **Follow rollout** without opting into data sharing.
+
 `copilotNextActionPrediction.live.integrationTest.ts` drives the production Copilot agent host against the bundled runtime and a real model. It checks create and resume options, hand-back replies, snapshot ordering, attribution, and the autopilot harness. With explicit opt-in, drafts and outside sessions reach the runtime. After the setting is reset, an offer enabled by another SDK client can still be displayed and reported, but the VS Code draft is not sent. The test is skipped unless `VSCODE_NAP_LIVE=1` and a GitHub token are set. The token is passed only as an environment variable; each runtime gets an isolated Copilot home, kept for inspection with its `nap-live-notes.json` when `VSCODE_NAP_LIVE_HOME` names a directory:
 
 ```bash
