@@ -23,15 +23,13 @@ import '../../../../../../workbench/browser/media/style.css';
 import '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/media/remotesWidget.css';
 
 interface IThisComputerFixtureState {
-	/** The control arm shows the segmented control; the treatment arm shows the sharing setup. */
-	readonly sharingSetup?: boolean;
+	/** The control arm shows the segmented control; the treatment arm describes each connection method. */
+	readonly describeMethods?: boolean;
 	readonly method: 'off' | 'devTunnel' | 'githubEnvironment';
 	readonly starting?: boolean;
 	readonly width?: number;
 	readonly policyDisabled?: boolean;
-	readonly showOptions?: boolean;
 	readonly failSharing?: boolean;
-	readonly selectMethod?: 'devTunnel' | 'githubEnvironment' | 'none';
 }
 
 async function render({ container, disposableStore, theme }: ComponentFixtureContext, state: IThisComputerFixtureState): Promise<void> {
@@ -50,7 +48,7 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 			reg.definePartialInstance(ILayoutService, { getContainer: () => container });
 			reg.definePartialInstance(IQuickInputService, {});
 			if (state.failSharing) {
-				reg.definePartialInstance(ICommandService, { executeCommand: async () => undefined });
+				reg.definePartialInstance(ICommandService, { executeCommand: async () => { throw new Error('The tunnel service could not be reached.'); } });
 			}
 			reg.defineInstance(IRemoteTunnelService, new class extends mock<IRemoteTunnelService>() {
 				override readonly onDidChangeTunnelStatus = Event.None;
@@ -78,28 +76,16 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 			? { ...inspect<T>(key), policyValue: false as T }
 			: inspect<T>(key);
 	}
-	if (!state.sharingSetup) {
+	if (!state.describeMethods) {
 		disposableStore.add(instantiationService.createInstance(SegmentedThisComputerSection, container));
 		await waitForFixtureCondition(() => !!container.querySelector('.remotes-segmented-this-computer-name')?.textContent, 'This computer should show its sharing name before capture');
 		return;
 	}
-	const section = disposableStore.add(instantiationService.createInstance(ThisComputerSection, container, () => { }, () => { }));
+	disposableStore.add(instantiationService.createInstance(ThisComputerSection, container));
 	await waitForFixtureCondition(() => !!container.querySelector('.remotes-this-computer-name')?.textContent, 'This computer should show its sharing name before capture');
-	if (state.showOptions) {
-		container.style.height = state.width === 360 ? '800px' : '620px';
-		container.querySelector<HTMLElement>('.remotes-this-computer-share > .monaco-button')!.click();
-		if (state.selectMethod !== 'none') {
-			const method = state.selectMethod ?? (state.policyDisabled || state.failSharing ? 'devTunnel' : 'githubEnvironment');
-			container.querySelector<HTMLElement>(`[data-sharing-method="${method}"]`)!.click();
-		}
-		await waitForFixtureCondition(() => section.isExpanded && ['githubEnvironment', 'devTunnel'].every(method =>
-			!!container.querySelector(`[data-sharing-method="${method}"] .remotes-sharing-choice-description li`)?.textContent),
-			'Both sharing methods should be explained before capture');
-		if (state.failSharing) {
-			container.style.height = '660px';
-			container.querySelector<HTMLElement>('.remotes-sharing-footer .monaco-button:not(.secondary)')!.click();
-			await waitForFixtureCondition(() => !!container.querySelector('.remotes-sharing-feedback-container.sharing-failed'), 'Unsuccessful sharing should show recovery guidance');
-		}
+	if (state.failSharing) {
+		container.querySelector<HTMLElement>('[data-sharing-method="devTunnel"]')!.click();
+		await waitForFixtureCondition(() => !container.querySelector<HTMLElement>('.remotes-this-computer-failure')!.hidden, 'Unsuccessful sharing should show recovery guidance');
 	}
 }
 
@@ -113,18 +99,20 @@ export default defineThemedFixtureGroup({ path: 'sessions/remotes/' }, {
 	GitHubEnvironmentsStarting: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', starting: true }) }),
 	Narrow: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', width: 360 }) }),
 	PolicyDisabled: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', policyDisabled: true }) }),
-	SharingSetupOff: defineComponentFixture({
+	DescribedOff: defineComponentFixture({
 		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		render: context => render(context, { sharingSetup: true, method: 'off' }),
+		render: context => render(context, { describeMethods: true, method: 'off' }),
 	}),
-	SharingSetupDevTunnels: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'devTunnel' }) }),
-	SharingSetupGitHubEnvironments: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'githubEnvironment' }) }),
-	SharingSetupGitHubEnvironmentsStarting: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'githubEnvironment', starting: true }) }),
-	SharingSetupNarrow: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'githubEnvironment', width: 360 }) }),
-	SharingSetupPolicyDisabled: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'off', policyDisabled: true, showOptions: true }) }),
-	SharingSetupGuided: defineComponentFixture({ labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'], render: context => render(context, { sharingSetup: true, method: 'off', showOptions: true }) }),
-	SharingSetupGuidedNarrow: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'off', showOptions: true, width: 360 }) }),
-	SharingSetupGuidedInitial: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { sharingSetup: true, method: 'off', showOptions: true, selectMethod: 'none' }) }),
-	SharingSetupGuidedTunnel: defineComponentFixture({ labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'], render: context => render(context, { sharingSetup: true, method: 'off', showOptions: true, selectMethod: 'devTunnel' }) }),
-	SharingSetupFailed: defineComponentFixture({ labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'], render: context => render(context, { sharingSetup: true, method: 'off', showOptions: true, failSharing: true }) }),
+	DescribedDevTunnel: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'devTunnel' }) }),
+	DescribedGitHubEnvironment: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment' }) }),
+	DescribedGitHubEnvironmentStarting: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment', starting: true }) }),
+	DescribedNarrow: defineComponentFixture({
+		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => render(context, { describeMethods: true, method: 'githubEnvironment', width: 360 }),
+	}),
+	DescribedPolicyDisabled: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'off', policyDisabled: true }) }),
+	DescribedFailed: defineComponentFixture({
+		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => render(context, { describeMethods: true, method: 'off', failSharing: true }),
+	}),
 });

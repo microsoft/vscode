@@ -40,7 +40,7 @@ export function getRemoteTunnelAccessState(mode: TunnelMode, status: TunnelStatu
 /** How this computer is shared for remote connections. */
 export type RemoteConnectionsMethod = 'off' | 'devTunnel' | 'githubEnvironment';
 
-export function validateSharingName(method: Exclude<RemoteConnectionsMethod, 'off'>, name: string): string | undefined {
+function validateSharingName(method: Exclude<RemoteConnectionsMethod, 'off'>, name: string): string | undefined {
 	if (!name.trim()) {
 		return localize('remoteConnections.nameRequired', "Enter a sharing name.");
 	}
@@ -156,22 +156,18 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 	comment: 'Tracks how users choose how this computer is shared for remote connections, whether sharing is on afterwards, and why choices failed, to compare the entry points.';
 };
 
-export const gitHubEnvironmentSharingClients = localize('remoteConnections.githubEnvironment.clients', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients");
-export const gitHubEnvironmentSharingDiscovery = localize('remoteConnections.githubEnvironment.discovery', "Make this computer discoverable through your GitHub account");
-export const devTunnelSharingClients = localize('remoteConnections.devTunnel.clients', "Connect from VS Code or the browser-based Agents window");
-
 export function getOffDetail(): string {
 	return localize('remoteConnections.off.detail', "Sharing through this app is off. Agent tasks keep running on this computer.");
 }
 
 export function getDevTunnelsDetail(): string {
-	return localize('remoteConnections.devTunnel.detail', "{0}.", devTunnelSharingClients);
+	return localize('remoteConnections.devTunnel.detail', "Connect from VS Code or the browser-based Agents window.");
 }
 
 export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability): string {
 	return availability === 'policyDisabled'
 		? localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.")
-		: localize('remoteConnections.githubEnvironment.detail', "{0}. {1}.", gitHubEnvironmentSharingClients, gitHubEnvironmentSharingDiscovery);
+		: localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
 }
 
 export interface IRemoteConnectionsStateSource {
@@ -373,19 +369,11 @@ export class RemoteConnectionsSharing extends Disposable {
 
 	/** The name other clients see for this computer with the configured connection method. */
 	get name(): string | undefined {
-		return this.getNameForMethod(this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel');
-	}
-
-	getNameForMethod(method: Exclude<RemoteConnectionsMethod, 'off'>): string | undefined {
-		return method === 'githubEnvironment' ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
+		return this.usesGitHubEnvironment ? this._environmentName : this.getState().tunnelName ?? this._tunnelName;
 	}
 
 	get namesLoaded(): boolean {
-		return this.isNameLoadedForMethod(this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel');
-	}
-
-	isNameLoadedForMethod(method: Exclude<RemoteConnectionsMethod, 'off'>): boolean {
-		return this._namesLoaded[method];
+		return this._namesLoaded[this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel'];
 	}
 
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
@@ -500,27 +488,27 @@ export class RemoteConnectionsSharing extends Disposable {
 		return { result: 'failed', failure: getRemoteConnectionsToggleFailure(error, reason), errorMessage: toErrorMessage(error) };
 	}
 
-	async rename(method?: Exclude<RemoteConnectionsMethod, 'off'>): Promise<void> {
-		const targetMethod = method ?? (this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel');
-		const currentName = this.getNameForMethod(targetMethod);
+	async rename(): Promise<void> {
+		const method = this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
+		const currentName = this.name;
 		if (!currentName || this.getState().isConnecting) {
 			return;
 		}
 		try {
-			if (targetMethod === 'githubEnvironment') {
+			if (method === 'githubEnvironment') {
 				const name = await this._quickInputService.input({
 					title: localize('remoteConnections.rename', "Change Sharing Name"),
 					prompt: localize('remoteConnections.renamePrompt', "Enter the sharing name other devices will see."),
 					value: currentName,
 					validateInput: async value => validateSharingName('githubEnvironment', value),
 				});
-				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && (method !== undefined || this.usesGitHubEnvironment)) {
+				if (name !== undefined && name.trim() !== currentName && !this._store.isDisposed && this.usesGitHubEnvironment) {
 					await this._missionControlSharingService.setEnvironmentName(name);
 				}
 			} else {
 				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName);
 			}
-			await this._loadName(targetMethod);
+			await this._loadName(method);
 		} catch (error) {
 			this._notificationService.error(error);
 		}
