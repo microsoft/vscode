@@ -16,6 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { IDelayedHoverOptions } from '../../../../../../base/browser/ui/hover/hover.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
@@ -31,7 +32,7 @@ import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/ac
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
-import { SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
+import { SessionWorkspaceEditorColorsVisibleContext, SessionWorkspacesEnabledContext } from '../../../common/contextkeys.js';
 import { IsSessionsWindowContext, WorkbenchModeContext } from '../../../../../common/contextkeys.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ISession } from '../../../../../services/sessions/common/session.js';
@@ -60,6 +61,25 @@ suite('SessionWorkspaceEditor', () => {
 	const posixLabel = (label: string | null | undefined) => label?.replace(/\\/g, '/');
 	/** The label service shows a path in the user's home with `~`, except on Windows. */
 	const home = isWindows ? '' : '~';
+
+	/** Opens the colors as the user does, with the color button in the Name field, unless they are open. */
+	function openColors(container: HTMLElement): void {
+		const button = container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!;
+		if (button.getAttribute('aria-expanded') !== 'true') {
+			button.click();
+		}
+	}
+
+	/** Picks a color as the user does: opens the colors, and clicks one, which closes them. */
+	function pickColor(container: HTMLElement, label: string): void {
+		openColors(container);
+		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === label)!.click();
+	}
+
+	/** The color that the color button in the Name field says the workspace or group has. */
+	function shownColor(container: HTMLElement): string | undefined {
+		return container.querySelector('.session-workspace-editor-color-button')?.getAttribute('aria-label')?.replace(/^(Workspace|Group) Color: /, '');
+	}
 	const vscode = URI.file('/work/vscode');
 	const docs = URI.file('/work/vscode-docs');
 	const agents: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Agents.code-workspace'), name: 'Agents', folders: [vscode, docs], owned: true, color: 'terminal.ansiGreen' };
@@ -97,7 +117,16 @@ suite('SessionWorkspaceEditor', () => {
 	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
-		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({ setupDelayedHover: () => Disposable.None }));
+		// The hovers the editor sets up, by their target, with their group: moving within a group skips the hover delay
+		const hovers = new Map<HTMLElement, { readonly options: () => IDelayedHoverOptions; readonly groupId: string | undefined }>();
+		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({
+			setupDelayedHover: (target, options, lifecycleOptions) => {
+				hovers.set(target, { options: typeof options === 'function' ? options : () => options, groupId: lifecycleOptions?.groupId });
+				return Disposable.None;
+			},
+		}));
+		const hover = (target: HTMLElement) => hovers.get(target)?.options().content;
+		const hoverGroup = (target: HTMLElement) => hovers.get(target)?.groupId;
 		const dialogs: IOpenDialogOptions[] = [];
 		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
 		const calls: string[] = [];
@@ -164,10 +193,7 @@ suite('SessionWorkspaceEditor', () => {
 		disposables.add(toDisposable(() => container.remove()));
 		const widget = disposables.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, container, target));
 		widget.layout(new Dimension(640, 600));
-		const names: string[] = [target.kind === 'edit' ? target.workspace.name : target.kind === 'group' ? target.group.name : ''];
-		disposables.add(widget.onDidChangeName(name => names.push(name)));
 		const state = () => ({
-			title: names.at(-1) || 'New Workspace',
 			folders: Array.from(container.querySelectorAll('.monaco-list-row'), row => `${posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)}${(row.querySelector('.session-workspace-editor-default-tag') as HTMLElement).hidden ? '' : ' (default)'}`),
 			message: container.querySelector('.session-workspace-editor-message')?.textContent,
 		});
@@ -177,7 +203,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService };
+		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService, hover, hoverGroup };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -206,30 +232,78 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a new workspace is created only on Create, and shows what it needs once the user tried', async () => {
+	test('a new workspace is created only on Create, which is disabled, and says why to screen readers, until the workspace has a name and a folder', async () => {
 		const { container, widget, calls, state, typeName, button } = createWidget({ kind: 'new' }, [vscode]);
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
 		const view = () => ({ ...state(), create: button('Create').classList.contains('disabled') ? 'disabled' : 'enabled', reason: container.querySelector('.session-workspace-editor-create-reason')?.textContent });
 
 		const initial = view();
-		button('Create').dispatchEvent(new Event('focus'));
-		const tried = view();
 		button('Add Folder...').click();
 		await widget.flush();
+		const withFolder = view();
 		typeName('Agents');
 		await widget.flush();
 		const callsBeforeCreate = [...calls];
 		button('Create').click();
 		await widget.flush();
 
-		assert.deepStrictEqual({ initial, tried, callsBeforeCreate, calls, closes }, {
-			initial: { title: 'New Workspace', folders: [], message: '', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
-			tried: { title: 'New Workspace', folders: [], message: 'Add a folder: a workspace needs at least one.', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
+		assert.deepStrictEqual({ initial, withFolder, callsBeforeCreate, calls, closes }, {
+			initial: { folders: [], message: '', create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
+			// Adding a folder names the workspace after it
+			withFolder: { folders: [`${home}/work/vscode`], message: '', create: 'enabled', reason: '' },
 			callsBeforeCreate: [],
 			calls: ['create {"name":"Agents","folders":["/work/vscode"]}'],
 			closes: 1,
 		});
+	});
+
+	test('a new workspace or group that is not complete yet shows no errors, whatever the user does in the editor, and Create stays disabled', async () => {
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { container, widget, calls, typeName, button } = createWidget(target);
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const create = button('Create');
+			// What the user sees: the errors, a group's Folders row, with its message, being hidden; Name marked invalid; Create
+			const shown = () => [
+				...Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-name-message, .session-workspace-editor-message'))
+					.filter(message => !message.closest('[hidden]') && message.textContent)
+					.map(message => message.textContent),
+				...input.getAttribute('aria-invalid') ? ['Name invalid'] : [],
+				...create.classList.contains('disabled') ? [] : ['Create enabled'],
+			];
+			const interactions: [string, () => void][] = [
+				['clicking a color, which leaves Name', () => {
+					pickColor(container, 'Blue');
+					input.dispatchEvent(new Event('blur'));
+				}],
+				['pointing at Create', () => create.dispatchEvent(new MouseEvent('mouseenter'))],
+				['tabbing to Create', () => create.dispatchEvent(new FocusEvent('focus'))],
+				['clicking Create', () => create.click()],
+				['Enter in Name', () => input.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 13, bubbles: true, cancelable: true }))],
+				['typing a name and clearing it', () => {
+					typeName('Release');
+					typeName('');
+				}],
+			];
+			const result: Record<string, string[]> = {};
+			for (const [what, interact] of interactions) {
+				interact();
+				result[what] = shown();
+			}
+			await widget.flush();
+			return { ...result, calls };
+		};
+
+		const nothing = {
+			'clicking a color, which leaves Name': [],
+			'pointing at Create': [],
+			'tabbing to Create': [],
+			'clicking Create': [],
+			'Enter in Name': [],
+			'typing a name and clearing it': [],
+			calls: [],
+		};
+		assert.deepStrictEqual({ workspace: await run({ kind: 'new' }), group: await run({ kind: 'newGroup' }) }, { workspace: nothing, group: nothing });
 	});
 
 	test('Add Folder... asks for folders with a Select button that shows no mnemonic marker', async () => {
@@ -270,7 +344,7 @@ suite('SessionWorkspaceEditor', () => {
 		action('Set as Default').click();
 		await widget.flush();
 		const defaultSet = state();
-		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+		pickColor(container, 'Blue');
 		await widget.flush();
 		// Moving through the system's color panel previews; picking applies once
 		const colorInput = container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
@@ -287,9 +361,9 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({ initial, defaultSet, lastFolder, footer: !!container.querySelector('.session-workspace-editor-footer'), calls }, {
-			initial: { title: 'Agents', folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`], message: '' },
-			defaultSet: { title: 'Agents', folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`], message: '' },
-			lastFolder: { title: 'Agents', folders: [`${home}/work/vscode`], message: '', remove: 'Remove Folder (a workspace needs at least one folder) (disabled)' },
+			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`], message: '' },
+			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`], message: '' },
+			lastFolder: { folders: [`${home}/work/vscode`], message: '', remove: 'Remove Folder (a workspace needs at least one folder) (disabled)' },
 			footer: false,
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
@@ -306,7 +380,7 @@ suite('SessionWorkspaceEditor', () => {
 		const view = () => ({
 			...state(),
 			name: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value,
-			color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+			color: shownColor(container),
 		});
 
 		// Another window or tool adds a folder and renames the workspace in its file
@@ -322,8 +396,8 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({ followed, final: view(), calls }, {
-			followed: { title: 'Agents Team', folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
-			final: { title: 'Agents Mine', folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
+			followed: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
+			final: { folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode","/work/extra"]}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}',
@@ -331,16 +405,20 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a custom color set elsewhere shows on the custom swatch, checked', () => {
+	test('a custom color set elsewhere shows on the color button, and on the custom swatch, checked', () => {
 		const { container, setWorkspace } = createWidget({ kind: 'edit', workspace: agents });
 		setWorkspace({ ...agents, color: '#123456' });
+		const button = shownColor(container);
+		openColors(container);
 		const custom = container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
 
 		assert.deepStrictEqual({
+			button,
 			hidden: custom.hidden,
 			label: custom.getAttribute('aria-label'),
 			checked: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
 		}, {
+			button: 'Custom Color, #123456',
 			hidden: false,
 			label: 'Custom Color, #123456',
 			checked: 'Custom Color, #123456',
@@ -350,15 +428,14 @@ suite('SessionWorkspaceEditor', () => {
 	test('a change the user makes while a save is in progress stays, and saves, when the save lists the workspace as it saved it', async () => {
 		const saved = new DeferredPromise<void>();
 		const { container, widget, calls } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
-		const swatch = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(candidate => candidate.getAttribute('aria-label') === label)!;
-		swatch('Blue').click();
+		pickColor(container, 'Blue');
 		await timeout(0);
 		// Back to Green while Blue is still being saved
-		swatch('Green').click();
+		pickColor(container, 'Green');
 		saved.complete();
 		await widget.flush();
 
-		assert.deepStrictEqual({ color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'), calls }, {
+		assert.deepStrictEqual({ color: shownColor(container), calls }, {
 			color: 'Green',
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
@@ -371,8 +448,7 @@ suite('SessionWorkspaceEditor', () => {
 		const saved = new DeferredPromise<void>();
 		const extra = URI.file('/work/extra');
 		const { container, widget, calls, state, setWorkspace } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
-		const swatch = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(candidate => candidate.getAttribute('aria-label') === label)!;
-		swatch('Blue').click();
+		pickColor(container, 'Blue');
 		await timeout(0);
 		// Another window adds a folder while Blue is being saved, which the save keeps
 		setWorkspace({ ...agents, folders: [vscode, docs, extra] });
@@ -381,7 +457,7 @@ suite('SessionWorkspaceEditor', () => {
 		const added = state().folders;
 		// Another window removes it again
 		setWorkspace({ ...agents, folders: [vscode, docs], color: 'terminal.ansiBlue' });
-		swatch('Red').click();
+		pickColor(container, 'Red');
 		await widget.flush();
 
 		assert.deepStrictEqual({ added, removed: state().folders, calls }, {
@@ -402,7 +478,7 @@ suite('SessionWorkspaceEditor', () => {
 		action(created.container, 'Set as Default').click();
 		await created.widget.flush();
 		const nameInput = created.container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-		const named = { title: created.state().title, name: nameInput.value };
+		const named = nameInput.value;
 		created.button('Create').click();
 		await created.widget.flush();
 
@@ -421,15 +497,16 @@ suite('SessionWorkspaceEditor', () => {
 		const presetInput = preset.container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
 		presetInput.value = '#00ff00';
 		presetInput.dispatchEvent(new Event('input'));
-		Array.from(preset.container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+		pickColor(preset.container, 'Blue');
 		await preset.widget.flush();
+		openColors(preset.container);
 		const presetShown = {
 			checked: preset.container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
 			custom: preset.container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')?.hidden ? 'hidden' : 'shown',
 		};
 
 		assert.deepStrictEqual({ named, created: created.calls, edited: edited.calls, preset: preset.calls, presetShown }, {
-			named: { title: 'vscode-docs', name: 'vscode-docs' },
+			named: 'vscode-docs',
 			created: ['create {"name":"vscode-docs","folders":["/work/vscode-docs","/work/vscode"]}'],
 			edited: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
@@ -477,12 +554,12 @@ suite('SessionWorkspaceEditor', () => {
 		const save = async (error: Error) => {
 			const { container, widget, errors, typeName } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, error);
 			typeName('Platform');
-			Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+			pickColor(container, 'Blue');
 			await widget.flush();
 			return {
 				errors,
 				name: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value,
-				color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+				color: shownColor(container),
 			};
 		};
 
@@ -588,6 +665,167 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('the icon and color buttons are at the start of the Name field, before the name, and Enter or Space on the icon opens the icon picker, for a group as for a workspace', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'flame', color: 'terminal.ansiMagenta' };
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { container, hover, hoverGroup } = createWidget(target);
+			const iconButton = container.querySelector<HTMLElement>('.session-workspace-editor-icon')!;
+			const colorButton = container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!;
+			const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const describe = (button: HTMLElement) => ({
+				role: button.getAttribute('role'),
+				tabindex: button.getAttribute('tabindex'),
+				hasPopup: button.getAttribute('aria-haspopup'),
+				label: button.getAttribute('aria-label'),
+				hover: hover(button),
+			});
+			const key = (element: HTMLElement, keyCode: number) => element.dispatchEvent(new KeyboardEvent('keydown', { keyCode, bubbles: true, cancelable: true }));
+			const picker = () => mainWindow.document.querySelector<HTMLElement>('.icon-select-box');
+			/** Whether the key on the icon button opens the picker, which Escape on its Reset button then closes. */
+			const opensPicker = async (keyCode: number) => {
+				const openBefore = !!picker();
+				key(iconButton, keyCode);
+				await timeout(0);
+				const opened = picker();
+				const reset = Array.from(opened?.querySelectorAll<HTMLElement>('.monaco-button') ?? []).find(candidate => candidate.textContent === 'Reset to default');
+				if (reset) {
+					key(reset, 27);
+					await timeout(0);
+				}
+				return !openBefore && !!opened && !picker();
+			};
+			return {
+				// What Tab reaches in the Name field, in order
+				field: Array.from(nameInput.closest('.monaco-inputbox')!.querySelectorAll<HTMLElement>('[tabindex="0"], input'), element => element === iconButton ? 'icon' : element === colorButton ? 'color' : element === nameInput ? 'name' : element.className),
+				icon: describe(iconButton),
+				color: describe(colorButton),
+				// Moving from one button to the other shows its hover at once, as for any adjacent actions
+				hoversShareGroup: hoverGroup(iconButton) !== undefined && hoverGroup(iconButton) === hoverGroup(colorButton),
+				rows: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row'))
+					.filter(row => !row.hidden)
+					.map(row => [row.querySelector('.session-workspace-editor-label')?.textContent, ...Array.from(row.querySelectorAll('.session-workspace-editor-description'), description => description.textContent)]),
+				enterOpensPicker: await opensPicker(13),
+				spaceOpensPicker: await opensPicker(32),
+			};
+		};
+
+		assert.deepStrictEqual({
+			workspace: await run({ kind: 'edit', workspace: agents }),
+			group: await run({ kind: 'group', group: release }),
+		}, {
+			workspace: {
+				field: ['icon', 'color', 'name'],
+				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: folder', hover: 'Change Icon' },
+				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Workspace Color: Green', hover: 'Change Color' },
+				hoversShareGroup: true,
+				rows: [['Name'], ['Folders', 'Sessions of this workspace work in its folders, starting in its default folder.']],
+				enterOpensPicker: true,
+				spaceOpensPicker: true,
+			},
+			group: {
+				field: ['icon', 'color', 'name'],
+				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Group Icon: flame', hover: 'Change Icon' },
+				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Group Color: Magenta', hover: 'Change Color' },
+				hoversShareGroup: true,
+				// A group has no folders
+				rows: [['Name']],
+				enterOpensPicker: true,
+				spaceOpensPicker: true,
+			},
+		});
+	});
+
+	test('the color button opens the colors under it, with the keyboard on the selected one; arrow keys choose a color; a click, Enter or Space on one, Escape, the button again, a press outside or Tab out of them closes them', async () => {
+		const { container, widget, calls, instantiationService } = createWidget({ kind: 'edit', workspace: agents });
+		const contextKeyService = instantiationService.get(IContextKeyService);
+		const button = container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!;
+		const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const key = (element: Element | null, keyCode: number) => element!.dispatchEvent(new KeyboardEvent('keydown', { keyCode, bubbles: true, cancelable: true }));
+		const focused = () => mainWindow.document.activeElement;
+		// Keys pressed in the colors that reach the window, where the modal's Escape would close the editor
+		let keysOutside = 0;
+		const onKey = () => keysOutside++;
+		mainWindow.addEventListener('keydown', onKey);
+		disposables.add(toDisposable(() => mainWindow.removeEventListener('keydown', onKey)));
+		const view = () => {
+			const active = focused();
+			return {
+				open: button.getAttribute('aria-expanded'),
+				colors: container.querySelectorAll('.session-workspace-editor-swatch').length > 0,
+				// Escape closes the colors, through a keybinding that outranks the editor's modal, only while they show
+				escapeClosesColors: !!contextKeyService.getContextKeyValue(SessionWorkspaceEditorColorsVisibleContext.key),
+				focus: active === button ? 'button' : active === nameInput ? 'name' : active?.getAttribute('aria-label') ?? active?.tagName,
+				color: shownColor(container),
+			};
+		};
+		const steps: Record<string, Partial<ReturnType<typeof view>>> = {};
+
+		key(button, 13);
+		steps['Enter on the button'] = view();
+		key(focused(), 39);
+		// The color chosen saves, also while the colors stay open
+		await widget.flush();
+		steps['Right Arrow'] = view();
+		key(focused(), 27);
+		steps.Escape = view();
+		key(button, 32);
+		key(focused(), 13);
+		steps['Space on the button, then Enter on the color'] = view();
+		// A click with the pointer: the press moves the keyboard to the button, out of the colors
+		const clickWithPointer = () => {
+			const from = focused();
+			button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+			button.focus();
+			from?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: button }));
+			button.click();
+		};
+		clickWithPointer();
+		clickWithPointer();
+		steps['clicking the button twice'] = view();
+		button.click();
+		nameInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true }));
+		const { open, colors, escapeClosesColors } = view();
+		steps['a press in the name'] = { open, colors, escapeClosesColors };
+		// Tab, as the browser moves the keyboard, also where focusing fires no events as the window has no focus: the element
+		// losing it tells first, while nothing has it, and the next one gets it only if nothing took it meanwhile
+		const tab = (to: HTMLElement) => {
+			const from = focused() as HTMLElement;
+			from.blur();
+			from.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: to }));
+			if (focused() === mainWindow.document.body) {
+				to.focus();
+				to.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: from }));
+			}
+		};
+		button.click();
+		tab(container.querySelector<HTMLElement>('.session-workspace-editor-custom-palette')!);
+		steps['Tab to the palette'] = view();
+		// The palette is the last in the colors
+		tab(nameInput);
+		steps['Tab out of the colors'] = view();
+		pickColor(container, 'Blue');
+		steps['clicking Blue'] = view();
+		await widget.flush();
+
+		assert.deepStrictEqual({ ...steps, keysOutside, calls }, {
+			'Enter on the button': { open: 'true', colors: true, escapeClosesColors: true, focus: 'Green', color: 'Green' },
+			// Arrow keys choose a color, as in any group of options, and keep the colors open
+			'Right Arrow': { open: 'true', colors: true, escapeClosesColors: true, focus: 'Cyan', color: 'Cyan' },
+			'Escape': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Cyan' },
+			'Space on the button, then Enter on the color': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Cyan' },
+			'clicking the button twice': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Cyan' },
+			'a press in the name': { open: 'false', colors: false, escapeClosesColors: false },
+			'Tab to the palette': { open: 'true', colors: true, escapeClosesColors: true, focus: 'Choose Custom Color...', color: 'Cyan' },
+			'Tab out of the colors': { open: 'false', colors: false, escapeClosesColors: false, focus: 'name', color: 'Cyan' },
+			'clicking Blue': { open: 'false', colors: false, escapeClosesColors: false, focus: 'button', color: 'Blue' },
+			keysOutside: 0,
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiCyan"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
+			],
+		});
+	});
+
 	test('an empty name shows its error under the field, also without focus, keeps the saved name while other changes save, and closing the editor says so', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
 		const run = async (target: SessionWorkspaceEditorTarget) => {
@@ -602,13 +840,9 @@ suite('SessionWorkspaceEditor', () => {
 			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
 			input.value = '  ';
 			input.dispatchEvent(new Event('input'));
-			if (target.kind === 'new') {
-				// A new workspace shows what it needs once the user tried to create it
-				input.dispatchEvent(new Event('blur'));
-			}
 			const describedBy = input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text);
 			const shown = { message: container.querySelector('.session-workspace-editor-name-message')?.textContent, describedBy, invalid: input.getAttribute('aria-invalid') };
-			Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+			pickColor(container, 'Blue');
 			// The editor closes
 			editor.clearInput();
 			editorInput.dispose();
@@ -619,7 +853,7 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({
 			workspace: await run({ kind: 'edit', workspace: agents }),
 			group: await run({ kind: 'group', group: release }),
-			// Nothing was created, so there is no name to keep
+			// A new workspace shows no error, and closing it, with nothing created, keeps no name
 			new: await run({ kind: 'new' }),
 		}, {
 			workspace: {
@@ -633,7 +867,7 @@ suite('SessionWorkspaceEditor', () => {
 				notices: ['The name of the group \'Release\' was not changed, as a group needs a name.'],
 			},
 			new: {
-				shown: { message: 'A workspace needs a name.', describedBy: ['A workspace needs a name.'], invalid: 'true' },
+				shown: { message: '', describedBy: [], invalid: null },
 				calls: [],
 				notices: [],
 			},
@@ -645,13 +879,13 @@ suite('SessionWorkspaceEditor', () => {
 		const { container, widget, calls, typeName } = createWidget({ kind: 'group', group: release });
 		typeName('Release work');
 		await widget.flush();
-		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Default')!.click();
+		pickColor(container, 'Default');
 		await widget.flush();
 		typeName('');
 		await widget.flush();
 
 		assert.deepStrictEqual({
-			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
+			foldersHidden: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')).find(row => row.querySelector('.session-workspace-editor-label')?.textContent?.startsWith('Folders'))!.hidden,
 			footer: !!container.querySelector('.session-workspace-editor-footer'),
 			calls,
 		}, {
@@ -662,32 +896,57 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('while its Name is empty, a group is titled by the name it saved last', async () => {
+	test('the editor is titled by what it does, New or Edit Workspace or Group, whatever the name typed, and Edit once it created one', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
-		const target: SessionWorkspaceEditorTarget = { kind: 'group', group: release };
-		const { instantiationService } = createWidget(target);
-		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
-		disposables.add(toDisposable(() => container.remove()));
-		const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
-		editor.create(container);
-		const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
-		await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
-		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
-		const typeName = (value: string) => {
-			input.value = value;
-			input.dispatchEvent(new Event('input'));
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { instantiationService } = createWidget(target, [vscode]);
+			const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			disposables.add(toDisposable(() => container.remove()));
+			const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({ closeEditor: async () => true })));
+			editor.create(container);
+			const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+			let labelChanges = 0;
+			disposables.add(editorInput.onDidChangeLabel(() => labelChanges++));
+			await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const typeName = (value: string) => {
+				input.value = value;
+				input.dispatchEvent(new Event('input'));
+			};
+			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+			const opened = editorInput.getName();
+			typeName('Platform');
+			const typed = editorInput.getName();
+			typeName('');
+			const cleared = editorInput.getName();
+			let created: string | undefined;
+			if (target.kind === 'new' || target.kind === 'newGroup') {
+				if (target.kind === 'new') {
+					button('Add Folder...').click();
+					await timeout(0);
+				}
+				typeName('Platform');
+				button('Create').click();
+				await timeout(0);
+				created = editorInput.getName();
+			}
+			editor.clearInput();
+			editorInput.dispose();
+			await editorInput.whenClosed();
+			return { opened, typed, cleared, ...(created === undefined ? {} : { created }), labelChanges };
 		};
-		typeName('Release work');
-		// Leaving Name saves the name
-		input.dispatchEvent(new Event('blur'));
-		await timeout(0);
-		typeName('');
-		const title = editorInput.getName();
-		editor.clearInput();
-		editorInput.dispose();
-		await editorInput.whenClosed();
 
-		assert.strictEqual(title, 'Release work');
+		assert.deepStrictEqual({
+			new: await run({ kind: 'new' }),
+			edit: await run({ kind: 'edit', workspace: agents }),
+			newGroup: await run({ kind: 'newGroup' }),
+			group: await run({ kind: 'group', group: release }),
+		}, {
+			new: { opened: 'New Workspace', typed: 'New Workspace', cleared: 'New Workspace', created: 'Edit Workspace', labelChanges: 1 },
+			edit: { opened: 'Edit Workspace', typed: 'Edit Workspace', cleared: 'Edit Workspace', labelChanges: 0 },
+			newGroup: { opened: 'New Group', typed: 'New Group', cleared: 'New Group', created: 'Edit Group', labelChanges: 1 },
+			group: { opened: 'Edit Group', typed: 'Edit Group', cleared: 'Edit Group', labelChanges: 0 },
+		});
 	});
 
 	test('a new group is created only on Create, with its name and color, and has no folders', async () => {
@@ -699,7 +958,7 @@ suite('SessionWorkspaceEditor', () => {
 		disposables.add(widget.onDidApplyGroup(group => applied.push(`${group.id} ${group.name}`)));
 		const disabledWithoutName = button('Create').classList.contains('disabled');
 		typeName('Release');
-		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+		pickColor(container, 'Blue');
 		await widget.flush();
 		const beforeCreate = [...calls];
 		button('Create').click();
@@ -708,7 +967,7 @@ suite('SessionWorkspaceEditor', () => {
 		await widget.flush();
 
 		assert.deepStrictEqual({
-			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
+			foldersHidden: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')).find(row => row.querySelector('.session-workspace-editor-label')?.textContent?.startsWith('Folders'))!.hidden,
 			disabledWithoutName, beforeCreate, closes, applied, calls,
 		}, {
 			foldersHidden: true,
@@ -736,7 +995,7 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('the input is a modal fitted to its content, titled by the name, and matches its workspace across renames', () => {
+	test('the input is a modal fitted to its content, titled Edit Workspace once it created its workspace, and matches its workspace across renames', () => {
 		const renamed: IRecentSessionWorkspace = { ...agents, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri] };
 		const input = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
 		const newName = input.getName();
@@ -751,24 +1010,10 @@ suite('SessionWorkspaceEditor', () => {
 			// Workspace files compare as the workspaces service compares them, here without case
 			matchesOtherCase: disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: { ...agents, uri: URI.file('/USER/AgentsWorkspaces/Agents.code-workspace') } }, extUriIgnorePathCase)).matches(input), newMatchesNew: fresh.matches(disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase))),
 		}, {
-			newName: 'New Workspace', name: 'Agents', modal: true,
+			newName: 'New Workspace', name: 'Edit Workspace', modal: true,
 			options: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true },
 			matchesRenamed: true, matchesOther: false, matchesOtherCase: true, newMatchesNew: false,
 		});
-	});
-
-	test('while its Name is empty, an existing workspace or group keeps its saved name as the title', () => {
-		const workspace = disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: agents }, extUriIgnorePathCase));
-		const group = disposables.add(new SessionWorkspaceEditorInput({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }, extUriIgnorePathCase));
-		const created = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
-		created.didApply(agents);
-		const fresh = disposables.add(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, extUriIgnorePathCase));
-		for (const input of [workspace, group, created, fresh]) {
-			input.setName('x');
-			input.setName('');
-		}
-
-		assert.deepStrictEqual([workspace, group, created, fresh].map(input => input.getName()), ['Agents', 'Release', 'Agents', 'New Group']);
 	});
 
 	test('Remove Workspace removes it as chosen, then moves its sessions to their folders; failures show no raw error', async () => {
