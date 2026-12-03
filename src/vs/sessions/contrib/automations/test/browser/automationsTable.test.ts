@@ -1090,7 +1090,7 @@ suite('Automations modal table', () => {
 		});
 	});
 
-	test('Manage Remotes is offered for remotes that Remote Environments reconnects, not for a host added by address', async () => {
+	test('Manage Remotes is offered for remotes that Remote Environments reconnects, not for a host added by address, and its recovery fits one or several hosts', async () => {
 		const byAddress: IRemoteAgentHostEntry = { name: 'Lab Host', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://127.0.0.1:47571' } };
 		const fromExtension: IRemoteAgentHostEntry = { name: 'Sim Box', connection: { type: RemoteAgentHostEntryType.Extension, address: 'ws://127.0.0.1:47581', extensionId: 'test.sim', extensionDisplayName: 'Sim' } };
 		const { container, widget, automations, configurationService } = setup(false, undefined, [byAddress, fromExtension]);
@@ -1104,18 +1104,19 @@ suite('Automations modal table', () => {
 			change: { keys: settings, overrides: [] },
 			source: ConfigurationTarget.USER,
 		});
-		const recoveries = ['Reconnect it in Manage Remotes, or select Refresh to check again.', 'Select Refresh to check again.'];
-		const disconnect = (entry: IRemoteAgentHostEntry) => {
-			automations.unavailableProviders.set([{ id: `agenthost-${agentHostAuthority(getEntryAddress(entry))}`, label: entry.name, unavailableReasonCode: 'disconnected' }], undefined);
+		const recoveries = ['Reconnect it in Manage Remotes, or select Refresh to check again.', 'Reconnect remotes in Manage Remotes, or select Refresh to check again.', 'Select Refresh to check again.'];
+		const disconnect = (...entries: IRemoteAgentHostEntry[]) => {
+			automations.unavailableProviders.set(entries.map(entry => ({ id: `agenthost-${agentHostAuthority(getEntryAddress(entry))}`, label: entry.name, unavailableReasonCode: 'disconnected' })), undefined);
 			return {
 				items: [...container.querySelectorAll('.automations-modal-topbar-status-item')].map(item => item.textContent),
 				manageRemotes: [...container.querySelectorAll<HTMLElement>('.automations-modal-topbar-status-link')].filter(link => link.getClientRects().length > 0).length,
 				recovery: widget.getAccessibilityContent().split('\n').find(line => recoveries.includes(line)),
 			};
 		};
-		assert.deepStrictEqual({ byAddress: disconnect(byAddress), fromExtension: disconnect(fromExtension) }, {
+		assert.deepStrictEqual({ byAddress: disconnect(byAddress), fromExtension: disconnect(fromExtension), both: disconnect(byAddress, fromExtension) }, {
 			byAddress: { items: ['Lab Host is disconnected'], manageRemotes: 0, recovery: 'Select Refresh to check again.' },
 			fromExtension: { items: ['Sim Box is disconnected'], manageRemotes: 1, recovery: 'Reconnect it in Manage Remotes, or select Refresh to check again.' },
+			both: { items: ['2 hosts are unavailable'], manageRemotes: 1, recovery: 'Reconnect remotes in Manage Remotes, or select Refresh to check again.' },
 		});
 	});
 

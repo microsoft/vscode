@@ -971,9 +971,12 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		const state = this.automationService.catalogueState.get();
 		const refreshError = this.refreshError.get();
 		const { managementEnabled, tunnels, connected, unavailable, remoteUnavailable, cloudDisabled } = this.remoteStatus;
-		const recover = managementEnabled && remoteUnavailable
-			? localize('automations.modal.status.recoverRemote', "Reconnect it in Manage Remotes, or select Refresh to check again.")
-			: localize('automations.modal.status.recover', "Select Refresh to check again.");
+		let recover = localize('automations.modal.status.recover', "Select Refresh to check again.");
+		if (managementEnabled && remoteUnavailable) {
+			recover = unavailable.length === 1
+				? localize('automations.modal.status.recoverRemote', "Reconnect it in Manage Remotes, or select Refresh to check again.")
+				: localize('automations.modal.status.recoverRemotes', "Reconnect remotes in Manage Remotes, or select Refresh to check again.");
+		}
 		if (state === 'loading') {
 			items.push({ severity: 'progress', text: localize('automations.modal.status.loading', "Loading automations..."), details: localize('automations.modal.status.loadingDetails', "Loading automations from your agent hosts and GitHub.") });
 		}
