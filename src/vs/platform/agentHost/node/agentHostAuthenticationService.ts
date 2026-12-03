@@ -230,7 +230,7 @@ export class AgentHostAuthenticationService extends Disposable implements IAgent
 		const required = provider.authenticationRequired?.read(reader);
 		return required ? required.resource.resource === resource
 			: provider.getProtectedResources(reader).some(candidate => candidate.resource === resource && candidate.required !== false)
-				&& !this._getCacheableCredential();
+			&& !this._getCacheableCredential();
 	}
 
 	/** Retries only the host's unscoped credential; session-sponsored credentials never use this cache. */

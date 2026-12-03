@@ -1898,7 +1898,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		return getAgentHostScheduledChat(automation.definition)?.conversation
 			? !!this._execution.supportsExistingConversation
 			: this._execution.isSessionTemplateAvailable(getExecutionSessionTemplate(automation.definition), reader)
-				|| this._execution.canRecoverAuthentication?.(getExecutionSessionTemplate(automation.definition), reader) === true;
+			|| this._execution.canRecoverAuthentication?.(getExecutionSessionTemplate(automation.definition), reader) === true;
 	}
 
 	private _requireOperation(automation: AutomationEntry, operation: AutomationOperation): void {
