@@ -12,7 +12,6 @@ import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../
 import { getAutomationAfterDate } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { AccessibilityVerbositySettingId } from '../../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
@@ -28,9 +27,8 @@ import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/service
 import { AutomationsCustomViewFocusContext, CustomViewAllowsPanelContext } from '../../../../common/agentsWindowContextKeys.js';
 import { SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { IAutomationTemplate, readAutomationTemplates } from './automationTemplates.js';
-import { formatAutomationRunStatus as formatRunStatus, formatUnavailableAutomationsMessage, getAutomationsViewContent, getAutomationOwnershipGroups, getAutomationRemoteStatusPresentation, hasEmptyAutomationSection } from './automationCataloguePresentation.js';
+import { formatAutomationRunStatus as formatRunStatus, formatUnavailableAutomationsMessage, getAutomationsViewContent, getAutomationOwnershipGroups, hasEmptyAutomationSection } from './automationCataloguePresentation.js';
 import { automationRunWithLocalProgress, isLocalAutomationRunStarting } from './automationRunProgress.js';
 
 class AutomationsCustomViewAccessibilityHelp implements IAccessibleViewImplementation {
@@ -118,7 +116,6 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 		const chatService = accessor.get(IChatService);
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const configurationService = accessor.get(IConfigurationService);
-		const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
 		const storageService = accessor.get(IStorageService);
 		const restoreFocus = createFocusRestorer(layoutService);
 		return new AccessibleContentProvider(
@@ -138,14 +135,6 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 					.map(run => run.automationId));
 				const catalogueState = automationService.catalogueState.get();
 				const unavailableProviders = automationService.unavailableProviders.get();
-				const remoteManagementEnabled = configurationService.getValue<boolean>(RemoteAgentHostsEnabledSettingId)
-					&& configurationService.getValue<boolean>(ENVIRONMENT_PICKER_SETTING)
-					&& configurationService.getValue<boolean>(ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING);
-				const remoteStatusPresentation = getAutomationRemoteStatusPresentation(
-					unavailableProviders,
-					remoteAgentHostService.configuredEntries,
-					remoteManagementEnabled,
-				);
 				return buildAutomationsAccessibleContent(
 					automations,
 					runs.filter(run => {
@@ -158,9 +147,9 @@ class AutomationsCustomViewAccessibleView implements IAccessibleViewImplementati
 							)
 						);
 					}),
-					catalogueState === 'unavailable' && remoteStatusPresentation.suppressedAllReasons ? 'ready' : catalogueState,
+					catalogueState,
 					readAutomationTemplates(agentPluginService.plugins.get()),
-					remoteStatusPresentation.visibleUnavailableProviders,
+					unavailableProviders,
 					automationService.historyState?.get(),
 					chatService.chatModels.get(),
 					id => automationService.getAutomationHistoryName?.(id),
@@ -244,7 +233,7 @@ export function buildAutomationsAccessibleContent(automations: readonly IAutomat
 		lines.push(localize('automationsAccessibleView.loading', "Loading automations."));
 	} else if (catalogueState === 'unavailable') {
 		lines.push(unavailableProviders.length > 0
-			? formatUnavailableAutomationsMessage(unavailableProviders)
+			? formatUnavailableAutomationsMessage(unavailableProviders) || localize('automationsAccessibleView.noneAvailable', "No available automations.")
 			: localize('automationsAccessibleView.unavailable', "Some automations are unavailable. One or more providers are disabled or do not support automations."));
 	} else if (catalogueState === 'error') {
 		lines.push(localize('automationsAccessibleView.loadError', "Unable to load automations."));

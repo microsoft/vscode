@@ -1216,7 +1216,7 @@ class AutomationCardsSection extends Disposable {
 
 	private renderUnavailableState(): { readonly createButton: IButton; readonly description: HTMLElement; readonly manageRemotesTarget: HTMLElement } {
 		const title = DOM.append(this.unavailableContainer, $('h3.automations-cards-state-title'));
-		title.textContent = localize('noAutomationsYet', "No automations yet");
+		title.textContent = localize('noAvailableAutomations', "No available automations");
 		const emptyDescription = DOM.append(this.unavailableContainer, $('p.automations-cards-state-description'));
 		emptyDescription.textContent = localize('noAutomationsDesc', "Describe what you want to automate, then choose when it runs.");
 		const manageRemotesTarget = DOM.append(this.unavailableContainer, $('div.automations-manage-remotes-target'));

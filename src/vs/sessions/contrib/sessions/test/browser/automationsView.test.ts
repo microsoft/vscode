@@ -4271,7 +4271,7 @@ suite('AutomationsCardsWidget', () => {
 		assert.deepStrictEqual({ loadingState, errorState, unavailableState, readyState }, {
 			loadingState: { loading: '', error: 'none', createButton: 'Create with Agent', templates: AUTOMATION_TEMPLATES.length },
 			errorState: { loading: 'none', error: '', createButton: 'Create with Agent', description: 'The complete automation catalogue could not be read.', templates: AUTOMATION_TEMPLATES.length },
-			unavailableState: { loading: 'none', unavailable: '', error: 'none', title: 'No automations yet', createButton: 'Create with Agent', templates: AUTOMATION_TEMPLATES.length },
+			unavailableState: { loading: 'none', unavailable: '', error: 'none', title: 'No available automations', createButton: 'Create with Agent', templates: AUTOMATION_TEMPLATES.length },
 			readyState: { loading: 'none', error: 'none', templates: AUTOMATION_TEMPLATES.length },
 		});
 	});
@@ -4447,6 +4447,7 @@ suite('AutomationsCardsWidget', () => {
 				text: message.textContent,
 				display: message.style.display,
 				bannerDisplay: widget.element.querySelector<HTMLElement>('.automations-cards-partial-state')!.style.display,
+				title: widget.element.querySelector('.automations-cards-unavailable .automations-cards-state-title')!.textContent,
 			});
 			const disconnected = snapshot();
 			automationService.setUnavailableProviders([{ ...provider, unavailableReasonCode: 'incompatible' }]);
@@ -4454,13 +4455,14 @@ suite('AutomationsCardsWidget', () => {
 			automationService.setUnavailableProviders([provider]);
 
 			assert.deepStrictEqual({ disconnected, incompatible, disconnectedAgain: snapshot() }, {
-				disconnected: { text: '', display: 'none', bannerDisplay: 'none' },
+				disconnected: { text: '', display: 'none', bannerDisplay: 'none', title: 'No available automations' },
 				incompatible: {
 					text: 'The agent host needs to be updated to use automations on WSL.',
 					display: '',
 					bannerDisplay: hasSavedAutomations ? '' : 'none',
+					title: 'No available automations',
 				},
-				disconnectedAgain: { text: '', display: 'none', bannerDisplay: 'none' },
+				disconnectedAgain: { text: '', display: 'none', bannerDisplay: 'none', title: 'No available automations' },
 			});
 		});
 
@@ -4521,6 +4523,8 @@ suite('AutomationsCardsWidget', () => {
 					hasReconnect: content.includes('Reconnect'),
 					hasUnavailable: content.includes('Some automations are unavailable.'),
 					hasSavedAutomation: content.includes('Daily review, enabled'),
+					hasAuthoritativeEmpty: content.includes('No automations.') || content.includes('No runs.'),
+					hasNoneAvailable: content.includes('No available automations.'),
 				},
 				mixed: {
 					hasReconnect: mixedContent.includes('Reconnect'),
@@ -4528,7 +4532,7 @@ suite('AutomationsCardsWidget', () => {
 					hasSavedAutomation: mixedContent.includes('Daily review, enabled'),
 				},
 			}, {
-				disconnected: { hasReconnect: false, hasUnavailable: false, hasSavedAutomation: hasSavedAutomations },
+				disconnected: { hasReconnect: false, hasUnavailable: false, hasSavedAutomation: hasSavedAutomations, hasAuthoritativeEmpty: false, hasNoneAvailable: !hasSavedAutomations },
 				mixed: { hasReconnect: false, hasUpgrade: true, hasSavedAutomation: hasSavedAutomations },
 			});
 		});
