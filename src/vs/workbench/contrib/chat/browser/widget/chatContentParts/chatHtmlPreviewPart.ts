@@ -52,8 +52,9 @@ export class ChatHtmlPreviewPart extends Disposable {
 	/** The tallest an inline preview grows, in pixels. A taller document is cut off there. */
 	static readonly maxPreviewHeight = 16_000;
 	/**
-	 * Changes in one unsettled run after which the preview keeps the run's tallest height until the chat's width changes,
-	 * so that a document that keeps resizing itself settles. While the preview does not have focus, all changes belong to one run.
+	 * Changes in one unsettled run after which the preview keeps the run's tallest height, so that a document that keeps resizing itself settles.
+	 * It keeps that height until the chat's width or font changes, or another document replaces this one in the block.
+	 * While the preview does not have focus, all changes belong to one run.
 	 */
 	static readonly maxUnsettledHeightChanges = 120;
 
@@ -375,7 +376,6 @@ export class ChatHtmlPreviewPart extends Disposable {
 		return hash([this.data.text, this.chatLayoutService.fontFamily.get(), this.chatLayoutService.fontSize.get()]);
 	}
 
-	/** Lets the document choose its height again when the chat's width changes. A new webview does not, because scrolling the preview out of view and back creates one. */
 	private setWidth(width: number): void {
 		if (width !== this.width) {
 			this.width = width;
@@ -383,6 +383,7 @@ export class ChatHtmlPreviewPart extends Disposable {
 		}
 	}
 
+	/** Lets the document choose its height again, for a new chat width or font. A new webview alone does not, because scrolling the preview out of view and back creates one. */
 	private releaseHeightHold(): void {
 		this.unsettledHeightChanges = 0;
 		this.tallestUnsettledHeight = 0;
