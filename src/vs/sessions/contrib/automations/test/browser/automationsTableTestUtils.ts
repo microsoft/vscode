@@ -17,7 +17,7 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostEntry, IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationCatalogueState, IAutomationProviderDescriptor, IAutomationRefreshOptions, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
@@ -129,8 +129,11 @@ export class TableAutomationService extends mock<IAutomationService>() {
 export class TableRemoteService extends mock<IRemoteAgentHostService>() {
 	override readonly onDidChangeConfiguredEntries = Event.None;
 	override readonly onDidChangeConnections = Event.None;
-	override readonly configuredEntries = [];
 	override readonly connections = [];
+
+	constructor(override readonly configuredEntries: readonly IRemoteAgentHostEntry[] = []) {
+		super();
+	}
 }
 
 export class TableEnvironmentService extends mock<IMissionControlEnvironmentService>() {

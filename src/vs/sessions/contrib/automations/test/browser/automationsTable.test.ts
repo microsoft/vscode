@@ -18,7 +18,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IChatModel, IChatRequestModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -33,6 +33,7 @@ import { AutomationCatalogueState, AutomationMutationGuard, IAutomationService, 
 import { IAutomationDialogService, IShowAutomationDialogOptions } from '../../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
 import { IAutomationRunner, IAutomationRunDispatch, IAutomationRunOperation } from '../../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { SESSIONS_SEND_LATER_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { AutomationsModalCommands } from '../../browser/automationsModalActions.js';
@@ -45,7 +46,7 @@ import { SessionStatus } from '../../../../../workbench/services/sessions/common
 import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, OPEN_REMOTES_EDITOR_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 
 suite('Automations modal table', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -59,7 +60,7 @@ suite('Automations modal table', () => {
 		}
 	}
 
-	function setup(applyCommand = false, initialAutomations?: readonly IAutomationDescriptor[]) {
+	function setup(applyCommand = false, initialAutomations?: readonly IAutomationDescriptor[], remotes: readonly IRemoteAgentHostEntry[] = []) {
 		const container = dom.append(dom.getActiveDocument().body, dom.$('div'));
 		container.style.width = '1100px';
 		container.style.height = '560px';
@@ -111,7 +112,7 @@ suite('Automations modal table', () => {
 				return { whenDispatched: dispatch.result, whenCompleted: Promise.resolve() };
 			}
 		}());
-		services.stub(IRemoteAgentHostService, new TableRemoteService());
+		services.stub(IRemoteAgentHostService, new TableRemoteService(remotes));
 		services.stub(IMissionControlEnvironmentService, new TableEnvironmentService());
 		const configurationService = new TestConfigurationService({ chat: { automations: { enabled: true, cloud: { enabled: true } } } });
 		services.stub(IConfigurationService, configurationService);
@@ -1030,6 +1031,61 @@ suite('Automations modal table', () => {
 			failed: ['error: Couldn\'t refresh automations', 'warning: This Computer is disconnected'],
 			recovered: ['warning: This Computer is disconnected'],
 			oldWarnings: null,
+		});
+	});
+
+	test('when sessions can\'t all be shown, the Sessions page offers the top bar\'s guarded Refresh and Manage Remotes', async () => {
+		const devBox: IRemoteAgentHostEntry = { name: 'Dev Box', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'dev-box', clusterId: 'test' } };
+		const { container, automations, configurationService, commands } = setup(false, undefined, [devBox]);
+		const settings = [RemoteAgentHostsEnabledSettingId, ENVIRONMENT_PICKER_SETTING, ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING];
+		for (const setting of settings) {
+			await configurationService.setUserConfiguration(setting, true);
+		}
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			affectsConfiguration: key => settings.includes(key),
+			affectedKeys: new Set(settings),
+			change: { keys: settings, overrides: [] },
+			source: ConfigurationTarget.USER,
+		});
+		const requests: DeferredPromise<void>[] = [];
+		automations.foregroundRefresh = () => {
+			const request = new DeferredPromise<void>();
+			requests.push(request);
+			return request.p;
+		};
+		const shown = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
+			.filter(element => element.getClientRects().length > 0)
+			.map(element => element.getAttribute('aria-busy') === 'true' ? `${element.textContent} (busy)` : element.textContent);
+		const topbar = shown(container, '.automations-modal-topbar-status-link');
+		container.querySelector<HTMLElement>('.automations-modal-nav-item[data-page="runs"]')!.click();
+		const page = container.querySelector<HTMLElement>('.automations-modal-runs-page')!;
+		const sessions = () => ({ message: page.querySelector('.automations-modal-history-message')?.textContent, actions: shown(page, '.automations-modal-history-recovery-link') });
+		const link = (index: number): HTMLElement | undefined => page.querySelectorAll<HTMLElement>('.automations-modal-history-recovery-link')[index];
+		const settled = sessions();
+		automations.historyState.set('error', undefined);
+		const failed = sessions();
+		link(0)?.click();
+		link(0)?.click();
+		const refreshing = { ...sessions(), requests: requests.length, topbarHidden: shown(container, '.automations-modal-refresh').length === 0 };
+		await requests.at(0)?.complete();
+		await timeout(0);
+		const stillFailing = sessions();
+		automations.historyState.set('ready', undefined);
+		const recovered = sessions();
+		automations.catalogueState.set('unavailable', undefined);
+		const incomplete = sessions();
+		link(1)?.click();
+		await timeout(0);
+		const failure = 'Sessions couldn\'t be refreshed. Showing the sessions available.';
+		assert.deepStrictEqual({ topbar, settled, failed, refreshing, stillFailing, recovered, incomplete, commands: commands.map(command => command.id) }, {
+			topbar: ['Manage Remotes'],
+			settled: { message: 'These sessions aren\'t available yet.', actions: [] },
+			failed: { message: failure, actions: ['Refresh', 'Manage Remotes'] },
+			refreshing: { message: failure, actions: ['Refreshing... (busy)', 'Manage Remotes'], requests: 1, topbarHidden: true },
+			stillFailing: { message: failure, actions: ['Refresh', 'Manage Remotes'] },
+			recovered: { message: 'These sessions aren\'t available yet.', actions: [] },
+			incomplete: { message: 'Some sessions may be unavailable.', actions: ['Refresh', 'Manage Remotes'] },
+			commands: ['workbench.action.closeModalEditor', OPEN_REMOTES_EDITOR_COMMAND_ID],
 		});
 	});
 

@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../../base/common/uri.js';
+import { observableValue } from '../../../../../base/common/observable.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
@@ -17,7 +18,8 @@ import { IListService, ListService } from '../../../../../platform/list/browser/
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IAutomationDescriptor, IAutomationRun, IAutomationSchedule } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
-import { IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { IAutomationService, AutomationCatalogueState } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
+import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
@@ -26,7 +28,7 @@ import { registerAutomationHistoryFixtureMenus, setupModalHistoryServices, table
 
 registerAutomationHistoryFixtureMenus();
 
-type FeedbackState = 'catalogue' | 'all' | 'failedSession' | 'ranOnce' | 'neverRan' | 'ended';
+type FeedbackState = 'catalogue' | 'all' | 'failedSession' | 'ranOnce' | 'neverRan' | 'ended' | 'sessionsError';
 
 const hour = 60 * 60 * 1000;
 const schedule = (interval: IAutomationSchedule['interval'], overrides: Partial<IAutomationSchedule> = {}): IAutomationSchedule => ({ interval, scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1, ...overrides });
@@ -73,7 +75,9 @@ function feedbackData(now: number) {
 async function render(ctx: ComponentFixtureContext, state: FeedbackState): Promise<void> {
 	ctx.container.style.width = '1180px';
 	ctx.container.style.height = '600px';
-	const automations = new TableAutomationService();
+	const automations = new class extends TableAutomationService {
+		override readonly historyState = observableValue<AutomationCatalogueState>(this, 'ready');
+	}();
 	const { automations: catalogue, runs } = feedbackData(Date.now());
 	automations.automations.set(catalogue, undefined);
 	automations.unavailableProviders.set([{ id: 'devbox', label: 'Dev Box', unavailableReasonCode: 'disconnected' }], undefined);
@@ -82,16 +86,20 @@ async function render(ctx: ComponentFixtureContext, state: FeedbackState): Promi
 		automations.locked.add(id);
 	}
 	automations.unrunnable.add('audit').add('freeze');
+	// Sessions that couldn't be refreshed while a configured dev tunnel is disconnected, with remote management on.
+	const sessionsError = state === 'sessionsError';
+	const tunnels: IRemoteAgentHostEntry[] = sessionsError ? [{ name: 'Build Box', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'build-box', clusterId: 'fixture' } }] : [];
+	const remoteManagement = sessionsError ? { [RemoteAgentHostsEnabledSettingId]: true, [ENVIRONMENT_PICKER_SETTING]: true, [ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING]: true } : {};
 	const instantiationService = createEditorServices(ctx.disposableStore, {
 		colorTheme: ctx.theme,
 		additionalServices: reg => {
 			registerWorkbenchServices(reg);
 			reg.define(IContextKeyService, ContextKeyService);
 			reg.define(IMenuService, MenuService);
-			reg.defineInstance(IConfigurationService, new TestConfigurationService({ chat: { automations: { cloud: { enabled: true } } } }));
+			reg.defineInstance(IConfigurationService, new TestConfigurationService({ chat: { automations: { cloud: { enabled: true } } }, ...remoteManagement }));
 			reg.define(IListService, ListService);
 			reg.defineInstance(IAutomationService, automations);
-			reg.defineInstance(IRemoteAgentHostService, new TableRemoteService());
+			reg.defineInstance(IRemoteAgentHostService, new TableRemoteService(tunnels));
 			reg.defineInstance(IMissionControlEnvironmentService, new TableEnvironmentService());
 		},
 	});
@@ -106,6 +114,13 @@ async function render(ctx: ComponentFixtureContext, state: FeedbackState): Promi
 	const widget = ctx.disposableStore.add(instantiationService.createInstance(AutomationsModalWidget, ctx.container, async () => { }, async () => { }));
 	widget.layout();
 	if (state === 'catalogue') {
+		return;
+	}
+	if (sessionsError) {
+		automations.historyState.set('error', undefined);
+		ctx.container.querySelector<HTMLElement>('.automations-modal-nav-item[data-page="runs"]')?.click();
+		await waitForFixtureDomCondition(ctx.container, () => !!ctx.container.querySelector('.automations-modal-runs-page:not([hidden]) .session-title'), ctx.disposableStore);
+		widget.layout();
 		return;
 	}
 	ctx.container.querySelector<HTMLElement>('.automations-modal-segment[data-filter="all"]')?.click();
@@ -146,4 +161,5 @@ export default defineThemedFixtureGroup({ path: 'sessions/automations/modalFeedb
 	RanOnce: defineComponentFixture({ render: ctx => render(ctx, 'ranOnce') }),
 	NeverRan: defineComponentFixture({ render: ctx => render(ctx, 'neverRan') }),
 	Ended: defineComponentFixture({ render: ctx => render(ctx, 'ended') }),
+	SessionsError: defineComponentFixture({ render: ctx => render(ctx, 'sessionsError') }),
 });

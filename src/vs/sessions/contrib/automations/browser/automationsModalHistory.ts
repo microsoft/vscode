@@ -4,9 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../base/browser/dom.js';
+import { Button, unthemedButtonStyles } from '../../../../base/browser/ui/button/button.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -29,6 +30,16 @@ export interface IAutomationsModalRerun {
 	rerun(run: IAutomationRun): Promise<void>;
 }
 
+/** The modal's own recovery, offered where the list can't show every session: its guarded Refresh and Manage Remotes. */
+export interface IAutomationsModalHistoryRecovery {
+	/** A refresh the person asked for is in progress. */
+	readonly refreshing: IObservable<boolean>;
+	/** Remote management is on and a remote is disconnected or unavailable. */
+	readonly canManageRemotes: IObservable<boolean>;
+	refresh(): Promise<void>;
+	manageRemotes(): Promise<void>;
+}
+
 export class AutomationsModalHistory extends Disposable {
 	private readonly automationId = observableValue<string | undefined>(this, undefined);
 	/** Shows every automation's sessions, for the Sessions page, instead of one automation's. */
@@ -41,6 +52,7 @@ export class AutomationsModalHistory extends Disposable {
 		focusFallback: HTMLElement,
 		openSession: (resource: URI) => Promise<void>,
 		rerun: IAutomationsModalRerun | undefined,
+		recovery: IAutomationsModalHistoryRecovery | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IAutomationService automationService: IAutomationService,
 		@ISessionsManagementService sessionsManagementService: ISessionsManagementService,
@@ -53,7 +65,13 @@ export class AutomationsModalHistory extends Disposable {
 		const head = dom.append(root, dom.$('.automations-modal-section-head'));
 		dom.append(head, dom.$('h3')).textContent = localize('automations.modal.sessions', "Sessions");
 		const count = dom.append(head, dom.$('span.automations-modal-section-count'));
-		const message = dom.append(root, dom.$('.automations-modal-history-message', { role: 'status' }));
+		// What the list can't show, followed by a way to recover when there is one.
+		const notice = dom.append(root, dom.$('.automations-modal-history-notice'));
+		const message = dom.append(notice, dom.$('span.automations-modal-history-message', { role: 'status' }));
+		const recoverable = observableValue(this, false);
+		if (recovery) {
+			this.renderRecovery(notice, recovery, recoverable);
+		}
 		this.history = this._register(instantiationService.createInstance(AutomationHistorySection, root, focusFallback, observableValue(this, false), {
 			toolbarMenuId: AgentsWindowMenus.AutomationsModalHistoryItem,
 			contextMenuId: AgentsWindowMenus.AutomationsModalHistoryContext,
@@ -85,9 +103,10 @@ export class AutomationsModalHistory extends Disposable {
 			const sessions = resolveAutomationRunSessions(runs, sessionsManagementService.getSessions(), uriIdentityService);
 			this.history.render(runs, sessions, reader);
 			const settled = catalogueState === 'ready' && historyState !== 'loading' && historyState !== 'error' && historyState !== 'unavailable';
+			const loading = historyState === 'loading' || catalogueState === 'loading';
 			message.textContent = historyState === 'error'
 				? localize('automations.modal.historyError', "Sessions couldn't be refreshed. Showing the sessions available.")
-				: historyState === 'loading' || catalogueState === 'loading'
+				: loading
 					? localize('automations.modal.historyLoading', "Loading sessions...")
 					: !settled
 						? localize('automations.modal.historyUnavailable', "Some sessions may be unavailable.")
@@ -96,7 +115,9 @@ export class AutomationsModalHistory extends Disposable {
 							: runs.every(run => !sessions.has(run.id) && !run.externalResource)
 								? localize('automations.modal.historySessionsUnavailable', "These sessions aren't available yet.")
 								: '';
-			message.hidden = !message.textContent;
+			notice.hidden = !message.textContent;
+			// A failed refresh or an incomplete catalogue can recover; loading and a settled list have nothing to retry.
+			recoverable.set(historyState === 'error' || !loading && !settled, undefined);
 			// An automation that hasn't started a session yet has no history to show; loading and errors still show.
 			root.hidden = !all && settled && runs.length === 0;
 			const chatModels = [...chatService.chatModels.read(reader)];
@@ -114,6 +135,27 @@ export class AutomationsModalHistory extends Disposable {
 				}),
 			].filter(Boolean).join('\n');
 			this.history.layout();
+		}));
+	}
+
+	/** Refresh, busy while a refresh runs, and Manage Remotes when a remote can be reconnected. */
+	private renderRecovery(container: HTMLElement, recovery: IAutomationsModalHistoryRecovery, recoverable: IObservable<boolean>): void {
+		const actions = dom.append(container, dom.$('span.automations-modal-history-recovery'));
+		const refresh = this._register(new Button(actions, { ...unthemedButtonStyles, secondary: true }));
+		const manageRemotes = this._register(new Button(actions, { ...unthemedButtonStyles, secondary: true }));
+		manageRemotes.label = localize('automations.modal.historyManageRemotes', "Manage Remotes");
+		for (const button of [refresh, manageRemotes]) {
+			button.element.classList.add('automations-modal-history-recovery-link');
+		}
+		this._register(refresh.onDidClick(() => void recovery.refresh()));
+		this._register(manageRemotes.onDidClick(() => void recovery.manageRemotes()));
+		this._register(autorun(reader => {
+			const busy = recovery.refreshing.read(reader);
+			actions.hidden = !recoverable.read(reader);
+			refresh.enabled = !busy;
+			refresh.label = busy ? localize('automations.modal.historyRefreshing', "Refreshing...") : localize('automations.modal.historyRefresh', "Refresh");
+			refresh.element.setAttribute('aria-busy', String(busy));
+			manageRemotes.element.hidden = !recovery.canManageRemotes.read(reader);
 		}));
 	}
 

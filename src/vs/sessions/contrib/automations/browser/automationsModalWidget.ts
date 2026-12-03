@@ -77,7 +77,7 @@ import { ISessionsManagementService } from '../../../../workbench/contrib/sessio
 import { SessionArtifactKind, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { AutomationModalRowCloudContext, AutomationModalRowEventContext, AutomationModalRowExternalContext, AutomationModalRowHasLimitsContext, AutomationModalRowCanDeleteContext, AutomationModalRowCanRunContext, AutomationModalRowCanUpdateContext, AutomationModalRowEnabledContext, AutomationModalMenuInPanelContext, AutomationsModalContext, AutomationsModalHasOthersContext, AutomationsModalPanelOpenContext, createAutomationsModalActionViewItem, IAutomationsModalActionContext } from './automationsModalActions.js';
 import { AUTOMATION_TABLE_ROW_HEIGHT, AutomationCategory, AutomationCellRenderer, AutomationColumn, AutomationRow, AutomationRunState, automationTableColumns, formatAutomationRunTime, getAutomationEnablementText, getAutomationRunStatePresentation, renderAutomationRunStateIcon } from './automationsTableRenderers.js';
-import { AutomationsModalHistory, IAutomationsModalRerun } from './automationsModalHistory.js';
+import { AutomationsModalHistory, IAutomationsModalHistoryRecovery, IAutomationsModalRerun } from './automationsModalHistory.js';
 import { IAutomationSampleResult, readAutomationSampleResults } from './automationsModalSampleResults.js';
 import { compareAutomationSortItems, formatAutomationFullDateTime, getAutomationActivity, getAutomationDefaultSortDescending, getAutomationEnablement, getAutomationRerunState, getAutomationScheduleSummary } from './automationsModalPresentation.js';
 import './media/automationsModal.css';
@@ -178,6 +178,15 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 	private userRefresh: Promise<void> | undefined;
 	private readonly refreshing = observableValue(this, false);
 	private readonly refreshError = observableValue<string | undefined>(this, undefined);
+	/** Remote management is on and a remote is disconnected or unavailable, so Manage Remotes can help. */
+	private readonly canManageRemotes = observableValue(this, false);
+	/** The Sessions lists recover with the top bar's guarded Refresh and Manage Remotes, which a page or the panel can hide. */
+	private readonly historyRecovery: IAutomationsModalHistoryRecovery = {
+		refreshing: this.refreshing,
+		canManageRemotes: this.canManageRemotes,
+		refresh: () => this.refreshNow(),
+		manageRemotes: () => this.openRemotes(),
+	};
 	/** Recomputes what depends on the clock, such as computed next runs and passed end dates. */
 	private readonly clock = observableSignal(this);
 	private remoteStatus: {
@@ -630,6 +639,8 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 				remoteUnavailable: remoteStatus.visibleUnavailableProviders.some(provider => remoteProviderIds.has(provider.id)),
 				cloudDisabled: configurationService.getValue<boolean>(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING) === false,
 			};
+			const { tunnels, connected, remoteUnavailable } = this.remoteStatus;
+			this.canManageRemotes.set(managementEnabled && (connected < tunnels || remoteUnavailable), undefined);
 			this.renderRows();
 		}));
 		this._register(autorun(reader => {
@@ -718,7 +729,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		}
 		if (page === 'runs') {
 			if (!this.runsHistory.value) {
-				this.runsHistory.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.runsPage, this.search.inputElement, this.openRunSession, this.rerun);
+				this.runsHistory.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.runsPage, this.search.inputElement, this.openRunSession, this.rerun, this.historyRecovery);
 			}
 			this.runsHistory.value.showAllAutomations();
 		} else {
@@ -989,7 +1000,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 		if (cloudDisabled && this.category === 'cloud') {
 			items.push({ severity: 'info', text: localize('automations.modal.status.cloudOff', "Cloud automations are turned off"), details: localize('automations.modal.status.cloudOffDetails', "Turn on the {0} setting to see and manage cloud automations.", CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING) });
 		}
-		const manageRemotes = managementEnabled && (connected < tunnels || remoteUnavailable);
+		const manageRemotes = this.canManageRemotes.get();
 		const busy = this.refreshing.get();
 		this.refreshButton.enabled = !busy;
 		this.refreshButton.label = busy ? `$(${ThemeIcon.modify(Codicon.loading, 'spin').id})` : `$(${Codicon.refresh.id})`;
@@ -1420,7 +1431,7 @@ export class AutomationsModalWidget extends Disposable implements IVerticalSashL
 			dom.append(this.detailFacts, dom.$('p.automations-modal-detail-note')).textContent = note;
 		}
 		if (!this.history.value) {
-			this.history.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.historyHost, this.search.inputElement, this.openRunSession, this.rerun);
+			this.history.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.historyHost, this.search.inputElement, this.openRunSession, this.rerun, this.historyRecovery);
 		}
 		this.history.value.setAutomation(automation.id);
 		this.updatePanel();

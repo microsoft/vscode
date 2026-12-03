@@ -224,7 +224,8 @@
 	text-overflow: ellipsis;
 }
 
-.automations-modal-widget .monaco-button.automations-modal-topbar-status-link {
+.automations-modal-widget .monaco-button.automations-modal-topbar-status-link,
+.automations-modal-widget .monaco-button.automations-modal-history-recovery-link {
 	flex: 0 0 auto;
 	width: auto;
 	height: 22px;
@@ -237,13 +238,15 @@
 	white-space: nowrap;
 }
 
-.automations-modal-widget .monaco-button.automations-modal-topbar-status-link:hover {
+.automations-modal-widget .monaco-button.automations-modal-topbar-status-link:hover,
+.automations-modal-widget .monaco-button.automations-modal-history-recovery-link:hover {
 	background: transparent;
 	color: var(--vscode-textLink-activeForeground);
 	text-decoration: underline;
 }
 
-.automations-modal-widget .monaco-button.automations-modal-topbar-status-link[hidden] {
+.automations-modal-widget .monaco-button.automations-modal-topbar-status-link[hidden],
+.automations-modal-widget .monaco-button.automations-modal-history-recovery-link[hidden] {
 	display: none;
 }
 
@@ -940,14 +943,27 @@
 	min-width: 0;
 }
 
-.automations-modal-history-message,
+.automations-modal-history-notice,
 .automations-modal-history .automations-history-group-header {
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label1);
 	margin: var(--vscode-spacing-size80) 0;
 }
 
-.automations-modal-history-message[hidden] {
+.automations-modal-history-notice[hidden] {
+	display: none;
+}
+
+/* Refresh and Manage Remotes follow the message on its line. */
+.automations-modal-history-recovery {
+	display: inline-flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size20);
+	margin-left: var(--vscode-spacing-size40);
+	vertical-align: baseline;
+}
+
+.automations-modal-history-recovery[hidden] {
 	display: none;
 }
 
