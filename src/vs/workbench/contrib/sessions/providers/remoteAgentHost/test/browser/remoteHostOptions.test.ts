@@ -766,6 +766,29 @@ suite('remoteHostOptions', () => {
 			});
 		});
 
+		test('applies a choice when another window changed the preference while the dialog was open', async () => {
+			const { service: locationPreferenceService, setCalls } = createLocationPreferenceService('dedicated');
+			const { service: notificationService } = createNotificationService();
+			const { service: progressService } = createProgressService();
+			const { service: remoteAgentHostService } = createRemoteAgentHostService();
+			const dialogService = {
+				prompt: async () => {
+					locationPreferenceService.setPreference('tunnel:abc123', 'editor');
+					return { result: 'dedicated' };
+				},
+			} as unknown as IDialogService;
+
+			await changeRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', productName: 'Code - OSS', provider: undefined,
+				dialogService, locationPreferenceService, notificationService, remoteAgentHostService, progressService,
+			});
+
+			assert.deepStrictEqual(setCalls, [
+				{ hostKey: 'tunnel:abc123', preference: 'editor' },
+				{ hostKey: 'tunnel:abc123', preference: 'dedicated' },
+			]);
+		});
+
 		test('forwards the current stored preference to the prompt', async () => {
 			const { service: locationPreferenceService } = createLocationPreferenceService('dedicated');
 			const { service: notificationService } = createNotificationService();

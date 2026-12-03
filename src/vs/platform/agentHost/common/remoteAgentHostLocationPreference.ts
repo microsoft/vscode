@@ -19,6 +19,13 @@ export function isRemoteAgentHostLocationPreference(value: unknown): value is Re
 
 export const IRemoteAgentHostLocationPreferenceService = createDecorator<IRemoteAgentHostLocationPreferenceService>('remoteAgentHostLocationPreferenceService');
 
+/** A change to the preferred agent run location of one host. */
+export interface IRemoteAgentHostLocationPreferenceChange {
+	readonly hostKey: string;
+	/** The preference before the change. `undefined` when the host had none, such as when a first choice is recorded while connecting. */
+	readonly previous: RemoteAgentHostLocationPreference | undefined;
+}
+
 /**
  * Tracks the user's preferred agent run location per remote host, keyed by a
  * stable host key (e.g. `ssh:<alias>` or `tunnel:<tunnelId>`). Setting a
@@ -30,11 +37,11 @@ export interface IRemoteAgentHostLocationPreferenceService {
 	readonly _serviceBrand: undefined;
 
 	/**
-	 * Fires with the host key whose preference changed, including changes
-	 * made in another window. Does not fire when a preference is set to its
-	 * current value.
+	 * Fires when the preference of a host changes, including changes made in
+	 * another window. Does not fire when a preference is set to its current
+	 * value.
 	 */
-	readonly onDidChangePreference: Event<string>;
+	readonly onDidChangePreference: Event<IRemoteAgentHostLocationPreferenceChange>;
 
 	/** Get the stored preference for `hostKey`, or `undefined` if none is set. */
 	getPreference(hostKey: string): RemoteAgentHostLocationPreference | undefined;

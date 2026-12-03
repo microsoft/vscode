@@ -61,15 +61,19 @@ suite('RemoteAgentHostLocationPreferenceService', () => {
 
 	test('fires onDidChangePreference only for actual changes, including changes from another window', () => {
 		const { service, storageService } = createService();
-		const changed: string[] = [];
-		disposables.add(service.onDidChangePreference(key => changed.push(key)));
+		const changed: { hostKey: string; previous: string | undefined }[] = [];
+		disposables.add(service.onDidChangePreference(change => changed.push(change)));
 
 		service.setPreference('ssh:myhost', 'dedicated');
 		service.setPreference('ssh:myhost', 'dedicated');
 		storageService.store(REMOTE_AGENT_HOST_LOCATION_PREFERENCE_STORAGE_KEY, JSON.stringify({ 'ssh:myhost': 'dedicated', 'tunnel:other': 'editor' }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
 		storageService.store(REMOTE_AGENT_HOST_LOCATION_PREFERENCE_STORAGE_KEY, JSON.stringify({ 'tunnel:other': 'editor' }), StorageScope.APPLICATION, StorageTarget.MACHINE, true);
 
-		assert.deepStrictEqual(changed, ['ssh:myhost', 'tunnel:other', 'ssh:myhost']);
+		assert.deepStrictEqual(changed, [
+			{ hostKey: 'ssh:myhost', previous: undefined },
+			{ hostKey: 'tunnel:other', previous: undefined },
+			{ hostKey: 'ssh:myhost', previous: 'dedicated' },
+		]);
 	});
 
 	test('persists editor-bound hosts and reports actual changes, including from another window', () => {

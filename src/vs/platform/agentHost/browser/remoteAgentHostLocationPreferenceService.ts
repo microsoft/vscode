@@ -7,7 +7,7 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { InstantiationType, registerSingleton } from '../../instantiation/common/extensions.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../storage/common/storage.js';
-import { IRemoteAgentHostLocationPreferenceService, isRemoteAgentHostLocationPreference, RemoteAgentHostLocationPreference } from '../common/remoteAgentHostLocationPreference.js';
+import { IRemoteAgentHostLocationPreferenceChange, IRemoteAgentHostLocationPreferenceService, isRemoteAgentHostLocationPreference, RemoteAgentHostLocationPreference } from '../common/remoteAgentHostLocationPreference.js';
 
 /** Storage key for the JSON map of per-host remote agent run location preferences. */
 export const REMOTE_AGENT_HOST_LOCATION_PREFERENCE_STORAGE_KEY = 'remoteAgentHost.locationPreferences';
@@ -57,8 +57,8 @@ export class RemoteAgentHostLocationPreferenceService extends Disposable impleme
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangePreference = this._register(new Emitter<string>());
-	readonly onDidChangePreference: Event<string> = this._onDidChangePreference.event;
+	private readonly _onDidChangePreference = this._register(new Emitter<IRemoteAgentHostLocationPreferenceChange>());
+	readonly onDidChangePreference: Event<IRemoteAgentHostLocationPreferenceChange> = this._onDidChangePreference.event;
 
 	private readonly _onDidChangeEditorBound = this._register(new Emitter<string>());
 	readonly onDidChangeEditorBound: Event<string> = this._onDidChangeEditorBound.event;
@@ -97,13 +97,14 @@ export class RemoteAgentHostLocationPreferenceService extends Disposable impleme
 
 	setPreference(hostKey: string, preference: RemoteAgentHostLocationPreference): void {
 		const preferences = this._readPreferences();
-		if (preferences.get(hostKey) === preference) {
+		const previous = preferences.get(hostKey);
+		if (previous === preference) {
 			return;
 		}
 		preferences.set(hostKey, preference);
 		this._writePreferences(preferences);
 		this._knownPreferences = preferences;
-		this._onDidChangePreference.fire(hostKey);
+		this._onDidChangePreference.fire({ hostKey, previous });
 	}
 
 	isEditorBound(hostKey: string): boolean {
@@ -138,7 +139,7 @@ export class RemoteAgentHostLocationPreferenceService extends Disposable impleme
 		const current = this._knownPreferences = this._readPreferences();
 		for (const hostKey of new Set([...previous.keys(), ...current.keys()])) {
 			if (previous.get(hostKey) !== current.get(hostKey)) {
-				this._onDidChangePreference.fire(hostKey);
+				this._onDidChangePreference.fire({ hostKey, previous: previous.get(hostKey) });
 			}
 		}
 	}

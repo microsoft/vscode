@@ -554,7 +554,8 @@ export interface IChangeRemoteAgentHostLocationPreferenceOptions {
 export async function changeRemoteAgentHostLocationPreference(options: IChangeRemoteAgentHostLocationPreferenceOptions): Promise<void> {
 	const currentPreference = options.locationPreferenceService.getPreference(options.preferenceKey);
 	const preference = await promptRemoteAgentHostLocationPreference(options.dialogService, options.hostLabel, options.productName, currentPreference);
-	if (!preference || preference === currentPreference) {
+	// Another window may have changed the preference while the dialog was open.
+	if (!preference || preference === options.locationPreferenceService.getPreference(options.preferenceKey)) {
 		return;
 	}
 	if (!options.provider) {
