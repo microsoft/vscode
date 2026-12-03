@@ -39,7 +39,7 @@ type CopilotConnectorsAvailability = 'available' | 'signInRequired' | 'unavailab
 /** Why a connector cannot be suggested. */
 type ConnectorSuggestionBlocker = 'connected' | 'authenticationRequired' | 'connectionPending' | 'unavailable' | 'declinedByUser' | 'alreadySuggested';
 
-type SuggestConnectorNotShownReason = ConnectorSuggestionBlocker | Exclude<CopilotConnectorsAvailability, 'available'> | 'unknownConnector' | 'missingReason' | 'autopilot' | 'noUserChoice';
+type SuggestConnectorNotShownReason = ConnectorSuggestionBlocker | Exclude<CopilotConnectorsAvailability, 'available'> | 'unknownConnector' | 'ambiguousConnector' | 'missingReason' | 'autopilot' | 'noUserChoice';
 
 type SuggestConnectorOutcome = 'connected' | 'connectFailed' | 'connectCancelled' | 'notNow' | 'dontSuggestAgain' | 'notShown';
 
@@ -208,26 +208,24 @@ function normalizeConnectorName(value: string): string {
 const minimumConnectorPrefixLength = 4;
 
 /**
- * Finds a connector by catalog name, or by display name for agents that pass the service name. Agents often shorten
- * a display name, such as "Microsoft Learn" for "Microsoft Learn Docs", so a prefix that names exactly one connector
- * also matches.
+ * The connectors a value names, from the most specific way of naming them that matches any: the catalog name, which
+ * is unique, then the display name regardless of case, spacing and punctuation, then a display name prefix. Agents
+ * often shorten a display name, such as "Microsoft Learn" for "Microsoft Learn Docs". A single match is the connector;
+ * several mean the value is ambiguous.
  */
-function findConnector(connectors: readonly ICopilotConnector[], value: string): ICopilotConnector | undefined {
+function matchConnectors(connectors: readonly ICopilotConnector[], value: string): readonly ICopilotConnector[] {
 	const trimmed = value.trim();
-	const exact = connectors.find(connector => connector.name === trimmed);
-	if (exact) {
-		return exact;
-	}
 	const normalized = normalizeConnectorName(trimmed);
-	if (!normalized) {
-		return undefined;
+	const named = connectors.find(connector => connector.name === trimmed)
+		?? (normalized ? connectors.find(connector => normalizeConnectorName(connector.name) === normalized) : undefined);
+	if (named || !normalized) {
+		return named ? [named] : [];
 	}
-	const named = connectors.find(connector => normalizeConnectorName(connector.name) === normalized || normalizeConnectorName(connector.displayName) === normalized);
-	if (named || normalized.length < minimumConnectorPrefixLength) {
-		return named;
+	const byDisplayName = connectors.filter(connector => normalizeConnectorName(connector.displayName) === normalized);
+	if (byDisplayName.length || normalized.length < minimumConnectorPrefixLength) {
+		return byDisplayName;
 	}
-	const prefixed = connectors.filter(connector => normalizeConnectorName(connector.displayName).startsWith(normalized));
-	return prefixed.length === 1 ? prefixed[0] : undefined;
+	return connectors.filter(connector => normalizeConnectorName(connector.displayName).startsWith(normalized));
 }
 
 function getBlockerMessage(blocker: ConnectorSuggestionBlocker, displayName: string): string {
@@ -481,7 +479,7 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 			return this.finish(invocation, { outcome: 'connectFailed', ...toResultConnector(connector), message: `Connecting ${displayName} failed: ${getErrorMessage(error)} Tell the user, and do not suggest it again in this conversation.` }, connector, elapsed());
 		}
 		const message = this.continueWhenTurnEnds(invocation.context?.sessionResource, displayName)
-			? `${displayName} is connected. Its tools load when this turn ends, and the conversation then continues automatically. End your turn now with one short sentence; do not continue the request yourself.`
+			? `${displayName} is connected. Its tools are expected once this turn ends, when the conversation continues automatically. End your turn now with one short sentence; do not continue the request yourself.`
 			: `${displayName} is connected. Its tools load after this turn ends, so finish your response and tell the user you can continue with ${displayName} once they reply.`;
 		return this.finish(invocation, { outcome: 'connected', ...toResultConnector(connector), message }, connector, elapsed());
 	}
@@ -507,7 +505,7 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 	/**
 	 * A connector connected during a turn only loads its tools once that turn ends, because the agent host applies
 	 * connector changes before the next turn starts. So when the turn ends, continue the conversation with a notice
-	 * that the connector is ready. Returns whether a continuation was scheduled.
+	 * that the connector is connected. Returns whether a continuation was scheduled.
 	 */
 	private continueWhenTurnEnds(sessionResource: URI | undefined, displayName: string): boolean {
 		const model = sessionResource ? this.chatService.getSession(sessionResource) : undefined;
@@ -533,9 +531,11 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 			}
 			// The chat service releases the finished request just after its response completes, so queue rather than
 			// send: the queue sends once the session is free, which is immediately or right after that release.
-			await this.chatService.sendRequest(sessionResource, `<system_notification>\n${displayName} is now connected and its tools are available. Continue with the previous request.\n</system_notification>`, {
+			// Connected doesn't mean its tools are ready: the host can still defer loading them or need the user to
+			// authenticate. So the notice only confirms the connection, and the agent checks its tools.
+			await this.chatService.sendRequest(sessionResource, `<system_notification>\n${displayName} is now connected. If you have its tools now, continue with the previous request. Otherwise tell the user that its tools aren't available yet.\n</system_notification>`, {
 				isSystemInitiated: true,
-				systemInitiatedLabel: localize('copilotConnectors.continuation', "{0} is now connected and its tools are available", displayName),
+				systemInitiatedLabel: localize('copilotConnectors.continuation', "{0} is now connected", displayName),
 				userSelectedModelId: request.modelId,
 				userSelectedModelConfiguration: request.modelConfiguration,
 				modeInfo: request.modeInfo,
@@ -556,7 +556,11 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 		if (catalog.availability !== 'available') {
 			return { kind: 'notShown', reason: catalog.availability, message: catalog.message ?? 'Copilot connectors are unavailable.' };
 		}
-		const connector = findConnector(catalog.connectors, requested);
+		const matches = matchConnectors(catalog.connectors, requested);
+		if (matches.length > 1) {
+			return { kind: 'notShown', reason: 'ambiguousConnector', message: `"${requested}" matches several connectors: ${matches.map(match => `${match.name} (${match.displayName})`).join(', ')}. Call ${CopilotConnectorToolName.Suggest} again with the name of the one that helps.` };
+		}
+		const connector = matches.at(0);
 		if (!connector) {
 			return { kind: 'notShown', reason: 'unknownConnector', message: `No connector matches "${requested}". Use ${CopilotConnectorToolName.List} to find a connector name, and do not suggest services that have no connector.` };
 		}
@@ -576,14 +580,15 @@ export class SuggestConnectorTool extends Disposable implements IToolImpl {
 
 	/**
 	 * Whether the chat runs in Autopilot, where a card would block the turn. The user can switch the picker to
-	 * Autopilot during a request, so the live level counts too, as it does for the tools service.
+	 * Autopilot during a request, so the live level of this chat's own widget counts too. Another chat's widget
+	 * says nothing about this one, so without a widget only the request's level counts.
 	 */
 	private isInAutopilot(sessionResource: URI | undefined): boolean {
 		if (!sessionResource) {
 			return false;
 		}
 		const requestLevel = this.chatService.getSession(sessionResource)?.getRequests().at(-1)?.modeInfo?.permissionLevel;
-		const widget = this.chatWidgetService.getWidgetBySessionResource(sessionResource) ?? this.chatWidgetService.lastFocusedWidget;
+		const widget = this.chatWidgetService.getWidgetBySessionResource(sessionResource);
 		return isAutopilotLevel(requestLevel) || isAutopilotLevel(widget?.input.currentModeInfo.permissionLevel);
 	}
 

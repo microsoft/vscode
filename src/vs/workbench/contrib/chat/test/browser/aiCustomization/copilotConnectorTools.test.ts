@@ -115,14 +115,18 @@ function chatServiceWithPermissionLevel(permissionLevel: ChatPermissionLevel | u
 	};
 }
 
-/** A chat widget whose picker is at `permissionLevel`, which the user can change during a request. */
-function chatWidgetServiceWithLivePermissionLevel(permissionLevel: ChatPermissionLevel | undefined): IChatWidgetService {
+/**
+ * A chat widget for the session whose picker is at `permissionLevel`, which the user can change during a request.
+ * With `otherChat`, only another chat's widget exists, as the last focused one.
+ */
+function chatWidgetServiceWithLivePermissionLevel(permissionLevel: ChatPermissionLevel | undefined, otherChat = false): IChatWidgetService {
 	const widget = upcastPartial<IChatWidget>({
 		input: upcastPartial<IChatWidget['input']>({ currentModeInfo: upcastPartial<IChatWidget['input']['currentModeInfo']>({ permissionLevel }) }),
 	});
 	return new class extends mock<IChatWidgetService>() {
-		override getWidgetBySessionResource(): IChatWidget {
-			return widget;
+		override readonly lastFocusedWidget = widget;
+		override getWidgetBySessionResource(): IChatWidget | undefined {
+			return otherChat ? undefined : widget;
 		}
 	};
 }
@@ -176,13 +180,16 @@ suite('CopilotConnectorTools', () => {
 		connector('githubcopilotmicrosoftlearnsamplesmcp', 'Microsoft Learn Samples', 'not_connected'),
 	];
 
-	function createFixture(options: { readonly policyValue?: boolean; readonly permissionLevel?: ChatPermissionLevel; readonly livePermissionLevel?: ChatPermissionLevel; readonly chatService?: IChatService } = {}) {
-		const connectors = new TestConnectorsService(catalog);
+	function createFixture(options: { readonly catalog?: readonly ICopilotConnector[]; readonly policyValue?: boolean; readonly permissionLevel?: ChatPermissionLevel; readonly livePermissionLevel?: ChatPermissionLevel; readonly otherChatPermissionLevel?: ChatPermissionLevel; readonly chatService?: IChatService } = {}) {
+		const connectors = new TestConnectorsService(options.catalog ?? catalog);
 		const configuration = new PolicyConfigurationService(options.policyValue);
 		const suggestions = disposables.add(new CopilotConnectorSuggestionService(disposables.add(new InMemoryStorageService())));
 		const customization = new TestCustomizationService();
 		const list = new ListConnectorsTool(connectors, suggestions, configuration, customization);
-		const suggest = disposables.add(new SuggestConnectorTool(connectors, suggestions, configuration, options.chatService ?? chatServiceWithPermissionLevel(options.permissionLevel), chatWidgetServiceWithLivePermissionLevel(options.livePermissionLevel), NullTelemetryService, customization));
+		const chatWidgetService = options.otherChatPermissionLevel !== undefined
+			? chatWidgetServiceWithLivePermissionLevel(options.otherChatPermissionLevel, true)
+			: chatWidgetServiceWithLivePermissionLevel(options.livePermissionLevel);
+		const suggest = disposables.add(new SuggestConnectorTool(connectors, suggestions, configuration, options.chatService ?? chatServiceWithPermissionLevel(options.permissionLevel), chatWidgetService, NullTelemetryService, customization));
 		let callId = 0;
 
 		const listConnectors = async (parameters: Record<string, unknown> = {}, inChat = chat) => {
@@ -357,8 +364,32 @@ suite('CopilotConnectorTools', () => {
 			differentlyWritten: 'Connect Microsoft Learn Docs?',
 			uniquePrefix: 'connectionPending',
 			withoutSpaces: 'connected',
-			ambiguousPrefix: 'unknownConnector',
+			ambiguousPrefix: 'ambiguousConnector',
 			shortPrefix: 'unknownConnector',
+		});
+	});
+
+	test('matches a display name regardless of case only when it names one connector', async () => {
+		const fixture = createFixture({ catalog: [...catalog, connector('partnerslackmcp', 'Slack', 'not_connected')] });
+		const suggest = async (name: string, toolCallId: string) => {
+			const parameters = { connector: name, reason: 'I can post it.' };
+			const prepared = await fixture.prepare(parameters, toolCallId);
+			const { outcome, reason, message } = await fixture.invoke(parameters, toolCallId, prepared);
+			return prepared.toolSpecificData?.kind === 'connectorSuggestion' ? prepared.toolSpecificData.name : { outcome, reason, message };
+		};
+
+		assert.deepStrictEqual({
+			uniqueDisplayName: await suggest('NOTION', 'notion'),
+			sharedDisplayName: await suggest('slack', 'slack'),
+			catalogName: await suggest('partnerslackmcp', 'partner'),
+		}, {
+			uniqueDisplayName: 'githubcopilotnotionmcp',
+			sharedDisplayName: {
+				outcome: 'notShown',
+				reason: 'ambiguousConnector',
+				message: '"slack" matches several connectors: githubcopilotslackmcp (Slack), partnerslackmcp (Slack). Call suggestConnector again with the name of the one that helps.',
+			},
+			catalogName: 'partnerslackmcp',
 		});
 	});
 
@@ -381,9 +412,9 @@ suite('CopilotConnectorTools', () => {
 				outcome: 'connected',
 				sentDuringTurn: 0,
 				sentAfterTurn: [{
-					message: '<system_notification>\nSlack is now connected and its tools are available. Continue with the previous request.\n</system_notification>',
+					message: '<system_notification>\nSlack is now connected. If you have its tools now, continue with the previous request. Otherwise tell the user that its tools aren\'t available yet.\n</system_notification>',
 					isSystemInitiated: true,
-					label: 'Slack is now connected and its tools are available',
+					label: 'Slack is now connected',
 					modelId: 'claude-sonnet',
 					queue: ChatRequestQueueKind.Queued,
 				}],
@@ -392,7 +423,7 @@ suite('CopilotConnectorTools', () => {
 		});
 	});
 
-	test('does not show a card when the connector cannot be suggested', async () => {
+	test('shows a card only when the connector can be suggested', async () => {
 		const fixture = createFixture();
 		await fixture.suggestConnector({ connector: 'Slack', reason: 'I can post it.' }, 'notNow');
 
@@ -404,6 +435,7 @@ suite('CopilotConnectorTools', () => {
 			missingReason: await fixture.suggestConnector({ connector: 'Notion', reason: ' ' }),
 			autopilot: await createFixture({ permissionLevel: ChatPermissionLevel.Autopilot }).suggestConnector({ connector: 'Notion', reason: 'I can save the notes.' }),
 			switchedToAutopilot: await createFixture({ livePermissionLevel: ChatPermissionLevel.Autopilot }).suggestConnector({ connector: 'Notion', reason: 'I can save the notes.' }),
+			otherChatInAutopilot: (await createFixture({ otherChatPermissionLevel: ChatPermissionLevel.Autopilot }).suggestConnector({ connector: 'Notion', reason: 'I can save the notes.' }, 'notNow')).outcome,
 			policy: await createFixture({ policyValue: false }).suggestConnector({ connector: 'Notion', reason: 'I can save the notes.' }),
 		}, {
 			connected: { card: undefined, outcome: 'notShown', reason: 'connected' },
@@ -413,6 +445,7 @@ suite('CopilotConnectorTools', () => {
 			missingReason: { card: undefined, outcome: 'notShown', reason: 'missingReason' },
 			autopilot: { card: undefined, outcome: 'notShown', reason: 'autopilot' },
 			switchedToAutopilot: { card: undefined, outcome: 'notShown', reason: 'autopilot' },
+			otherChatInAutopilot: 'notNow',
 			policy: { card: undefined, outcome: 'notShown', reason: 'disabledByPolicy' },
 		});
 	});
