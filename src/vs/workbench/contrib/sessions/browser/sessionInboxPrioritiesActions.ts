@@ -9,6 +9,7 @@ import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/c
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { DEFAULT_EDITOR_ASSOCIATION } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
@@ -68,7 +69,8 @@ registerAction2(class EditInboxPrioritiesAction extends Action2 {
 				throw error;
 			}
 		}
-		await editorService.openEditor({ resource: file, options: { pinned: true } });
+		// The text editor, so the file opens ready to edit; the Markdown Editor may open it read-only.
+		await editorService.openEditor({ resource: file, options: { pinned: true, override: DEFAULT_EDITOR_ASSOCIATION.id } });
 	}
 });
 
