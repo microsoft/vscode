@@ -219,7 +219,7 @@ test('mobile script failures warn and stop the optional job before publishing a 
 	}
 	const script = build.script!.replaceAll('$(Build.ArtifactStagingDirectory)', directory);
 	const ready = '##vso[task.setvariable variable=WEB_MOBILE_ARCHIVE_READY]true';
-	for (const failure of ['pnpm:run test-mobile', 'node:--test build/lib/test/mobileWebPublication.test.ts', 'pnpm:run bundle-mobile', `tar:--owner=0 --group=0 --transform=s,^out-mobile,vscode-web-mobile, -czf ${directory}/out/web/vscode-web-mobile.tar.gz out-mobile/out out-mobile/node_modules out-mobile/extensions out-mobile/mobile.json`, '']) {
+	for (const failure of ['pnpm:run test-mobile', 'node:--test build/lib/test/mobileWebPublication.test.ts', 'pnpm:run bundle-mobile', 'pnpm:run transpile-client', 'pnpm:run smoketest-mobile', `tar:--owner=0 --group=0 --transform=s,^out-mobile,vscode-web-mobile, -czf ${directory}/out/web/vscode-web-mobile.tar.gz out-mobile/out out-mobile/node_modules out-mobile/extensions out-mobile/mobile.json`, '']) {
 		const result = spawnSync('bash', ['-c', script], {
 			cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, FAIL_AT: failure },
 		});
