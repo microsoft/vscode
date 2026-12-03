@@ -70,7 +70,16 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	}
 
 	override getName(): string {
-		return this._name || (this._target.kind === 'newGroup' || this._target.kind === 'group' ? localize('workspaceEditor.newGroupTitle', "New Group") : localize('workspaceEditor.newTitle', "New Workspace"));
+		if (this._name) {
+			return this._name;
+		}
+		// An existing workspace or group keeps its saved name while the user has cleared its Name field
+		switch (this._target.kind) {
+			case 'edit': return this._target.workspace.name;
+			case 'group': return this._target.group.name;
+			case 'newGroup': return localize('workspaceEditor.newGroupTitle', "New Group");
+			case 'new': return localize('workspaceEditor.newTitle', "New Workspace");
+		}
 	}
 
 	override getIcon(): ThemeIcon {
