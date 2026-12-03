@@ -521,6 +521,8 @@ export class SessionsView extends ViewPane {
 
 	private viewPaneContainer: HTMLElement | undefined;
 	private sidebarSplitViewContainer: HTMLElement | undefined;
+	/** The row of the Sessions Activity Bar, when it shows in the view, and {@link sidebarSplitViewContainer}. */
+	private sidebarBody: HTMLElement | undefined;
 	private sidebarSplitView: SplitView | undefined;
 	private readonly customizationsPaneDisposables = this._register(new MutableDisposable<DisposableStore>());
 	private sessionsControlContainer: HTMLElement | undefined;
@@ -727,7 +729,7 @@ export class SessionsView extends ViewPane {
 			return work && ((item: IPendingSessionItem) => item.isQuickChat !== true && !!item.folderUri && work.worksInScope(item.folderUri));
 		});
 		const sessionsContainer = DOM.append(parent, $('.agent-sessions-container'));
-		const sidebarBody = DOM.append(sessionsContainer, $('.agent-sessions-sidebar-body'));
+		const sidebarBody = this.sidebarBody = DOM.append(sessionsContainer, $('.agent-sessions-sidebar-body'));
 		const activityBar = this.sessionsActivityBar = this._register(this.instantiationService.createInstance(SessionsActivityBar, sidebarBody, () => this.sessionsControl?.focus(), () => {
 			// Another docked label starts over: the sessions that were open close, and a new session shows
 			void this.sessionsService.closeAllSessions().then(() => this.commandService.executeCommand(NEW_SESSION_ACTION_ID));
@@ -1673,8 +1675,10 @@ export class SessionsView extends ViewPane {
 			return;
 		}
 
-		if (this.sidebarSplitViewContainer.offsetHeight === 0) {
-			this.sidebarSplitViewContainer.style.height = `${height}px`;
+		// On the row, which the view's column flexes to its height once it has one: in the row, a fixed height of the
+		// container would stay, as the row does not stretch a child of a fixed height
+		if (this.sidebarSplitViewContainer.offsetHeight === 0 && this.sidebarBody) {
+			this.sidebarBody.style.height = `${height}px`;
 		}
 		this.sidebarSplitView.layout(height);
 		if (!this.didInitializePaneSizes) {
