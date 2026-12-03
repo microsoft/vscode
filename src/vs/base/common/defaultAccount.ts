@@ -112,6 +112,12 @@ export interface IDefaultAccount {
 
 	/** The Copilot service chosen for a remembered Microsoft account. */
 	readonly copilotService?: CopilotServiceKind;
+
+	/**
+	 * The GitHub account linked to a Microsoft account on GitHub Copilot, when it has one.
+	 * Read it through {@link asGitHubAccount}.
+	 */
+	readonly linkedGitHubAccount?: IGitHubDefaultAccount;
 }
 
 /** The fields of a default account that identify its GitHub account and the authentication session to use for it. */
@@ -121,13 +127,14 @@ export type IGitHubDefaultAccount = Pick<IDefaultAccount, 'authenticationProvide
 export const MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID = 'microsoft';
 
 /**
- * Returns the default account as a GitHub account, or `undefined` when there is no default account or the default
- * account is a Microsoft account. Code that makes GitHub requests for the default account reads it through here.
+ * Returns the default account as a GitHub account: a GitHub account itself, a Microsoft account's linked GitHub
+ * account, or `undefined` when there is no default account or a Microsoft account has no link. Code that makes
+ * GitHub requests for the default account reads it through here.
  * Callers that handle a missing default account differently from a Microsoft one must check the account itself.
  */
 export function asGitHubAccount(account: IDefaultAccount | null | undefined): IGitHubDefaultAccount | undefined {
-	if (!account || account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID) {
+	if (!account) {
 		return undefined;
 	}
-	return account;
+	return account.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID ? account.linkedGitHubAccount : account;
 }
