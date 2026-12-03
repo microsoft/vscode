@@ -29,7 +29,7 @@ import { ISessionsListModelService } from '../../browser/sessionsListModelServic
 import { compareInboxRows } from '../../browser/views/sessionsListHelpers.js';
 import { SessionsSorting } from '../../browser/views/sessionsListCommon.js';
 import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionService } from '../../common/sessionAttentionService.js';
-import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
+import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 suite('SessionInboxDecisionsService', () => {
@@ -60,12 +60,12 @@ suite('SessionInboxDecisionsService', () => {
 		return { session, updatedAt, lastTurnEnd, lastMessage };
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
-			[SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING]: settings.needsYou,
+			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
 			[SESSIONS_LIST_INBOX_PRIORITIES_SETTING]: settings.priorities,
-		}, { [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
+		}, { [SESSIONS_LIST_INBOX_ENABLED_SETTING]: settings.inbox ?? true });
 		const telemetry = new TestExperimentTriggerTelemetryService();
 		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
 		const getModel = (resource: URI) => {
@@ -183,7 +183,7 @@ suite('SessionInboxDecisionsService', () => {
 				triggers: fixture.telemetry.triggers,
 			};
 		};
-		const triggers = [`config.${SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING}`, `config.${SESSIONS_LIST_INBOX_PRIORITIES_SETTING}`];
+		const triggers = [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`, `config.${SESSIONS_LIST_INBOX_PRIORITIES_SETTING}`];
 		assert.deepStrictEqual({
 			control: await arm(false, false),
 			needsYou: await arm(true, false),
@@ -246,5 +246,24 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.service.decisions, decisions => decisions.has('broken'));
 
 		assert.deepStrictEqual({ meanwhile, asked: fixture.requests.get().length }, { meanwhile: ['ok'], asked: 2 });
+	}));
+
+	test('outside Inbox, asks only whether finished sessions need the user', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createFixture([createSession('a', 'Should I also handle Home and End?'), createSession('input', 'Approve?', SessionStatus.NeedsInput)], '## Keyboard navigation', async () => ({
+			model: 'm',
+			answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }],
+		}), { needsYou: true, priorities: true, inbox: false });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+		await timeout(1_000);
+
+		assert.deepStrictEqual({
+			asked: fixture.requests.get().map(request => request.questions.map(question => question.name)),
+			decisions: [...fixture.service.decisions.get()],
+			triggers: fixture.telemetry.triggers,
+		}, {
+			asked: [['needsYou']],
+			decisions: [['a', { needsYou: true }]],
+			triggers: [`config.${SESSIONS_LIST_NEEDS_YOU_SETTING}`],
+		});
 	}));
 });

@@ -9,9 +9,9 @@ import { vArray, vLiteral, vNumber, vObj, vOptionalProp, vString, vUnchecked, vU
  * Root config keys: whether directly connected clients may ask decision models with `vscode/askDecisions`, one per
  * client feature so each can be turned on separately. Asking is allowed while any of them is on.
  */
-export const InboxAttentionDecisionsConfigKey = 'clientDecisions.inboxAttention';
+export const NeedsYouDecisionsConfigKey = 'clientDecisions.needsYou';
 export const InboxPrioritiesDecisionsConfigKey = 'clientDecisions.inboxPriorities';
-export const ClientDecisionsConfigKeys = [InboxAttentionDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey] as const;
+export const ClientDecisionsConfigKeys = [NeedsYouDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey] as const;
 
 /**
  * One-off questions to a decision model, which answers with probabilities instead of text.

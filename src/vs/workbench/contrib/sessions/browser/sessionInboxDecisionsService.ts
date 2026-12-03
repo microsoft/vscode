@@ -28,7 +28,7 @@ import { IChatService } from '../../chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../chat/common/constants.js';
 import { IChatModel } from '../../chat/common/model/chatModel.js';
 import { ISessionAttentionService, InboxNotificationPriority } from '../common/sessionAttentionService.js';
-import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../common/sessionConfig.js';
+import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../common/sessionConfig.js';
 import { getSessionInboxActivity, getSessionInboxPriority, isSameSessionInboxActivity } from '../common/sessionInbox.js';
 import { buildInboxDecisionsRequest, getInboxPrioritiesFile, IInboxDecisionQuestions, IInboxFocusArea, ISessionInboxDecision, ISessionInboxDecisionsService, parseInboxFocusAreas, readInboxDecision } from '../common/sessionInboxDecisions.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
@@ -66,10 +66,10 @@ interface ICandidate {
 }
 
 /**
- * Asks the local Agent Host's decision model about Inbox sessions, one at a time, and remembers each answer until the
- * session's activity or the questions change. Each question has its own experiment-controlled setting: whether a
- * finished session without a notification needs the user, and which of the user's `inbox.md` priorities any session
- * that isn't working matches. A failure pauses asking for as long as the service asks, so a user without decisions
+ * Asks the local Agent Host's decision model about sessions, one at a time, and remembers each answer until the session's
+ * activity or the questions change. Each question has its own experiment-controlled setting: whether a finished session
+ * without a notification needs the user, in any grouping of the sessions list, and, with Inbox, which of the user's
+ * `inbox.md` priorities any session that isn't working matches. A failure pauses asking for as long as the service asks, so a user without decisions
  * doesn't send a request per session.
  */
 export class SessionInboxDecisionsService extends Disposable implements ISessionInboxDecisionsService {
@@ -121,20 +121,22 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this.storageService.onDidChangeValue(StorageScope.PROFILE, PRIORITIES_HINT_DISMISSED_STORAGE_KEY, this._store),
 			() => this.storageService.getBoolean(PRIORITIES_HINT_DISMISSED_STORAGE_KEY, StorageScope.PROFILE, false));
 		const inboxEnabled = observableConfigValue(SESSIONS_LIST_INBOX_ENABLED_SETTING, false, configurationService);
-		const needsYouEnabled = observableConfigValue(SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, false, configurationService);
+		const needsYouEnabled = observableConfigValue(SESSIONS_LIST_NEEDS_YOU_SETTING, false, configurationService);
 		const prioritiesEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false, configurationService);
-		// Independent of the experiment settings, so their triggers fire the same way in every arm.
-		const available = derived(this, reader => inboxEnabled.read(reader)
-			&& !chatEntitlementService.sentimentObs.read(reader).hidden && !!this.agentHostService.askDecisions);
+		// Independent of the experiment settings, so their triggers fire the same way in every arm. Whether a session needs the
+		// user shows in any grouping of the list; priorities only order Inbox.
+		const available = derived(this, reader => !chatEntitlementService.sentimentObs.read(reader).hidden && !!this.agentHostService.askDecisions);
+		const inboxAvailable = derived(this, reader => available.read(reader) && inboxEnabled.read(reader));
 		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
 		const candidates = derived(this, reader => {
 			if (!available.read(reader)) {
 				return [];
 			}
 			sessionsChanged.read(reader);
+			const inbox = inboxAvailable.read(reader);
 			return this.sessionsManagementService.getSessions()
 				.map(session => this.getCandidate(session, reader))
-				.filter(candidate => candidate !== undefined)
+				.filter((candidate): candidate is ICandidate => candidate !== undefined && (inbox || candidate.canNeedYou))
 				.sort((a, b) => b.session.updatedAt.read(reader).getTime() - a.session.updatedAt.read(reader).getTime())
 				.slice(0, MAX_CANDIDATES);
 		});
@@ -159,7 +161,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		});
 
 		this._register(autorun(reader => {
-			if (available.read(reader)) {
+			if (inboxAvailable.read(reader)) {
 				this.watchInboxFile(reader);
 			} else {
 				this._focusAreas.set(undefined, undefined);
@@ -179,9 +181,9 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._register(autorun(reader => {
 			const current = candidates.read(reader);
 			if (current.some(candidate => candidate.canNeedYou)) {
-				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING);
+				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_NEEDS_YOU_SETTING);
 			}
-			if (current.length) {
+			if (current.length && inboxAvailable.read(reader)) {
 				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_INBOX_PRIORITIES_SETTING);
 			}
 		}));
@@ -190,12 +192,14 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			if (this._asking.read(reader) !== undefined || this._paused.read(reader)) {
 				return;
 			}
-			const focus = this._focusAreas.read(reader);
+			const inbox = inboxAvailable.read(reader);
+			// In Inbox, wait for inbox.md, so sessions are not asked about twice at startup.
+			const focus = inbox ? this._focusAreas.read(reader) : { areas: [], key: '' };
 			if (!focus) {
 				return;
 			}
 			const askNeedsYou = needsYouEnabled.read(reader);
-			const areas = prioritiesEnabled.read(reader) ? focus.areas : [];
+			const areas = inbox && prioritiesEnabled.read(reader) ? focus.areas : [];
 			const answers = this._answers.read(reader);
 			this._historyRetryDue.read(reader);
 			const historyRetries = this._historyRetries.read(reader);

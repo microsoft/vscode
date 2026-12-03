@@ -899,7 +899,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			reportExternalApplicationBadgeShowFromExperimentTrigger: () => logDefaultSettingExperimentTrigger(this.configurationService, this.telemetryService, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING),
 			getTriageDescription: (session, reader) => this.getInboxDescription(session, reader),
 			getInboxReason: (session, reader) => this.getInboxDecisionReason(session, reader),
-			isInboxNeedsYou: (session, reader) => this.isInboxLayout() && !!this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId)?.needsYou,
+			isDecidedNeedsYou: (session, reader) => !!this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId)?.needsYou,
 			getSearchHint: (element, shownTexts) => this.getSearchHint(element, shownTexts),
 			scheduledSessionResources: this.options.scheduledSessionResources,
 			scheduledRequests: this.options.scheduledRequests,
@@ -5308,11 +5308,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 			: undefined;
 	}
 
-	/** Why a decision model moved the session up, only in Inbox Mode, which orders by it. */
+	/** Why a decision model marked the session. A priority match only orders Inbox Mode, so other groupings don't mention it. */
 	private getInboxDecisionReason(session: ISession, reader?: IReader): string | undefined {
-		return this.isInboxLayout()
-			? getInboxDecisionReason(this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId))
-			: undefined;
+		const decision = this.sessionInboxDecisionsService.decisions.read(reader).get(session.sessionId);
+		return getInboxDecisionReason(this.isInboxLayout() || !decision ? decision : { needsYou: decision.needsYou });
 	}
 
 	isRenderedInCustomGroup(session: ISession): boolean {
