@@ -706,7 +706,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 				return this.toApplyResult(operation.review, outcome);
 			}
 			if (operation.review.kind === 'mcp' && operation.review.action === 'install') {
-				return { kind: 'receipt', installationId: configuredMcpInstallationId(operation.review.serverName) };
+				return { kind: 'receipt', installationId: configuredMcpInstallationId(operation.review.target) };
 			}
 			return undefined;
 		} finally {

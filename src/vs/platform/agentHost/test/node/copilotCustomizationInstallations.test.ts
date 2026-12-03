@@ -1911,6 +1911,21 @@ suite('CopilotCustomizationInstallations', () => {
 		});
 	});
 
+	test('input-free MCP receipts use the written configuration alias rather than the server name', async () => {
+		const { service, request, plan, added } = createLocalMcpCardFixture();
+		plan.target.configKey = 'local-alias/docs';
+		plan.configurationChanges[0].configKey = plan.target.configKey;
+		const review = await prepareReview(service, request);
+		assert.ok(review.kind === 'mcp');
+		const result = await applyReview(service, review);
+		assert.deepStrictEqual({ serverName: review.serverName, target: review.target, writtenKeys: added.map(entry => entry.name), result }, {
+			serverName: 'microsoft/markitdown',
+			target: 'local-alias/docs',
+			writtenKeys: ['local-alias/docs'],
+			result: { kind: 'receipt', installationId: 'mcp-config:local-alias%2Fdocs' },
+		});
+	});
+
 	test('uses an input-free local package when the recommended remote card requires values', async () => {
 		const { service, request, plan, added } = createLocalMcpCardFixture();
 		plan.transportChoices.push({
