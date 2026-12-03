@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { disposableTimeout } from '../../../../base/common/async.js';
-import { cancelOnDispose, CancellationToken } from '../../../../base/common/cancellation.js';
+import { disposableTimeout, raceCancellationError } from '../../../../base/common/async.js';
+import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { hash } from '../../../../base/common/hash.js';
-import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable, IReader, IReaderWithStore, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -40,6 +40,9 @@ const MAX_CANDIDATES = 30;
 const DEFAULT_RETRY_MS = 5 * 60_000;
 /** How long a session whose chat history could not load waits before it is asked about again; others are asked meanwhile. */
 const HISTORY_RETRY_MS = 60_000;
+/** How long to wait for a session's chat history or a decision: one that never comes would stop every other session being asked. */
+const HISTORY_LOAD_TIMEOUT_MS = 15_000;
+const DECISIONS_TIMEOUT_MS = 60_000;
 const MIN_RETRY_MS = 1_000;
 const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
@@ -92,6 +95,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	/** When each session whose chat history could not load may be asked about again. */
 	private readonly _historyRetries = observableValue<ReadonlyMap<string, number>>(this, new Map());
 	private readonly _historyRetryTimers = this._register(new DisposableStore());
+	private readonly _running = this._register(new DisposableStore());
 	private readonly _historyRetryDue = observableSignal(this);
 	private readonly _token = cancelOnDispose(this._store);
 
@@ -272,7 +276,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				record(false, undefined);
 				return;
 			}
-			const result = readInboxDecision(await this.agentHostService.askDecisions!(request, this._token), questions.areas);
+			const result = readInboxDecision(await this.runWithTimeout(token => this.agentHostService.askDecisions!(request, token), DECISIONS_TIMEOUT_MS, 'deciding'), questions.areas);
 			record(result.needsYou, result.focusArea);
 		} catch (error) {
 			if (this._store.isDisposed || isCancellationError(error)) {
@@ -301,7 +305,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		if (loaded) {
 			return getLastMessage(loaded);
 		}
-		const reference = await this.chatService.acquireOrLoadSession(resource, ChatAgentLocation.Chat, this._token, 'SessionInboxDecisionsService');
+		const reference = await this.runWithTimeout(token => this.chatService.acquireOrLoadSession(resource, ChatAgentLocation.Chat, token, 'SessionInboxDecisionsService'), HISTORY_LOAD_TIMEOUT_MS, 'loading chat history', late => late?.dispose());
 		if (!reference) {
 			throw new Error(`No chat history for ${resource.toString()}`);
 		}
@@ -309,6 +313,32 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			return getLastMessage(reference.object);
 		} finally {
 			reference.dispose();
+		}
+	}
+
+	/**
+	 * Runs a call that can stop answering, giving up after {@link timeoutMs} with an error that pauses or skips like any other.
+	 * {@link onLate} gets a value that arrives after giving up, such as a reference to release.
+	 */
+	private async runWithTimeout<T>(run: (token: CancellationToken) => Promise<T>, timeoutMs: number, what: string, onLate?: (value: T) => void): Promise<T> {
+		const cts = new CancellationTokenSource(this._token);
+		// Cancels, rather than only disposes, so a call still running when the service is disposed lets go of the token.
+		const running = this._running.add(toDisposable(() => cts.dispose(true)));
+		const timeout = this._running.add(disposableTimeout(() => cts.cancel(), timeoutMs));
+		const promise = run(cts.token);
+		try {
+			return await raceCancellationError(promise, cts.token);
+		} catch (error) {
+			if (!isCancellationError(error) || !cts.token.isCancellationRequested) {
+				throw error;
+			}
+			if (onLate) {
+				promise.then(onLate, () => { });
+			}
+			throw this._token.isCancellationRequested ? error : new Error(`Timed out ${what} after ${timeoutMs}ms`);
+		} finally {
+			this._running.delete(timeout);
+			this._running.delete(running);
 		}
 	}
 

@@ -42,6 +42,8 @@ suite('SessionInboxDecisionsService', () => {
 		readonly lastTurnEnd: ISettableObservable<Date | undefined>;
 		/** Undefined while the session's chat history cannot load. */
 		lastMessage: string | undefined;
+		/** Whether loading the session's chat history never finishes. */
+		hangs?: boolean;
 	}
 
 	function createSession(id: string, lastMessage: string | undefined, status = SessionStatus.Completed): ITestSession {
@@ -87,7 +89,7 @@ suite('SessionInboxDecisionsService', () => {
 			upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event, getSessions: () => sessions.map(({ session }) => session) }),
 			upcastPartial<ISessionAttentionService>({ sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map()) }),
 			upcastPartial<ISessionsListModelService>({ getInboxState: (session: ISession) => settings.onHold?.includes(session.sessionId) ? { kind: 'hold' } : undefined }),
-			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: async () => undefined }),
+			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: (resource: URI) => sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString())?.hangs ? new Promise(() => { }) : Promise.resolve(undefined) }),
 			upcastPartial<IFileService>({
 				readFile: async () => {
 					if (file.text === undefined) {
@@ -249,6 +251,27 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.service.decisions, decisions => decisions.has('broken'));
 
 		assert.deepStrictEqual({ meanwhile, asked: fixture.requests.get().length }, { meanwhile: ['ok'], asked: 2 });
+	}));
+
+	test('skips a session whose history never finishes loading without holding up the others', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const stuck = createSession('stuck', undefined);
+		stuck.hangs = true;
+		stuck.updatedAt.set(new Date(200), undefined);
+		const fixture = createFixture([stuck, createSession('ok', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }));
+		await waitForState(fixture.service.decisions, decisions => decisions.has('ok'));
+
+		assert.deepStrictEqual({ decided: [...fixture.service.decisions.get().keys()], asked: fixture.requests.get().length }, { decided: ['ok'], asked: 1 });
+	}));
+
+	test('gives up on a decision that never comes, and asks again after pausing', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		let calls = 0;
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined, () => ++calls === 1
+			? new Promise<IAgentDecisionsResult>(() => { })
+			: Promise.resolve({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }));
+		await waitForState(fixture.service.decisions, decisions => decisions.get('a')?.needsYou === true);
+
+		assert.strictEqual(fixture.requests.get().length, 2);
 	}));
 
 	test('outside Inbox, asks only whether finished sessions need the user', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
