@@ -26,6 +26,7 @@ import {
 	ICloudSandboxCreateSessionRequest,
 	ICloudSandboxCreatedSession,
 	ICloudSandboxDiscoveredSession,
+	ICloudSandboxEnvironmentSessionTask,
 	ICloudSandboxDiscoveryOptions,
 	ICloudSandboxDiscoveryResult,
 	ICloudSandboxEnvironment,
@@ -644,6 +645,17 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 				this._sessionResolutions.delete(taskId);
 			}
 		}
+	}
+
+	async findEnvironmentSessionTask(environmentId: string, backendSession: string, token: CancellationToken): Promise<ICloudSandboxEnvironmentSessionTask | undefined> {
+		// The session is likely among the environment's most recently updated ones, as it is open.
+		const response = await this._withApiClient(token, { caller: 'mc.taskClient.listSessions' },
+			(client, cancellationToken, options) => client.tasks.listSessions(cancellationToken, {
+				...options, query: { environment_id: environmentId, page_size: 100 }, maxPages: 3, pageLimitBehavior: 'returnPartial',
+			}),
+			{ action: 'session lookup' });
+		const session = response.data.sessions.find(session => session.environment_id === environmentId && session.ahp_resource_uri === backendSession && session.task_id);
+		return session?.task_id ? { taskId: session.task_id, sessionId: session.id } : undefined;
 	}
 
 	async reserveSession(request: ICloudSandboxReserveSessionRequest, token: CancellationToken): Promise<ICloudSandboxReservedSession> {

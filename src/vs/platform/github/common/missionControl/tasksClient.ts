@@ -12,7 +12,7 @@ import { PageOptions } from '../client/types.js';
 import { GitHubRequestError } from '../githubTypes.js';
 import { PaginatedResponse } from './missionControl.js';
 import { MissionControlClient, paginated, parseEnvironmentKind, parseUser } from './missionControlClient.js';
-import { AhpPayload, CreateTaskRequest, GetTaskResponse, ITasksClient, ListTaskEventsResponse, ListTasksOptions, ListTasksResponse, MAX_TASK_BATCH_SIZE, Repository, SessionFeedConnection, SteerTaskRequest, Task, TaskAHPEventsResponse, TaskArtifact, TaskClient, UpdateTaskRequest } from './tasks.js';
+import { AhpPayload, CreateTaskRequest, GetTaskResponse, ITasksClient, ListSessionsOptions, ListSessionsResponse, ListTaskEventsResponse, ListTasksOptions, ListTasksResponse, MAX_TASK_BATCH_SIZE, Repository, SessionFeedConnection, SessionSummary, SteerTaskRequest, Task, TaskAHPEventsResponse, TaskArtifact, TaskClient, UpdateTaskRequest } from './tasks.js';
 
 export class TasksClient implements ITasksClient {
 	constructor(private readonly _client: MissionControlClient) { }
@@ -191,6 +191,22 @@ export class TasksClient implements ITasksClient {
 			accept: 'application/vnd.github.ahp+json',
 			options,
 		}, cancellationToken, response => parseTaskAhpEventsResponse(response.data));
+	}
+
+	listSessions(cancellationToken: CancellationToken, options?: ListSessionsOptions): Promise<PaginatedResponse<ListSessionsResponse>> {
+		const { query, ...requestOptions } = options ?? {};
+		return this._client.requestPages(
+			{
+				domain: 'tasks',
+				method: 'GET',
+				path: withQuery('/sessions', { ...query }),
+				expectedStatus: 200,
+				options: requestOptions,
+			},
+			cancellationToken,
+			response => paginated(response, parseListSessionsResponse(response.data)),
+			pages => ({ ...pages[pages.length - 1], data: { sessions: pages.flatMap(page => page.data.sessions) } }),
+		);
 	}
 }
 
@@ -401,6 +417,15 @@ const parseTaskSessions = parse.object<Pick<GetTaskResponse, 'sessions' | 'claim
 		environment_id: parse.optional(parse.string),
 		ahp_resource_uri: parse.optional(parse.string),
 	}))),
+});
+
+const parseListSessionsResponse = parse.object<ListSessionsResponse>({
+	sessions: parse.arrayOf(parse.copyObject<SessionSummary>({
+		id: parseIdentifier,
+		task_id: parse.optional(parse.string),
+		environment_id: parse.optional(parse.string),
+		ahp_resource_uri: parse.optional(parse.string),
+	})),
 });
 
 const parseTaskEventsResponse = parse.object<ListTaskEventsResponse>({

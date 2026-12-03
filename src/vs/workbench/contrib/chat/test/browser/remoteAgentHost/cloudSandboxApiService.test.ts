@@ -456,6 +456,32 @@ suite('CloudSandboxApiService typed reads', () => {
 		});
 	});
 
+	test('finds the task of a session that an environment mirrors by the session\'s resource on its agent host', async () => {
+		const h = createService(store, {
+			tasks: [], repositories: new Map(),
+			onRequest: url => url.pathname === '/agents/sessions' ? jsonResponse({
+				sessions: [
+					{ id: 'other-environment', task_id: 'task-0', environment_id: 'other', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
+					{ id: 'mc-session-1', task_id: 'task-1', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-1', state: 'idle' },
+					{ id: 'mc-session-2', environment_id: 'env-1', ahp_resource_uri: 'copilotcli:/local-2', state: 'idle' },
+				],
+				has_next_page: false,
+			}) : undefined,
+		});
+
+		assert.deepStrictEqual({
+			mirrored: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-1', CancellationToken.None),
+			withoutTask: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-2', CancellationToken.None),
+			notListed: await h.service.findEnvironmentSessionTask('env-1', 'copilotcli:/local-3', CancellationToken.None),
+			requests: h.requestedUrls.map(url => `${new URL(url).pathname}${new URL(url).search}`),
+		}, {
+			mirrored: { taskId: 'task-1', sessionId: 'mc-session-1' },
+			withoutTask: undefined,
+			notListed: undefined,
+			requests: Array(3).fill('/agents/sessions?environment_id=env-1&page_size=100'),
+		});
+	});
+
 	test('shares one repository enrichment for more tasks than the transport waiter limit', async () => {
 		const tasks = Array.from({ length: 65 }, (_, index) => task(`task-${index}`, 'Task', 42, `session-${index}`, 'environment'));
 		const h = createService(store, {
