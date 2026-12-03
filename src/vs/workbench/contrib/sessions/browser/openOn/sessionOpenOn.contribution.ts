@@ -27,6 +27,7 @@ import { ActiveEditorContext, IsPhoneLayoutContext, RemoteNameContext, ResourceC
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { isMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { ContinueOnPhoneDialog } from '../../../chat/browser/continueOnPhone/continueOnPhoneDialog.js';
+import { registerPersistentChatResponseFooterCommand } from '../../../chat/browser/widget/chatResponseFooterActions.js';
 import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEditorInput.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { isResponseVM } from '../../../chat/common/model/chatViewModel.js';
@@ -270,6 +271,10 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 		}
 	}
 });
+
+// Keep the toolbar of the last response visible while it offers Web or Mobile.
+registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_WEB_COMMAND_ID);
+registerPersistentChatResponseFooterCommand(OPEN_SESSION_ON_MOBILE_COMMAND_ID);
 
 const continueOnTitle = localize2('continueOn', "Continue on");
 const LocalSessionItemContext = ContextKeyExpr.and(SessionProviderIdContext.isEqualTo(LOCAL_AGENT_HOST_PROVIDER_ID), LocalSessionsContext);
