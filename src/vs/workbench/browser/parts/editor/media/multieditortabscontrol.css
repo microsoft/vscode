@@ -216,8 +216,8 @@
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit {
 	--tab-sizing-fit-max-width: 400px;
 	width: max-content;
-	min-width: 120px;
-	max-width: var(--tab-sizing-fit-max-width);
+	min-width: min(120px, var(--tab-sizing-fit-available-width, 120px));
+	max-width: min(var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%));
 	flex-shrink: 0;
 }
 
