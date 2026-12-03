@@ -24,7 +24,7 @@ import { createInMemoryFileService } from '../../../files/test/common/inMemoryFi
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, IAgent, resolveAgentHostInstructions, resolveSubagentChatParent, SubagentChatSignal, type IAgentChatContext, type IAgentPermissionResponseContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnModelRequest, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { buildDefaultChangesetCatalog } from '../../common/changesetUri.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
@@ -4366,6 +4366,25 @@ suite('AgentSideEffects', () => {
 				startRoutedTurn();
 				await new Promise(r => setTimeout(r, 10));
 				assert.deepStrictEqual({ models: agent.changeModelCalls, sent: agent.sendMessageCalls.length }, { models: [], sent: 1 });
+			});
+
+			test('a router whose model source is unavailable fails the turn without sending it', async () => {
+				setupSession();
+				const errors: { errorType: string; errorCode?: number; message: string; resumable?: boolean }[] = [];
+				disposables.add(stateManager.onDidEmitEnvelope(({ action }) => {
+					if (action.type === ActionType.ChatError && action.part.kind === ResponsePartKind.Error) {
+						const { errorType, errorCode, message } = action.part.error;
+						errors.push({ errorType, errorCode, message, resumable: action.part.resumable });
+					}
+				}));
+				routeWith(() => Promise.reject(new AgentModelSourceUnavailableError('The router is gone.')));
+				startRoutedTurn();
+				await new Promise(r => setTimeout(r, 10));
+				assert.deepStrictEqual({ models: agent.changeModelCalls, sent: agent.sendMessageCalls.length, errors }, {
+					models: [], sent: 0,
+					// As for any model of an unavailable source: the agent never received the prompt, so there is nothing to resume.
+					errors: [{ errorType: 'modelSourceUnavailable', errorCode: AhpErrorCodes.ModelSourceUnavailable, message: 'The router is gone.', resumable: undefined }],
+				});
 			});
 
 			for (const [name, resolve] of [

@@ -78,7 +78,7 @@ import { withCustomizationSourceUri } from '../../common/meta/agentCustomization
 import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
 import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
-import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
+import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterLabel, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
 import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { DecisionsGate } from '../../common/decisionsGate.js';
@@ -86,7 +86,7 @@ import { DecisionsModelRouterPicker } from './copilotModelRouterPicker.js';
 import { ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
 import { CopilotModelRouter } from './copilotModelRouter.js';
 import { CopilotModelRouterGuidance } from './copilotModelRouterGuidance.js';
-import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, firstModelRouterError, modelRouterFileModelId, RegisteredModelRouterSource, UserModelRouterSource } from './copilotModelRouterCatalog.js';
+import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, firstModelRouterError, isRegisteredModelRouterModelId, modelRouterFileModelId, RegisteredModelRouterSource, UserModelRouterSource } from './copilotModelRouterCatalog.js';
 import { createCopilotModelRouterTools } from './copilotModelRouterTools.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel, resolveDefaultReasoningEffort } from '../../common/reasoningEffort.js';
 import { createAutoModeTierSupport, DynamicAutoTiersFeatureFlag, getAdvertisedAutoModeTierSupport, getAutoModeTierLabel, getFusionAutoModeTierLabel, setAdvertisedAutoModeTiers, type IAutoModeTierSupport } from '../../common/autoModeTiers.js';
@@ -1399,8 +1399,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 	/** The user's model routers, while the setting is on. */
 	private readonly _modelRouterCatalog = this._register(new MutableDisposable<CopilotModelRouterCatalog>());
 	private readonly _modelRouterCatalogListener = this._register(new MutableDisposable());
-	/** The model routers clients registered as model sources, kept while routers are off so they are listed when routers turn on. */
+	/** The model routers clients registered as model sources. Those registered before routers were turned off are listed again when routers turn on. */
 	private _registeredModelRouters: readonly IAgentModelSource[] = [];
+	/**
+	 * The latest turn of each chat that a registered model router routed: its model source is in
+	 * use while the router picks a route for the turn, and while the turn then runs.
+	 */
+	private readonly _registeredModelRouterTurns = new Map<string, { readonly turnId: string; readonly modelSourceId: string; picking: boolean }>();
 	/** The catalog's source of {@link _registeredModelRouters}, which the catalog owns. */
 	private _registeredModelRouterSource: RegisteredModelRouterSource | undefined;
 	private _modelRouter: CopilotModelRouter | undefined;
@@ -2936,7 +2941,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			capabilities: {
 				multipleChats: { fork: true, sideChat: true },
 				multipleWorkingDirectories: { immutablePrimary: true },
-				modelSourceRegistration: { formats: COPILOT_MODEL_SOURCE_FORMATS.map(format => ({ format })) },
+				// A client registers model routers only with a host that has them turned on.
+				modelSourceRegistration: { formats: [...COPILOT_MODEL_SOURCE_FORMATS, ...(this._isModelRouterEnabled() ? [MODEL_ROUTER_MODEL_SOURCE_FORMAT] : [])].map(format => ({ format })) },
 			},
 		};
 	}
@@ -4896,7 +4902,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// Before any await: the host does not cancel this call, so a stopped turn's routing can finish after a later turn's.
 		this._modelRouterGuidance.enterTurn(chatKey, request.turnId);
 		const catalog = this._modelRouterCatalog.value;
+		// A turn that selected a registered model source's model never runs on another model, and a registered router is one.
+		const registered = isRegisteredModelRouterModelId(request.selection.id);
+		const unavailable = () => new AgentModelSourceUnavailableError(localize('modelRouter.sourceUnavailable', "This chat's model router is no longer available on this agent host. Choose another model, or reconnect the window that provides the router."));
 		if (!catalog || !this._modelRouter) {
+			if (registered) {
+				throw unavailable();
+			}
 			return { selection: undefined, notices: [localize('modelRouter.disabled', "Model routers are turned off, so this chat kept its current model.")] };
 		}
 		// The model a custom agent names is where the model picker starts. A router picked after it routes, as a model picked after it runs.
@@ -4904,16 +4916,38 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const snapshot = await catalog.whenSettled(token);
 		const models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
 		const file = findModelRouter(snapshot, chat, request.selection.id);
-		const resolution = await this._modelRouter.resolve({
-			chat: chatKey,
-			modelId: request.selection.id,
-			file,
-			text: request.text,
-			models,
-			previousTurns: request.previousTurns,
-			situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
-			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
-		});
+		if (registered) {
+			if (!file?.router) {
+				throw unavailable();
+			}
+			if (resolveModelRouter(file.router, models).routes.length === 0) {
+				throw new AgentModelSourceUnavailableError(localize('modelRouter.sourceNoModels', "None of the models in the model router {0} are available on this agent host. Choose another model.", modelRouterLabel(file.router)));
+			}
+		}
+		const routing = file?.modelSourceId !== undefined ? { turnId: request.turnId, modelSourceId: file.modelSourceId, picking: true } : undefined;
+		if (routing) {
+			this._registeredModelRouterTurns.set(chatKey, routing);
+		} else {
+			this._registeredModelRouterTurns.delete(chatKey);
+		}
+		let resolution: IAgentTurnModelResolution;
+		try {
+			resolution = await this._modelRouter.resolve({
+				chat: chatKey,
+				modelId: request.selection.id,
+				file,
+				text: request.text,
+				models,
+				previousTurns: request.previousTurns,
+				situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
+				picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
+			});
+		} finally {
+			if (routing) {
+				routing.picking = false;
+				this._settleModelSourceIdleWaiters();
+			}
+		}
 		if (file?.router && resolution.routed) {
 			this._modelRouterGuidance.routeTurn(chatKey, request.turnId, resolveModelRouterGuidance(file.router, resolution.routed, models), request.previousTurns.length > 0);
 		}
@@ -5362,10 +5396,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 	}
 
-	/** Whether a running turn or completion uses a model of the model source `id`. */
+	/** Whether a running turn or completion uses a model of the model source `id`, or a model router of that source is routing a turn. */
 	private _isModelSourceInUse(id: string): boolean {
 		const models = new Set(this._modelSourceModels.filter(model => model.modelSourceId === id).map(model => model.id));
-		return this._completionSessions.usesModel(models) || this._allLiveSessions().some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId));
+		const sessions = this._allLiveSessions();
+		return this._completionSessions.usesModel(models)
+			|| sessions.some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId))
+			|| [...this._registeredModelRouterTurns].some(([chat, routing]) => routing.modelSourceId === id
+				&& (routing.picking || sessions.some(session => session.currentTurnId === routing.turnId && session.chatUri.toString() === chat)));
 	}
 
 	async completeWithModelSource(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult> {
@@ -5395,10 +5433,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Withdraws draining sources from sessions whose turns on them ended, and lets the host remove the sources no turn uses. */
 	private _releaseDrainingModelSources(): void {
-		if (!this._modelSourceModels.some(model => model.draining)) {
-			return;
+		if (this._modelSourceModels.some(model => model.draining)) {
+			this._syncByokModelsOnLiveSessions();
 		}
-		this._syncByokModelsOnLiveSessions();
+		// A turn that a registered model router routed has ended, or was never started.
+		const sessions = this._allLiveSessions();
+		for (const [chat, routing] of this._registeredModelRouterTurns) {
+			if (!routing.picking && !sessions.some(session => session.currentTurnId === routing.turnId && session.chatUri.toString() === chat)) {
+				this._registeredModelRouterTurns.delete(chat);
+			}
+		}
 		this._settleModelSourceIdleWaiters();
 	}
 

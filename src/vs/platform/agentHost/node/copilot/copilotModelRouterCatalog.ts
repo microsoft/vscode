@@ -41,7 +41,15 @@ export interface IModelRouterFile {
 export function modelRouterFileModelId(file: Pick<IModelRouterFile, 'name' | 'modelSourceId'>): string {
 	return modelRouterModelId(file.modelSourceId === undefined
 		? file.name
-		: `source~${createHash('sha256').update(JSON.stringify([file.modelSourceId, MODEL_ROUTER_MODEL_SOURCE_FORMAT])).digest('hex').slice(0, 16)}`);
+		: `${REGISTERED_MODEL_ROUTER_KEY_PREFIX}${createHash('sha256').update(JSON.stringify([file.modelSourceId, MODEL_ROUTER_MODEL_SOURCE_FORMAT])).digest('hex').slice(0, 16)}`);
+}
+
+/** Starts the key, in its model id, of a router a client registered. No router name has a `~`. */
+const REGISTERED_MODEL_ROUTER_KEY_PREFIX = 'source~';
+
+/** Whether a model id selects a router that a client registered as a model source, whether or not that source is still registered. */
+export function isRegisteredModelRouterModelId(modelId: string): boolean {
+	return modelId.startsWith(modelRouterModelId(REGISTERED_MODEL_ROUTER_KEY_PREFIX));
 }
 
 export interface IModelRouterSnapshot {
@@ -171,11 +179,13 @@ export class UserModelRouterSource extends Disposable implements IModelRouterSou
 /**
  * Reads a model router that a client registered as a model source: an
  * {@link IModelRouterDefinition}. Throws, with a message for the user, when the definition is
- * not a router file or the router has errors.
+ * not a router file or the router has errors. Every client of the host can read a definition,
+ * so one that carries anything but a router file is declined.
  */
 export function readRegisteredModelRouter(source: Pick<IAgentModelSource, 'id' | 'definition'>): IModelRouterFile {
 	const { fileName, content } = source.definition;
-	if (typeof fileName !== 'string' || typeof content !== 'string' || modelRouterNameFromFileName(fileName) === undefined) {
+	if (typeof fileName !== 'string' || typeof content !== 'string' || modelRouterNameFromFileName(fileName) === undefined
+		|| /[\\/]/.test(fileName) || Object.keys(source.definition).some(key => key !== 'fileName' && key !== 'content')) {
 		throw new Error(localize('modelRouter.source.invalid', "The model router definition is not valid."));
 	}
 	const { router, diagnostics } = parseModelRouter(content, fileName);

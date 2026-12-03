@@ -12,8 +12,11 @@ import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../common/modelRouter.js';
 import { readRegisteredModelRouter } from './copilotModelRouterCatalog.js';
 import type { ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 
-/** The definition formats the Copilot agent reads registered model sources in. */
-export const COPILOT_MODEL_SOURCE_FORMATS: readonly string[] = [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MODEL_ROUTER_MODEL_SOURCE_FORMAT];
+/**
+ * The definition formats the Copilot agent always reads registered model sources in. It also reads
+ * {@link MODEL_ROUTER_MODEL_SOURCE_FORMAT} while model routers are turned on.
+ */
+export const COPILOT_MODEL_SOURCE_FORMATS: readonly string[] = [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT];
 
 const MODEL_SOURCE_PROVIDER_PREFIX = 'modelsource~';
 const MODEL_SOURCE_PLACEHOLDER_BASE_URL = 'https://model-source-unavailable.invalid/v1';

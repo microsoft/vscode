@@ -99,12 +99,16 @@ suite('Copilot model sources', () => {
 			describe('daily.model-router.yaml', 'version: 2\n'),
 			describe('daily.yaml', content),
 			describe('daily.model-router.yaml', undefined),
+			describe('../daily.model-router.yaml', content),
 		], [
 			{},
 			'daily.model-router.yaml has errors: Unsupported version `2`. This version of VS Code reads version 1.',
 			'The model router definition is not valid.',
 			'The model router definition is not valid.',
+			'The model router definition is not valid.',
 		]);
+		// Every client of the host reads a definition, so it carries a router file and nothing else.
+		assert.throws(() => describeCopilotModelSource({ id: 'routers/daily', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'daily.model-router.yaml', content, notes: 'private' } }), /not valid/);
 	});
 });
 

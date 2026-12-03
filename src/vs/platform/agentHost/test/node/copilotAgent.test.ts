@@ -8469,7 +8469,7 @@ suite('CopilotAgent', () => {
 				provider: 'copilotcli',
 				displayName: 'Copilot',
 				description: 'Copilot SDK agent running in the local agent host process',
-				capabilities: { multipleChats: { fork: true, sideChat: true }, multipleWorkingDirectories: { immutablePrimary: true }, modelSourceRegistration: { formats: [{ format: 'code.visualstudio.com/byok-endpoints@1' }, { format: 'code.visualstudio.com/model-router@1' }] } },
+				capabilities: { multipleChats: { fork: true, sideChat: true }, multipleWorkingDirectories: { immutablePrimary: true }, modelSourceRegistration: { formats: [{ format: 'code.visualstudio.com/byok-endpoints@1' }] } },
 			},
 			agentHostCapabilities: { workspaceConversion: true },
 		});
@@ -25212,6 +25212,36 @@ suite('CopilotAgent', () => {
 					told: ['Plan first.', 'Review first.', undefined, undefined, 'Plan first.', 'Plan first.', 'Plan first.'],
 					launches: { guidanceInSystemPrompt: false, resumed: 1 },
 					sends: [7, 1],
+				});
+			});
+
+			test('a router a client registered holds its model source while a turn it routed runs, and fails a turn once it is gone', async () => {
+				const h = await createRoutedAgent('router-registered');
+				await h.agent.chats.warmChat!(h.chat, h.context);
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
+				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId: source.id });
+				h.agent.setModelSources([source]);
+				const routed = await h.send('turn-1', modelId.slice('model-router:'.length));
+				// The window that registered the router left while the turn runs: the host removes the source once the turn ends.
+				h.agent.setModelSources([{ ...source, draining: true }]);
+				let idle = false;
+				const whenIdle = h.agent.whenModelSourceIdle(source.id, CancellationToken.None).then(() => { idle = true; });
+				await new Promise(resolve => setTimeout(resolve, 0));
+				const idleWhileRunning = idle;
+				h.sdkSessions.at(-1)!.emit({ id: 'idle', timestamp: '2025-01-01T00:00:00.000Z', parentId: null, type: 'session.idle', data: {} } as SessionEventPayload<'session.idle'>);
+				await whenIdle;
+				h.agent.setModelSources([]);
+				const afterRemoval = await h.agent.resolveTurnModel(h.chat, { turnId: 'turn-2', selection: { id: modelId }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None)
+					.then(() => 'routed', (error: Error) => getErrorCode(error));
+				// The same turn on a router of the host that is gone keeps the chat's model, as before.
+				const hostRouterGone = await h.agent.resolveTurnModel(h.chat, { turnId: 'turn-3', selection: { id: 'model-router:gone' }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None);
+				assert.deepStrictEqual({
+					told: routed.told, idleWhileRunning, afterRemoval, hostRouterGone: hostRouterGone.selection,
+					formats: h.agent.getDescriptor().capabilities?.modelSourceRegistration?.formats.map(info => info.format),
+				}, {
+					told: 'Plan on the laptop.', idleWhileRunning: false, afterRemoval: 'modelSourceUnavailable', hostRouterGone: undefined,
+					// Advertised because routers are turned on for this host.
+					formats: ['code.visualstudio.com/byok-endpoints@1', 'code.visualstudio.com/model-router@1'],
 				});
 			});
 		});
