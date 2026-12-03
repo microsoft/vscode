@@ -26,7 +26,7 @@ import { IGitHubService } from '../../../../../workbench/contrib/sessions/browse
 import { GitHubPRFetcher } from '../../../../../workbench/contrib/sessions/browser/github/fetchers/githubPRFetcher.js';
 import { GitHubPullRequestReviewThreadsModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestReviewThreadsModel.js';
 import { GitHubPullRequestModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestModel.js';
-import { GitHubPullRequestState, IGitHubPRComment, IGitHubPullRequestReview, IGitHubPullRequestReviewThread } from '../../../../../workbench/contrib/sessions/common/github/types.js';
+import { GitHubPullRequestState, IGitHubPRComment, IGitHubPullRequestReviewThread } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { toPRContentUri } from '../../../../../workbench/contrib/sessions/common/github/utils.js';
 import { SessionChangesEditorInput } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { IChat, IGitHubInfo, SessionStatus, ISession, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
@@ -203,7 +203,7 @@ suite('CodeReviewService', () => {
 		getPullRequestCalls = 0;
 		getPullRequestReviewThreadsCalls = 0;
 		readonly failingPullRequestNumbers = new Set<number>();
-		readonly postedReviewComments: { owner: string; repo: string; number: number; body: string; commitId: string; path: string; startLine: number | undefined; line: number; pendingReview: Pick<IGitHubPullRequestReview, 'id' | 'nodeId'> | undefined }[] = [];
+		readonly postedReviewComments: { owner: string; repo: string; number: number; body: string; commitId: string; path: string; startLine: number | undefined; line: number }[] = [];
 
 		override readonly activeSessionPullRequestReviewThreadsObs: IObservable<GitHubPullRequestReviewThreadsModel | undefined>;
 
@@ -267,18 +267,11 @@ suite('CodeReviewService', () => {
 					mergeable: true,
 					mergeableState: 'clean',
 				});
-				override readonly reviews = constObservable([{
-					id: 42,
-					nodeId: 'PRR_pending',
-					author: { login: 'reviewer', avatarUrl: '' },
-					state: 'PENDING',
-					submittedAt: undefined,
-				}]);
 				override refresh(): Promise<void> {
 					return shouldFail ? Promise.reject(new Error('not found')) : Promise.resolve();
 				}
-				override async postReviewComment(body: string, commitId: string, path: string, line: number, startLine: number | undefined, pendingReview?: Pick<IGitHubPullRequestReview, 'id' | 'nodeId'>): Promise<void> {
-					postedReviewComments.push({ owner, repo, number: prNumber, body, commitId, path, startLine, line, pendingReview });
+				override async postReviewComment(body: string, commitId: string, path: string, line: number, startLine: number | undefined): Promise<void> {
+					postedReviewComments.push({ owner, repo, number: prNumber, body, commitId, path, startLine, line });
 				}
 			}());
 		}
@@ -420,7 +413,6 @@ suite('CodeReviewService', () => {
 				path: target.path,
 				startLine: target.startLine,
 				line: target.line,
-				pendingReview: target.pendingReview,
 			},
 			outsideTargets: await service.getPRReviewCommentTargets(session, URI.file('/outside/a.ts'), new Range(1, 1, 1, 1), currentContent),
 			nonDiffTargets: await service.getPRReviewCommentTargets(session, URI.file('/workspace/src/a.ts'), new Range(20, 1, 20, 1), currentContent),
@@ -435,7 +427,6 @@ suite('CodeReviewService', () => {
 				path: 'src/a.ts',
 				startLine: 4,
 				line: 7,
-				pendingReview: { id: 42, nodeId: 'PRR_pending' },
 			},
 			outsideTargets: [],
 			nonDiffTargets: [],
@@ -448,7 +439,6 @@ suite('CodeReviewService', () => {
 				path: 'src/a.ts',
 				startLine: 4,
 				line: 7,
-				pendingReview: { id: 42, nodeId: 'PRR_pending' },
 			}],
 			threadRefreshes: 1,
 		});

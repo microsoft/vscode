@@ -944,8 +944,10 @@ export class ModalEditorPart {
 				const requestedWidth = contentSize ? contentSize.width + (sidebarResult?.getWidth() ?? 0) + MODAL_BORDER_SIZE : defaultSize.width;
 				fittedTitleHeight = editorPart.activeGroup.titleHeight.total;
 				const requestedHeight = contentSize ? contentSize.height + fittedTitleHeight + (headerElement.offsetHeight || MODAL_HEADER_HEIGHT) + MODAL_BORDER_SIZE : defaultSize.height;
+				// Content taller than the window gets the height of a maximized modal, which keeps off the window's edges
+				const maximizedHeight = Math.max(availableHeight - Math.max(titleBarOffset, MODAL_MAXIMIZED_PADDING), 0);
 				width = Math.min(Math.max(requestedWidth, resizableElement.minSize.width), containerDimension.width);
-				height = Math.max(requestedHeight, resizableElement.minSize.height);
+				height = Math.max(Math.min(requestedHeight, maximizedHeight), resizableElement.minSize.height);
 			} else if (editorPart.size && editorPart.canResize) {
 				width = Math.min(editorPart.size.width, containerDimension.width);
 				height = Math.min(editorPart.size.height, availableHeight);

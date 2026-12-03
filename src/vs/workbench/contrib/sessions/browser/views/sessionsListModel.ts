@@ -501,7 +501,14 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const scope = (scoped || hasSessionScope || appliesScopeFilters)
 		? new Set(sessions.filter(isSessionInScope).map(session => session.sessionId))
 		: undefined;
-	const isComparisonInScope = (comparison: ISessionComparison) => !scope || getComparisonSessions(comparison, getSessionByResource).some(session => scope.has(session.sessionId));
+	const isComparisonVisible = (comparison: ISessionComparison, participants = getComparisonSessions(comparison, getSessionByResource)): boolean => {
+		if (!participants.length) {
+			// Active comparisons appear before their participants load in an unscoped list.
+			return !scope && comparison.archivedAt === undefined;
+		}
+		return participants.some(session =>
+			(!scope || scope.has(session.sessionId)) && (comparison.launching || !session.isArchived.get()));
+	};
 
 	const inboxPlacements = precomputedInbox
 		? precomputedInbox.inboxPlacements
@@ -608,7 +615,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	if (grouping === SessionsGrouping.Date) {
 		const entries: SessionSortEntry[] = [
 			...forSections.filter(session => !session.isArchived.get() && !isSessionPinned(session) && !(groupExternalSessions && session.isExternal?.get()) && !(quickChatsInTimeGrouping && isQuickChatSession(session))),
-			...topLevelGroups.filter(group => comparisonsByGroupId.has(group.id) && isComparisonInScope(comparisonsByGroupId.get(group.id)!) && !(quickChatsInTimeGrouping && !comparisonsByGroupId.get(group.id)!.workspace)).map(group => comparisonSortEntry(group.id)),
+			...topLevelGroups.filter(group => comparisonsByGroupId.has(group.id) && isComparisonVisible(comparisonsByGroupId.get(group.id)!) && !(quickChatsInTimeGrouping && !comparisonsByGroupId.get(group.id)!.workspace)).map(group => comparisonSortEntry(group.id)),
 		];
 		const key = (entry: SessionSortEntry) => getSortKey(entry, sorting);
 		const [recent, older] = partitionByDate(entries.sort((a, b) => key(b) - key(a)), sorting, key, entry => entry.updatedAt.get().getTime(), now);
@@ -641,7 +648,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			const comparisonSessions = appliesScopeBarPick && hasInboxScope
 				? sortedMembersByGroupId.get(group.id)!
 				: getComparisonSessions(comparison, getSessionByResource);
-			if ((appliesScopeBarPick && hasInboxScope && comparisonSessions.length === 0) || !isComparisonInScope(comparison)) {
+			if ((appliesScopeBarPick && hasInboxScope && comparisonSessions.length === 0) || !isComparisonVisible(comparison, comparisonSessions)) {
 				continue;
 			}
 			const environmentId = grouping === SessionsGrouping.Environment
@@ -1044,7 +1051,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				}
 				if (subgroup.comparison) {
 					const comparison = comparisonsByGroupId.get(id);
-					if (comparison && !isComparisonInScope(comparison)) {
+					if (comparison && !isComparisonVisible(comparison)) {
 						return [];
 					}
 					comparisonChildren.push(renderGroup(subgroup));
