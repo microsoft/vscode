@@ -1152,6 +1152,7 @@ per-word capitalization does not survive translation. */
 .ai-customization-management-editor .plugin-content-container > .plugin-list-widget > .mcp-list-container,
 .ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .section-title-header,
 .ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .list-search-and-button-container,
+.ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .marketplaces-message,
 .ai-customization-management-editor .plugin-content-container > .plugin-marketplaces-widget > .mcp-list-container,
 .ai-customization-management-editor .tools-content-container > .tools-list-widget > .section-title-header,
 .ai-customization-management-editor .tools-content-container > .tools-list-widget > .tools-list-search-and-button-container,
@@ -2410,7 +2411,7 @@ per-word capitalization does not survive translation. */
 }
 
 .plugin-marketplaces-widget .marketplaces-message {
-	padding: var(--vscode-spacing-size120);
+	padding-block: var(--vscode-spacing-size120);
 	color: var(--vscode-descriptionForeground);
 }
 

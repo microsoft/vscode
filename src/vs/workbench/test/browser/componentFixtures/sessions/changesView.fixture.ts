@@ -12,6 +12,8 @@ import { constObservable, derived, IObservable, observableValue } from '../../..
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { localize2 } from '../../../../../nls.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -73,6 +75,10 @@ interface IChangesViewFixtureOptions {
 		readonly selected?: URI;
 		/** The root of a repository whose changes could not be computed. */
 		readonly failed?: URI;
+		/** Instead, two folders of one repository, mono, and the vscode-docs folder. */
+		readonly sharedRoot?: boolean;
+		/** With {@link sharedRoot}, only the two folders of mono. */
+		readonly withoutDocs?: boolean;
 	};
 	readonly separateTestFiles?: boolean;
 }
@@ -158,6 +164,7 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 				override readonly onDidDiscardNewSession = Event.None;
 				override readonly onDidReplaceNewDraftSession = Event.None;
 			}(),
+			new class extends mock<IUriIdentityService>() { override readonly extUri = extUriBiasedIgnorePathCase; }(),
 		));
 		this._repositories.setRepository(options.repositories?.selected);
 		const repositories = this._repositories.activeSessionRepositoriesObs.get();
@@ -213,6 +220,10 @@ class FixtureChangesViewService extends Disposable implements IChangesViewServic
 
 	setChangesetId(_changesetId: string | undefined): void { }
 	setRepository(_repositoryRoot: URI | undefined): void { }
+
+	getSharedRepositoryRoot(workspace: ISessionWorkspace | undefined): URI | undefined {
+		return this._repositories.getSharedRepositoryRoot(workspace);
+	}
 
 	findRepositoryFailure(repository: IChangesRepository, failures: readonly ISessionChangesetFolderFailure[]): ISessionChangesetFolderFailure | undefined {
 		return this._repositories.findRepositoryFailure(repository, failures);
@@ -331,6 +342,35 @@ function createRepositoriesWorkspace(): ISessionWorkspace {
 	};
 }
 
+const MONO_URI = URI.file('/workspace/mono');
+const MONO_APP_URI = URI.file('/workspace/mono/app');
+const MONO_LIB_URI = URI.file('/workspace/mono/lib');
+
+/** Two folders of the mono repository, which the host lists once under the first, and the vscode-docs folder. */
+function createSharedRootWorkspace(withDocs: boolean): ISessionWorkspace {
+	const gitRepository = (uri: URI, branchName: string): ISessionGitRepository => ({ uri, workTreeUri: undefined, branchName, baseBranchName: 'main', gitHubInfo: constObservable<IGitHubInfo | undefined>(undefined) });
+	const folder = (uri: URI, name: string, branchName: string) => ({ root: uri, workingDirectory: uri, name, description: undefined, gitRepository: gitRepository(uri, branchName) });
+	return {
+		uri: MONO_APP_URI,
+		label: 'mono',
+		icon: Codicon.folder,
+		folders: [folder(MONO_APP_URI, 'app', 'feature/shared'), folder(MONO_LIB_URI, 'lib', 'feature/shared'), ...(withDocs ? [folder(DOCS_URI, 'vscode-docs', 'docs/projects')] : [])],
+		repositories: [
+			{ root: MONO_URI, folder: MONO_APP_URI, kind: SessionRepositoryKind.Folder },
+			...(withDocs ? [{ root: DOCS_URI, folder: DOCS_URI, kind: SessionRepositoryKind.Folder }] : []),
+		],
+		requiresWorkspaceTrust: false,
+		isVirtualWorkspace: false,
+	};
+}
+
+function createFixtureWorkspace(options: IChangesViewFixtureOptions): ISessionWorkspace {
+	if (options.repositories?.sharedRoot) {
+		return createSharedRootWorkspace(!options.repositories.withoutDocs);
+	}
+	return options.repositories ? createRepositoriesWorkspace() : createWorkspace();
+}
+
 function createWorkspace(): ISessionWorkspace {
 	const gitRepository: ISessionGitRepository = {
 		uri: WORKSPACE_URI,
@@ -374,9 +414,9 @@ function createSession(options: IChangesViewFixtureOptions): ITestSessionWithCha
 		supportsMultipleChats: false,
 		supportsRename: true,
 	};
-	const changesets = [createChangeset(options.changes)];
+	const changesets = [createChangeset(options.changes, options.repositories?.failed)];
 	// A chat without its own folders shares the session's workspace.
-	const workspace = constObservable(options.repositories ? createRepositoriesWorkspace() : createWorkspace());
+	const workspace = constObservable(createFixtureWorkspace(options));
 	const chat = new class extends mock<IChat>() {
 		// Whose repository selection the Changes keep
 		override readonly resource = URI.parse('fixture-chat://changes-view');
@@ -712,6 +752,46 @@ export default defineThemedFixtureGroup({ path: 'sessions/changes/' }, {
 			changes: REPOSITORY_CHANGES,
 			repositories: {},
 			height: 440,
+		}),
+	}),
+
+	Repositories_SharedRoot: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['Two root rows, mono and vscode-docs, each with its branch: the files of both the app and lib folders of the mono repository are listed together under the one mono row.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [
+				createFileChange('src/main.ts', 'modified', 12, 4, MONO_APP_URI.path),
+				createFileChange('src/index.ts', 'added', 30, 0, MONO_LIB_URI.path),
+				createFileChange('docs/agents/projects.md', 'added', 96, 0, DOCS_URI.path),
+			],
+			repositories: { sharedRoot: true },
+			height: 320,
+		}),
+	}),
+
+	Repositories_SharedRootOnly: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['The changes of the app and lib folders of the one mono repository are listed without a repository row; two files both named index.ts are told apart by their folders relative to mono, app/src and lib/src.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [
+				createFileChange('src/index.ts', 'modified', 12, 4, MONO_APP_URI.path),
+				createFileChange('src/index.ts', 'added', 30, 0, MONO_LIB_URI.path),
+			],
+			repositories: { sharedRoot: true, withoutDocs: true },
+			height: 160,
+		}),
+	}),
+
+	Repositories_SharedRootFailed: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		expectedVisualDescriptions: ['One root row, mono, shows "Git is not available in this folder" in the error color instead of its branch, with the changed file of its app folder below it: the lib folder of the same repository failed.'],
+		render: ctx => renderChangesView(ctx, {
+			viewMode: ChangesViewMode.List,
+			changes: [createFileChange('src/main.ts', 'modified', 12, 4, MONO_APP_URI.path)],
+			repositories: { sharedRoot: true, withoutDocs: true, failed: MONO_LIB_URI },
+			height: 200,
 		}),
 	}),
 

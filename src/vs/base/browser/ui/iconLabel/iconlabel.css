@@ -43,6 +43,22 @@
 	display: flex;
 }
 
+.monaco-file-icon {
+	display: var(--file-icon-display, none);
+	position: relative;
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	pointer-events: none;
+	background-size: 16px;
+	background-position: left center;
+	background-repeat: no-repeat;
+}
+
+.monaco-icon-label > .monaco-file-icon {
+	height: 22px;
+}
+
 /* A theme icon in its own element, such as a spinning one, centered so that it turns in place. */
 .monaco-icon-label > .monaco-icon-label-iconpath.codicon {
 	display: flex;
@@ -53,6 +69,16 @@
 /* A spinning icon stands still while motion is reduced. */
 .monaco-reduce-motion .monaco-icon-label > .monaco-icon-label-iconpath.codicon-modifier-spin {
 	animation: none;
+}
+
+/* The in-progress icon spins as the pixel spinner in place of its glyph, which shows standing still while motion is reduced. */
+.monaco-icon-label > .monaco-icon-label-iconpath.codicon-session-in-progress.codicon-modifier-spin::before,
+.monaco-reduce-motion .monaco-icon-label > .monaco-icon-label-iconpath > .monaco-pixel-spinner {
+	display: none;
+}
+
+.monaco-reduce-motion .monaco-icon-label > .monaco-icon-label-iconpath.codicon-session-in-progress.codicon-modifier-spin::before {
+	display: inline;
 }
 
 .monaco-icon-label-container.disabled {

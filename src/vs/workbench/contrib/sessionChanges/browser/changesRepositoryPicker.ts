@@ -9,7 +9,6 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
-import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
@@ -21,14 +20,16 @@ import { ContextKeyExpr, IContextKeyService } from '../../../../platform/context
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ISessionHost } from '../../../services/sessions/browser/sessionHost.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { CHAT_CATEGORY } from '../../chat/browser/actions/chatActions.js';
 import { Menus } from '../../sessions/browser/menus.js';
 import { IChangesRepository } from '../../sessions/common/changesRepositories.js';
+import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { getActiveSessionChanges, IChangesEditorScope, IChangesSessionObservables, IChangesSessionScope, IChangesViewService } from '../../sessions/common/changesViewService.js';
-import { createChangesSessionScope } from './changesView.js';
+import { createChangesSessionScope, desktopChangesEditorHeader } from './changesView.js';
 import { ChangesHasRepositoriesContext } from './changesViewService.js';
 import './media/changesView.css';
 
@@ -45,16 +46,23 @@ export class ChangesRepositoryPickerAction extends Action2 {
 			category: CHAT_CATEGORY,
 			icon: Codicon.repo,
 			f1: false,
+			// First, before the changeset picker, and only in the headers of the Changes, which the other sessions editors share
 			menu: [{
 				id: MenuId.ChatEditingSessionChangesFileHeaderToolbar,
 				group: 'navigation',
-				order: 10,
+				order: 8,
 				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext),
 			}, {
 				id: Menus.SessionsEditorHeaderPrimary,
 				group: 'navigation',
-				order: 2,
-				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext),
+				order: 0,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext, desktopChangesEditorHeader),
+			}, {
+				// The header that the Changes editor draws itself, where the editor part around it does not
+				id: Menus.SessionsEditorHeaderPrimary,
+				group: 'navigation',
+				order: 0,
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChangesHasRepositoriesContext, SessionChangesEditorDrawsHeaderContext),
 			}],
 		});
 	}
@@ -81,6 +89,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChangesViewService changesViewService: IChangesViewService,
 		@ITelemetryService telemetryService: ITelemetryService,
+		@IUriIdentityService uriIdentityService: IUriIdentityService,
 	) {
 		// Without an explicit scope the picker follows the active session
 		const changes = scope?.changes ?? getActiveSessionChanges(changesViewService);
@@ -109,7 +118,8 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 					category: { label: '', order: 0, showHeader: false },
 					run: async () => select(undefined),
 				};
-				return [all, ...changes.repositoriesObs.get().map((repository): IActionWidgetDropdownAction => {
+				// A folder in no Git repository is grouped on its own but can't be picked
+				return [all, ...changes.repositoriesObs.get().filter(repository => repository.kind !== undefined).map((repository): IActionWidgetDropdownAction => {
 					const failure = changesViewService.findRepositoryFailure(repository, failures);
 					return {
 						...action,
@@ -119,7 +129,7 @@ export class ChangesRepositoryPickerActionItem extends ActionWidgetDropdownActio
 						icon: failure ? Codicon.error : this._getRepositoryIcon(repository),
 						description: failure?.message ?? repository.gitRepository?.branchName,
 						ariaDescription: failure ? localize('changesRepositoryPicker.failure', "Its changes could not be loaded: {0}", failure.message) : undefined,
-						checked: !!selected && extUriBiasedIgnorePathCase.isEqual(selected.root, repository.root),
+						checked: !!selected && uriIdentityService.extUri.isEqual(selected.root, repository.root),
 						enabled: true,
 						category: { label: '', order: 1, showHeader: false },
 						run: async () => select(repository),

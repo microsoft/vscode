@@ -6,6 +6,7 @@
 import { TextDecoder } from 'util';
 import { commands, env, ProgressLocation, Uri, window, workspace, QuickPickOptions, FileType, l10n, Disposable, TextDocumentContentProvider } from 'vscode';
 import { GitHubService } from './auth.js';
+import { getRepositoryFromUrl } from './util.js';
 import type { GitHubRepository } from '@vscode/internal-github';
 import { GitErrorCodes } from './typings/git.constants.js';
 import type { PushErrorHandler, Remote, Repository } from './typings/git.d.ts';
@@ -113,8 +114,8 @@ export class GithubPushErrorHandler implements PushErrorHandler {
 			return false;
 		}
 
-		const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([^\/]+)\/([^\/.]+)/i.exec(remoteUrl);
-		if (!match) {
+		const repoInfo = getRepositoryFromUrl(remoteUrl);
+		if (!repoInfo) {
 			return false;
 		}
 
@@ -122,7 +123,7 @@ export class GithubPushErrorHandler implements PushErrorHandler {
 			return false;
 		}
 
-		const [, owner, repo] = match;
+		const { owner, repo } = repoInfo;
 
 		if (error.gitErrorCode === GitErrorCodes.PermissionDenied) {
 			await this.handlePermissionDeniedError(repository, remote, refspec, owner, repo);

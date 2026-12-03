@@ -23,6 +23,8 @@ import { AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING } from '../../../../wor
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { ChatConfiguration } from '../../../../workbench/contrib/chat/common/constants.js';
 import { getChatNativeComponentsRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer } from '../../../../workbench/contrib/chat/browser/widget/chatContentParts/chatWorkPresentation.js';
+import { WorkPresentationSettingId } from '../../../../platform/agentHost/common/workPresentationConfiguration.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, isDevContainerHandoffEnabled } from '../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
@@ -70,6 +72,7 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 			event => event.affectsConfiguration(AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING)
 				|| event.affectsConfiguration(ChatConfiguration.HtmlPreviewEnabled)
 				|| event.affectsConfiguration(ChatConfiguration.NativeComponentsEnabled)
+				|| event.affectsConfiguration(WorkPresentationSettingId)
 				|| event.affectsConfiguration(CHAT_AUTOMATIONS_ENABLED_SETTING)
 				|| event.affectsConfiguration(DevContainerHandoffEnabledSettingId)
 				|| event.affectsConfiguration(DevContainerEnvironmentsEnabledSettingId)
@@ -166,6 +169,9 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 			}
 			if (s.name === 'vscode-ui') {
 				return !!getChatNativeComponentsRenderer(this.configurationService);
+			}
+			if (s.name === 'present-work') {
+				return !!getChatWorkPresentationRenderer(this.configurationService);
 			}
 			if (s.name === 'automate') {
 				return this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true

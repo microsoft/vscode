@@ -193,11 +193,7 @@ export async function pickScheduledChatTime(quickInputService: IQuickInputServic
 	const now = new Date();
 	const choices = [
 		{ minutes: 5, label: localize('sendLater.fiveMinutes', "In 5 Minutes") },
-		{ minutes: 10, label: localize('sendLater.tenMinutes', "In 10 Minutes") },
-		{ minutes: 15, label: localize('sendLater.fifteenMinutes', "In 15 Minutes") },
-		{ minutes: 30, label: localize('sendLater.thirtyMinutes', "In 30 Minutes") },
 		{ minutes: 60, label: localize('sendLater.oneHour', "In 1 Hour") },
-		{ minutes: 24 * 60, label: localize('sendLater.oneDay', "In 24 Hours") },
 	].map(({ minutes, label }) => {
 		const date = new Date(now.getTime() + minutes * 60_000);
 		return { label, date };
@@ -213,7 +209,7 @@ export async function pickScheduledChatTime(quickInputService: IQuickInputServic
 		{ label: localize('sendLater.customTime', "Choose Date and Time..."), date: undefined },
 	], {
 		title: onSendNow ? localize('sendLater.whenToSend', "When to Send") : localize('sendLater.title', "Send Later"),
-		placeHolder: localize('sendLater.pickTime', "Choose when to send."),
+		hideInput: true,
 		activeItem: onSendNow ? choices[0] : undefined,
 		anchor, anchorPosition: anchor ? 'above' : undefined,
 	});

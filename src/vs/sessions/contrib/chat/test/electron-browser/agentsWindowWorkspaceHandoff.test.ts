@@ -21,7 +21,7 @@ import { AgentsWindowRequestActivity, SelectAgentsFolderContribution } from '../
 import { Emitter } from '../../../../../base/common/event.js';
 import { IChat, ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
-import { IAgentsWindowWorkspaceHandoff } from '../../browser/agentsWindowWorkspaceHandoff.js';
+import { IAgentsWindowWorkspaceFolders, IAgentsWindowWorkspaceHandoff } from '../../browser/agentsWindowWorkspaceHandoff.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { DevContainerAgentHostEnabledSettingId } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
@@ -38,10 +38,10 @@ import { RemoteAgentHostHandoffResult } from '../../../../common/remoteWorkspace
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IChatWindow, IChatWindowOpenOptions } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import { IAgentHostSessionResolution } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import type { IAgentSessionMetadata } from '../../../../../platform/agentHost/common/agent.js';
+import { createFileSystemProviderError, FileOperationError, FileOperationResult, FileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
 
 const getSessionForResource = Reflect.get(SelectAgentsFolderContribution.prototype, 'getSessionForResource') as (
 	chatResource: URI,
@@ -186,6 +186,44 @@ suite('Agents Window workspace handoff telemetry', () => {
 				{ folderUri: folder, preferDevContainer: false, isDefault: true, draft: undefined, noWorkspace: false, revealNewSession: true },
 				{ folderUri: undefined, preferDevContainer: false, isDefault: false, draft, noWorkspace: false, revealNewSession: true },
 			],
+		});
+	});
+
+	test('revives the editor window\'s multi-root workspace and hands it to the handoff, rejecting a malformed one', async () => {
+		const configurationService = new TestConfigurationService();
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const intents: IAgentsWindowWorkspaceHandoff[] = [];
+		const harness = {
+			configurationService,
+			_workspaceHandoff: { selectWorkspace: async (intent: IAgentsWindowWorkspaceHandoff) => { intents.push(intent); } },
+			handleOpenIntent: Reflect.get(SelectAgentsFolderContribution.prototype, 'handleOpenIntent') as (
+				workspace: URI | undefined, session: URI | undefined, isDefault: boolean, token: CancellationToken, telemetry: undefined,
+				draft: IAgentsWindowDraft | undefined, noWorkspace: boolean, showNewSession: boolean, revealRemoteAuthority: string | undefined, handedOff: IAgentsWindowWorkspaceFolders | undefined
+			) => Promise<void>,
+			reviveWorkspace: Reflect.get(SelectAgentsFolderContribution.prototype, '_reviveWorkspace') as (value: unknown) => IAgentsWindowWorkspaceFolders | undefined,
+		};
+		const file = URI.file('/work/app.code-workspace');
+		const folders = [URI.file('/work/client'), URI.file('/work/server')];
+		const revived = [
+			harness.reviveWorkspace({ file: file.toJSON(), folders: folders.map(folder => folder.toJSON()) }),
+			harness.reviveWorkspace({ folders: folders.map(folder => folder.toJSON()) }),
+			harness.reviveWorkspace({ file: file.toJSON(), folders: [] }),
+			harness.reviveWorkspace({ file: 'app.code-workspace', folders: folders.map(folder => folder.toJSON()) }),
+			harness.reviveWorkspace(undefined),
+		];
+		await harness.handleOpenIntent(folders[0], undefined, true, CancellationToken.None, undefined, undefined, false, false, undefined, revived[0]);
+		assert.deepStrictEqual({
+			revived: revived.map(workspace => workspace && { file: workspace.file?.toString(), folders: workspace.folders.map(folder => folder.toString()) }),
+			workspace: intents.map(intent => intent.workspace?.file?.toString()),
+		}, {
+			revived: [
+				{ file: file.toString(), folders: folders.map(folder => folder.toString()) },
+				{ file: undefined, folders: folders.map(folder => folder.toString()) },
+				undefined,
+				undefined,
+				undefined,
+			],
+			workspace: [file.toString()],
 		});
 	});
 
@@ -345,11 +383,31 @@ suite('Agents Window workspace handoff telemetry', () => {
 		const released: string[] = [];
 		const opened: string[] = [];
 		let running = true;
+		// The other default configuration file, which the Dev Containers CLI selects for the folder if it exists.
+		let nestedConfiguration: 'missing' | 'exists' | 'unavailable' = 'missing';
+		// A remote host's files are unavailable until it connects.
+		let hostConnected = true;
+		const wslFolder = URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority('wsl:Ubuntu'), path: '/file/-/source' });
 		const harness = {
 			resolveAndOpenRemoteSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'resolveAndOpenRemoteSession') as (resource: URI, remoteAuthority: string, token: CancellationToken) => Promise<URI | 'unsupported' | undefined>,
 			resolveAndOpenDevContainerSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'resolveAndOpenDevContainerSession'),
 			openRemoteWindowSession: Reflect.get(SelectAgentsFolderContribution.prototype, 'openRemoteWindowSession'),
+			hasFile: Reflect.get(SelectAgentsFolderContribution.prototype, 'hasFile'),
 			configurationService,
+			fileService: {
+				resolve: async (resource: URI) => {
+					if (!hostConnected || nestedConfiguration === 'unavailable') {
+						throw createFileSystemProviderError('No connection', FileSystemProviderErrorCode.Unavailable);
+					}
+					if (nestedConfiguration === 'exists' && resource.path.endsWith('/.devcontainer/devcontainer.json')) {
+						return { resource };
+					}
+					throw new FileOperationError('Not found', FileOperationResult.FILE_NOT_FOUND);
+				},
+			},
+			remoteWorkspaceHandoffService: {
+				resolveFolder: async () => ({ folderUri: wslFolder, connected: timeout(0).then(() => hostConnected = true) }),
+			},
 			workspaceTrustRequestService: { requestResourcesTrust: async () => true },
 			devContainerAgentHostService: {
 				connect: async (folder: URI, _token: CancellationToken, options?: { readonly requireRunning?: boolean }) => {
@@ -375,18 +433,32 @@ suite('Agents Window workspace handoff telemetry', () => {
 		const results = [await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath })))];
 		// The container this window uses doesn't have it, for example when the window uses another agent host in it.
 		results.push(await open(devContainerAuthority(source.fsPath), 'unknown'));
-		// Another configuration file or Docker host may select another container of the folder.
+		// Reopen in Container names the configuration file it opened, which the CLI doesn't select if the other default one exists.
+		const reopenedRoot = devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, localDocker: false, configFile: URI.file('/source/.devcontainer.json').toJSON() }));
+		results.push(await open(reopenedRoot));
+		nestedConfiguration = 'exists';
+		results.push(await open(reopenedRoot));
+		// Without knowing whether it exists, the window may use another container.
+		nestedConfiguration = 'unavailable';
+		results.push(await open(reopenedRoot));
+		// A WSL folder's files are checked once its host connects.
+		nestedConfiguration = 'missing';
+		hostConnected = false;
+		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: '\\\\wsl.localhost\\Ubuntu\\source', localDocker: false, configFile: { $mid: 1, path: '/source/.devcontainer.json', scheme: 'vscode-fileHost' } }))));
+		// Another configuration file may select another container of the folder.
 		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, configFile: URI.file('/source/.devcontainer/other/devcontainer.json').toJSON() }))));
-		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, settings: { context: 'remote' } }))));
+		// Unless configured otherwise, Dev Containers names the Docker CLI's active context, which this window uses too.
+		results.push(await open(devContainerAuthority(JSON.stringify({ hostPath: source.fsPath, settings: { context: 'desktop-linux' } }))));
 		running = false;
 		results.push(await open(devContainerAuthority(source.fsPath)));
 		// A volume's container has no source folder.
 		results.push(await open(devContainerAuthority(JSON.stringify({ volumeName: 'project', folder: 'project' }))));
+		const connected = { folder: source.toString(), requireRunning: true };
 		assert.deepStrictEqual({ results, connects, released, opened }, {
-			results: [known.toString(), 'unsupported', 'unsupported', 'unsupported', 'unsupported', 'unsupported'],
-			connects: [{ folder: source.toString(), requireRunning: true }, { folder: source.toString(), requireRunning: true }, { folder: source.toString(), requireRunning: true }],
-			released: [source.toString(), source.toString()],
-			opened: [known.toString()],
+			results: [known.toString(), 'unsupported', known.toString(), 'unsupported', 'unsupported', known.toString(), 'unsupported', known.toString(), 'unsupported', 'unsupported'],
+			connects: [connected, connected, connected, { folder: wslFolder.toString(), requireRunning: true }, connected, connected],
+			released: [source.toString(), source.toString(), source.toString(), wslFolder.toString(), source.toString()],
+			opened: [known.toString(), known.toString(), known.toString(), known.toString()],
 		});
 	});
 
@@ -486,7 +558,7 @@ suite('Agents Window workspace handoff telemetry', () => {
 	test('a session link that arrives while a chat window has focus, such as from its canvas, opens in that window as a click there does', async () => {
 		const lifecycleService = disposables.add(new TestLifecycleService());
 		lifecycleService.usePhases = true;
-		const configurationService = new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		const sessionResource = URI.parse('agent-host-copilotcli:/session-1');
 		const chatResource = sessionResource.with({ fragment: 'chat-2' });
@@ -557,9 +629,6 @@ suite('Agents Window workspace handoff telemetry', () => {
 		await pendingWindowOpen.complete(undefined);
 		await opening;
 		pendingWindowOpen = undefined;
-		// Chat windows are off
-		await configurationService.setUserConfiguration(CHAT_WINDOWS_ENABLED_SETTING, false);
-		await openExistingSession.call(harness, link, CancellationToken.None);
 
 		assert.deepStrictEqual(log, [
 			`window:${chatResource}:tabOf=${activatedChat}:beside=undefined:in=true:exact=true`,
@@ -568,7 +637,6 @@ suite('Agents Window workspace handoff telemetry', () => {
 			`main:${chatResource}`,
 			`window:${sessionResource}:tabOf=${activatedChat}:beside=undefined:in=true:exact=true`,
 			`window:${chatResource}:tabOf=${activatedChat}:beside=undefined:in=true:exact=true`,
-			`main:${chatResource}`,
 		]);
 	});
 });

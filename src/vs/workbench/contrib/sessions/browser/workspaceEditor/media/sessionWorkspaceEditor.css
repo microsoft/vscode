@@ -35,11 +35,58 @@
 	color: var(--vscode-descriptionForeground);
 }
 
-.session-workspace-editor-message {
+.session-workspace-editor-message,
+.session-workspace-editor-name-message {
 	color: var(--vscode-errorForeground);
 
 	&:empty {
 		display: none;
+	}
+}
+
+.session-workspace-editor-name-message {
+	margin-top: var(--vscode-spacing-size40);
+}
+
+/* A workspace whose file is missing: what is wrong, and how to repair it */
+.session-workspace-editor-missing {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-inputValidation-warningBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-inputValidation-warningBackground);
+	color: var(--vscode-inputValidation-warningForeground);
+
+	&[hidden] {
+		display: none;
+	}
+
+	> .codicon {
+		color: var(--vscode-problemsWarningIcon-foreground);
+	}
+}
+
+.session-workspace-editor-missing-message {
+	flex: 1;
+	min-width: 0;
+}
+
+.session-workspace-editor-missing-actions {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+
+		/* Recreate File, for a file that cannot be read */
+		&[hidden] {
+			display: none;
+		}
 	}
 }
 
@@ -229,8 +276,8 @@
 		}
 	}
 
-	/* The actions column has no header and a fixed width: no column line before it */
-	.monaco-table > .monaco-split-view2 .monaco-sash.vertical:last-child::before {
+	/* The actions column has no header and a fixed width: no column line before it, also while the table shows its lines on hover */
+	.monaco-table > .monaco-split-view2 .sash-container .monaco-sash.vertical:last-child::before {
 		border-color: transparent;
 	}
 

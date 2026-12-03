@@ -75,6 +75,8 @@ import { ChatEditPillElement, isResourceContentEmpty } from './chatEditPillEleme
 import { ChatExtensionsContentPart } from './chatExtensionsContentPart.js';
 import { ChatHtmlPreviewPart, isHtmlPreviewCodeBlock } from './chatHtmlPreviewPart.js';
 import { getNativeComponentsFenceInfo, IChatNativeComponentsPart, IChatNativeComponentsRenderer } from './chatNativeComponents.js';
+import { IChatWorkPresentationRenderer, isWorkPresentationCodeBlock } from './chatWorkPresentation.js';
+import { WORK_PRESENTATION_LANGUAGE_ID } from '../../../../../../platform/agentHost/common/workPresentation.js';
 import { ChatProgressSubPart } from './chatProgressContentPart.js';
 import { IncrementalDOMMorpher } from './chatIncrementalRendering/chatIncrementalRendering.js';
 import { IChatOutputPartStateCache, IOutputPartState } from './chatOutputPartStateCache.js';
@@ -90,6 +92,8 @@ export interface IChatMarkdownContentPartOptions {
 	readonly renderHtmlPreviews?: boolean;
 	/** Renders closed native components fences of responses as visuals. */
 	readonly nativeComponents?: IChatNativeComponentsRenderer;
+	/** Renders closed work presentation fences of responses as presentations. */
+	readonly workPresentations?: IChatWorkPresentationRenderer;
 	readonly allowInlineDiffs?: boolean;
 	readonly horizontalPadding?: number;
 	readonly accessibilityOptions?: {
@@ -426,15 +430,24 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 							return preview.element;
 						}
 
-						const nativeComponents = isResponseVM(element) && !hideToolbar && !codemapperUri ? this.rendererOptions.nativeComponents : undefined;
+						// Work presentations and native components render as parts that show either a visual or its source.
+						const rendersRichBlocks = isResponseVM(element) && !hideToolbar && !codemapperUri;
+						const workPresentations = rendersRichBlocks ? this.rendererOptions.workPresentations : undefined;
+						const nativeComponents = rendersRichBlocks ? this.rendererOptions.nativeComponents : undefined;
 						const nativeComponentsFenceInfo = nativeComponents && getNativeComponentsFenceInfo(languageId, raw);
-						if (nativeComponents && nativeComponentsFenceInfo !== undefined) {
+						const onDidChangeHeight = () => this._onDidChangeHeight.fire();
+						const richBlock = workPresentations && isWorkPresentationCodeBlock(languageId, raw)
+							? { fenceInfo: WORK_PRESENTATION_LANGUAGE_ID, createPart: () => workPresentations.createPart(this.instantiationService, codeBlockInfo, context, this.editorPool, onDidChangeHeight) }
+							: nativeComponents && nativeComponentsFenceInfo !== undefined
+								? { fenceInfo: nativeComponentsFenceInfo, createPart: () => nativeComponents.createPart(this.instantiationService, codeBlockInfo, nativeComponentsFenceInfo, context, this.editorPool, onDidChangeHeight) }
+								: undefined;
+						if (richBlock) {
 							const reuseKey = CodeBlockPart.poolKey(element.id, globalIndex);
 							let ref = reusableNativeComponentsRefs.get(reuseKey);
-							if (ref?.object.hasSameContent(codeBlockText, nativeComponentsFenceInfo)) {
+							if (ref?.object.hasSameContent(codeBlockText, richBlock.fenceInfo)) {
 								reusableNativeComponentsRefs.delete(reuseKey);
 							} else {
-								const part = nativeComponents.createPart(this.instantiationService, codeBlockInfo, nativeComponentsFenceInfo, context, this.editorPool, () => this._onDidChangeHeight.fire());
+								const part = richBlock.createPart();
 								ref = { object: part, isStale: () => false, dispose: () => part.dispose() };
 							}
 							this.nativeComponentsRefs.set(reuseKey, ref);

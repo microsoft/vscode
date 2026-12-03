@@ -71,7 +71,7 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 		const vscodeSysroot = await getVSCodeSysroot(arch as DebianArchString);
 		dependencies = generatePackageDepsDebian(files, arch as DebianArchString, chromiumSysroot, vscodeSysroot);
 	} else {
-		dependencies = generatePackageDepsRpm(files);
+		dependencies = generatePackageDepsRpm(files, arch as RpmArchString);
 	}
 
 	// Merge all the dependencies.

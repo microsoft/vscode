@@ -79,6 +79,10 @@
 	background-image: linear-gradient(var(--vscode-editorGroupHeader-tabsBackground), var(--vscode-editorGroupHeader-tabsBackground));
 }
 
+.modern-ui-tabs.monaco-workbench:not(.modern-ui-connected-editor-tabs) .modern-ui-editor-tab-strip {
+	background-image: linear-gradient(var(--vscode-editorGroupHeader-tabsBackground), var(--vscode-editorGroupHeader-tabsBackground));
+}
+
 /* Compact tab height: 20px tab + 4px top + 4px bottom padding = 28px total.
  * 20px is the minimum to fit the tab action icons (16px codicon + 2px padding on each side). */
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs.compact-height {
@@ -394,6 +398,20 @@
 
 .modern-ui-tabs.monaco-workbench:is(.hc-black, .hc-light) .part.editor > .content .editor-group-container > .title .tabs-container > .tab:not(.last-in-row) + .tab > .tab-divider {
 	display: none;
+}
+
+.modern-ui-tabs.monaco-workbench:not(.modern-ui-connected-editor-tabs):not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab + .modern-ui-editor-tab::before,
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab:not(.active) + .modern-ui-editor-tab:not(.active)::before {
+	content: '';
+	position: absolute;
+	top: 50%;
+	inset-inline-start: 0;
+	z-index: 9;
+	width: var(--vscode-strokeThickness);
+	height: var(--vscode-spacing-size160);
+	background-color: var(--vscode-tab-divider, transparent);
+	transform: translateY(-50%);
+	pointer-events: none;
 }
 
 /* Tab fills retain the theme's transparency. The action overlay uses a separately flattened
@@ -913,7 +931,8 @@
 	background-color: var(--modern-ui-tab-active-background) !important;
 }
 
-.modern-ui-tabs .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .action-label {
+.modern-ui-tabs .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .action-label,
+.modern-ui-tabs.agent-sessions-workbench:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked):not(:hover):not(:focus) > .action-label {
 	color: var(--vscode-modernTab-activeForeground) !important;
 }
 

@@ -9,12 +9,16 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../base/common/map.js';
 import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
+import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { IAgentHostCheckpointService, buildChatCheckpointRefName, buildCheckpointRefName } from '../common/agentHostCheckpointService.js';
 import { AgentSession } from '../common/agent.js';
+import { AgentHostGitTurnCheckpointsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostGitTurnCheckpointsSettingId } from '../common/agentService.js';
 import { ISessionDatabase, ISessionDataService, SESSION_CHECKPOINT_REPOSITORIES_METADATA_KEY } from '../common/sessionDataService.js';
 import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
+import { AgentHostSettingExperimentTrigger } from './agentHostSettingExperimentTrigger.js';
 
 /**
  * What a turn's start recorded for its end. Keyed by chat and turn, never by
@@ -51,6 +55,7 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 	private readonly _turnStartSessions = new Map<string, URI>();
 	/** Turns in flight per repository root, so concurrent turns in one working tree are detected whichever session owns them. */
 	private readonly _inFlightTurnsByRepository = new Map<string, Set<string>>();
+	private readonly _checkpointsTrigger: AgentHostSettingExperimentTrigger;
 
 	constructor(
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
@@ -58,8 +63,10 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostSessionStateStore private readonly _stateStore: IAgentHostSessionStateStore,
+		@ITelemetryService telemetryService: ITelemetryService,
 	) {
 		super();
+		this._checkpointsTrigger = this._register(new AgentHostSettingExperimentTrigger(AgentHostGitTurnCheckpointsSettingId, _agentConfigService, telemetryService));
 		// Cleanup hook: when a session's or chat's data directory is about
 		// to be deleted, delete the checkpoint refs its database records
 		// BEFORE the database file disappears. The `waitUntil` API blocks
@@ -108,6 +115,9 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 				if (!repositoryRootUri || completedRepositories.has(repositoryRootUri)) {
 					continue;
 				}
+				if (!this._checkpointsEnabled()) {
+					return;
+				}
 
 				// Check if the baseline ref already exists
 				const baselineCheckpointRef = await this.getBaselineCheckpoint(sessionUri, repositoryRootUri);
@@ -145,6 +155,15 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 			}
 		});
 		return Promise.race([treesCaptured.p, capture]);
+	}
+
+	/**
+	 * Whether new checkpoints are captured. Call it only for work in a git repository, the only work the experiment
+	 * arms differ for, so that every arm reports the experiment trigger before they diverge.
+	 */
+	private _checkpointsEnabled(): boolean {
+		this._checkpointsTrigger.report();
+		return this._agentConfigService.getRootValue(platformRootSchema, AgentHostGitTurnCheckpointsConfigKey) === true;
 	}
 
 	/** The session a turn's start was queued under, else `session`. */
@@ -246,6 +265,13 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 			checkpoint.storage = owner;
 			ref = this._sessionDataService.openDatabase(owner.storage);
 			await ref.object.createTurn(turnId);
+			// Decided before the refs only checkpoints write are read, and once per turn: its end captures only when its
+			// start did. The turn stays in its repositories either way, so concurrent turns there remain ineligible when
+			// the setting changes mid-turn.
+			if (repositoryRoots.length > 0 && !this._checkpointsEnabled()) {
+				checkpoint.gitEligible = false;
+				return;
+			}
 			if (await ref.object.getTurnCheckpointRef(turnId)) {
 				checkpoint.gitEligible = false;
 				return;
@@ -547,6 +573,11 @@ export class AgentHostCheckpointService extends Disposable implements IAgentHost
 		// every nested ref regardless of depth.
 		const legacy = await this._gitService.listRefNamesWithOids(repoRoot, `refs/sessions/${rawSessionId}`);
 		if (legacy.length === 0) {
+			return;
+		}
+		if (!this._checkpointsEnabled()) {
+			await this._gitService.deleteRefs(repoRoot, legacy.map(l => l.ref)).catch(() => { });
+			this._logService.info(`[AgentHostCheckpoint] Deleted ${legacy.length} legacy checkpoint refs for ${sessionUri.toString()}`);
 			return;
 		}
 		// Parse the turn number from each legacy ref's trailing path segment.

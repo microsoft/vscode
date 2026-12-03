@@ -79,6 +79,8 @@ export interface IChatViewNewChatTarget {
 	 * {@link folder}.
 	 */
 	readonly placement?: 'worktree';
+	/** Whether the new chat works without a workspace, a quick chat, rather than in the window's folder, where its composer offers one. */
+	readonly noWorkspace?: boolean;
 }
 
 /** How {@link IChatViewHost.newChat} starts a new chat. */
@@ -167,6 +169,8 @@ export interface IChatViewContribution {
 	readonly sessionsOnly?: boolean;
 	/** Whether the chats open elsewhere, such as in editors, so the Chat view shows only its sessions even while no host replaces it ({@link IChatViewHostService.sessionsOnly}). */
 	readonly chatsOpenElsewhere?: boolean;
+	/** Whether new chats open as editors and the Chat view stays sessions-only even while it holds a draft. */
+	readonly newChatsOpenInEditor?: boolean;
 }
 
 /**
@@ -209,7 +213,8 @@ export interface IChatViewHostService extends IChatViewHost {
 	/**
 	 * The chat that the host that showed a chat last shows: the one that opened or started a chat last, the Chat view for the
 	 * chats the host in use leaves to it, or the one that restored its chat last. None while that host does not report one
-	 * ({@link IChatViewHost.shownSession}).
+	 * ({@link IChatViewHost.shownSession}). Each report of the host is a new object, also of the chat it shows already, and
+	 * passes through as it is: consumers tell reports apart by identity, so a new object only ever marks a new report.
 	 */
 	readonly shownSession: IObservable<IChatViewHostShownSession | undefined>;
 
@@ -232,6 +237,8 @@ export interface IChatViewHostService extends IChatViewHost {
 	readonly sessionsOnly: IObservable<boolean>;
 	/** Whether a contribution has the chats open elsewhere, such as in editors ({@link IChatViewContribution.chatsOpenElsewhere}). */
 	readonly chatsOpenElsewhere: IObservable<boolean>;
+	/** Whether a contribution routes new chats to editors ({@link IChatViewContribution.newChatsOpenInEditor}). */
+	readonly newChatsOpenInEditor: IObservable<boolean>;
 
 	/**
 	 * Registers what a feature contributes to the Chat view until the returned disposable is disposed. Of each part, the

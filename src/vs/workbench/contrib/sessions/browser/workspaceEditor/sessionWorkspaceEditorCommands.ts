@@ -11,8 +11,23 @@ import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 export const NEW_SESSION_WORKSPACE_COMMAND_ID = 'sessions.workspaces.new';
 /** Opens the Workspace editor on the workspace of the given `.code-workspace` file, or one that the user picks. */
 export const EDIT_SESSION_WORKSPACE_COMMAND_ID = 'sessions.workspaces.edit';
+/**
+ * Opens the Workspace editor on a new custom group, which it creates once the user chooses Create, with the
+ * {@link INewSessionGroupOptions} given. Returns the group once created, else `undefined`.
+ */
+export const NEW_SESSION_GROUP_COMMAND_ID = 'sessions.groups.new';
+
+/** What {@link NEW_SESSION_GROUP_COMMAND_ID} creates the group with. */
+export interface INewSessionGroupOptions {
+	/** The sessions the group holds, such as those it was created from. */
+	readonly sessionIds?: readonly string[];
+	/** The group the new group is nested in. */
+	readonly parentId?: string;
+}
 /** Opens the Workspace editor on the custom group of the given id, to edit its name, icon and color. */
 export const EDIT_SESSION_GROUP_COMMAND_ID = 'sessions.groups.edit';
+/** Opens an editor window on the workspace of the given `.code-workspace` file, or one that the user picks. */
+export const OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID = 'sessions.workspaces.openInEditor';
 /** Removes the workspace of the given `.code-workspace` file, or one that the user picks, after asking. */
 export const REMOVE_SESSION_WORKSPACE_COMMAND_ID = 'sessions.workspaces.remove';
 

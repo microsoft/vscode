@@ -308,6 +308,8 @@ export class CustomEditorResolverContribution extends Disposable implements IWor
 						label: contributedEditor.displayName,
 						detail: contributedEditor.providerDisplayName,
 						priority: contributedEditor.priority,
+						when: ContextKeyExpr.deserialize(contributedEditor.when),
+						maxFileSize: contributedEditor.maxFileSize,
 					},
 					{
 						singlePerResource: () => !(this.customEditorService.getCustomEditorCapabilities(contributedEditor.id)?.supportsMultipleEditorsPerDocument ?? false)
