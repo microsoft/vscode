@@ -1620,7 +1620,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				}
 				const inboxReason = this.rowConfig.getInboxReason?.(element, undefined);
 				if (inboxReason && DOM.isHTMLElement(hover.content)) {
-					DOM.append(hover.content, $('div', undefined, inboxReason));
+					DOM.append(hover.content, $('.session-summary-hover-section', undefined, inboxReason));
 				}
 				const presentedHover = withSessionsListHoverPresentation(hover);
 				return {
