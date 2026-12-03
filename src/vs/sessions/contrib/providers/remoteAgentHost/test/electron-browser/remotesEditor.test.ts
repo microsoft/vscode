@@ -477,6 +477,25 @@ suite('RemotesEditor', () => {
 			});
 		});
 
+		test('a connection method that can\'t be saved keeps the Dev Tunnel sharing', async () => {
+			const { editor, container, input, instantiation, tunnel, configuration } = createDescribedEditor();
+			let stops = 0;
+			instantiation.stub(INotificationService, 'error', () => { });
+			configuration.updateValue = async () => { throw new Error('Unable to write settings'); };
+			tunnel.stopTunnel = async () => { stops++; };
+			tunnel.fireStatus({ type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false });
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			option(container, 'githubEnvironment').click();
+			await timeout(0);
+			assert.deepStrictEqual({ ...read(container), stops }, {
+				selected: 'devTunnel',
+				status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
+				failure: ['Sharing via GitHub Environment didn\'t start.', 'Unable to write settings'],
+				stops: 0,
+			});
+		});
+
 		test('choosing Off retries a failed withdrawal even when newer choices were queued meanwhile', async () => {
 			const { editor, container, input, instantiation, sharing } = createDescribedEditor({ [AgentHostRemoteConnectionsSettingId]: 'githubEnvironment' });
 			const release = new DeferredPromise<void>();

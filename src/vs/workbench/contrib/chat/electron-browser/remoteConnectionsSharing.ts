@@ -535,13 +535,8 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 			return this._withdrawGitHubEnvironment();
 		}
-		if (this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method)) {
-			// Stops the Dev Tunnel before switching the connection method, so a choice tried again after a failed stop repeats it.
-			try {
-				await this._remoteTunnelService.stopTunnel();
-			} catch (error) {
-				return this._fail(error, 'stopDevTunnel', 'devTunnel');
-			}
+		const switching = this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method);
+		if (switching) {
 			try {
 				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
 			} catch (error) {
@@ -549,6 +544,14 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 		} else if (enabled) {
 			return { result: 'unchanged' };
+		}
+		// Sharing a GitHub Environment also stops a Dev Tunnel that failed to stop before, e.g. when the choice is tried again.
+		if (switching || isGitHubEnvironmentBackend(method)) {
+			try {
+				await this._remoteTunnelService.stopTunnel();
+			} catch (error) {
+				return this._fail(error, 'stopDevTunnel', 'devTunnel');
+			}
 		}
 		return this._toggleSharing();
 	}
