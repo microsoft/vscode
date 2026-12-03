@@ -526,7 +526,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 					if (template.row?.entry.type === 'remote' && template.column === 'sandboxProfile' && template.syncProfile) {
 						const connection = this.connections.getConnectionByAddress(template.row.entry.remote.id);
 						if (connection && readHostSandboxProfile(connection) !== undefined) {
-							assignHostSandboxProfile(connection, template.syncProfile);
+							this.assignSandboxProfileByUser(connection, template.syncProfile);
 						}
 					}
 				}));
@@ -1011,7 +1011,7 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				assignHostSandboxProfile(connection, undefined);
 				break;
 			case 'assign':
-				assignHostSandboxProfile(connection, option.profile);
+				this.assignSandboxProfileByUser(connection, option.profile);
 				break;
 			case 'save': {
 				// Keeps the assignment; the dropdown then lists the profile with this machine's profiles.
@@ -1026,6 +1026,19 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 				break;
 			}
 		}
+	}
+
+	/**
+	 * Pushes this machine's copy of a profile to a host as the user's latest choice. Both copies get a new
+	 * `updatedAt`, so another device's older edit doesn't overwrite the choice when it next connects.
+	 */
+	private assignSandboxProfileByUser(connection: IAgentConnection, profile: ISandboxProfile): void {
+		const updatedAt = Date.now();
+		const library = readSandboxProfiles(this.storage);
+		const current = library.find(existing => existing.id === profile.id) ?? profile;
+		const stamped = { ...current, updatedAt };
+		writeSandboxProfiles(this.storage, library.map(existing => existing.id === profile.id ? stamped : existing));
+		assignHostSandboxProfile(connection, stamped);
 	}
 
 	private updateFocus(template: RemoteCellTemplate): void {
