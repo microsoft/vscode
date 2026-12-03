@@ -139,7 +139,7 @@ import {
 import { isFileResourceRead } from '../common/resourceReadLogging.js';
 import { getAgentHostAhpLogDirectoryMeta } from '../common/meta/agentHostDebugLogsMeta.js';
 import type { HostEnvironment, Implementation, SubscribeParams } from '../common/state/protocol/common/commands.js';
-import { AGENT_HOST_CLIENT_CONNECTION_HISTORY_RETENTION, IAgentHostClientConnectionService, type IAgentHostClientConnectionSource } from './agentHostClientConnectionService.js';
+import { AGENT_HOST_CLIENT_CONNECTION_HISTORY_RETENTION, IAgentHostClientConnectionService, type IAgentHostClientConnectionSource, type IAgentHostConnectedClient } from './agentHostClientConnectionService.js';
 import { AgentHostTelemetryReporter } from './agentHostTelemetryReporter.js';
 import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
 import { IDevContainerAgentHostMainService } from '../common/devContainerAgentHost.js';
@@ -796,6 +796,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	/** Fires with the current client count whenever a client connects or disconnects. */
 	readonly onDidChangeConnectionCount = this._onDidChangeConnectionCount.event;
 
+	private readonly _onDidChangeConnectedClients = this._register(new Emitter<void>());
+	/** Fires when a transport of a client connects or disconnects, also when a failed (re)connect is rolled back. */
+	readonly onDidChangeConnectedClients = this._onDidChangeConnectedClients.event;
+
 	constructor(
 		private readonly _agentService: IAgentService,
 		private readonly _stateManager: AgentHostStateManager,
@@ -820,6 +824,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		this._tcpBudget = tcpBudget;
 		this._telemetryReporter = new AgentHostTelemetryReporter(this._telemetryService);
+		this._register(this.onDidChangeConnectionCount(() => this._onDidChangeConnectedClients.fire()));
 		this._register(this._clientConnections.registerSource(this));
 
 		this._register(this._server.onConnection(transport => {
@@ -1075,6 +1080,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						});
 						this._handleClientDisconnected(client.clientId);
 						this._onDidChangeConnectionCount.fire(this._connectedClientCount);
+					} else {
+						// The client's remaining transports may connect it differently, e.g. over SSH instead of a Dev Tunnel.
+						this._onDidChangeConnectedClients.fire();
 					}
 					this._reportClientDisconnected(client, subscriptionCount);
 				}
@@ -2178,6 +2186,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					this._baselineDebt.delete(client.clientId);
 				}
 			}
+			if (connectionIndex !== -1) {
+				// A failed (re)connect may already have reported the transport as connected.
+				this._onDidChangeConnectedClients.fire();
+			}
 		}
 		client.initializationDisposables.dispose();
 	}
@@ -2316,6 +2328,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const count = record.connections.filter(connection => connection.telemetryConnectionActive).length;
 			if (count > 0) {
 				result.set(clientId, count);
+			}
+		}
+		return result;
+	}
+
+	getConnectedClients(): IAgentHostConnectedClient[] {
+		const result: IAgentHostConnectedClient[] = [];
+		for (const [clientId, record] of this._clients) {
+			if (record.state !== 'active') {
+				continue;
+			}
+			// Every transport, since one client can connect over several, e.g. a Dev Tunnel and SSH.
+			for (const connection of record.connections) {
+				if (connection.telemetryConnectionActive) {
+					result.push({ clientId, connectionKind: connection.telemetryContext.connectionKind, machineId: connection.telemetryContext.machineId });
+				}
 			}
 		}
 		return result;

@@ -5,10 +5,11 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { constObservable, autorun, observableValue } from '../../../../base/common/observable.js';
+import { constObservable, autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -277,6 +278,33 @@ suite('LocalAgentHostServiceClient events', () => {
 			});
 		});
 	}
+
+	test('follows the remote device count of the connected host over Management IPC', async () => {
+		const { service, setConnectionState } = createService();
+		const toClient = disposables.add(new Emitter<VSBuffer>());
+		const toServer = disposables.add(new Emitter<VSBuffer>());
+		const client = disposables.add(new ChannelClient({ onMessage: toClient.event, send: buffer => toServer.fire(buffer) }));
+		const server = disposables.add(new ChannelServer({ onMessage: toServer.event, send: buffer => toClient.fire(buffer) }, undefined));
+		const onDidChangeRemoteDeviceCount = disposables.add(new Emitter<number>());
+		server.registerChannel('agentHostManagement', ProxyChannel.fromService({
+			onDidChangeRemoteDeviceCount: onDidChangeRemoteDeviceCount.event,
+			getRemoteDeviceCount: async () => 2,
+		}, disposables.add(new DisposableStore())));
+		sinon.stub(LocalAgentHostManagementConnection.prototype, 'client').resolves(client);
+		const counts: number[] = [];
+		disposables.add(autorun(reader => { counts.push(service.remoteDeviceCount.read(reader)); }));
+
+		service.startAgentHost();
+		setConnectionState(AgentHostClientState.Connected);
+		await waitForState(service.remoteDeviceCount, count => count === 2);
+		// Lets the channel deliver live events, which it buffers until shortly after the first listener.
+		await timeout(0);
+		onDidChangeRemoteDeviceCount.fire(3);
+		setConnectionState(AgentHostClientState.Reconnecting);
+		onDidChangeRemoteDeviceCount.fire(4);
+
+		assert.deepStrictEqual({ counts, listening: onDidChangeRemoteDeviceCount.hasListeners() }, { counts: [0, 2, 3, 0], listening: false });
+	});
 
 	test('forwards worktree cleanup preparation to the protocol client and propagates failures', async () => {
 		const { service, prepareSessionWorktreeCleanup } = createService();
