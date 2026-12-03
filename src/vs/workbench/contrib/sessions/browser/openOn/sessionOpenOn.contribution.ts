@@ -87,14 +87,11 @@ function resolveTarget(accessor: ServicesAccessor, arg: unknown): IOpenOnTarget 
 	return resolveOpenOnTarget(arg ?? accessor.get(ISessionsService).activePane.get()?.session.get());
 }
 
-const singleTargetPrecondition = ContextKeyExpr.and(SessionItemIsMultiSelectionContext.negate(), ChatContextKeys.hasMultipleAgentSessionsSelected.negate());
-
 registerAction2(class OpenSessionOnWebAction extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_SESSION_ON_WEB_COMMAND_ID,
 			title: localize2('openSessionOnWeb', "Web"),
-			precondition: singleTargetPrecondition,
 			menu: {
 				id: Menus.SessionOpenOn,
 				group: 'navigation',
@@ -118,7 +115,6 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 		super({
 			id: OPEN_SESSION_ON_MOBILE_COMMAND_ID,
 			title: localize2('openSessionOnMobile', "Mobile"),
-			precondition: singleTargetPrecondition,
 			menu: {
 				id: Menus.SessionOpenOn,
 				group: 'navigation',
@@ -144,10 +140,11 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 });
 
 const openOnTitle = localize2('openOn', "Open on");
+// A list offers it for a single session, by its own selection.
 MenuRegistry.appendMenuItems([
 	{
 		id: Menus.SessionItemContextMenu,
-		item: { submenu: Menus.SessionOpenOn, title: openOnTitle, group: 'navigation', order: 2, when: ContextKeyExpr.and(OpenOnEnabledContext, SessionHasWebUrlContext) },
+		item: { submenu: Menus.SessionOpenOn, title: openOnTitle, group: 'navigation', order: 2, when: ContextKeyExpr.and(OpenOnEnabledContext, SessionHasWebUrlContext, SessionItemIsMultiSelectionContext.negate()) },
 	},
 	...SessionHeaderMenus.map((id): { id: MenuId; item: ISubmenuItem } => ({
 		id,
@@ -156,7 +153,7 @@ MenuRegistry.appendMenuItems([
 	})),
 	{
 		id: MenuId.AgentSessionsContext,
-		item: { submenu: Menus.SessionOpenOn, title: openOnTitle, group: 'navigation', order: 4, when: ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.agentSessionType.isEqualTo(CLOUD_SANDBOX_TASK_SCHEME)) },
+		item: { submenu: Menus.SessionOpenOn, title: openOnTitle, group: 'navigation', order: 4, when: ContextKeyExpr.and(OpenOnEnabledContext, ChatContextKeys.agentSessionType.isEqualTo(CLOUD_SANDBOX_TASK_SCHEME), ChatContextKeys.hasMultipleAgentSessionsSelected.negate()) },
 	},
 	{
 		id: MenuId.EditorTitle,

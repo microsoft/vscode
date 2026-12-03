@@ -35,10 +35,10 @@ suite('Open on', () => {
 		const enabled = 'chatIsEnabled && config.chat.agentHost.openOnWebAndMobile.enabled';
 		assert.deepStrictEqual({ placements, items }, {
 			placements: [
-				`SessionItemContextMenu navigation 2 ${enabled} && sessionHasWebUrl`,
+				`SessionItemContextMenu navigation 2 ${enabled} && sessionHasWebUrl && !sessionItem.isMultiSelection`,
 				`SessionsSessionHeaderContext secondary/4_pin 15 ${enabled} && sessionHasWebUrl && sessionIsCreated`,
 				`SessionsSessionBarToolbar secondary/4_pin 15 ${enabled} && sessionHasWebUrl && sessionIsCreated`,
-				`AgentSessionsContext navigation 4 ${enabled} && chatSessionType == 'cloud-sandbox-task'`,
+				`AgentSessionsContext navigation 4 ${enabled} && !agentSessionHasMultipleSelected && chatSessionType == 'cloud-sandbox-task'`,
 				`EditorTitle 3_open 5 ${enabled} && activeEditor == 'workbench.editor.chatSession' && resourceScheme == 'cloud-sandbox-task'`,
 			],
 			items: [
