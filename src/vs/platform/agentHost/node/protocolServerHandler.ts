@@ -797,7 +797,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	readonly onDidChangeConnectionCount = this._onDidChangeConnectionCount.event;
 
 	private readonly _onDidChangeConnectedClients = this._register(new Emitter<void>());
-	/** Fires when a client connects or disconnects, also when a failed (re)connect is rolled back. */
+	/** Fires when a transport of a client connects or disconnects, also when a failed (re)connect is rolled back. */
 	readonly onDidChangeConnectedClients = this._onDidChangeConnectedClients.event;
 
 	constructor(
@@ -1080,6 +1080,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						});
 						this._handleClientDisconnected(client.clientId);
 						this._onDidChangeConnectionCount.fire(this._connectedClientCount);
+					} else {
+						// The client's remaining transports may connect it differently, e.g. over SSH instead of a Dev Tunnel.
+						this._onDidChangeConnectedClients.fire();
 					}
 					this._reportClientDisconnected(client, subscriptionCount);
 				}
@@ -2182,7 +2185,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					this._clients.delete(client.clientId);
 					this._baselineDebt.delete(client.clientId);
 				}
-				// A failed reconnect may already have reported the client as connected.
+			}
+			if (connectionIndex !== -1) {
+				// A failed (re)connect may already have reported the transport as connected.
 				this._onDidChangeConnectedClients.fire();
 			}
 		}
@@ -2331,9 +2336,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	getConnectedClients(): IAgentHostConnectedClient[] {
 		const result: IAgentHostConnectedClient[] = [];
 		for (const [clientId, record] of this._clients) {
-			const connection = record.state === 'active' ? record.connections.findLast(connection => connection.telemetryConnectionActive) : undefined;
-			if (connection) {
-				result.push({ clientId, connectionKind: connection.telemetryContext.connectionKind, machineId: connection.telemetryContext.machineId });
+			if (record.state !== 'active') {
+				continue;
+			}
+			// Every transport, since one client can connect over several, e.g. a Dev Tunnel and SSH.
+			for (const connection of record.connections) {
+				if (connection.telemetryConnectionActive) {
+					result.push({ clientId, connectionKind: connection.telemetryContext.connectionKind, machineId: connection.telemetryContext.machineId });
+				}
 			}
 		}
 		return result;

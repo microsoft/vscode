@@ -11739,9 +11739,14 @@ suite('ProtocolServerHandler', () => {
 		const connected = tracker.getRemoteDeviceCount();
 		phone.simulateClose();
 		browser.simulateClose();
+		// One client connected over a Dev Tunnel and SSH counts while the tunnel is open.
+		const dualTunnel = local.connect('dual', new MockProtocolTransport(AgentHostTransportKind.WebSocket), tunnel());
+		local.connect('dual', new MockProtocolTransport(AgentHostTransportKind.WebSocket), { 'vscode.clientConnectionKind': AgentHostClientConnectionKind.SSH });
+		const withSsh = tracker.getRemoteDeviceCount();
+		dualTunnel.simulateClose();
 		local.handler.dispose();
 
-		assert.deepStrictEqual({ connected, counts }, { connected: 3, counts: [1, 2, 3, 2, 1, 0] });
+		assert.deepStrictEqual({ connected, withSsh, counts }, { connected: 3, withSsh: 2, counts: [1, 2, 3, 2, 1, 2, 1, 0] });
 	});
 
 	test('expires disconnected client reconnect history', () => {

@@ -31,9 +31,9 @@ export interface IAgentHostConnectedClient {
 }
 
 export interface IAgentHostClientConnectionSource {
-	/** Fires when a client connects or disconnects. */
+	/** Fires when a transport of a client connects or disconnects. */
 	readonly onDidChangeConnectedClients?: Event<void>;
-	/** The clients that have a live connection. */
+	/** The live transports of connected clients, one entry per transport. */
 	getConnectedClients?(): readonly IAgentHostConnectedClient[];
 	hasSeenClient(clientId: string): boolean;
 	isClientConnected(clientId: string): boolean;
