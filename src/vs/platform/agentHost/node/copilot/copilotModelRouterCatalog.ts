@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { createHash } from 'crypto';
 import { RunOnceScheduler, raceCancellation } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -15,7 +16,7 @@ import { localize } from '../../../../nls.js';
 import { FileChangeType, FileOperationResult, IFileService, toFileOperationResult, type FileChangesEvent } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
 import type { IAgentModelSource } from '../../common/agent.js';
-import { MODEL_ROUTER_MAX_FILE_BYTES, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterDiagnosticSeverity, parseModelRouter, type IModelRouter, type IModelRouterDefinition, type IModelRouterDiagnostic, type IModelRouterParseResult, type ModelRouterSkippedRoute, type ModelRouterUnusableModel } from '../../common/modelRouter.js';
+import { MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterModelId, modelRouterNameFromFileName, ModelRouterDiagnosticSeverity, parseModelRouter, type IModelRouter, type IModelRouterDefinition, type IModelRouterDiagnostic, type IModelRouterParseResult, type ModelRouterSkippedRoute, type ModelRouterUnusableModel } from '../../common/modelRouter.js';
 
 export type ModelRouterScope = 'user' | 'workspace' | 'plugin' | 'client';
 
@@ -31,8 +32,20 @@ export interface IModelRouterFile {
 	readonly modelSourceId?: string;
 }
 
+/**
+ * The model id of a router's row. A router in the host's folders is known by its name. One a
+ * client registered is known by its model source, so it never takes the id of a router in the
+ * host's folders, or of another source's router, that has the same name. It keeps its id while
+ * its source is registered again or its definition changes.
+ */
+export function modelRouterFileModelId(file: Pick<IModelRouterFile, 'name' | 'modelSourceId'>): string {
+	return modelRouterModelId(file.modelSourceId === undefined
+		? file.name
+		: `source~${createHash('sha256').update(JSON.stringify([file.modelSourceId, MODEL_ROUTER_MODEL_SOURCE_FORMAT])).digest('hex').slice(0, 16)}`);
+}
+
 export interface IModelRouterSnapshot {
-	/** Every router file found, valid or not, in precedence order with one file per name. */
+	/** Every router found, valid or not, in precedence order with one router per model id. */
 	readonly files: readonly IModelRouterFile[];
 }
 
@@ -173,10 +186,7 @@ export function readRegisteredModelRouter(source: Pick<IAgentModelSource, 'id' |
 	return file;
 }
 
-/**
- * The routers clients registered with the host as model sources. The catalog reads it after the
- * user's folders, so a router on this host wins over a registered one with the same name.
- */
+/** The routers clients registered with the host as model sources. */
 export class RegisteredModelRouterSource extends Disposable implements IModelRouterSource {
 	readonly scope = 'client';
 
@@ -276,7 +286,7 @@ export class CopilotModelRouterCatalog extends Disposable {
 
 	private async _read(): Promise<IModelRouterSnapshot> {
 		const files: IModelRouterFile[] = [];
-		const names = new Set<string>();
+		const modelIds = new Set<string>();
 		for (const source of this._sources) {
 			let read: readonly IModelRouterFile[];
 			try {
@@ -286,12 +296,11 @@ export class CopilotModelRouterCatalog extends Disposable {
 				continue;
 			}
 			for (const file of read) {
-				if (names.has(file.name)) {
-					this._logService.warn(`[ModelRouter] The ${file.scope} router ${file.name} is ignored: an earlier router has the same name`);
-					continue;
+				const modelId = modelRouterFileModelId(file);
+				if (!modelIds.has(modelId)) {
+					modelIds.add(modelId);
+					files.push(file);
 				}
-				names.add(file.name);
-				files.push(file);
 			}
 		}
 		const invalid = files.filter(file => !file.router).length;
@@ -305,8 +314,7 @@ export class CopilotModelRouterCatalog extends Disposable {
  * user's folders; workspace routers will resolve against the chat's own workspace.
  */
 export function findModelRouter(snapshot: IModelRouterSnapshot | undefined, _chat: URI, modelId: string): IModelRouterFile | undefined {
-	const name = modelRouterNameFromModelId(modelId);
-	return name === undefined ? undefined : snapshot?.files.find(file => file.name === name);
+	return snapshot?.files.find(file => modelRouterFileModelId(file) === modelId);
 }
 
 /** The first error in a router file, for notices. */

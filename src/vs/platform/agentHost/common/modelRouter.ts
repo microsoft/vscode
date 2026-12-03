@@ -69,7 +69,11 @@ import type { ChatState, ModelSelection } from './state/protocol/state.js';
 /** The runtime flag that turns on `decisions.ask`. */
 export const DecisionsApiFeatureFlag = 'DECISIONS_API';
 
-/** Model ids the client selects to route a chat with a router: `model-router:<name>`. */
+/**
+ * Model ids the client selects to route a chat with a router: `model-router:<key>`. The key of a
+ * router in the host's folders is its name. A router a client registered has a key of its model
+ * source instead, which is no valid name, so the two never share a model id.
+ */
 export const MODEL_ROUTER_MODEL_ID_PREFIX = 'model-router:';
 export const MODEL_ROUTER_FILE_SUFFIXES: readonly string[] = ['.model-router.yaml', '.model-router.yml'];
 /** Folder, under `~/.agents` or `~/.copilot`, that holds router files. */
@@ -633,7 +637,10 @@ export function readModelRouterDescription(model: { readonly _meta?: Record<stri
 	return typeof value === 'string' ? value : undefined;
 }
 
-/** The router name a picker model id selects, if it selects one. */
+/**
+ * The key of the router a picker model id selects, if it selects one: the name of a router in the
+ * host's folders. Turns record the router that routed them by this key.
+ */
 export function modelRouterNameFromModelId(modelId: string | undefined): string | undefined {
 	return isModelRouterModelId(modelId) ? modelId!.slice(MODEL_ROUTER_MODEL_ID_PREFIX.length) : undefined;
 }

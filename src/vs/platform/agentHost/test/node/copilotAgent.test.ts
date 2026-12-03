@@ -166,6 +166,7 @@ import { autoModeTiers, getAdvertisedAutoModeTierSupport, setAdvertisedAutoModeT
 import { modelConfigurationSourceKey } from '../../common/agentModelConfiguration.js';
 import { MODEL_ROUTER_MODEL_SOURCE_FORMAT, readModelRouterDescription } from '../../common/modelRouter.js';
 import { ModelRouterEnabledConfigKey } from '../../common/modelRouterConfig.js';
+import { modelRouterFileModelId } from '../../node/copilot/copilotModelRouterCatalog.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { registerPendingEditContentProvider } from '../../node/copilot/pendingEditContentStore.js';
 import { SessionDatabase } from '../../node/sessionDatabase.js';
@@ -4226,7 +4227,7 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('a model router a client registers as a model source is listed after the host\'s own routers', async () => {
+	test('a model router a client registers as a model source is listed under its own model id, after the host\'s routers', async () => {
 		const userHome = URI.file('/registered-router-home');
 		const fileService = createInMemoryFileService(disposables, Schemas.file);
 		const router = (description: string) => `version: 1\ndescription: ${description}\nroutes:\n  - model: model-a\n    when: A.\n  - model: model-b\n    when: B.\n`;
@@ -4240,17 +4241,19 @@ suite('CopilotAgent', () => {
 		const routers = () => agent.models.get().filter(model => readModelRouterDescription(model) !== undefined).map(model => [model.id, readModelRouterDescription(model), model.modelSourceId]);
 
 		agent.setModelSources([source('daily'), source('review')]);
-		await waitForState(agent.models, models => models.some(model => model.id === 'model-router:review'));
+		const dailyId = modelRouterFileModelId({ name: 'daily', modelSourceId: 'routers/daily' });
+		const reviewId = modelRouterFileModelId({ name: 'review', modelSourceId: 'routers/review' });
+		await waitForState(agent.models, models => models.some(model => model.id === reviewId));
 		const registered = routers();
 		// The source's last contributor left: it routes no new turn, and holds up no running one.
 		agent.setModelSources([source('daily'), source('review', true)]);
-		await waitForState(agent.models, models => !models.some(model => model.id === 'model-router:review'));
+		await waitForState(agent.models, models => !models.some(model => model.id === reviewId));
 		await agent.whenModelSourceIdle('routers/review', CancellationToken.None);
 
 		assert.deepStrictEqual({ registered, draining: routers() }, {
-			// The host's own `daily` keeps the name, so the client's copy is not listed.
-			registered: [['model-router:daily', 'On the host.', undefined], ['model-router:review', 'From a client.', 'routers/review']],
-			draining: [['model-router:daily', 'On the host.', undefined]],
+			// The client's `daily` does not take the id of the host's own `daily`.
+			registered: [['model-router:daily', 'On the host.', undefined], [dailyId, 'From a client.', 'routers/daily'], [reviewId, 'From a client.', 'routers/review']],
+			draining: [['model-router:daily', 'On the host.', undefined], [dailyId, 'From a client.', 'routers/daily']],
 		});
 	});
 

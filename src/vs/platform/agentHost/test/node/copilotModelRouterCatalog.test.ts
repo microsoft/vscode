@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { FileService } from '../../../files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, UserModelRouterSource, type IModelRouterFile, type IModelRouterSource } from '../../node/copilot/copilotModelRouterCatalog.js';
+import { CopilotModelRouterCatalog, describeSkippedModelRoutes, findModelRouter, modelRouterFileModelId, RegisteredModelRouterSource, UserModelRouterSource, type IModelRouterFile, type IModelRouterSource } from '../../node/copilot/copilotModelRouterCatalog.js';
 
 const router = (description: string) => `version: 1\ndescription: ${description}\nroutes:\n  - model: a\n    when: A.\n  - model: b\n    when: B.\n`;
 
@@ -73,6 +73,33 @@ suite('CopilotModelRouterCatalog', () => {
 		assert.deepStrictEqual({ settled: snapshot?.files.map(f => f.name), published: catalog.snapshot?.files.map(f => f.name) }, { settled: ['scan-2'], published: ['scan-2'] });
 		assert.strictEqual(findModelRouter(snapshot, URI.file('/chat'), 'model-router:scan-2')?.name, 'scan-2');
 		assert.strictEqual(findModelRouter(snapshot, URI.file('/chat'), 'claude-opus-5'), undefined);
+	});
+
+	test('routers that clients registered keep their own model ids beside a same-named router in the host\'s folders', async () => {
+		await write(agentsFolder, 'daily.model-router.yaml', router('On the host.'));
+		const registration = (id: string, description: string) => ({ id, format: 'code.visualstudio.com/model-router@1', definition: { fileName: 'daily.model-router.yaml', content: router(description) } });
+		const registered = new RegisteredModelRouterSource([registration('laptop/daily', 'From the laptop.'), registration('desktop/daily', 'From the desktop.')], new NullLogService());
+		const catalog = store.add(new CopilotModelRouterCatalog([new UserModelRouterSource([agentsFolder], home, fileService, new NullLogService()), registered], new NullLogService()));
+		const list = async () => ((await catalog.whenSettled())?.files ?? []).map(file => [modelRouterFileModelId(file), file.router?.description]);
+		const all = await list();
+		const desktopId = modelRouterFileModelId({ name: 'daily', modelSourceId: 'desktop/daily' });
+		// The laptop's router leaves: the desktop's keeps its id, and the laptop's id finds nothing.
+		registered.set([registration('desktop/daily', 'From the desktop.')]);
+		const afterLaptopLeft = await list();
+		const snapshot = catalog.snapshot;
+		assert.deepStrictEqual({
+			all: all.map(([, description]) => description),
+			distinctIds: new Set(all.map(([id]) => id)).size,
+			hostId: all[0][0],
+			afterLaptopLeft,
+			found: [findModelRouter(snapshot, URI.file('/chat'), desktopId)?.router?.description, findModelRouter(snapshot, URI.file('/chat'), all[1][0]!)?.router?.description],
+		}, {
+			all: ['On the host.', 'From the laptop.', 'From the desktop.'],
+			distinctIds: 3,
+			hostId: 'model-router:daily',
+			afterLaptopLeft: [['model-router:daily', 'On the host.'], [desktopId, 'From the desktop.']],
+			found: ['From the desktop.', undefined],
+		});
 	});
 
 	test('notices a router folder created after it started', async () => {
