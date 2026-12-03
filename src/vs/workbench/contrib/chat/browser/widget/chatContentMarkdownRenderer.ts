@@ -20,6 +20,7 @@ import product from '../../../../../platform/product/common/product.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { AGENT_HOST_SCHEME, getLocalAgentHostWindowSchemes } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AGENT_HOST_SESSION_LINK_SCHEME } from '../../../../../platform/agentHost/common/openSessionLink.js';
+import { AHP_CHAT_SCHEME } from '../../../../../platform/agentHost/common/state/sessionState.js';
 
 const trustedChatImageSources = new Map([
 	['raw.githubusercontent.com', '/'],
@@ -166,7 +167,7 @@ export function getChatMarkdownRenderOptions(options?: MarkdownRenderOptions): M
 				override: allowedChatMarkdownHtmlTags,
 			},
 			...options?.sanitizerConfig,
-			allowedLinkSchemes: { augment: [product.urlProtocol, 'copilot-skill', Schemas.vscodeBrowser, AGENT_HOST_SCHEME, AGENT_HOST_SESSION_LINK_SCHEME, ...getLocalAgentHostWindowSchemes()] },
+			allowedLinkSchemes: { augment: [product.urlProtocol, 'copilot-skill', Schemas.vscodeBrowser, AGENT_HOST_SCHEME, AGENT_HOST_SESSION_LINK_SCHEME, AHP_CHAT_SCHEME, ...getLocalAgentHostWindowSchemes()] },
 			remoteImageIsAllowed: uri => isRemoteImageAllowed(uri)
 				|| (uri.scheme === AGENT_HOST_SCHEME && options?.sanitizerConfig?.remoteImageIsAllowed?.(uri) === true),
 		}
@@ -196,7 +197,7 @@ export class ChatContentMarkdownRenderer implements IMarkdownRenderer {
 		if (!options.actionHandler) {
 			// Links open with the opener of the renderer's scope, such as of the window that shows the chat, not the global one.
 			const openerService = this.openerService;
-			options = { ...options, actionHandler: (link, markdownString) => openLinkFromMarkdown(openerService, link, markdownString.isTrusted) };
+			options = { ...options, actionHandler: (link, markdownString, event) => openLinkFromMarkdown(openerService, link, markdownString.isTrusted, undefined, event?.altKey) };
 		}
 
 		const mdWithBody: IMarkdownString = (markdown && markdown.supportHtml) ?

@@ -11,12 +11,14 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IAuxiliaryWindowService } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle } from '../../../services/layout/browser/layoutService.js';
+import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { DEFAULT_SCROLLBAR_SIZE, setGlobalDefaultScrollbarSize } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { COMPACT_NOTIFICATION_ROW_HEIGHT, DEFAULT_NOTIFICATION_ROW_HEIGHT, setNotificationRowHeight } from '../../../browser/parts/notifications/notificationsViewer.js';
 import { DEFAULT_PANE_HEADER_SIZE, setGlobalPaneHeaderSize } from '../../../../base/browser/ui/splitview/paneview.js';
 import { CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 import { LayoutDensityMenu } from '../../../browser/actions/layoutDensityActions.js';
+import { registerEdgeScrollbar } from './edgeScrollbar.js';
 
 /** Reduced scrollbar size (px) applied when Modern UI is on. */
 const MODERN_UI_SCROLLBAR_SIZE = 8;
@@ -34,6 +36,7 @@ import './media/keyboardFocusOnly.css';
 import './media/notificationsDialogs.css';
 import './media/padding.css';
 import './media/paneHeaders.css';
+import './sidebarColors.js';
 import './media/roundedCorners.css';
 import './media/sashHandles.css';
 import './media/shadows.css';
@@ -114,9 +117,11 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IAuxiliaryWindowService private readonly auxiliaryWindowService: IAuxiliaryWindowService,
+		@ILifecycleService private readonly lifecycleService: ILifecycleService,
 	) {
 		super();
 
+		this._register(registerEdgeScrollbar(this.layoutService.mainContainer));
 		this.layoutAffectingState = this.getLayoutAffectingState();
 
 		// A config change re-applies to every container (the global `update()`
@@ -136,9 +141,10 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 
 		// Apply the current selection to windows opened after startup (e.g.
 		// auxiliary windows). Subsequent config changes are handled by `update()`.
-		this._register(this.layoutService.onDidAddContainer(({ container }) => {
+		this._register(this.layoutService.onDidAddContainer(({ container, disposables }) => {
 			const enabled = this.isEnabled();
 			this.applyTo(container, enabled, enabled && this.isCompact(), enabled && this.useUppercaseViewHeaders());
+			disposables.add(registerEdgeScrollbar(container));
 		}));
 
 		this.update();
@@ -215,18 +221,21 @@ export class ModernUIContribution extends Disposable implements IWorkbenchContri
 	}
 
 	override dispose(): void {
-		// Remove the class this contribution added so it leaves no DOM state behind.
-		for (const container of this.layoutService.containers) {
-			container.classList.remove(MODERN_UI_CLASS);
-			container.classList.remove(MODERN_UI_COMPACT_CLASS);
-			container.classList.remove(MODERN_UI_TABS_CLASS);
-			container.classList.remove(CONNECTED_EDITOR_TABS_CLASS);
-			container.classList.remove(MODERN_UI_NOTIFICATIONS_DIALOGS_CLASS);
-			container.classList.remove(MODERN_UI_UPPERCASE_VIEW_HEADERS_CLASS);
+		// Remove the class this contribution added so it leaves no DOM state behind, but not as the window closes: restyling
+		// the workbench and laying out its notifications again would only delay closing it.
+		if (!this.lifecycleService.willShutdown) {
+			for (const container of this.layoutService.containers) {
+				container.classList.remove(MODERN_UI_CLASS);
+				container.classList.remove(MODERN_UI_COMPACT_CLASS);
+				container.classList.remove(MODERN_UI_TABS_CLASS);
+				container.classList.remove(CONNECTED_EDITOR_TABS_CLASS);
+				container.classList.remove(MODERN_UI_NOTIFICATIONS_DIALOGS_CLASS);
+				container.classList.remove(MODERN_UI_UPPERCASE_VIEW_HEADERS_CLASS);
+			}
+			setGlobalDefaultScrollbarSize(DEFAULT_SCROLLBAR_SIZE);
+			setNotificationRowHeight(DEFAULT_NOTIFICATION_ROW_HEIGHT);
+			setGlobalPaneHeaderSize(DEFAULT_PANE_HEADER_SIZE);
 		}
-		setGlobalDefaultScrollbarSize(DEFAULT_SCROLLBAR_SIZE);
-		setNotificationRowHeight(DEFAULT_NOTIFICATION_ROW_HEIGHT);
-		setGlobalPaneHeaderSize(DEFAULT_PANE_HEADER_SIZE);
 		super.dispose();
 	}
 }

@@ -3,14 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import assert from 'assert';
 import { parse, stringify } from '../../../../../base/common/marshalling.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { createStyleSheet } from '../../../../../base/browser/domStylesheets.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { constObservable, derived, IObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -33,6 +36,7 @@ import { ILifecycleService } from '../../../../../workbench/services/lifecycle/c
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { AccountPolicyGateState, AccountPolicyGateUnsatisfiedReason, IAccountPolicyGateInfo, IAccountPolicyGateService } from '../../../../../workbench/services/policies/common/accountPolicyService.js';
 import { IContentPart, IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { ChatWindowGrid, ChatWindowGridCell } from '../../../../../workbench/contrib/chatWindow/browser/chatWindowGrid.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -50,15 +54,15 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../workbench/services/sessions/browser/chatHostOpener.js';
 import { ChatInteractivity, IChat, ISession, ISessionChangeset, ISessionChangesetOperation, ISessionType, ISessionWorkspace, SessionChangesetOperationScope, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
-import { IMarkSessionReadOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestEndedEvent, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IMarkSessionReadOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestEndedEvent, ISessionChange, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionReplacedEvent } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionPaneContent } from '../../../../../workbench/services/sessions/common/sessionPane.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ChatEditorContent, IChatEditorComposer } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditorContent.js';
 import { CHAT_WINDOW_COMPOSERS_STORAGE_KEY } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatWindowComposer.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../common/chatWindows.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { SessionChangesEditorFileListContext } from '../../../../../workbench/contrib/sessions/common/changes.js';
-import { SessionChangesetOperationsContext } from '../../../changes/browser/changesActions.js';
+import { SessionChangesetOperationsContext } from '../../../../../workbench/contrib/sessionChanges/browser/changesEditorActions.js';
 import { ActiveSessionState, IChangesSessionObservables, IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
@@ -125,16 +129,21 @@ suite('Sessions chat window provider', () => {
 
 	/** `beforeProvider` sets up what the provider starts with, such as what it stored as the window last closed. */
 	/** With `realChatWindowService`, the chat window service is the actual one, without windows until a test adds them. */
-	function createProvider(store: DisposableStore, sessions: ISession[], beforeProvider?: (storage: TestStorageService) => void, options?: { readonly realChatWindowService?: boolean; readonly sizes?: Record<string, number> }) {
+	function createProvider(store: DisposableStore, sessions: ISession[], beforeProvider?: (storage: TestStorageService) => void, options?: { readonly realChatWindowService?: boolean; readonly sizes?: Record<string, number>; readonly gate?: IAccountPolicyGateInfo }) {
 		const events: string[] = [];
 		// The main window shows another session than those that move into it, such as one whose opening was cancelled
 		const mainWindowActiveSession = constObservable<ITestSessionWithChat | undefined>(undefined);
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
+		const onDidReplaceSession = store.add(new Emitter<ISessionReplacedEvent>());
+		/** How many times the chats looked their session up. */
+		const lookups = { count: 0 };
 		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
-		const configuration = new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true, [SIZE_CUSTOMIZATIONS_SETTING]: options?.sizes ?? {} });
+		const configuration = new TestConfigurationService({ [SIZE_CUSTOMIZATIONS_SETTING]: options?.sizes ?? {} });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const sentiment = observableValue<IChatSentiment>('sentiment', {});
 		const instantiationService = store.add(new TestInstantiationService());
+		// Created on first use, from the session providers stubbed by then
+		instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);
 		stubSessionHosts(instantiationService, store);
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(ISizeService, store.add(new WorkbenchSizeService(configuration, store.add(new NullLogService()))));
@@ -163,15 +172,28 @@ suite('Sessions chat window provider', () => {
 		instantiationService.stub(IChatEntitlementService, new class extends mock<IChatEntitlementService>() {
 			override readonly sentimentObs = sentiment as IObservable<IChatSentiment>;
 		}());
+		const onDidChangeGateInfo = store.add(new Emitter<IAccountPolicyGateInfo>());
+		const gate = new class extends mock<IAccountPolicyGateService>() {
+			override gateInfo: IAccountPolicyGateInfo = options?.gate ?? { state: AccountPolicyGateState.Inactive };
+			override readonly onDidChangeGateInfo = onDidChangeGateInfo.event;
+			set(info: IAccountPolicyGateInfo) { this.gateInfo = info; onDidChangeGateInfo.fire(info); }
+		}();
+		instantiationService.stub(IAccountPolicyGateService, gate);
 		const onDidAcceptNewSessionRequest = store.add(new Emitter<INewSessionRequestAcceptedEvent>());
 		const onDidEndNewSessionRequest = store.add(new Emitter<INewSessionRequestEndedEvent>());
 		const slots: (INewSessionDraftSlot & { readonly newSession: ISettableObservable<ISession | undefined> })[] = [];
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = onDidChangeSessions.event;
+			// The Agents window lists every session: its sessions change together as its listed ones do
+			override readonly onDidChangeSession: Event<readonly ISessionChange[]> = Event.map(onDidChangeSessions.event, e => [
+				...e.added.map(session => ({ session, kind: 'added' as const })),
+				...e.removed.map(session => ({ session, kind: 'removed' as const })),
+				...e.changed.map(session => ({ session, kind: 'changed' as const })),
+			]);
 			override readonly onDidAcceptNewSessionRequest = onDidAcceptNewSessionRequest.event;
 			override readonly onDidEndNewSessionRequest = onDidEndNewSessionRequest.event;
 			override readonly onDidReplaceNewDraftSession = Event.None;
-			override readonly onDidReplaceSession = Event.None;
+			override readonly onDidReplaceSession = onDidReplaceSession.event;
 			override getNewSessionTarget() { return undefined; }
 			override isNewSessionTargetAvailable() { return true; }
 			override getSessionTypesForFolder() { return [{ providerId: 'first-provider', sessionType: upcastPartial<ISessionType>({ id: 'first-type' }) }, { providerId: 'picked-provider', sessionType: upcastPartial<ISessionType>({ id: 'picked-type' }) }]; }
@@ -188,8 +210,10 @@ suite('Sessions chat window provider', () => {
 			override getSession(resource: URI) { return sessions.find(session => session.resource.toString() === resource.toString()); }
 			override getSessions() { return sessions; }
 			override getSessionForChatResource(resource: URI) {
+				lookups.count++;
 				for (const session of sessions) {
-					const chat = session.chats.get().find(candidate => candidate.resource.toString() === resource.toString());
+					// A chat is also found by a previous identity of its session, such as before a migration
+					const chat = session.chats.get().find(candidate => candidate.resource.toString() === resource.toString() || (candidate as { readonly previousResource?: URI }).previousResource?.toString() === resource.toString());
 					if (chat) {
 						return { session, chat };
 					}
@@ -265,9 +289,13 @@ suite('Sessions chat window provider', () => {
 		}());
 		// The changes of the session a window shows: a changeset with an operation on its files.
 		const operations = [upcastPartial<ISessionChangesetOperation>({ id: 'discard', label: 'Discard Changes', scopes: [SessionChangesetOperationScope.Resource] })];
+		const changesetObs = constObservable(upcastPartial<ISessionChangeset>({ id: 'uncommitted', operations: constObservable(operations) }));
 		instantiationService.stub(IChangesViewService, upcastPartial<IChangesViewService>({
 			getSessionChanges: () => upcastPartial<IChangesSessionObservables>({
-				changesetObs: constObservable(upcastPartial<ISessionChangeset>({ id: 'uncommitted', operations: constObservable(operations) })),
+				changesetObs: changesetObs,
+				operationsChangesetObs: changesetObs,
+				repositoriesObs: constObservable([]),
+				repositoryObs: constObservable(undefined),
 				changesetOperationsObs: constObservable(operations),
 				changesObs: constObservable([]),
 				changesetsLoadingObs: constObservable(false),
@@ -293,13 +321,14 @@ suite('Sessions chat window provider', () => {
 			},
 		}));
 		instantiationService.stub(IGitHubService, upcastPartial<IGitHubService>({
+			keepSessionPullRequestCurrent: () => Disposable.None,
 			getSessionPullRequest: () => upcastPartial<ReturnType<IGitHubService['getSessionPullRequest']>>({
 				pullRequestCIObs: constObservable(upcastPartial<GitHubPullRequestCIModel>({ checks: constObservable([]), requiredChecks: constObservable(undefined), fixRequested: observableValue('fixRequested', false) })),
 			}),
 		}));
 		beforeProvider?.(storage);
 		const provider = store.add(instantiationService.createInstance(SessionsChatWindowProvider));
-		return { provider, chatWindowService, editorParts, storage, events, window, titleBars, opening, slots, onDidAcceptNewSessionRequest, onDidEndNewSessionRequest, windowInstantiationService: store.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, store.add(new ContextKeyService(configuration))]))), onDidChangeSessions, sentiment, configuration, editorGroups, activeChat, chatHostOpenerService, visibleSessions };
+		return { provider, lookups, chatWindowService, editorParts, storage, events, window, titleBars, opening, slots, onDidAcceptNewSessionRequest, onDidEndNewSessionRequest, windowInstantiationService: store.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, store.add(new ContextKeyService(configuration))]))), onDidChangeSessions, onDidReplaceSession, sentiment, gate, configuration, editorGroups, activeChat, chatHostOpenerService, visibleSessions };
 	}
 
 	/** The window the chats show in: its active chat is `activeChat`. */
@@ -354,16 +383,33 @@ suite('Sessions chat window provider', () => {
 		});
 	});
 
+	test('a chat stays in the main window\'s grid until its window binds it, so that the editors of its session are there to move into the window; its window then keeps it out', async () => {
+		const store = disposables.add(new DisposableStore());
+		const session = createSession('session', [createChat('main')]);
+		const { provider, events, windowInstantiationService } = createProvider(store, [session]);
+
+		const content = (await provider.resolveContent(session.resource))!;
+		await content.resolveChat(session.resource);
+		const beforeBind = [...events];
+		const binding = store.add(content.bind!(window, windowInstantiationService));
+		const afterBind = [...events];
+		binding.dispose();
+		const afterUnbind = [...events];
+		content.dispose();
+
+		assert.deepStrictEqual({ beforeBind, afterBind, afterUnbind }, { beforeBind: [], afterBind: ['hide session /main'], afterUnbind: ['hide session /main'] });
+	});
+
 	test('another resource of a chat a window shows, such as its session\'s, resolves to the entry the window has of it, not to one of its own', async () => {
 		const store = disposables.add(new DisposableStore());
 		const session = createSession('session', [createChat('main')]);
-		const { provider, events } = createProvider(store, [session]);
+		const { provider } = createProvider(store, [session]);
 		const content = store.add((await provider.resolveContent(session.resource))!);
 		const shown = (await content.resolveChat(URI.parse('test:/main')))!;
 
 		const ofSession = await content.resolveChat(session.resource);
 
-		assert.deepStrictEqual({ same: ofSession === shown, events }, { same: true, events: ['hide session /main'] });
+		assert.deepStrictEqual({ same: ofSession === shown }, { same: true });
 	});
 
 	test('a session resolves to the chat its grid slot shows, unless the exact chat is asked for, which is its main chat', async () => {
@@ -398,6 +444,131 @@ suite('Sessions chat window provider', () => {
 		onDidChangeSessions.fire({ added: [], changed: [session], removed: [] });
 
 		assert.deepStrictEqual(ended, ['/archived', '/deleted']);
+	});
+
+	test('a chat leaves its window once its session is removed, such as deleted, also while the session\'s last state still lists it; not as its provider goes away, which removes nothing', async () => {
+		const store = disposables.add(new DisposableStore());
+		const session = createSession('session', [createChat('main')]);
+		const sessions = [session];
+		const { provider, onDidChangeSessions } = createProvider(store, sessions);
+		const content = store.add((await provider.resolveContent(session.resource))!);
+		const chat = (await content.resolveChat(URI.parse('test:/main')))!;
+		const ended: string[] = [];
+		store.add(chat.onDidEnd(() => ended.push('ended')));
+
+		// Its provider goes away, which hides its sessions, and comes back
+		sessions.length = 0;
+		onDidChangeSessions.fire({ added: [], changed: [], removed: [] });
+		sessions.push(session);
+		onDidChangeSessions.fire({ added: [session], changed: [], removed: [] });
+		const afterProviderReturned = [...ended];
+		// It is deleted, while its last state still lists the chat
+		sessions.length = 0;
+		onDidChangeSessions.fire({ added: [], changed: [], removed: [session] });
+
+		assert.deepStrictEqual({ afterProviderReturned, afterRemoved: ended }, { afterProviderReturned: [], afterRemoved: ['ended'] });
+	});
+
+	test('a chat whose session its provider replaces, as it registers again, keeps showing until the replacement lists it, and ends once the replacement is archived', async () => {
+		const store = disposables.add(new DisposableStore());
+		const session = createSession('session', [createChat('main'), createChat('peer')]);
+		const sessions = [session];
+		const { provider, onDidChangeSessions } = createProvider(store, sessions);
+		const content = store.add((await provider.resolveContent(session.resource))!);
+		const chat = asWindowChat((await content.resolveChat(URI.parse('test:/peer')))!);
+		const ended: string[] = [];
+		store.add(chat.onDidEnd(() => ended.push('ended')));
+
+		// The replacement does not list the chat yet, such as a chat its session's chats publish later
+		const isArchived = observableValue('archived', false);
+		const replacement = Object.assign(createSession('session', [createChat('main')]), { isArchived });
+		sessions[0] = replacement;
+		onDidChangeSessions.fire({ added: [replacement], changed: [], removed: [] });
+		const whileReplacing = { showsOriginal: chat.session.get() === session, ended: ended.length };
+		isArchived.set(true, undefined);
+
+		assert.deepStrictEqual({ whileReplacing, ended }, { whileReplacing: { showsOriginal: true, ended: 0 }, ended: ['ended'] });
+	});
+
+	test('a chat whose session is replaced by one with another ID, such as one handed off to another connection of its host and back, follows to the chat of the replacement that continues it rather than ending as the session is removed', async () => {
+		const store = disposables.add(new DisposableStore());
+		const local = createSession('local', [createChat('local-main'), createChat('local-peer')]);
+		const sessions = [local];
+		const { provider, onDidChangeSessions, onDidReplaceSession } = createProvider(store, sessions);
+		const content = store.add((await provider.resolveContent(local.resource))!);
+		const peer = asWindowChat((await content.resolveChat(URI.parse('test:/local-peer')))!);
+		const main = asWindowChat((await content.resolveChat(URI.parse('test:/local-main')))!);
+		const ended: string[] = [];
+		store.add(peer.onDidEnd(() => ended.push('peer')));
+		store.add(main.onDidEnd(() => ended.push('main')));
+		// The management service announces a replacement before it removes the session that was replaced
+		const replace = (from: ISession, to: ISession, chats: [string, string][]) => {
+			sessions[0] = to;
+			onDidReplaceSession.fire({ from, to, chats: new ResourceMap<URI>(chats.map(([source, target]): [URI, URI] => [URI.parse(`test:/${source}`), URI.parse(`test:/${target}`)])) });
+			onDidChangeSessions.fire({ added: [], changed: [to], removed: [from] });
+		};
+		const shown = () => ({ peer: peer.chat.get().path, peerSession: peer.session.get()?.sessionId, main: main.chat.get().path, mainSession: main.session.get()?.sessionId });
+
+		const relay = createSession('relay', [createChat('relay-main'), createChat('relay-peer')]);
+		replace(local, relay, [['local-peer', 'relay-peer']]);
+		const handedOff = shown();
+		const resolvesToEntry = await content.resolveChat(URI.parse('test:/relay-peer')) === peer;
+		const returned = createSession('local-again', [createChat('local-main'), createChat('local-peer')]);
+		replace(relay, returned, [['relay-peer', 'local-peer']]);
+
+		assert.deepStrictEqual({ handedOff, resolvesToEntry, returned: shown(), ended }, {
+			handedOff: { peer: '/relay-peer', peerSession: 'relay', main: '/relay-main', mainSession: 'relay' },
+			resolvesToEntry: true,
+			returned: { peer: '/local-peer', peerSession: 'local-again', main: '/local-main', mainSession: 'local-again' },
+			ended: [],
+		});
+	});
+
+	test('a chat that knows its session looks it up again only as sessions are added or removed, not as sessions change, such as while they stream', async () => {
+		const store = disposables.add(new DisposableStore());
+		const session = createSession('session', [createChat('main')]);
+		const other = createSession('other', [createChat('other-main')]);
+		const sessions = [session, other];
+		const { provider, onDidChangeSessions, lookups } = createProvider(store, sessions);
+		const content = store.add((await provider.resolveContent(session.resource))!);
+		await content.resolveChat(URI.parse('test:/main'));
+		const before = lookups.count;
+
+		for (let index = 0; index < 5; index++) {
+			onDidChangeSessions.fire({ added: [], changed: [other, session], removed: [] });
+		}
+		const afterChanges = lookups.count - before;
+		onDidChangeSessions.fire({ added: [createSession('added', [createChat('added-main')])], changed: [], removed: [] });
+		const afterAdded = lookups.count - before;
+		// Sessions added together, such as as a provider registers, are looked up once
+		onDidChangeSessions.fire({ added: ['a', 'b', 'c'].map(id => createSession(id, [createChat(`${id}-main`)])), changed: [], removed: [] });
+
+		assert.deepStrictEqual({ afterChanges, afterAdded, afterBatch: lookups.count - before }, { afterChanges: 0, afterAdded: 1, afterBatch: 2 });
+	});
+
+	test('a chat follows its session as it is replaced by another object with the same ID, such as a pending session that is committed, which comes as a change, also after it is announced as a replacement', async () => {
+		const store = disposables.add(new DisposableStore());
+		const follows = async (announced: boolean) => {
+			const pending = createSession('session', [createChat('main')]);
+			const sessions = [pending];
+			const { provider, onDidChangeSessions, onDidReplaceSession } = createProvider(store, sessions);
+			const content = store.add((await provider.resolveContent(pending.resource))!);
+			const chat = asWindowChat((await content.resolveChat(URI.parse('test:/main')))!);
+			const before = chat.session.get() === pending;
+
+			const committed = createSession('session', [createChat('main')]);
+			sessions[0] = committed;
+			if (announced) {
+				onDidReplaceSession.fire({ from: pending, to: committed });
+			}
+			onDidChangeSessions.fire({ added: [], changed: [committed], removed: [] });
+			return { before, after: chat.session.get() === committed };
+		};
+
+		assert.deepStrictEqual({ changed: await follows(false), announced: await follows(true) }, {
+			changed: { before: true, after: true },
+			announced: { before: true, after: true },
+		});
 	});
 
 	test('a chat is read once it shows: while it is the active chat of its window, also of a window without focus, and its editor shows it; a chat marked unread stays unread until its next turn ends, which marks it read while it shows', async () => {
@@ -574,9 +745,10 @@ suite('Sessions chat window provider', () => {
 		const from = Object.assign(createSession('from', fromChats.get()), { chats: fromChats, dispose: () => disposed.push('from') });
 		const to = Object.assign(createSession('to', toChats.get()), { chats: toChats, dispose: () => disposed.push('to') });
 		const sessions = [from, to];
-		const { provider, events, onDidChangeSessions } = createProvider(store, sessions);
+		const { provider, events, onDidChangeSessions, windowInstantiationService } = createProvider(store, sessions);
 		const content = (await provider.resolveContent(URI.parse('test:/moved')))!;
 		const chat = asWindowChat((await content.resolveChat(URI.parse('test:/moved')))!);
+		store.add(content.bind!(window, windowInstantiationService));
 		const before = chat.session.get() === from;
 
 		transaction(tx => {
@@ -679,7 +851,7 @@ suite('Sessions chat window provider', () => {
 		assert.deepStrictEqual({ withTab, alone }, { withTab: { name: 'main', cannotClose: true }, alone: false });
 	});
 
-	test('a chat window restores while its chat is there, and forgets the chats of removed sessions; it restores only while enabled and AI features show', async () => {
+	test('a chat window restores while its chat is there, and forgets the chats of removed sessions; it restores only while AI features show', async () => {
 		const store = disposables.add(new DisposableStore());
 		const session = createSession('session', [createChat('main'), createChat('archived', true)]);
 		const { provider, onDidChangeSessions, sentiment } = createProvider(store, [session]);
@@ -698,6 +870,44 @@ suite('Sessions chat window provider', () => {
 			hidden: false,
 			removed: [['/session', '/main', '/archived']],
 		});
+	});
+
+	test('a stored chat window stays stored, without opening, while the account policy gate restricts the Agents window, also while its policy resolves, and restores once the gate permits it', async () => {
+		const store = disposables.add(new DisposableStore());
+		const { provider, windowInstantiationService, gate } = createProvider(store, [createSession('session', [createChat('main')])], storage => {
+			storage.store(OPEN_CHAT_WINDOWS_STORAGE_KEY, JSON.stringify([{ chat: 'test:/main' }]), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		}, { gate: { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.PolicyNotResolved } });
+		const opened: string[] = [];
+		const finished = new DeferredPromise<void>();
+		store.add(windowInstantiationService.createInstance(ChatWindowsRestoration, {
+			provider: constObservable(upcastPartial<IChatWindowProvider>({
+				restoreEnabled: provider.restoreEnabled,
+				onDidRemoveChats: provider.onDidRemoveChats,
+				canRestore: chat => provider.canRestore(chat),
+				canonicalChatOf: chat => provider.canonicalChatOf(chat),
+				didFinishRestore: claimed => { provider.didFinishRestore(claimed); finished.complete(); },
+			})),
+			windows: constObservable<readonly IChatWindow[]>([]),
+			open: async chat => { opened.push(chat.toString()); throw new Error('The window failed to open'); },
+			terminalsShown: () => false,
+			chatPart: () => undefined,
+			createdParts: () => [],
+		}));
+
+		const states: { readonly enabled: boolean; readonly opened: string[] }[] = [];
+		for (const info of [{ state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved }, { state: AccountPolicyGateState.Satisfied }]) {
+			await timeout(0);
+			states.push({ enabled: provider.restoreEnabled.get(), opened: [...opened] });
+			gate.set(info);
+		}
+		await finished.p;
+		states.push({ enabled: provider.restoreEnabled.get(), opened: [...opened] });
+
+		assert.deepStrictEqual(states, [
+			{ enabled: false, opened: [] },
+			{ enabled: false, opened: [] },
+			{ enabled: true, opened: ['test:/main'] },
+		]);
 	});
 
 	test('the main part of a chat window follows the tabs setting, with none showing one tab so that its actions show, and arranges no groups on a double click', () => {
@@ -1296,6 +1506,16 @@ suite('Sessions chat window provider', () => {
 			afterRestore: '/main',
 			resolvedAfterRestore: '/main',
 		});
+	});
+
+	test('a stored chat by a previous identity of its session opens as the chat by its current resource, also when its window failed before resolving it, so that restoration retires the stored alias', () => {
+		const store = disposables.add(new DisposableStore());
+		const peer = Object.assign(createChat('peer'), { previousResource: URI.parse('test:/legacy-peer') });
+		const session = createSession('session', [createChat('main'), peer]);
+		const { provider } = createProvider(store, [session]);
+		const canonical = (resource: string) => provider.canonicalChatOf(URI.parse(resource))?.path;
+
+		assert.deepStrictEqual({ alias: canonical('test:/legacy-peer'), current: canonical('test:/peer'), session: canonical('test:/session') }, { alias: '/peer', current: undefined, session: '/main' });
 	});
 
 	test('chat windows that failed to open are retired once the chats their stored chats open as show, a composer whose send started its session as that session\'s main chat and a session stored as such as its main chat, and closing those does not bring them back; an unsent composer beside them stays stored', async () => {

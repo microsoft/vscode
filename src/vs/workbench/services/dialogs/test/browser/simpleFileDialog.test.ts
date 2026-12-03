@@ -8,7 +8,6 @@ import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { posix, win32 } from '../../../../../base/common/path.js';
-import { OperatingSystem } from '../../../../../base/common/platform.js';
 import * as resources from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -209,14 +208,21 @@ suite('SimpleFileDialog', () => {
 			});
 		});
 
-		test('allows multiple folders when folder selection is enabled', async () => {
-			const anotherFolder = resources.joinPath(root, 'another');
-			await fileService.createFolder(anotherFolder);
+		test('folder pickers stay single-select so folder rows navigate', async () => {
 			const { picker, result } = await openDialog({ canSelectFolders: true });
-			picker.selectedItems = picker.items.filter(item => item.isFolder && item.pickable);
+			const folder = picker.items.find(item => resources.isEqual(resources.removeTrailingPathSeparator(item.uri), childFolder));
+			assert.ok(folder);
+			picker.activeItems = [folder];
 			picker.accept();
+			await timeout(0);
+			const navigated = picker.value;
+			picker.hide();
 
-			assert.deepStrictEqual((await result)?.map(uri => uri.path), [anotherFolder.path, childFolder.path]);
+			assert.deepStrictEqual({ canSelectMany: picker.canSelectMany, navigated, result: await result }, {
+				canSelectMany: false,
+				navigated: '/root/child/',
+				result: undefined,
+			});
 		});
 
 		test('save dialogs remain single-select', async () => {
@@ -483,10 +489,6 @@ suite('SimpleFileDialog', () => {
 				},
 			},
 			pathService: {
-				getOperatingSystem: async (uri: URI) => {
-					semanticRequests.push(`os:${uri.toString()}`);
-					return OperatingSystem.Windows;
-				},
 				getPath: async (uri: URI) => {
 					semanticRequests.push(`path:${uri.toString()}`);
 					return win32;
@@ -534,7 +536,6 @@ suite('SimpleFileDialog', () => {
 			separator: '\\',
 			isWindows: true,
 			semanticRequests: [
-				'os:vscode-agent-host://windows-host/',
 				'path:vscode-agent-host://windows-host/',
 			],
 		});
@@ -552,7 +553,6 @@ suite('SimpleFileDialog', () => {
 				},
 			},
 			pathService: {
-				getOperatingSystem: async () => OperatingSystem.Linux,
 				getPath: async () => posix,
 			},
 		}) as unknown as {
@@ -585,7 +585,6 @@ suite('SimpleFileDialog', () => {
 				},
 			},
 			pathService: {
-				getOperatingSystem: async () => undefined,
 				getPath: async () => undefined,
 			},
 		}) as unknown as {

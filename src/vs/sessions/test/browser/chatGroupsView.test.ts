@@ -24,8 +24,8 @@ import { IContextKeyService } from '../../../platform/contextkey/common/contextk
 import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../platform/actions/common/actions.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
-import { ICommandService } from '../../../platform/commands/common/commands.js';
-import { CLOSE_CHAT_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
+import { CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LocalSelectionTransfer } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ColorScheme } from '../../../platform/theme/common/theme.js';
@@ -60,7 +60,9 @@ import { ISessionsManagementService } from '../../../workbench/contrib/sessions/
 import { ITestSessionWithChat, LegacyFakePaneState, testPaneContentOf } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionsProvider } from '../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import '../../browser/media/workbench.css';
-import { ISessionHost, SessionHostKind } from '../../../workbench/services/sessions/browser/sessionHost.js';
+// eslint-disable-next-line local/code-import-patterns -- Registers the Close Others command the test runs against the real chat groups.
+import '../../contrib/sessions/browser/sessionsActions.js';
+import { ISessionHost, ISessionHostService, SessionHostKind } from '../../../workbench/services/sessions/browser/sessionHost.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
 import { ISessionPaneContent } from '../../../workbench/services/sessions/common/sessionPane.js';
 
@@ -390,11 +392,11 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, tabsReplaceHea
 }
 
 function readBanner(view: ChatGroupsView): { readonly visible: boolean; readonly message: string | undefined; readonly action: string | undefined } {
-	const banner = view.element.querySelector<HTMLElement>('.session-readonly-banner');
+	const banner = view.element.querySelector<HTMLElement>('.chat-readonly-banner');
 	return {
 		visible: !banner?.classList.contains('hidden'),
-		message: banner?.querySelector('.session-readonly-banner-text')?.textContent ?? undefined,
-		action: banner?.querySelector('.session-readonly-banner-action:not([hidden]) .monaco-link')?.textContent ?? undefined,
+		message: banner?.querySelector('.chat-readonly-banner-text')?.textContent ?? undefined,
+		action: banner?.querySelector('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.textContent ?? undefined,
 	};
 }
 
@@ -2346,6 +2348,31 @@ suite('Sessions - ChatGroupsView', () => {
 				groupActiveChat: main.resource.toString(),
 			});
 		});
+
+		test(`Close Others keeps the chat of the tab selected instead of restoring the owning chat of the closed active ${originKind}`, async () => {
+			const { instantiationService, sessionsService, view } = createHarness(disposables);
+			const main = createChat('main');
+			const child = createChat('child', SessionStatus.Completed, main.resource, originKind);
+			const kept = createChat('kept');
+			const session = new TestActiveSession([main, child, kept]);
+			view.setSession(paneContent(view, session), options);
+			await sessionsService.openChat(session, child.resource);
+			const host = instantiationService.get(ISessionHost);
+			instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({ getHost: id => id === host.id ? host : undefined }));
+
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(CLOSE_OTHER_CHATS_COMMAND_ID)!.handler(accessor, session, kept, host.commandContext, [main, child, kept]));
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				closedChats: sessionsService.closedChats,
+				sessionActiveChat: session.activeChat.get().resource.toString(),
+				groupActiveChat: view['_activeGroup']?.activeResourceId.get(),
+			}, {
+				closedChats: [main.resource.toString(), child.resource.toString()],
+				sessionActiveChat: kept.resource.toString(),
+				groupActiveChat: kept.resource.toString(),
+			});
+		});
 	}
 
 	test('reopening a manually moved subagent preserves its group', async () => {
@@ -2573,8 +2600,8 @@ suite('Sessions - ChatGroupsView', () => {
 		};
 		current.historyStatus.set(failure, undefined);
 		const failed = readBanner(view);
-		const announcement = view.element.querySelector('.session-readonly-banner-announcement')?.textContent;
-		const link = view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')!;
+		const announcement = view.element.querySelector('.chat-readonly-banner-announcement')?.textContent;
+		const link = view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')!;
 		link.focus();
 		link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 		link.click();
@@ -2586,7 +2613,7 @@ suite('Sessions - ChatGroupsView', () => {
 		assert.deepStrictEqual({
 			quiet, failed, announcement, refreshing,
 			connectionAction: readBanner(view).action !== 'Refresh',
-			bannerCount: view.element.querySelectorAll('.session-readonly-banner:not(.hidden)').length,
+			bannerCount: view.element.querySelectorAll('.chat-readonly-banner:not(.hidden)').length,
 			connectCalls: provider.connectCalls,
 		}, {
 			quiet: false,
@@ -2611,7 +2638,7 @@ suite('Sessions - ChatGroupsView', () => {
 			action: { label: 'Refresh', run: async () => { } },
 		}, undefined);
 		const whileArchived = readBanner(view);
-		const actions = [...view.element.querySelectorAll('.session-readonly-banner-action:not([hidden]) a')].map(link => link.textContent);
+		const actions = [...view.element.querySelectorAll('.chat-readonly-banner-action:not([hidden]) a')].map(link => link.textContent);
 		transaction(tx => {
 			session.isArchived.set(false, tx);
 			chat.interactivity.set(ChatInteractivity.DraftOnly, tx);
@@ -2664,14 +2691,14 @@ suite('Sessions - ChatGroupsView', () => {
 			const quiet = readBanner(view).visible;
 			current.onInput?.();
 			const afterInput = readBanner(view);
-			const link = view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')!;
+			const link = view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')!;
 			link.focus();
 			link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 			link.click();
 			const reopening = {
 				banner: readBanner(view),
-				progressIcon: !!view.element.querySelector('.session-readonly-banner-icon .codicon-sync'),
-				announcement: view.element.querySelector('.session-readonly-banner-announcement')?.textContent,
+				progressIcon: !!view.element.querySelector('.chat-readonly-banner-icon .codicon-sync'),
+				announcement: view.element.querySelector('.chat-readonly-banner-announcement')?.textContent,
 				blocked: current.isInputBlocked.get(),
 			};
 			await pending.complete(false);
@@ -2679,7 +2706,7 @@ suite('Sessions - ChatGroupsView', () => {
 			current.onInput?.();
 			const failedAgain = readBanner(view);
 			pending = new DeferredPromise<boolean>();
-			view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')!.click();
+			view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')!.click();
 			await pending.complete(true);
 			await timeout(0);
 			assert.deepStrictEqual({
@@ -2800,7 +2827,7 @@ suite('Sessions - ChatGroupsView', () => {
 		chatViewFactory.views[chatViewFactory.views.length - 1].hasVisibleTranscriptContent.set(true, undefined);
 		const hostNotRunning = readBanner(view);
 
-		view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')?.click();
+		view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.click();
 		remoteConnectionStatus.set({ kind: 'disconnected', reason: SessionRemoteConnectionFailureReason.Unknown }, undefined);
 
 		assert.deepStrictEqual({
@@ -3119,7 +3146,7 @@ suite('Sessions - ChatGroupsView', () => {
 			recovery: readRemoteHostUnavailableState(view).visible,
 		};
 		provider.connectGate = undefined;
-		view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')?.click();
+		view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.click();
 		await timeout(0);
 
 		assert.deepStrictEqual({ failed, connects: provider.connectCalls }, {
@@ -3581,7 +3608,7 @@ suite('Sessions - ChatGroupsView', () => {
 
 		view.setSession(paneContent(view, session), options);
 		const banner = readBanner(view);
-		view.element.querySelector<HTMLElement>('.session-readonly-banner-action .monaco-link')?.click();
+		view.element.querySelector<HTMLElement>('.chat-readonly-banner-action .monaco-link')?.click();
 
 		assert.deepStrictEqual({ banner, commands }, {
 			banner: { visible: true, message: 'Archived sessions are read-only.', action: 'Unarchive' },
@@ -3682,7 +3709,7 @@ suite('Sessions - ChatGroupsView', () => {
 
 			await timeout(5_500);
 			const banner = readBanner(view);
-			view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')?.click();
+			view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.click();
 
 			assert.deepStrictEqual({ banner, reconnectNowCalls: provider.reconnectNowCalls }, {
 				banner: { visible: true, message: 'Reconnecting to WSL: Ubuntu in 7s', action: 'Try Now' },

@@ -8,8 +8,8 @@ import { isArrayOf, isString } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { ArtifactAutomationOption } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { FragmentState, PullRequestCheck, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
-import { isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
+import { FragmentState, PullRequestCheck, PullRequestMergeability, PullRequestReview, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
+import { getLatestPullRequestReviews, isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState, PullRequestCheckState, toMissingRequiredCheck, toUnreportedCheckSuiteCheck } from '../../github/common/pullRequestRequiredChecks.js';
 import { deriveGitHubEndpoints } from '../../github/common/githubEndpoints.js';
 
@@ -21,31 +21,38 @@ export const gitHubPullRequestArtifactOptions: readonly ArtifactAutomationOption
 	{
 		id: 'addressReviews', kind: 'boolean', defaultValue: false, actionIds: ['addressReviews'], maxAttempts: 3,
 		label: localize('prArtifact.autoReviews', "Automatically Address Reviews"),
-		description: localize('prArtifact.autoReviews.description', "Address unresolved review threads from repository collaborators and Copilot, then commit and push the repairs."),
+		description: localize('prArtifact.autoReviews.description', "When collaborators or Copilot leave review comments, the agent addresses them and pushes the changes."),
 	},
 	{
 		id: 'fixCI', kind: 'boolean', defaultValue: false, actionIds: ['fixCI'], maxAttempts: 3,
 		label: localize('prArtifact.autoCI', "Automatically Fix CI"),
-		description: localize('prArtifact.autoCI.description', "Repair failing required checks, including the jobs a required check waits for, then commit and push the repairs. When the base branch requires no checks, every check counts."),
+		description: localize('prArtifact.autoCI.description', "When required checks fail, the agent fixes the failures and pushes the changes."),
 	},
 	{
 		id: 'resolveConflicts', kind: 'boolean', defaultValue: false, actionIds: ['resolveConflicts'], maxAttempts: 3,
 		label: localize('prArtifact.autoConflicts', "Automatically Update Branch"),
-		description: localize('prArtifact.autoConflicts.description', "Resolve merge conflicts or update a behind branch, then commit and push the changes."),
+		description: localize('prArtifact.autoConflicts.description', "When the branch has merge conflicts or falls behind, the agent updates it and pushes the changes."),
 	},
 	{
 		id: 'markReady', kind: 'boolean', defaultValue: false, actionIds: ['markReady'], maxAttempts: 1,
 		label: localize('prArtifact.autoReady', "Automatically Mark Ready"),
-		description: localize('prArtifact.autoReady.description', "Mark the draft ready when required checks pass and no qualifying unresolved review threads remain. The check-exclusion setting applies only to this action."),
+		description: localize('prArtifact.autoReady.description', "When required checks pass and review comments are resolved, the draft is marked ready for review."),
 	},
 	{
 		id: 'merge', kind: 'enum', defaultValue: 'never', disabledValue: 'never', actionIds: ['merge'], maxAttempts: 1,
 		label: localize('prArtifact.autoMerge', "Merge Automatically When Ready"),
-		description: localize('prArtifact.autoMerge.description', "Merge when every required check passes, qualifying review threads are resolved, and GitHub permits it."),
+		description: localize('prArtifact.autoMerge.description', "When required checks pass, review comments are resolved, and GitHub allows it, the pull request is merged. This is separate from GitHub's native auto-merge."),
+		// From least to most permissive, as they are shown side by side.
 		choices: [
 			{ value: 'never', label: localize('prArtifact.mergeOff', "Off") },
-			{ value: 'always', label: localize('prArtifact.mergeAlways', "Always") },
-			{ value: 'ifUnchanged', label: localize('prArtifact.mergeUnchanged', "When No Changes Were Made") },
+			{
+				value: 'ifUnchanged', label: localize('prArtifact.mergeUnchanged', "When Not Changed"),
+				description: localize('prArtifact.mergeUnchanged.description', "Merges only if Autopilot has not changed the pull request. If a repair changes it, automatic merging turns off so you can review the changes."),
+			},
+			{
+				value: 'always', label: localize('prArtifact.mergeOn', "On"),
+				description: localize('prArtifact.mergeAlways.description', "Merges when ready, even after Autopilot has changed the pull request."),
+			},
 		],
 	},
 ];
@@ -85,6 +92,19 @@ export function isCurrentPullRequestFragment<T>(fragment: FragmentState<T>, head
 
 export function getPullRequestArtifactThreads(snapshot: PullRequestSnapshot): readonly PullRequestReviewThread[] {
 	return snapshot.reviewThreads.value?.filter(thread => !thread.isResolved && thread.comments.some(comment => isPullRequestFeedbackAuthor(comment.author))) ?? [];
+}
+
+/**
+ * The reviews in effect from collaborators: approvals count only for the pull request's latest commit, while change
+ * requests stay in effect until their reviewer approves or they are dismissed, like on GitHub.
+ */
+export function getPullRequestArtifactReviews(snapshot: PullRequestSnapshot): { readonly approved: readonly PullRequestReview[]; readonly changesRequested: readonly PullRequestReview[] } {
+	const headSha = snapshot.core.value?.headSha;
+	const reviews = getLatestPullRequestReviews(snapshot.submittedReviews.value).filter(review => isPullRequestFeedbackAuthor(review.author));
+	return {
+		approved: reviews.filter(review => review.state.toUpperCase() === 'APPROVED' && !!headSha && review.commitId === headSha),
+		changesRequested: reviews.filter(review => review.state.toUpperCase() === 'CHANGES_REQUESTED'),
+	};
 }
 
 export function getPullRequestArtifactChecks(snapshot: PullRequestSnapshot): readonly PullRequestCheck[] {
@@ -147,13 +167,36 @@ export function isPullRequestArtifactMergeable(snapshot: PullRequestSnapshot, au
 	}
 	const mergeability = snapshot.mergeability.value;
 	if (!mergeability.viewerCanMerge || mergeability.mergeable !== 'MERGEABLE' || !mergeability.queueRequirementKnown
-		|| !['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(mergeability.mergeStateStatus ?? '')
+		|| !isPullRequestArtifactMergeStateReady(snapshot, mergeability)
 		|| mergeability.reviewDecision === 'CHANGES_REQUESTED'
 		|| mergeability.mergeQueueEntryId || mergeability.autoMergeEnabled) {
 		return false;
 	}
 	return !automatic || (isCurrentPullRequestFragment(snapshot.reviewThreads)
 		&& getPullRequestArtifactThreads(snapshot).length === 0 && arePullRequestArtifactChecksReady(snapshot));
+}
+
+/**
+ * Whether GitHub's merge state permits merging the pull request, or adding it to the merge queue its base branch
+ * requires. Such a branch blocks direct merges, so GitHub reports a pull request that is ready for the queue as
+ * `BLOCKED`, the same as one that still lacks a required review, check or conversation resolution. Those are then
+ * confirmed directly: the checks only once the base branch's required checks are known, since a required check that
+ * never reported is otherwise missed, and every conversation must be resolved, whoever started it, since the branch's
+ * protection may require that without the host being able to read it.
+ */
+function isPullRequestArtifactMergeStateReady(snapshot: PullRequestSnapshot, mergeability: PullRequestMergeability): boolean {
+	switch (mergeability.mergeStateStatus) {
+		case 'CLEAN':
+		case 'HAS_HOOKS':
+		case 'UNSTABLE':
+			return true;
+		case 'BLOCKED':
+			return mergeability.mergeQueueRequired && mergeability.reviewDecision !== 'REVIEW_REQUIRED'
+				&& arePullRequestArtifactChecksReady(snapshot) && snapshot.checks.value?.requiredContexts !== undefined
+				&& isCurrentPullRequestFragment(snapshot.reviewThreads) && snapshot.reviewThreads.value.every(thread => thread.isResolved);
+		default:
+			return false;
+	}
 }
 
 export interface GitHubPullRequestArtifactWorkspaceSettings {

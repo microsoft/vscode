@@ -17,7 +17,6 @@ import { INewSessionInAgentsWindowOptions } from '../../../chat/common/chatSessi
 import { Menus } from '../menus.js';
 import { resolveDevContainerSourceWorkspace } from '../openInVSCodeUtils.js';
 import { isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
-import { SessionsListRearrangeContext } from '../../common/contextkeys.js';
 import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { ISessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
@@ -28,6 +27,7 @@ import { WindowCanvasInput, IWindowCanvasService } from '../windowCanvas.js';
 import { ICreateNewSessionOptions, inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
 import { INewSessionComposerService } from '../newSessionComposerService.js';
+import { ISessionDraftsService } from '../sessionDraftsService.js';
 import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
 
 /** The folder, provider and agent a new session inherits ({@link getInheritedNewSessionTarget}). */
@@ -86,10 +86,9 @@ export class NewChatInSessionsWindowAction extends Action2 {
 			},
 			menu: [
 				{
-					id: Menus.SidebarSessionsHeader,
-					group: 'navigation',
+					id: Menus.SidebarSessionsNew,
+					group: '1_new',
 					order: 0,
-					when: SessionsListRearrangeContext.negate(),
 				},
 			]
 		});
@@ -111,6 +110,9 @@ export class NewChatInSessionsWindowAction extends Action2 {
 		// New sessions open in the main window, from the session it shows.
 		const mainWindowHost = getMainWindowHost(accessor.get(ISessionHostService));
 		const activeSession = mainWindowHost.session.get();
+		if (!options?.toSide) {
+			accessor.get(ISessionDraftsService).stowAndClear();
+		}
 		const sendPrompt = (): void => {
 			if (!options?.prompt) {
 				return;

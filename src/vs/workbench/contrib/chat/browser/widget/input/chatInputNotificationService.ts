@@ -126,12 +126,19 @@ export interface IChatInputNotificationSetOptions {
 
 export interface IChatInputNotification {
 	readonly id: string;
+	/** Optional setup guidance appears between the first request and its response rather than in the composer. */
+	readonly placement?: 'transcript';
 	/** Targets one input instance, including when several inputs show the same session. */
 	readonly inputUri?: URI;
 	readonly telemetryId?: string;
 	readonly severity: ChatInputNotificationSeverity;
 	/** Optional header icon. Defaults to the severity icon. */
 	readonly icon?: ThemeIcon;
+	/**
+	 * Shows only the description, as a line of text, without the icon and the message, which still names the
+	 * notification for assistive technology. Such a notification can be neither dismissed nor muted.
+	 */
+	readonly plain?: boolean;
 	readonly message: string | IMarkdownString;
 	/** What assistive technology reads and hears when the message changes too often to announce, e.g. a countdown. Defaults to the message. */
 	readonly ariaMessage?: string;

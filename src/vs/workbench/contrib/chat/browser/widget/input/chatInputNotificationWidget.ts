@@ -102,6 +102,7 @@ export interface IChatInputNotificationModelSelection {
 
 /** Input-local capabilities used to filter and execute semantic notification actions. */
 export interface IChatInputNotificationDelegate {
+	readonly placement?: 'transcript';
 	readonly hostVisible?: IObservable<boolean>;
 	readonly inputUri?: URI;
 	readonly modelTargetChatSessionType?: IObservable<string | undefined>;
@@ -203,6 +204,9 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 			dismissible: false,
 			autoDismissOnMessage: false,
 		} : this._notificationService.getActiveNotification(candidate => {
+			if (candidate.placement !== this._delegate?.placement) {
+				return false;
+			}
 			const body = this._resolveBody(candidate);
 			if (body) {
 				bodies.set(candidate.id, body);
@@ -225,7 +229,7 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 		this._contentDisposables.clear();
 		this._rendered = undefined;
 		dom.clearNode(this.domNode);
-		this.domNode.classList.remove(...Object.values(severityToClass));
+		this.domNode.classList.remove(...Object.values(severityToClass), 'plain');
 
 		this._currentNotification = body ? notification : undefined;
 		this._setVisible(!!notification && !!body);
@@ -291,6 +295,7 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 		return JSON.stringify([
 			notification.severity,
 			notification.icon?.id,
+			notification.plain === true,
 			notification.busy === true,
 			notification.dismissible,
 			notification.mute ? [notification.mute.commandId, notification.mute.tooltip] : undefined,
@@ -410,6 +415,7 @@ export class ChatInputNotificationWidget extends Disposable implements IChatInpu
 	private _renderNotification(notification: IChatInputNotification, body: IChatInputNotificationBody): void {
 		const container = this.domNode;
 		container.classList.add(severityToClass[notification.severity]);
+		container.classList.toggle('plain', notification.plain === true);
 		const actions = body.actions.filter(action => this._supportsAction(action));
 
 		// Header row: icon + title + mute + dismiss

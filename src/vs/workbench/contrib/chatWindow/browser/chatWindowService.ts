@@ -902,6 +902,8 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 			}
 			if (added !== target) {
 				moveBack();
+			} else if (options?.editors?.editors?.length) {
+				await this._openEditors(options.editors, target.mainPart, target);
 			}
 			return added;
 		}
@@ -1102,8 +1104,11 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 		disposables.add(auxiliaryWindow.onUnload(() => unloading = true));
 		// What shows in its other parts, such as terminals, leaves the window as it unloads, before its parts close.
 		disposables.add(Event.once(auxiliaryWindow.onUnload)(() => window?.willUnload()));
+		// Its chats close with it rather than moving, in any of its parts, so that a chat that cannot leave the window, such
+		// as a new session not sent yet, does not keep it open.
+		const closesWithWindow = (editor: EditorInput) => !!window?.isChatEditor(editor);
 		// Closes the parts as the window unloads, unless the chat window closed them first.
-		const partsBinding = disposables.add(bindEditorPartsToWindow(auxiliaryWindow, [chatPart, mainPart], this._editorGroupsService));
+		const partsBinding = disposables.add(bindEditorPartsToWindow(auxiliaryWindow, [chatPart, mainPart], this._editorGroupsService, closesWithWindow));
 		const gridRef = observableValue<ChatWindowGrid | undefined>(this, undefined);
 
 		const editorGroupsService = this._editorGroupsService;
@@ -1194,7 +1199,7 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 		// regions that move the window, such as the empty space of a tab row at its top, take the drop instead.
 		disposables.add(bindDraggingClass(host, [auxiliaryWindow.window, mainWindow]));
 		// Parts for editors dropped on an edge of the window, like its main part
-		const partFactory = disposables.add(this._instantiationService.createInstance(ChatWindowPartFactory, auxiliaryWindow, services, look));
+		const partFactory = disposables.add(this._instantiationService.createInstance(ChatWindowPartFactory, auxiliaryWindow, services, look, closesWithWindow));
 		const grid = disposables.add(this._instantiationService.createInstance(ChatWindowGrid, host, {
 			main: mainPart,
 			chat: chatPart,
@@ -1314,6 +1319,10 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 		const group = part.activeGroup;
 		for (const editor of inputs) {
 			await chatWindow.restoreMainPartEditor(editor, () => group.openEditor(editor, { pinned: true, preserveFocus: true, inactive: editor !== active, index: group.count }));
+		}
+		const shown = active && group.getEditors(EditorsOrder.SEQUENTIAL).find(editor => editor.matches(active));
+		if (shown && group.activeEditor !== shown) {
+			await chatWindow.restoreMainPartEditor(shown, () => group.openEditor(shown, { pinned: true, preserveFocus: true }));
 		}
 	}
 
