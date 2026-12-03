@@ -20,7 +20,7 @@ import { IListService, ListService } from '../../../../../../platform/list/brows
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
@@ -71,6 +71,13 @@ suite('SessionWorkspaceEditor', () => {
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
+		/** The workspace as the workspaces service lists it, also after a change to its file made elsewhere. */
+		const setWorkspace = (workspace: IRecentSessionWorkspace) => {
+			current = workspace;
+			workspaces.set([workspace], undefined);
+			return workspace;
+		};
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({
 			createGroup: (name, sessionIds, parentId) => { calls.push(['createGroup', name, ...[...sessionIds ?? []].map(id => `+${id}`), ...parentId ? [`in ${parentId}`] : []].join(' ')); return { id: 'created', name, createdAt: 1 }; },
@@ -83,15 +90,17 @@ suite('SessionWorkspaceEditor', () => {
 			createWorkspace: async (name, folders, appearance) => {
 				calls.push(`create ${describe({ name, folders, ...appearance })}`);
 				await whenCreated;
-				return current = { uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders, owned: true, ...appearance };
+				return setWorkspace({ uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders, owned: true, ...appearance });
 			},
 			updateWorkspace: async (uri, update) => {
 				calls.push(`update ${uri.path} ${describe(update)}`);
 				if (updateError) {
 					throw updateError;
 				}
-				return current = { ...current!, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined };
+				return setWorkspace({ ...current!, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
 			},
+			workspaces,
+			getWorkspace: uri => workspaces.get().find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => candidate.toString() === uri.toString())),
 		}));
 		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => container.remove()));
@@ -110,7 +119,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, state, typeName, button };
+		return { container, widget, calls, errors, state, typeName, button, setWorkspace };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -199,6 +208,37 @@ suite('SessionWorkspaceEditor', () => {
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff8800"}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode"]}',
+			],
+		});
+	});
+
+	test('an existing workspace follows changes to its file made elsewhere, keeping the change the user is making', async () => {
+		const extra = URI.file('/work/extra');
+		const { container, widget, calls, state, typeName, setWorkspace } = createWidget({ kind: 'edit', workspace: agents });
+		const view = () => ({
+			...state(),
+			name: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value,
+			color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+		});
+
+		// Another window or tool adds a folder and renames the workspace in its file
+		setWorkspace({ ...agents, name: 'Agents Team', folders: [vscode, docs, extra] });
+		const followed = view();
+		// Removing a folder keeps the folder added elsewhere
+		Array.from(container.querySelectorAll('.monaco-list-row')).find(row => posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)?.endsWith('/work/vscode-docs'))!
+			.querySelector<HTMLElement>('.action-label.codicon-close-small')!.click();
+		await widget.flush();
+		// A name the user is typing stays, and saves, when the file changes meanwhile
+		typeName('Agents Mine');
+		setWorkspace({ ...agents, name: 'Agents Elsewhere', folders: [vscode, extra], color: 'terminal.ansiRed' });
+		await widget.flush();
+
+		assert.deepStrictEqual({ followed, final: view(), calls }, {
+			followed: { title: 'Agents Team', folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
+			final: { title: 'Agents Mine', folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode","/work/extra"]}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}',
 			],
 		});
 	});
