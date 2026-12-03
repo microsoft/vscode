@@ -1085,7 +1085,7 @@ class ElementPicker {
 				continue;
 			}
 			while (el.shadowRoot) {
-				const inner = el.shadowRoot.elementsFromPoint(x, y)[0];
+				const inner = el.shadowRoot.elementsFromPoint(x, y).find(e => e !== this._shadowHost);
 				if (!inner || inner === el) {
 					break;
 				}
