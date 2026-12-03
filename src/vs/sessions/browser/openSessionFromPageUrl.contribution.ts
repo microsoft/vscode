@@ -6,7 +6,7 @@
 import { mainWindow } from '../../base/browser/window.js';
 import { onUnexpectedError } from '../../base/common/errors.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../base/common/lifecycle.js';
-import { runOnChange } from '../../base/common/observable.js';
+import { derived, runOnChange } from '../../base/common/observable.js';
 import { URI } from '../../base/common/uri.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { ISessionsService } from '../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -14,8 +14,8 @@ import { parseAgentsWebSessionLink } from '../../workbench/contrib/sessions/comm
 import { ISessionsManagementService } from '../../workbench/contrib/sessions/common/sessionsManagement.js';
 
 /**
- * Opens the session with the given resource as soon as its provider lists it, also when it is archived, unless the user
- * navigates first. Returns what waits for the session to be listed.
+ * Opens the session with the given resource as soon as its provider lists it, also when it is archived or older than
+ * the sessions providers list, unless the user navigates first. Returns what waits for the session to be listed.
  */
 export function openSessionWhenListed(resource: URI, sessionsManagementService: ISessionsManagementService, sessionsService: ISessionsService): IDisposable {
 	// The user may have navigated before this ran.
@@ -35,6 +35,20 @@ export function openSessionWhenListed(resource: URI, sessionsManagementService: 
 	const pending = new DisposableStore();
 	// Providers list archived sessions only on request.
 	pending.add(sessionsManagementService.acquireArchivedSessionItems());
+	// Providers list only their newest sessions, and look up others as they are opened: now, and again once they listed
+	// those of the account, such as after signing in.
+	const lookUp = () => sessionsManagementService.resolveSessionResource(resource, 'open').then(() => {
+		if (!pending.isDisposed && tryOpen()) {
+			pending.dispose();
+		}
+	}, onUnexpectedError);
+	void lookUp();
+	const listed = derived(reader => sessionsManagementService.archivedSessionItems.read(reader).state === 'loaded');
+	pending.add(runOnChange(listed, isListed => {
+		if (isListed) {
+			void lookUp();
+		}
+	}));
 	pending.add(sessionsManagementService.onDidChangeSessions(() => {
 		if (tryOpen()) {
 			pending.dispose();

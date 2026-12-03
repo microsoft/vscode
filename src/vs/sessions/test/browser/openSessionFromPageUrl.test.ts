@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../base/common/async.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Emitter } from '../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
@@ -20,19 +21,32 @@ import { openSessionWhenListed } from '../../browser/openSessionFromPageUrl.cont
 suite('Open session from page URL', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	/** Runs a scenario and returns what the user would see happen, in order. */
-	function run(scenario: { listed?: boolean; navigatedBefore?: boolean; navigatesWhileWaiting?: boolean }): string[] {
+	/**
+	 * Runs a scenario and returns what happens, in order. The linked session is listed `now`, `later` as a provider
+	 * lists it, as it is looked up (`onLookUp`), such as an older task, or as it is looked up again once the providers
+	 * listed the account's sessions (`afterSignIn`).
+	 */
+	async function run(scenario: { listed: 'now' | 'later' | 'onLookUp' | 'afterSignIn'; navigatedBefore?: boolean; navigatesWhileWaiting?: boolean }): Promise<string[]> {
 		const store = disposables.add(new DisposableStore());
 		const resource = cloudSandboxTaskResource('task-1');
 		const log: string[] = [];
-		let listed = !!scenario.listed;
+		let listed = scenario.listed === 'now';
+		let lookUps = 0;
 		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
+		const archivedSessionItems = observableValue<ReturnType<ISessionsManagementService['archivedSessionItems']['get']>>('archivedSessionItems', { available: true, state: 'idle' });
 		const sessionsManagementService = upcastPartial<ISessionsManagementService>({
 			getSession: candidate => listed && isEqual(candidate, resource) ? upcastPartial<ISession>({ resource }) : undefined,
+			resolveSessionResource: async candidate => {
+				log.push('look up');
+				lookUps++;
+				listed ||= scenario.listed === 'onLookUp' || scenario.listed === 'afterSignIn' && lookUps === 2;
+				return candidate;
+			},
 			acquireArchivedSessionItems: () => {
 				log.push('request archived sessions');
 				return toDisposable(() => log.push('release archived sessions'));
 			},
+			archivedSessionItems,
 			onDidChangeSessions: onDidChangeSessions.event,
 		});
 		const navigationRequest = observableValue<ISessionNavigationRequest | undefined>('navigationRequest', scenario.navigatedBefore ? { token: CancellationToken.None } : undefined);
@@ -46,25 +60,35 @@ suite('Open session from page URL', () => {
 		});
 
 		store.add(openSessionWhenListed(resource, sessionsManagementService, sessionsService));
+		await timeout(0);
 		if (scenario.navigatesWhileWaiting) {
 			navigate('another session');
 		}
-		listed = true;
-		onDidChangeSessions.fire({ added: [], removed: [], changed: [] });
+		if (scenario.listed === 'later') {
+			listed = true;
+			onDidChangeSessions.fire({ added: [], removed: [], changed: [] });
+		}
+		archivedSessionItems.set({ available: true, state: 'loaded' }, undefined);
+		await timeout(0);
 		return log;
 	}
 
-	test('opens the linked session once it is listed, also when archived, unless the user navigates first', () => {
+	test('opens the linked session once it is listed, also when archived or older, unless the user navigates first', async () => {
+		const task = 'open cloud-sandbox-task:/task-1';
 		assert.deepStrictEqual({
-			listed: run({ listed: true }),
-			listedLater: run({}),
-			navigatedBefore: run({ navigatedBefore: true }),
-			navigatesWhileWaiting: run({ navigatesWhileWaiting: true }),
+			listed: await run({ listed: 'now' }),
+			listedLater: await run({ listed: 'later' }),
+			olderTask: await run({ listed: 'onLookUp' }),
+			afterSignIn: await run({ listed: 'afterSignIn' }),
+			navigatedBefore: await run({ listed: 'later', navigatedBefore: true }),
+			navigatesWhileWaiting: await run({ listed: 'later', navigatesWhileWaiting: true }),
 		}, {
-			listed: ['open cloud-sandbox-task:/task-1'],
-			listedLater: ['request archived sessions', 'open cloud-sandbox-task:/task-1', 'release archived sessions'],
+			listed: [task],
+			listedLater: ['request archived sessions', 'look up', task, 'release archived sessions'],
+			olderTask: ['request archived sessions', 'look up', task, 'release archived sessions'],
+			afterSignIn: ['request archived sessions', 'look up', 'look up', task, 'release archived sessions'],
 			navigatedBefore: [],
-			navigatesWhileWaiting: ['request archived sessions', 'open another session', 'release archived sessions'],
+			navigatesWhileWaiting: ['request archived sessions', 'look up', 'open another session', 'release archived sessions'],
 		});
 	});
 });

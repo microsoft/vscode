@@ -24,7 +24,7 @@ import { discoveredSessionProject } from '../../../../chat/browser/remoteAgentHo
 import { getSessionApplication } from '../../../../../services/sessions/common/sessionApplication.js';
 import { ChatInteractivity, DEFAULT_CHAT_CAPABILITIES, IChat, ISession, ISessionCapabilities, ISessionWorkspace, SessionRemoteConnectionFailureReason, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISendRequestOptions } from '../../../common/sessionsManagement.js';
-import { IChatMovedEvent, ISessionChangeEvent } from '../../../common/sessionsProvider.js';
+import { IChatMovedEvent, ISessionChangeEvent, SessionResourceResolveReason } from '../../../common/sessionsProvider.js';
 import { BaseAgentHostSessionsProvider } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { CloudSandboxSessionsProvider } from './cloudSandboxSessionsProvider.js';
 import { RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
@@ -37,6 +37,8 @@ interface ITaskActions {
 	rename(taskId: string, title: string): Promise<void>;
 	archive(taskId: string, archived: boolean): Promise<void>;
 	delete(taskId: string): Promise<void>;
+	/** Discovers a task that the listing may not reach, as it lists only the newest tasks. */
+	discover(taskId: string): Promise<void>;
 }
 
 /** The resource of the environment session a task is bound to, which the task's row lists as its previous identity. */
@@ -249,8 +251,14 @@ export class CloudSandboxTaskSessionsProvider extends BaseAgentHostSessionsProvi
 		return this.getSession(resource);
 	}
 
-	async resolveSessionResource(resource: URI): Promise<URI | undefined> {
-		const session = this.getSessionByResource(getAgentHostSessionResource(resource));
+	async resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI | undefined> {
+		const sessionResource = getAgentHostSessionResource(resource);
+		let session = this.getSessionByResource(sessionResource);
+		// An older task, such as one a link names, is looked up as it is opened.
+		if (!session && reason === 'open' && sessionResource.scheme === CLOUD_SANDBOX_TASK_SCHEME && this._actions) {
+			await this._actions.discover(sessionResource.path.slice(1));
+			session = this.getSessionByResource(sessionResource);
+		}
 		return session?.resource.with({ fragment: resource.fragment, query: resource.query });
 	}
 

@@ -596,7 +596,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		return disposables.add(instantiationService.createInstance(SessionsManagementService));
 	}
 
-	function createTaskCatalog(tasks: readonly ICloudSandboxTask[]) {
+	function createTaskCatalog(tasks: readonly ICloudSandboxTask[], discover: (taskId: string) => Promise<void> = async () => { }) {
 		class Runtime extends CloudSandboxSessionsProvider {
 			createCatalog(): CloudSandboxTaskSessionsProvider {
 				return this._instantiationService.createInstance(CloudSandboxTaskSessionsProvider);
@@ -613,7 +613,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		catalog.initialize({
 			accountKey: () => 'account',
 			resolve: async () => { throw new Error('Read-state changes must not acquire an execution.'); },
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover,
 		});
 		return { runtime, catalog, storage };
 	}
@@ -725,6 +725,30 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			observed: [rebound],
 			after: rebound,
 			secondAlias: secondAlias.toString(),
+		});
+	});
+
+	test('a Cloud task catalog looks up a task it does not list as the task is opened, but not as it is restored', async () => {
+		const older: ICloudSandboxTask = { taskId: 'older', name: 'Older', environmentId: 'env', sessionId: 'older-session' };
+		const discovered: string[] = [];
+		const { catalog } = createTaskCatalog([], async taskId => {
+			discovered.push(taskId);
+			if (taskId === older.taskId) {
+				catalog.setTasks([older]);
+			}
+		});
+		const resource = cloudSandboxTaskResource(older.taskId);
+
+		const resolved = {
+			restored: (await catalog.resolveSessionResource(resource, 'restore'))?.toString(),
+			missing: (await catalog.resolveSessionResource(cloudSandboxTaskResource('missing'), 'open'))?.toString(),
+			opened: (await catalog.resolveSessionResource(resource, 'open'))?.toString(),
+			openedAgain: (await catalog.resolveSessionResource(resource, 'open'))?.toString(),
+		};
+
+		assert.deepStrictEqual({ resolved, discovered }, {
+			resolved: { restored: undefined, missing: undefined, opened: resource.toString(), openedAgain: resource.toString() },
+			discovered: ['missing', 'older'],
 		});
 	});
 
@@ -1002,7 +1026,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		const resources = (sessions: readonly ISession[]) => sessions.map(session => session.resource.toString());
 		const events: { added: string[]; removed: string[]; changed: string[] }[] = [];
@@ -1079,7 +1103,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		// The host discovers the session before its task binding is known: a legacy row
 		runtime.seedSessions([createSession('task-session', { provider: 'copilot', session: AgentSession.uri('ahp-session', 'task-session'), summary: 'Task' })]);
@@ -1125,7 +1149,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const catalog = disposables.add(runtime.createCatalog());
 		catalog.initialize({
 			accountKey: () => 'account', resolve: async () => runtime,
-			rename: async () => { }, archive: async () => { }, delete: async () => { },
+			rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 		});
 		catalog.setTasks(tasks);
 		catalog.attach(tasks[0].taskId, runtime, tasks[0]);
@@ -1178,7 +1202,7 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			const catalog = disposables.add(runtime.createCatalog());
 			catalog.initialize({
 				accountKey: () => 'account', resolve: async () => runtime,
-				rename: async () => { }, archive: async () => { }, delete: async () => { },
+				rename: async () => { }, archive: async () => { }, delete: async () => { }, discover: async () => { },
 			});
 			catalog.attach(task.taskId, runtime, task);
 			const events: { added: number; changed: number; removed: number }[] = [];
