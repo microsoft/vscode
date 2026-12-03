@@ -4,7 +4,8 @@ description: >-
     code and the Agent Host tests to it with the bump-copilot-sdk skill.
 # Compile with the gh-aw version in the header of copilot-sdk-bump.lock.yml:
 #   gh aw compile copilot-sdk-bump
-# Then run:
+# It rewrites .github/aw/actions-lock.json with only this workflow's actions, so restore the entries of the
+# other workflows. Then run:
 #   node --test build/lib/test/copilotSdkBump.test.ts
 #
 # It uses GITHUB_TOKEN and Copilot requests, and no other credential. The deterministic prepare job, not
@@ -62,6 +63,7 @@ jobs:
         outputs:
             pr_number: ${{ steps.publish.outputs.pr_number }}
             branch: ${{ steps.publish.outputs.branch }}
+            head_sha: ${{ steps.publish.outputs.head_sha }}
             version: ${{ needs.detect.outputs.version }}
             runtime_version: ${{ needs.detect.outputs.runtime_version }}
             previous_version: ${{ needs.detect.outputs.previous_version }}
@@ -111,9 +113,6 @@ permissions:
     copilot-requests: write
 # Nothing but the model: the steps below install everything that the build and the tests need.
 network: {}
-sandbox:
-    agent:
-        version: v0.28.27
 engine:
     id: copilot
     model: gpt-5.6-sol
@@ -130,8 +129,20 @@ max-ai-credits: 3000
 max-daily-ai-credits: 6000
 checkout:
     ref: ${{ needs.prepare.outputs.branch }}
-# The environment of the Linux jobs of pr.yml. These steps run before the agent, from the bump branch.
+# The environment of the Linux jobs of pr.yml. These steps run before the agent, from the bump branch, and
+# outside the sandbox. The compiler warns about that for any checkout.ref from needs, so the first step
+# stops unless the branch is still the commit that the prepare job made and verified.
 steps:
+    - name: Check that the bump branch is the verified commit
+      env:
+          EXPECTED_SHA: ${{ needs.prepare.outputs.head_sha }}
+      run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ -z "$EXPECTED_SHA" ] || [ "$actual" != "$EXPECTED_SHA" ]; then
+              echo "::error::The bump branch is at $actual, not at $EXPECTED_SHA, the commit that the prepare job verified." >&2
+              exit 1
+          fi
     - name: Setup Node.js
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
@@ -236,9 +247,9 @@ safe-outputs:
     report-failed-jobs: false
     report-incomplete:
         create-issue: false
-    missing-tool:
+    report-missing-tool:
         create-issue: false
-    missing-data:
+    report-missing-data:
         create-issue: false
     noop:
         report-as-issue: false

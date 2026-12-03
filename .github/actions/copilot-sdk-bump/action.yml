@@ -31,6 +31,9 @@ outputs:
   branch:
     description: "For `publish`, the branch of the draft pull request."
     value: ${{ steps.run.outputs.branch }}
+  head_sha:
+    description: "For `publish`, the bump commit at the head of that branch."
+    value: ${{ steps.run.outputs.head_sha }}
 
 runs:
   using: composite

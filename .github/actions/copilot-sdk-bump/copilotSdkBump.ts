@@ -575,6 +575,7 @@ export async function publish(github: IGitHub, context: IContext, core: ICore, e
 	core.info(`Opened ${pull.html_url}`);
 	core.setOutput('pr_number', String(pull.number));
 	core.setOutput('branch', branch);
+	core.setOutput('head_sha', commit.sha);
 }
 
 export async function run(github: IGitHub, context: IContext, core: ICore, env: NodeJS.ProcessEnv): Promise<void> {
