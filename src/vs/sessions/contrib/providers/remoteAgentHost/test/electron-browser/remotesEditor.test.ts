@@ -287,7 +287,7 @@ suite('RemotesEditor', () => {
 					commands: 0,
 				},
 				starting: { selected: 'devTunnel', status: 'Starting sharing via Dev Tunnel...', failure: undefined },
-				after: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same GitHub account and choose my-workstation.', failure: undefined },
+				after: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				accessible: [
 					'This computer',
@@ -296,7 +296,7 @@ suite('RemotesEditor', () => {
 					'Off: Only this computer',
 					'GitHub Environment, Preview: VS Code, browser, and Copilot apps',
 					'Dev Tunnel: VS Code and browser (selected)',
-					'Sharing as my-workstation. On another device, sign in with the same GitHub account and choose my-workstation.',
+					'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
 					'With GitHub Environment, GitHub stores session actions for history.',
 					'Learn More: https://aka.ms/vscode-agent-environments',
 				].join('\n'),
@@ -343,11 +343,26 @@ suite('RemotesEditor', () => {
 			assert.deepStrictEqual({ failed, retried, recovered: read(container), commands, errors: errors.length }, {
 				failed: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], describesOptions: true, accessible: true },
 				retried: { selected: 'off', status: '', failure: ['Sharing via Dev Tunnel didn\'t start.', 'Connection failed'], focused: 'devTunnel' },
-				recovered: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same GitHub account and choose my-workstation.', failure: undefined },
+				recovered: { selected: 'devTunnel', status: 'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.', failure: undefined },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID, 'workbench.action.closeModalEditor', RemoteTunnelCommandIds.showLog, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				errors: 2,
 			});
 		});
+
+		for (const method of ['devTunnel', 'githubEnvironment'] as const) {
+			test(`a ${method} start that completes without sharing shows a failure`, async () => {
+				const { editor, container, input, instantiation } = createDescribedEditor();
+				instantiation.stub(ICommandService, {}, 'executeCommand', async () => undefined);
+				await editor.setInput(input, undefined, {}, CancellationToken.None);
+				await timeout(0);
+				option(container, method).click();
+				await timeout(0);
+				assert.deepStrictEqual(read(container), {
+					selected: 'off', status: '',
+					failure: [`Sharing via ${method === 'devTunnel' ? 'Dev Tunnel' : 'GitHub Environment'} didn't start.`, 'See the sharing log for details.'],
+				});
+			});
+		}
 
 		test('a canceled sign-in keeps sharing off without a failure', async () => {
 			const { editor, container, input, instantiation, configuration } = createDescribedEditor();

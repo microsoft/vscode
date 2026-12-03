@@ -418,7 +418,11 @@ export class RemoteConnectionsSharing extends Disposable {
 			return { canceled: true };
 		}
 		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled' || outcome.result === 'unavailable'
-			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.") : undefined);
+			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.")
+			// Starting can complete without sharing, e.g. when Dev Tunnel startup fails after reporting its own error.
+			: outcome.result === 'applied' && method !== 'off' && activeMethod !== method
+				? localize('remoteConnections.notStarted', "See the sharing log for details.")
+				: undefined);
 		return error ? { error } : undefined;
 	}
 

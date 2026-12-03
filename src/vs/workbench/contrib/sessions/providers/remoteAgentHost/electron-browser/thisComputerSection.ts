@@ -258,9 +258,14 @@ export class ThisComputerSection extends Disposable {
 			text = starting(active);
 		} else if (active !== 'off') {
 			icon = Codicon.radioTower;
-			text = name
-				? localize('thisComputer.sharing', "Sharing as {0}. On another device, sign in with the same GitHub account and choose {0}.", name)
-				: localize('thisComputer.sharingUnnamed', "Sharing this computer. On another device, sign in with the same GitHub account and choose this computer.");
+			// A Dev Tunnel can be shared with a GitHub or a Microsoft account, depending on how it was turned on.
+			text = active === 'githubEnvironment'
+				? name
+					? localize('thisComputer.sharingGitHubEnvironment', "Sharing as {0}. On another device, sign in with the same GitHub account and choose {0}.", name)
+					: localize('thisComputer.sharingGitHubEnvironmentUnnamed', "Sharing this computer. On another device, sign in with the same GitHub account and choose this computer.")
+				: name
+					? localize('thisComputer.sharingDevTunnel', "Sharing as {0}. On another device, sign in with the same account and choose {0}.", name)
+					: localize('thisComputer.sharingDevTunnelUnnamed', "Sharing this computer. On another device, sign in with the same account and choose this computer.");
 		}
 		dom.clearNode(this.statusIcon);
 		if (icon) {
