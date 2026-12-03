@@ -27,7 +27,10 @@ type ExtensionMessage =
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
 	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
-	| { readonly type: 'findClose' };
+	| { readonly type: 'findClose' }
+	| { readonly type: 'colors'; readonly inverted: boolean };
+
+const invertColorsSetting = 'pdfPreview.invertColors';
 
 // Quick input shows one prompt at a time, so a new one would close the one shown, e.g. in a diff of
 // two encrypted versions
@@ -69,10 +72,18 @@ class PdfPreviewManager implements vscode.CustomReadonlyEditorProvider {
 			'pdfPreview.findNext': preview => findAgain(preview, false),
 			'pdfPreview.findPrevious': preview => findAgain(preview, true),
 			'pdfPreview.saveAs': () => vscode.commands.executeCommand('workbench.action.files.saveAs'),
+			'pdfPreview.invertColors': () => setInvertColors(true),
+			'pdfPreview.restoreColors': () => setInvertColors(false),
 		};
+		const updateHighContrast = () => {
+			const kind = vscode.window.activeColorTheme.kind;
+			void vscode.commands.executeCommand('setContext', 'pdfPreview.highContrast', kind === vscode.ColorThemeKind.HighContrast || kind === vscode.ColorThemeKind.HighContrastLight);
+		};
+		updateHighContrast();
 		subscriptions.push(
 			this._pageEntry,
 			this._zoomEntry,
+			vscode.window.onDidChangeActiveColorTheme(updateHighContrast),
 			vscode.window.registerCustomEditorProvider('vscode.pdfPreview', this, { supportsMultipleEditorsPerDocument: true }),
 			...Object.entries(commands).map(([id, run]) => vscode.commands.registerCommand(id, () => this._active && run(this._active))),
 		);
@@ -206,6 +217,7 @@ class PdfPreview {
 			watcher,
 			watcher.onDidChange(() => this._scheduleReload()),
 			watcher.onDidCreate(() => this._scheduleReload()),
+			vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration(invertColorsSetting) && this._postColors()),
 			_panel.webview.onDidReceiveMessage((message: WebviewMessage) => this._onMessage(message)),
 			_panel.onDidChangeViewState(() => _onDidChange()),
 			_panel.onDidDispose(() => this._dispose()),
@@ -233,8 +245,10 @@ class PdfPreview {
 	private async _onMessage(message: WebviewMessage): Promise<void> {
 		switch (message.type) {
 			case 'ready':
-				// A new webview, e.g. after the editor was hidden, shows no document yet
+				// A new webview, e.g. after the editor was hidden, shows no document yet. Send the
+				// colors first, so that the pages are rendered in them from the start.
 				this._clear();
+				this._postColors();
 				void this._load();
 				break;
 			case 'loaded':
@@ -279,6 +293,10 @@ class PdfPreview {
 		this.findResult = undefined;
 	}
 
+	private _postColors(): void {
+		this.post({ type: 'colors', inverted: !!vscode.workspace.getConfiguration().get<boolean>(invertColorsSetting) });
+	}
+
 	private async _load(): Promise<void> {
 		const load = ++this._loads;
 		const data = await vscode.workspace.fs.readFile(this._resource).then(undefined, () => new Uint8Array());
@@ -321,6 +339,19 @@ function isCompletePdf(data: Uint8Array): boolean {
 	return text(0, 1024 + 5).includes('%PDF-') && text(-1024).includes('%%EOF');
 }
 
+/**
+ * Updates the invert colors setting where its current value comes from, so that a workspace value
+ * doesn't override the change.
+ */
+async function setInvertColors(inverted: boolean): Promise<void> {
+	const configuration = vscode.workspace.getConfiguration();
+	const inspected = configuration.inspect<boolean>(invertColorsSetting);
+	const target = inspected?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+		: inspected?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace
+			: vscode.ConfigurationTarget.Global;
+	await configuration.update(invertColorsSetting, inverted, target);
+}
+
 function basename(resource: vscode.Uri): string {
 	return resource.path.slice(resource.path.lastIndexOf('/') + 1);
 }
@@ -338,6 +369,13 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 <body>
 	<div id="viewerContainer" tabindex="0"><div class="pdfViewer"></div></div>
 	<div id="message" role="alert"></div>
+	<svg id="filters" width="0" height="0" aria-hidden="true" focusable="false">
+		<!-- Inverts the lightness of the pages but keeps the hue and saturation of their colors -->
+		<filter id="invertLightness" color-interpolation-filters="sRGB">
+			<feColorMatrix in="SourceGraphic" type="matrix" values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0" result="inverted" />
+			<feBlend in="SourceGraphic" in2="inverted" mode="color" />
+		</filter>
+	</svg>
 	<script type="module" src="${rootUri}/index.js" nonce="${nonce}"></script>
 </body>
 </html>`;

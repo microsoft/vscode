@@ -33,6 +33,31 @@ body:not(.vscode-high-contrast) .textLayer {
 	outline: 1px solid var(--vscode-editor-findMatchBorder, transparent);
 }
 
+/* Inverted colors. High contrast themes already show the pages in the colors of the theme. */
+body:not(.vscode-high-contrast) #viewerContainer.inverted .pdfViewer {
+	/* Pages that aren't rendered yet would flash white */
+	--page-bg-color: rgb(0 0 0);
+}
+
+body:not(.vscode-high-contrast) #viewerContainer.inverted .canvasWrapper {
+	filter: url(#invertLightness);
+}
+
+/* Multiplying would darken the find and selection colors to black on the dark pages */
+body:not(.vscode-high-contrast) #viewerContainer.inverted .textLayer {
+	mix-blend-mode: screen;
+}
+
+/* The find and selection colors of light themes are made for dark text, so invert them like the pages to
+   keep the light text readable. Unlike the filter of the pages, these functions keep the transparency. */
+body.vscode-light #viewerContainer.inverted .textLayer {
+	filter: invert(1) hue-rotate(180deg);
+}
+
+#filters {
+	position: absolute;
+}
+
 #message {
 	position: absolute;
 	inset: 0;
