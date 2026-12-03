@@ -325,6 +325,29 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 				return;
 			}
 
+			if (request.url === '/wait-for-network-filter') {
+				response.end(`<title>waiting-for-network-filter</title><script>
+					async function waitForNetworkFilter() {
+						for (;;) {
+							try {
+								await fetch('http://localhost:${port}/network-filter-probe', { mode: 'no-cors', cache: 'no-store' });
+							} catch {
+								document.title = 'network-filter-ready';
+								return;
+							}
+							await new Promise(resolve => setTimeout(resolve, 50));
+						}
+					}
+					waitForNetworkFilter();
+				</script>`);
+				return;
+			}
+
+			if (request.url === '/network-filter-probe') {
+				response.end();
+				return;
+			}
+
 			if (request.url === '/set-agent') {
 				response.setHeader('Set-Cookie', `vscode-browser-agent-smoke=${token}; Path=/; SameSite=Lax`);
 				response.end(`<title>agent-cookie-set</title><img src="http://localhost:${port}/agent-probe">`);
@@ -383,6 +406,12 @@ function extractTextContent(result: vscode.LanguageModelToolResult): string {
 			assert.ok(workspaceSetTab.title.startsWith('workspace-cookie-set'), `Expected Workspace page to load, got title "${workspaceSetTab.title}"`);
 
 			await browserConfig.update('dataStorage', 'agent', vscode.ConfigurationTarget.Global);
+
+			// Main-process settings arrive through a file watcher, independently of the extension's update.
+			const filterReadyTab = await vscode.window.openBrowserTab(`http://127.0.0.1:${port}/wait-for-network-filter`);
+			await waitForCondition(() => filterReadyTab.title.startsWith('network-filter-ready'));
+			assert.ok(filterReadyTab.title.startsWith('network-filter-ready'), `Expected Agent network filtering to become active, got title "${filterReadyTab.title}"`);
+
 			const agentSetTab = await vscode.window.openBrowserTab(`http://127.0.0.1:${port}/set-agent`);
 
 			await waitForCondition(() => agentSetTab.title.startsWith('agent-cookie-set'), 600);
