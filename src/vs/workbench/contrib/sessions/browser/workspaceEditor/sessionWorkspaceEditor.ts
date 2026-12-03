@@ -813,9 +813,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.model.setIcon(icon?.id);
 		this.renderIconButton();
 		this.iconButton.focus();
-		status(icon
-			? localize('workspaceEditor.iconSet', "Workspace icon set to {0}", icon.id)
-			: localize('workspaceEditor.iconReset', "Workspace icon reset to the default"));
+		status(this.isGroup
+			? icon ? localize('workspaceEditor.groupIconSet', "Group icon set to {0}", icon.id) : localize('workspaceEditor.groupIconReset', "Group icon reset to the default")
+			: icon ? localize('workspaceEditor.iconSet', "Workspace icon set to {0}", icon.id) : localize('workspaceEditor.iconReset', "Workspace icon reset to the default"));
 		void this.apply();
 	}
 
