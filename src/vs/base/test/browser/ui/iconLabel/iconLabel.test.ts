@@ -18,6 +18,25 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.j
 suite('IconLabel', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('reuses the hidden file icon slot and removes it when switching to an explicit icon or plain label', () => {
+		const container = $('.icon-label-test');
+		const label = disposables.add(new IconLabel(container));
+		label.setLabel('file', undefined, { extraClasses: ['file-icon'] });
+		const icon = label.element.querySelector('.monaco-file-icon');
+		label.setLabel('folder', undefined, { extraClasses: ['folder-icon'] });
+		const reused = icon === label.element.querySelector('.monaco-file-icon');
+		label.setLabel('explicit', undefined, { iconPath: URI.parse('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>') });
+		const explicitHasFileIcon = !!label.element.querySelector('.monaco-file-icon');
+		label.setLabel('file', undefined, { extraClasses: ['file-icon'] });
+		label.setLabel('plain');
+		assert.deepStrictEqual({
+			reused,
+			explicitHasFileIcon,
+			plainHasFileIcon: !!label.element.querySelector('.monaco-file-icon'),
+			explicitIcon: !!label.element.querySelector('.monaco-icon-label-iconpath'),
+		}, { reused: true, explicitHasFileIcon: false, plainHasFileIcon: false, explicitIcon: false });
+	});
+
 	for (const supportHighlights of [false, true]) {
 		test(`name, suffix and description share state styles (highlights: ${supportHighlights})`, () => {
 			const container = $('.icon-label-test');

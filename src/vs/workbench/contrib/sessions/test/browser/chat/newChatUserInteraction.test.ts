@@ -118,6 +118,7 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 		type Send = (query: string, attachments?: IChatRequestVariableEntry[], background?: boolean, interaction?: NewChatUserInteraction) => Promise<boolean>;
 		const owner = {
 			send: Reflect.get(newSession ? NewChatWidget.prototype : NewChatInSessionWidget.prototype, '_send') as Send,
+			_store: { isDisposed: false },
 			_session: constObservable(h.session),
 			_chat: constObservable(undefined),
 			_paneChat: shownChatOf(constObservable(h.session), h.session.activeChat),

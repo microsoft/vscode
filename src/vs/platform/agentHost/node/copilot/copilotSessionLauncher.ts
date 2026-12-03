@@ -1649,7 +1649,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		runtime.setMemoryModeEligible?.(memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.MemoryModeDefaultControlled) === true);
 		const searchSubagentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SearchSubagent) === true;
 		const copilotConnectorsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
-		const stabilityOrderedPromptEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.StabilityOrderedPrompt) === true;
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
@@ -1660,6 +1659,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			MCP_SKILLS: this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsEnabledConfigKey) !== false,
 			TGREP: plan.workspace?.kind !== 'virtual',
 			CONTENT_EXCLUSION: true,
+			// The runtime defaults this on, enrolling each session's repository in Blackbird's semantic index.
+			// Keep it off until Blackbird is ready for that load.
+			BLACKBIRD_AUTO_INDEX: false,
 			// Attached long-lived services prevent the runtime from reaching session idle.
 			DETACH_LONG_LIVED_SERVICES: true,
 			// When on, the runtime uses the in-repo memory store instead of cloud memory.
@@ -1673,9 +1675,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			HYDRAFUSION_INTERRUPTED_COMMIT: true,
 			// A staged Fusion phase streams its output, which the session shows under that phase; the runtime defaults this off for non-CLI hosts.
 			HYDRAFUSION_STAGED_STREAMING: true,
-			// The runtime regroups the system prompt into global, repository and
-			// per-session cache blocks so a new session reuses the stable prefix.
-			...(stabilityOrderedPromptEnabled ? { STABILITY_ORDERED_SYSTEM_PROMPT_V2: true } : {}),
 			// Offers the runtime's client-side `run_program` tool, which takes precedence over hosted programmatic tool calling,
 			// with instructions on when a program beats direct tool calls.
 			...(programmaticToolCallingEnabled ? { CLIENT_SIDE_PROGRAMMATIC_TOOL_CALLING: true, CLIENT_SIDE_PTC_GUIDANCE: true } : {}),
@@ -1708,6 +1707,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
 		const hooksEnabled = areCopilotHooksEnabled(this._configurationService);
 		const repositoryHooksEnabled = hooksEnabled && plan.workspace?.kind !== 'virtual' && getCopilotWorkingDirectoryTrust(plan, workspaceTrust) !== undefined;
+		if (hooksEnabled && plan.workspace?.kind !== 'virtual' && plan.workingDirectory && !plan.workspaceless && !repositoryHooksEnabled) {
+			this._logService.info(`[Copilot:${plan.sessionId}] Repository hooks disabled because working directory is not trusted (workspaceTrust: ${workspaceTrust ? `enabled=${workspaceTrust.enabled}, trustedUris=${workspaceTrust.trustedUris.length}` : 'absent'})`);
+		}
 		const customAgentHooksEnabled = areCopilotCustomAgentHooksTrusted(plan, workspaceTrust);
 		const customAgentsPromise = plan.isEphemeral || plan.workspace?.kind === 'virtual' ? Promise.resolve([]) : toSdkCustomAgents(getCopilotCustomAgents(plan.snapshot), this._fileService, availableModelIds, undefined, hooksEnabled && customAgentHooksEnabled);
 		const byokPromise = this._resolveLaunchByokSessionConfig(plan, runtime.cancellationToken ?? CancellationToken.None);

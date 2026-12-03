@@ -16,7 +16,7 @@
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
-    "@microsoft/copilot-sdk": "2.0.5",
+    "@microsoft/copilot-sdk": "2.0.7-preview.2",
     "@parcel/watcher": "^2.5.6",
     "@vscode/copilot-api": "^0.5.2",
     "@vscode/deviceid": "^0.1.1",
@@ -53,7 +53,6 @@
     "libsodium-wrappers": "^0.8.4",
     "minimist": "^1.2.8",
     "node-pty": "^1.2.0-beta.19",
-    "ssh2": "^1.16.0",
     "tar": "^7.5.20",
     "tas-client": "0.4.6",
     "vscode-oniguruma": "1.7.0",
@@ -64,5 +63,5 @@
     "yazl": "^2.4.3",
     "zod": "^4.4.3"
   },
-  "copilotRuntimeVersion": "1.0.118"
+  "copilotRuntimeVersion": "1.0.120-2"
 }

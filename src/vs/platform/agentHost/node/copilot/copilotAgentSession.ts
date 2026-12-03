@@ -1202,6 +1202,8 @@ class CopilotTurn extends Disposable {
 	 * agent only), for the restricted `toolCallDetails` telemetry. `toolCounts` is keyed by tool name.
 	 */
 	readonly toolCounts = new Map<string, number>();
+	/** Counted tool names whose calls came from MCP servers bundled with the runtime. */
+	readonly bundledMcpToolNames = new Set<string>();
 	readonly mainModelCallIds = new Set<string>();
 	/** Root SDK correlations are valid only while their owning protocol turn is active. */
 	readonly sdkTurnIds = new Set<string>();
@@ -4328,6 +4330,7 @@ export class CopilotAgentSession extends Disposable {
 			model: turn.lastModel,
 			responseType,
 			toolCounts: Object.fromEntries(turn.toolCounts),
+			bundledMcpToolNames: [...turn.bundledMcpToolNames],
 			availableTools: this._appliedSnapshot.tools.map(tool => tool.name),
 			numRequests: turn.toolCallRounds,
 			turnIndex: turn.ordinal,
@@ -4354,6 +4357,7 @@ export class CopilotAgentSession extends Disposable {
 			turnId: this._turnId,
 			toolId: toolName,
 			toolSourceKind: this._toolSourceKindFor(toolName, mcpServerName),
+			mcpSourceKind: this._isBundledMcpServer(mcpServerName) ? 'builtin' : undefined,
 			confirmKind,
 			decisionSource: record?.decisionSource,
 			permissionResult: record?.resultKind,
@@ -4404,6 +4408,11 @@ export class CopilotAgentSession extends Disposable {
 			telemetryContext: this._subagents.getAccountContext(childToolCallId),
 		});
 	}
+	/** Whether the runtime reports `mcpServerName` as bundled with it, as it does for Computer Use and GitHub. */
+	private _isBundledMcpServer(mcpServerName: string | undefined): boolean {
+		return mcpServerName !== undefined && this._mcpInventoryProvenance.get(mcpServerName)?.source === 'builtin';
+	}
+
 	private _toolSourceKindFor(toolName: string, mcpServerName: string | undefined): string {
 		if (mcpServerName) {
 			return 'mcp';
@@ -9819,6 +9828,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			const managedApprovalRequired = request.managedApprovalRequired === true;
+			const shellReadOnly = request.kind === 'shell' && request.readOnly === true;
 			const requestSandboxBypass = request.kind === 'shell' || request.kind === 'write' || request.kind === 'read' || request.kind === 'url'
 				? request.requestSandboxBypass
 				: undefined;
@@ -10001,7 +10011,7 @@ export class CopilotAgentSession extends Disposable {
 			// prompt at all. A file-scoped surface (editor inline chat) is
 			// likewise excluded: the sandbox contains a command to the workspace,
 			// not to that surface's one file, so it can still edit other files.
-			if (canAutoApprove && !this._launchPlan.hasScopedEditSurface && isShellRequest && !requestSandboxBypass && await this._sandbox.isShellSandboxedByDefault()) {
+			if (canAutoApprove && !this._launchPlan.hasScopedEditSurface && isShellRequest && !shellReadOnly && !requestSandboxBypass && await this._sandbox.isShellSandboxedByDefault()) {
 				// Session may have been disposed while we awaited the engine
 				// check; if so the deferred has already been settled and
 				// removed, so leave it alone.
@@ -10138,6 +10148,7 @@ export class CopilotAgentSession extends Disposable {
 				requestSandboxPermissive,
 				shellLanguage,
 				shellCommand,
+				...(shellReadOnly ? { shellReadOnly: true } : {}),
 				parentToolCallId,
 				...(this._isUnattendedAssistedAutopilot() ? { unattended: true } : {}),
 			});
@@ -12242,6 +12253,9 @@ export class CopilotAgentSession extends Disposable {
 						}
 						for (const req of toolRequests) {
 							turn.toolCounts.set(req.name, (turn.toolCounts.get(req.name) ?? 0) + 1);
+							if (this._isBundledMcpServer(req.mcpServerName)) {
+								turn.bundledMcpToolNames.add(req.name);
+							}
 						}
 					}
 				}

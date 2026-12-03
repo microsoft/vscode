@@ -88,6 +88,12 @@ export interface IRefreshBranchChangesetOptions {
 	 * when something the Branch changeset shows changed without them, such as a file's review state.
 	 */
 	readonly force?: boolean;
+	/**
+	 * The base branch changed, so the files the Branch changeset shows are no result for its inputs. Implies
+	 * {@link force}. The changeset reports `Computing`, keeping its files for clients to show, until a computation that
+	 * started after the call publishes its result.
+	 */
+	readonly baseBranchChanged?: boolean;
 }
 
 /**

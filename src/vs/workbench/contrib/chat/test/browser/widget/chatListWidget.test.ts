@@ -180,6 +180,55 @@ suite('ChatListWidget', () => {
 		});
 	});
 
+	test('names the last complete response that shows its toolbar and keeps that toolbar visible, also when other messages follow it', () => {
+		const { model, viewModel, container, widget, contextKeyService } = createWidget();
+		const addRequest = (text: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+		const responseOf = (request: ChatRequestModel) => viewModel.getItems().filter(isResponseVM).find(response => response.requestId === request.id)!;
+		const requestOf = (responseId: string | undefined) => {
+			const response = viewModel.getItems().filter(isResponseVM).find(response => response.id === responseId);
+			return model.getRequests().find(request => request.id === response?.requestId)?.message.text;
+		};
+		const state = () => {
+			const [id] = contextKeyService.getContextKeyValue<string[]>(ChatContextKeys.lastCompleteResponseId.key) ?? [];
+			// The responses whose toolbar shows without hover or focus, see chat.css.
+			const visible = Array.from(container.querySelectorAll<HTMLElement>('.interactive-response:is(.chat-most-recent-response, .chat-last-complete-response):not(.chat-response-loading):not(.chat-system-notification-response)'))
+				.map(row => row.textContent?.includes('Working') ? 'Running' : row.textContent?.includes('Done') ? 'Answer' : row.textContent);
+			return { key: requestOf(id), visible };
+		};
+		const states: { key: string | undefined; visible: (string | null | undefined)[] }[] = [];
+		widget.layout(500, 500);
+
+		const answer = addRequest('Answer');
+		model.acceptResponseProgress(answer, { kind: 'markdownContent', content: new MarkdownString('Done') });
+		answer.response!.complete();
+		widget.refresh();
+		states.push(state());
+
+		const running = addRequest('Running');
+		model.acceptResponseProgress(running, { kind: 'markdownContent', content: new MarkdownString('Working') });
+		widget.refresh();
+		states.push(state());
+
+		// Completing a response changes only that response.
+		running.response!.complete();
+		widget.refresh([{ kind: 'changeResponse', response: responseOf(running) }]);
+		states.push(state());
+
+		const notification = addRequest('Notification');
+		model.acceptResponseProgress(notification, { kind: 'systemNotification', content: new MarkdownString('Agent Merge started'), icon: Codicon.gitMerge, renderInlineTiming: true });
+		notification.response!.complete();
+		viewModel.setScheduledRequests([{ id: 'later', text: 'Scheduled', description: 'Tomorrow', attachments: [], actions: [] }]);
+		widget.refresh();
+		states.push(state());
+
+		assert.deepStrictEqual(states, [
+			{ key: 'Answer', visible: ['Answer'] },
+			{ key: 'Answer', visible: ['Answer'] },
+			{ key: 'Running', visible: ['Running'] },
+			{ key: 'Running', visible: ['Running'] },
+		]);
+	});
+
 	test('scheduled messages expose their inline actions in the context menu', async () => {
 		let contextMenuDelegate: IContextMenuDelegate | IContextMenuMenuDelegate | undefined;
 		const contextMenuService: IContextMenuService = {

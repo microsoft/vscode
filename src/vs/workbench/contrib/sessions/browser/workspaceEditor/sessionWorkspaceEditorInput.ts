@@ -13,7 +13,7 @@ import { IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../..
 import { hasWorkspaceFileExtension } from '../../../../../platform/workspace/common/workspace.js';
 import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
-import { IRecentSessionWorkspace } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionGroup } from '../sessionGroupsService.js';
 
 /**
@@ -70,7 +70,16 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 	}
 
 	override getName(): string {
-		return this._name || (this._target.kind === 'newGroup' || this._target.kind === 'group' ? localize('workspaceEditor.newGroupTitle', "New Group") : localize('workspaceEditor.newTitle', "New Workspace"));
+		if (this._name) {
+			return this._name;
+		}
+		// An existing workspace or group keeps its saved name while the user has cleared its Name field
+		switch (this._target.kind) {
+			case 'edit': return this._target.workspace.name;
+			case 'group': return this._target.group.name;
+			case 'newGroup': return localize('workspaceEditor.newGroupTitle', "New Group");
+			case 'new': return localize('workspaceEditor.newTitle', "New Workspace");
+		}
 	}
 
 	override getIcon(): ThemeIcon {
@@ -91,13 +100,13 @@ export class SessionWorkspaceEditorInput extends EditorInput implements IModalEd
 		this.setName(workspace.name);
 	}
 
-	/** Records the group that the editor created. */
-	didCreateGroup(group: ISessionGroup): void {
+	/** Records the group as the editor saved it, which a new group becomes, and whose name titles the editor while Name is empty. */
+	didApplyGroup(group: ISessionGroup): void {
 		this._target = { kind: 'group', group };
 		this.setName(group.name);
 	}
 
-	/** The group that the editor edits: the one it was opened on, or the one it created. */
+	/** The group that the editor edits, as it saved it last: the one it was opened on, or the one it created. */
 	get group(): ISessionGroup | undefined { return this._target.kind === 'group' ? this._target.group : undefined; }
 
 	/** Resolves once the editor closed and saved pending changes, with the workspace, or `undefined` if none was created. */

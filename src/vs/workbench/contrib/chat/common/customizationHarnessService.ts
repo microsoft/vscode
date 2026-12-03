@@ -150,7 +150,7 @@ export interface ICustomizationMarketplaceManagementProvider {
 	 */
 	readonly onDidChangeMarketplaces: Event<void>;
 	list(sessionResource: URI): Promise<readonly ICustomizationMarketplaceInfo[]>;
-	/** Omit the session for a global mutation through the local provider. */
+	/** Omit the session for a global mutation through the owning provider. */
 	add(sessionResource: URI | undefined, source: string): Promise<ICustomizationMarketplaceInfo>;
 	queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
 	remove(sessionResource: URI, name: string, force?: boolean): Promise<ICustomizationMarketplaceRemoveResult>;
@@ -158,6 +158,8 @@ export interface ICustomizationMarketplaceManagementProvider {
 }
 
 export interface ICustomizationMcpConfigurationProvider {
+	/** Names a provider-owned destination that does not require a client-side configuration file. */
+	readonly label?: string;
 	addGlobal(name: string, config: IMcpServerConfiguration): Promise<void>;
 }
 

@@ -268,4 +268,24 @@ suite('Sandbox profiles editor', () => {
 			library: ['Strict', 'Other'],
 		});
 	}));
+
+	test('stamps updatedAt on create and save and clears dirty state', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { storage, open } = setup();
+		const input = open();
+		const created = input.createProfile();
+		const createdAt = created.updatedAt;
+		await timeout(50);
+		draft(input).name = 'Updated';
+		await input.save();
+		const saved = readSandboxProfiles(storage).find(p => p.id === created.id);
+		assert.deepStrictEqual({
+			hasCreatedTimestamp: typeof createdAt === 'number',
+			advanced: typeof saved?.updatedAt === 'number' && typeof createdAt === 'number' && saved.updatedAt > createdAt,
+			dirty: input.isDirty(),
+		}, {
+			hasCreatedTimestamp: true,
+			advanced: true,
+			dirty: false,
+		});
+	}));
 });

@@ -10,7 +10,7 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType } from '../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry, IAccessibleViewImplementation } from '../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -35,6 +35,7 @@ import { RemotesDetailsExpandedContext } from '../../../../../workbench/contrib/
 import { RemotesEditor, RemotesEditorFocusedContext, RemotesSharingExpandedContext } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/remotesEditor.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_SETUP_SETTING, REMOTE_ENVIRONMENTS_THIS_COMPUTER_SETTING } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerEnvironmentsEnabledSettingId, isDevContainerDiscoveryEnabled } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(RemotesEditor, RemotesEditor.ID, localize('remotes.editorLabel', "Remote Environments")),
@@ -61,11 +62,13 @@ async function openRemotesEditor(accessor: ServicesAccessor): Promise<void> {
 	await accessor.get(IEditorService).openEditor(RemotesEditorInput.getOrCreate(), { pinned: true });
 }
 
+const openRemotesEditorTitle = localize2('remotes.openEditor', "Manage Remote Environments");
+
 registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_REMOTES_EDITOR_COMMAND_ID,
-			title: localize2('remotes.openEditor', "Manage Remote Environments"),
+			title: openRemotesEditorTitle,
 			category: SessionsCategories.Sessions,
 			icon: Codicon.remote,
 			f1: true,
@@ -82,6 +85,17 @@ registerAction2(class extends Action2 {
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		await openRemotesEditor(accessor);
 	}
+});
+
+MenuRegistry.appendMenuItem(AgentsWindowMenus.AutomationsMoreActions, {
+	command: {
+		id: OPEN_REMOTES_EDITOR_COMMAND_ID,
+		title: openRemotesEditorTitle,
+		precondition: remotesEnabled,
+	},
+	group: '4_manage',
+	order: 0,
+	when: remotesEnabled,
 });
 
 registerAction2(class extends Action2 {
@@ -179,7 +193,7 @@ class RemotesAccessibleView implements IAccessibleViewImplementation {
 				localize('remotes.help.connection', "If Connect fails, a notification shows the error with a Troubleshoot action, and the environment's Connect action shows a warning until a later attempt succeeds. Hover the warning or open the Accessible View to read the error, then select Connect to try again. Environments that need a server update show Update required. When the server can be updated from here, Connect asks to update it first, and Update Server in More Actions updates it too. When a newer server version is available for a connected environment, its row says so and More Actions offers Update Server. It asks first, because installing the newer version restarts the server and interrupts sessions running on it. New Session opens the composer with a connected environment selected. It isn't offered for environments that the environment picker can't select, such as GitHub Environments. Sessions may continue running on the remote computer after disconnecting; this depends on their run behavior and the remote computer staying awake and online."),
 				localize('remotes.help.troubleshoot', "Every environment's More Actions menu offers Troubleshoot Connection, and the Troubleshoot action of a failed connection notification opens the same page. It shows the environment's status, the last connection step this window observed, the server's and this client's versions, and facts read on this computer without connecting, such as the resolved SSH host, a WSL distribution's state, a Dev Tunnel's account, or a Dev Container's host and Docker availability. A server that isn't connected shows the version from the last connection. It explains what likely went wrong and offers actions that may help, such as Retry Connection, Update Server, Forget Saved Host Key, Restart Distribution, Sign In, or Show Log. Some failures include a command to copy and run in a terminal. Collect diagnostics copies or opens a diagnostic report, or exports agent host debug logs. Action progress and results are announced, and failures appear above the actions. Use Tab to reach the actions. Select Back or press Escape to return to the overview."),
 				localize('remotes.help.visibility', "Use Show or Hide in an environment's More actions menu to control its visibility in the environment and workspace pickers, even while it is offline or disconnected. Hidden remotes stay in this editor and show a Show action. Showing an unavailable environment saves your preference without connecting it; it appears in pickers when available. Your choice is saved in this profile. Choose a folder through a remote subpicker to show that remote again."),
-				localize('remotes.help.runBehavior', "SSH and Dev Tunnel rows offer Configure Agent Run Behavior. Under Preferred run behavior, your saved choice is selected, or Run in the Background if no choice is saved. Run in the Background is for tasks you want to leave running. Choose Use Remote VS Code to use an open window on the remote computer when available. Agents in that window stop when it closes. Keep the remote computer awake and online while agents work. If a Dev Tunnel is shared by VS Code, keep that remote window open to stay connected. Saved preference marks the saved choice; the selected card shows your changes. Select Save to keep the choice for the next connection without connecting. For a connected environment, select Save and Reconnect to apply the choice immediately. Existing sessions are not moved. Save progress and completion are announced and shown by the action icon. Failures appear below the buttons. Select Cancel, Back, or Escape to discard changes and return to the overview."),
+				localize('remotes.help.runBehavior', "SSH and Dev Tunnel rows offer Configure Agent Run Behavior, except Dev Tunnels shared by a VS Code window without the tunnel service, whose agents always run in that window. Under Preferred run behavior, your saved choice is selected, or Run in the Background if no choice is saved. Run in the Background is for tasks you want to leave running. Choose Use Remote VS Code to use an open window on the remote computer when available. Agents in that window stop when it closes. Keep the remote computer awake and online while agents work. If a Dev Tunnel is shared by VS Code, keep that remote window open to stay connected. Saved preference marks the saved choice; the selected card shows your changes. Select Save to keep the choice for the next connection without connecting. For a connected environment, select Save and Reconnect to apply the choice immediately. Existing sessions are not moved. Save progress and completion are announced and shown by the action icon. Failures appear below the buttons. Select Cancel, Back, or Escape to discard changes and return to the overview."),
 				localize('remotes.help.manage', "Rename changes the environment's display name in this client. Clear the name to restore the default. Copy Address copies the SSH host for use with Connect via SSH. Update Server appears when supported. Remove Environment clears the GitHub Environment registration and disconnects this client. Forget SSH Connection removes the saved connection; your SSH configuration stays unchanged. Delete Dev Tunnel removes the tunnel registration and disconnects all its clients. Confirm each removal. The remote computer and its files stay available. More Actions on a WSL environment offers Restart Distribution, or Start Distribution while it is stopped. Install or remove distributions in WSL."),
 				localize('remotes.help.discovery', "Select Refresh to find environments and check their online status. Dev Tunnels report whether the host is running, GitHub Environments report sharing status, and WSL reports installed distributions that are running. SSH hosts are read from your SSH configuration without contacting them, so they remain eligible for a connection attempt without a confirmed availability status. Discovery doesn't verify sign-in or agent compatibility, start remote agents, or start WSL distributions. With method grouping enabled, empty method groups remain visible and start collapsed. Expand one for its setup instructions and documentation. For Dev Tunnels, sign in with the GitHub or Microsoft account used on the remote computer. Known environments stay listed if a refresh fails. Without method grouping, partial discovery warnings and sign-in actions appear below the list rather than replacing environment rows. A failed method does not block connecting through another method. General setup guidance appears after discovery completes with no environments, not during initial discovery or in place of a discovery error. When Search has no matches, select Clear Filter to clear it. Use Tab to reach actions and links, or Down Arrow from Search to enter the environments."),
 				localize('remotes.help.gitHubEnvironment', "When GitHub Environments are enabled and available, connected SSH, WSL, and Dev Tunnel environments whose agent host supports it offer Share as GitHub Environment in More Actions. This registers the remote's agent host for other applications signed in with your GitHub account. The environment keeps its original connection type and shows a GitHub icon beside its name; hover it or open the Accessible View for its sharing state. Sharing continues while this client is disconnected and is restored when the remote's agent host restarts and this client reconnects. Use Stop Sharing in More Actions to stop, including sharing started by another client with the same GitHub account. If another account or the remote itself shares it, the action is unavailable and its label explains why. Removing the environment also stops sharing it."),
