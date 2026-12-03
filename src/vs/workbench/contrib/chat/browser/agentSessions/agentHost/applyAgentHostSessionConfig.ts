@@ -23,7 +23,7 @@ import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, i
 import { ChatProvidersConfigKey } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isAutoApprovePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
-import { AgentHostSandboxSettingsSource, getSandboxSettingsUpdate } from '../../../common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, getSandboxSettingsUpdate, supportsChatSandboxPreferences } from '../../../common/agentHostSandboxPreferences.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { getLocalAgentHostSessionProvider, resolveAgentHostChatSession, toAgentHostBackendSessionUri } from './agentHostSessionUri.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from './agentHostSessionWorkingDirectoryResolver.js';
@@ -107,13 +107,15 @@ async function applySandboxSettings(connection: IAgentConnection, state: Session
 	if (!config && getAgentHostChatOwnAgent(state, chat) !== undefined) {
 		throw new Error(localize('agentHost.sandboxChatNotLoaded', "The chat's sandbox settings have not loaded. Reconnect before continuing."));
 	}
+	if (!supportsChatSandboxPreferences(config?.schema)) {
+		return;
+	}
 	const update = await getSandboxSettingsUpdate(configuration, source, connection.clientConnectionKind, config?.values ?? {}, settingId);
 	if (!update) {
 		return;
 	}
-	const property = config?.schema.properties[SessionConfigKey.SandboxPreferences];
-	if (!root || root instanceof Error || !property?.chatMutable || property.readOnly || !property.properties?.update) {
-		throw new Error(localize('agentHost.cannotRefreshSandbox', "This agent host can't apply your current sandbox settings to this chat. Check the connection and update the host before continuing."));
+	if (!root || root instanceof Error) {
+		throw new Error(localize('agentHost.sandboxHostUnavailable', "Your sandbox settings couldn't be applied to this chat because the agent host isn't connected. Reconnect before continuing."));
 	}
 	if (token.isCancellationRequested || !isEqual(source.resource, settingsResource)) {
 		throw new CancellationError();

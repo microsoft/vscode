@@ -106,7 +106,7 @@ import { fromAgentHostFileUri, getAgentHostCustomizationUri } from '../../../../
 import { AutomationModelConfiguration } from '../../../browser/automationModelConfiguration.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel, getChatPermissionLevelFromDefaultConfiguration, isChatPermissionLevel, type IChatDefaultConfiguration } from '../../../../chat/common/constants.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, isAutoApprovePolicyRestricted, normalizeAgentHostApprovalConfig, normalizeSessionConfigValue } from '../../../../chat/common/agentHostConfigPolicy.js';
-import { AgentHostSandboxSettingsSource, assertSandboxConfigSupported, captureSandboxPreferences, getInitialSandboxConfig, resolveInitialSandboxConfig } from '../../../../chat/common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getInitialSandboxConfig, resolveInitialSandboxConfig, supportsChatSandboxPreferences, withSupportedSandboxConfig } from '../../../../chat/common/agentHostSandboxPreferences.js';
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { getRegisteredLanguageModels, getVisibleLanguageModelsForTarget, resolveConfiguredModel, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { canInitializeCodexWithoutGitHub } from '../../../../../services/agentHost/browser/codexAccountService.js';
@@ -4312,11 +4312,10 @@ class NewSession extends Disposable {
 			}
 			let result = discovered;
 			if (!this._hasResolvedConfig || !this._config) {
-				assertSandboxConfigSupported(discovered.schema, values);
 				const permissions = !this._hasResolvedConfig ? this._resolveInitialPermissionConfig?.(discovered) : undefined;
 				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
-				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
-				if (!this._hasResolvedConfig && this._resolveSandboxPreferences) {
+				const initial = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, withSupportedSandboxConfig(discovered.schema, values ?? {}))), ...worktree, ...permissions };
+				if (!this._hasResolvedConfig && this._resolveSandboxPreferences && supportsChatSandboxPreferences(discovered.schema)) {
 					initial[SessionConfigKey.SandboxPreferences] = await this._resolveSandboxPreferences();
 					if (seq !== this._configRequestSeq) {
 						return false;
@@ -9648,12 +9647,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		const chatProvider = this._resolveNewChatProvider(cached, harness);
 		const provider = chatProvider ?? cached.agentProvider;
-		const rootProperties = this.getRootConfig()?.schema.properties;
-		if (provider === CopilotCLISessionType.id && rootProperties?.[AgentHostSandboxConfigKey.Sandbox] && !rootProperties[AgentHostSandboxConfigKey.SandboxDefaults]) {
-			// A legacy host copies the default chat even when this creator has no preferences.
-			throw new Error(localize('agentHost.legacyPeerSandbox', "This agent host can't isolate sandbox settings for an additional chat. Update the host or start a new session instead."));
-		}
-		const sandboxConfig = await resolveInitialSandboxConfig(this._baseConfigurationService, provider, connection.clientConnectionKind, this._sandboxSettingsSource);
+		// An older host gives the new chat its own sandbox settings, as before chats had their own.
+		const sandboxConfig = this.getRootConfig()?.schema.properties[AgentHostSandboxConfigKey.SandboxDefaults]
+			? await resolveInitialSandboxConfig(this._baseConfigurationService, provider, connection.clientConnectionKind, this._sandboxSettingsSource)
+			: {};
 
 		const sessionUri = cached.backendUri;
 		const chatUri = URI.parse(newAgentHostChatUri(sessionUri.toString(), this._backendDefaultChat(sessionUri, undefined), this.connection?.initializeResult.get()));

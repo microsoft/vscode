@@ -127,12 +127,21 @@ export async function getSandboxSettingsUpdate(configuration: IConfigurationServ
 		: { [SessionConfigKey.SandboxPreferences]: { update: { ...layer, ...(key ? { key } : {}) } } };
 }
 
-/** Never silently start a chat after dropping a requested containment rule. */
-export function assertSandboxConfigSupported(schema: SessionConfigSchema, config: Readonly<Record<string, unknown>> | undefined): void {
-	for (const key of [SessionConfigKey.SandboxEnabled, SessionConfigKey.SandboxPreferences]) {
-		if (config?.[key] !== undefined && (!schema.properties[key] || schema.properties[key].readOnly
-			|| (key === SessionConfigKey.SandboxPreferences && !schema.properties[key].properties?.userSettings))) {
-			throw new Error(localize('agentHost.unsupportedSandboxPreferences', "This agent host can't apply your chat sandbox settings. Update the agent host before starting this chat."));
-		}
+/** Whether the host keeps sandbox rules for each chat. An older host applies its own sandbox settings instead. */
+export function supportsChatSandboxPreferences(schema: SessionConfigSchema | undefined): boolean {
+	const property = schema?.properties[SessionConfigKey.SandboxPreferences];
+	return !!property?.chatMutable && !property.readOnly && !!property.properties?.userSettings && !!property.properties.update;
+}
+
+/** Omits the sandbox values an older host can't apply, so it starts the chat with its own sandbox settings. */
+export function withSupportedSandboxConfig(schema: SessionConfigSchema, config: Readonly<Record<string, unknown>>): Record<string, unknown> {
+	const result = { ...config };
+	if (!supportsChatSandboxPreferences(schema)) {
+		delete result[SessionConfigKey.SandboxPreferences];
 	}
+	const enabled = schema.properties[SessionConfigKey.SandboxEnabled];
+	if (!enabled || enabled.readOnly) {
+		delete result[SessionConfigKey.SandboxEnabled];
+	}
+	return result;
 }

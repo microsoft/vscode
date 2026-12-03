@@ -1875,6 +1875,35 @@ suite('AgentHostChatContribution', () => {
 			await cancelled;
 		});
 
+		test('an older agent host keeps its own sandbox settings without blocking a user turn', async () => {
+			const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables, { provider: 'copilotcli' });
+			const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
+			sinon.stub(instantiationService.get(IConfigurationService), 'inspect').callsFake(id => settings.inspect(id));
+			agentHostService.setRootState({ agents: [] });
+			const backend = AgentSession.uri('copilotcli', 'sandbox-older-host');
+			const resource = URI.parse('agent-host-copilot:/sandbox-older-host');
+			const main = buildDefaultChatUri(backend);
+			const summary: SessionSummary = { resource: backend.toString(), provider: 'copilotcli', title: 'Older host', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' };
+			agentHostService.sessionStates.set(backend.toString(), {
+				...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: main, chats: [createDefaultChatSummary(summary, main)],
+				config: { schema: { type: 'object', properties: { sandboxEnabled: { type: 'string', title: 'Sandbox', enum: ['default', 'on', 'off'], sessionMutable: true, chatMutable: true } } }, values: { sandboxEnabled: 'on' } },
+			});
+			let sandboxUpdates = 0;
+			agentHostService.dispatchConfirmed = async (channel, _sub, action) => {
+				sandboxUpdates++;
+				return { channel, serverSeq: 1, action, origin: undefined };
+			};
+			disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+			const turn = chatAgentService.registeredAgents.get('agent-host-copilot')!.impl.invoke(makeRequest({ sessionResource: resource }), () => { }, [], CancellationToken.None);
+			await timeout(10);
+			const started = agentHostService.dispatchedActions.find(({ action }) => action.type === ActionType.ChatTurnStarted);
+			assert.ok(started?.action.type === ActionType.ChatTurnStarted);
+			agentHostService.fireAction({ channel: main, action: started.action, serverSeq: 2, origin: { clientId: started.clientId, clientSeq: started.clientSeq } });
+			agentHostService.fireAction({ channel: main, action: chatTurnComplete(started.action.turnId, 1), serverSeq: 3, origin: undefined });
+			await turn;
+			assert.strictEqual(sandboxUpdates, 0);
+		});
+
 		test('opening history is passive; a user turn and a live Settings save target only the locally used chat', async () => {
 			const { sessionHandler, agentHostService, chatWidgetService, chatAgentService, instantiationService, userSettingSaves } = createContribution(disposables, { provider: 'copilotcli' });
 			const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;

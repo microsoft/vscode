@@ -123,6 +123,8 @@ An independent Copilot chat takes its creating VS Code profile's explicit person
 
 The host stores each profile's explicit rules separately from direct chat choices. Windows that use the same Settings file identify it with the same machine-local opaque ID; they do not send its URI to the host. Resetting a setting removes that source's override, revealing the saved chat rule or host baseline. Runtime-managed restrictions still apply. Neither resolving nor editing these rules writes to the shared host defaults. Forks, side chats and tool-spawned children retain their source or parent semantics. Where the peer-chat transport cannot carry requested rules before startup, the client refuses the additional chat and offers starting a new session instead.
 
+An agent host that does not advertise per-chat sandbox rules keeps applying its own sandbox settings. VS Code sends it only the chat's sandbox On/Off choice, never blocks a chat or message because of the missing capability, and does not write to its shared defaults. A chat saved before the host supported per-chat rules has none stored; it takes the current profile's rules with its next sent or queued message.
+
 `AgentHostSessionAdapter` is the stable `ISession` facade for a committed Agent Host session. It:
 
 - preserves provider resource identity;

@@ -8716,6 +8716,20 @@ suite('LocalAgentHostSessionsProvider', () => {
 		]);
 	});
 
+	test('an older host starts a new session with its own sandbox rules and the chosen sandbox enablement', async () => {
+		const configurationService = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxEnabled]: 'on', [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
+		agentHost.onResolveSessionConfig = async request => ({
+			schema: { type: 'object', properties: { sandboxEnabled: { type: 'string', title: 'Sandbox', enum: ['default', 'on', 'off'], sessionMutable: true } } },
+			values: request.config?.sandboxEnabled === undefined ? {} : { sandboxEnabled: request.config.sandboxEnabled },
+		});
+		const created = new DeferredPromise<void>();
+		agentHost.onCreateSession = () => created.complete();
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+		provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
+		await created.p;
+		assert.deepStrictEqual(agentHost.createSessionConfigs.map(call => [call.config?.sandboxEnabled, call.config?.sandboxPreferences]), [['on', undefined]]);
+	});
+
 	test('createNewSession does not seed autoApprove when chat.defaultConfiguration approvals is manual', () => {
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
@@ -16466,6 +16480,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const storage = disposables.add(new InMemoryStorageService());
 			const source = new AgentHostSandboxSettingsSource(storage, new TestUserDataProfileService());
 			const sourceId = await source.resolve(source.resource, agentHost.clientConnectionKind);
+			const root = agentHost.rootState.value;
+			assert.ok(root && !(root instanceof Error));
+			agentHost.setRootState({ ...root, config: { schema: { type: 'object', properties: { sandboxDefaults: { type: 'object', title: 'Sandbox Defaults' } } }, values: {} } });
 			const provider = createProvider(disposables, agentHost, undefined, { configurationService: settings, storageService: storage });
 			const id = 'view-other-profile';
 			const session = setupMultiChatSession(provider, id);
@@ -16488,14 +16505,17 @@ suite('LocalAgentHostSessionsProvider', () => {
 			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxEnabled: 'on', sandboxPreferences: { userSettings: [{ source: sourceId, rules: { allowLocalNetwork: false } }] } }], rootWrites: [] });
 		});
 
-		test('does not silently copy another chat on a legacy sandbox host even without personal preferences', async () => {
-			const provider = createProvider(disposables, agentHost);
+		test('an older sandbox host gives an additional chat its own settings instead of refusing it', async () => {
+			const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxEnabled]: 'on', [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false });
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService: settings });
 			const session = setupMultiChatSession(provider, 'legacy-sandbox-peer');
+			const main = buildDefaultChatUri(AgentSession.uri('copilotcli', 'legacy-sandbox-peer'));
+			agentHost.setSessionState('legacy-sandbox-peer', 'copilotcli', makeState([makeChatSummary(main, '')], { defaultChat: main }));
 			const root = agentHost.rootState.value;
 			assert.ok(root && !(root instanceof Error));
 			agentHost.setRootState({ ...root, config: { schema: { type: 'object', properties: { sandbox: { type: 'object', title: 'Sandbox' } } }, values: {} } });
-			await assert.rejects(provider.createNewChat(session.sessionId), /Update the host or start a new session/);
-			assert.deepStrictEqual(agentHost.createdChats, []);
+			await provider.createNewChat(session.sessionId);
+			assert.deepStrictEqual(agentHost.createdChats.map(call => call.options?.config), [undefined]);
 		});
 
 		test('createNewChat forwards the selected model to the host and seeds the chat input state', async () => {

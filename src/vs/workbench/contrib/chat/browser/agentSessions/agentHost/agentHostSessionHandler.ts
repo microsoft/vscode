@@ -135,7 +135,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
-import { AgentHostSandboxSettingsSource, assertSandboxConfigSupported, getSandboxRuleKey, resolveInitialSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, getSandboxRuleKey, resolveInitialSandboxConfig, withSupportedSandboxConfig } from '../../../common/agentHostSandboxPreferences.js';
 import { isIndependentCopilotChat, refreshAgentHostSandboxSettings } from './applyAgentHostSessionConfig.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
@@ -7545,8 +7545,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				workingDirectory: workingDirectories?.[0],
 				config,
 			}), cancellationToken);
+			config = withSupportedSandboxConfig(resolved.schema, config);
 			const requestedKeys = Object.keys(config);
-			assertSandboxConfigSupported(resolved.schema, config);
 			config = filterSessionConfigValues(resolved.schema, {
 				...resolved.values,
 				...normalizeAgentHostApprovalConfig(this._configurationService, resolved, config),

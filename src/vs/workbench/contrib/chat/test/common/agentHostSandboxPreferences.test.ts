@@ -8,13 +8,13 @@ import { URI } from '../../../../../base/common/uri.js';
 import { isUUID } from '../../../../../base/common/uuid.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { applySandboxSettingsUpdate } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { applySandboxSettingsUpdate, sandboxPreferencesProperty } from '../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../platform/networkFilter/common/settings.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
-import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getInitialSandboxConfig, getSandboxSettingsUpdate } from '../../common/agentHostSandboxPreferences.js';
+import { AgentHostSandboxSettingsSource, captureSandboxPreferences, getInitialSandboxConfig, getSandboxSettingsUpdate, withSupportedSandboxConfig } from '../../common/agentHostSandboxPreferences.js';
 
 suite('Initial chat sandbox preferences', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -60,6 +60,16 @@ suite('Initial chat sandbox preferences', () => {
 			['off', [{ ...portable, 'fileSystem.userConfiguredPaths': paths }]],
 			['off', [portable]],
 		]);
+	});
+
+	test('an older host receives only the sandbox values it supports', () => {
+		const config = { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: false } };
+		const enabled = { type: 'string' as const, title: 'Sandbox', sessionMutable: true };
+		assert.deepStrictEqual([
+			withSupportedSandboxConfig({ type: 'object', properties: { sandboxEnabled: enabled, sandboxPreferences: sandboxPreferencesProperty.protocol } }, config),
+			withSupportedSandboxConfig({ type: 'object', properties: { sandboxEnabled: enabled } }, config),
+			withSupportedSandboxConfig({ type: 'object', properties: {} }, config),
+		], [config, { sandboxEnabled: 'on' }, {}]);
 	});
 
 	test('a live edit updates just that rule; resuming after a reset removes only the submitting profile contribution', async () => {

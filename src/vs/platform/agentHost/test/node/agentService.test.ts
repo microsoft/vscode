@@ -10633,6 +10633,37 @@ suite('AgentService (node dispatcher)', () => {
 			]);
 		});
 
+		test('a session saved before chats had their own sandbox rules takes the next profile update after a restart', async () => {
+			const perSession = createPerSessionDataService();
+			const catalog = new TestAgentHostOrchestratorDatabase();
+			const metadata = new Map<string, IAgentChatMetadata>();
+			const schema = platformSessionSchema.toProtocol();
+			schema.properties.sandboxPreferences = sandboxPreferencesProperty.protocol;
+			const start = () => {
+				const service = disposables.add(createTestAgentService(new NullLogService(), fileService, perSession.service, { _serviceBrand: undefined } as IProductService, createNoopGitService(),
+					undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, catalog));
+				registerTestAgentProvider(service, disposables.add(new class extends PersistedMockAgent {
+					override async resolveChatConfig(params: IAgentResolveChatConfigParams) { return { schema, values: params.config ?? {} }; }
+				}('copilotcli', metadata)));
+				return service;
+			};
+			const first = start();
+			const session = await first.createSession({ legacyChatUris: true, provider: 'copilotcli', config: { sandboxEnabled: 'on' } });
+			await getTestSessionStateStore(first).whenIdle(undefined);
+			first.dispose();
+			const second = start();
+			const config = getConfigurationService(second);
+			config.updateRootConfig({ sandboxDefaults: { enabled: 'off', allowLocalNetwork: false } });
+			await second.restoreSession(session);
+			const target = { session: session.toString(), chat: buildDefaultChatUri(session) };
+			const restored = config.getChatConfigValues(target)?.sandboxPreferences;
+			const applied = Event.toPromise(Event.filter(second.onDidAction, envelope => envelope.origin?.clientSeq === 1));
+			second.dispatchAction(target.chat, { type: ActionType.ChatConfigChanged, config: { sandboxPreferences: { update: { source: 'a', rules: { allowLocalNetwork: true } } } } }, 'client', 1);
+			const rejection = (await applied).rejectionReason;
+			const effective = getSessionSandboxConfig(config, target);
+			assert.deepStrictEqual([restored, rejection, config.getChatConfigValues(target)?.sandboxEnabled, effective.enabled, effective.allowLocalNetwork], [undefined, undefined, 'on', 'on', true]);
+		});
+
 		test('a new chat starts from the default chat\'s current values, a fork from its source\'s own, also after a restart', async () => {
 			const perSession = createPerSessionDataService();
 			const orchestratorDb = new TestAgentHostOrchestratorDatabase();
