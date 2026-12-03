@@ -219,6 +219,22 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._protocolClient;
 	}
 
+	get installPlugin() { return this._protocolClient?.installPlugin; }
+	get listPluginInstallations() { return this._protocolClient?.listPluginInstallations; }
+	get uninstallPlugin() { return this._protocolClient?.uninstallPlugin; }
+	get setPluginEnabled() { return this._protocolClient?.setPluginEnabled; }
+	get listPluginMarketplaces() { return this._protocolClient?.listPluginMarketplaces; }
+	get addPluginMarketplace() { return this._protocolClient?.addPluginMarketplace; }
+	get browsePluginMarketplace() { return this._protocolClient?.browsePluginMarketplace; }
+	get removePluginMarketplace() { return this._protocolClient?.removePluginMarketplace; }
+	get refreshPluginMarketplaces() { return this._protocolClient?.refreshPluginMarketplaces; }
+	get searchCustomizationMarketplace() { return this._protocolClient?.searchCustomizationMarketplace; }
+	get listCustomizationInstallations() { return this._protocolClient?.listCustomizationInstallations; }
+	get prepareCustomizationInstallation() { return this._protocolClient?.prepareCustomizationInstallation; }
+	get applyCustomizationInstallation() { return this._protocolClient?.applyCustomizationInstallation; }
+	get recoverCustomizationInstallations() { return this._protocolClient?.recoverCustomizationInstallations; }
+	get addMcpServerConfiguration() { return this._protocolClient?.addMcpServerConfiguration; }
+
 	// ---- IAgentHostService local-only surface (stubs) -----------------------
 
 	setAuthenticationPending(pending: boolean): void {

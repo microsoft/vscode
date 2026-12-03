@@ -112,19 +112,22 @@ export class ChatFoldersContribution extends Disposable implements IWorkbenchCon
 			// The chat's agent works on this computer, also in a window connected to a remote
 			availableFileSystems: [Schemas.file],
 		});
-		for (const folder of picked?.filter(folder => folder.scheme === Schemas.file) ?? []) {
-			if (!this._getTargetOfWidget(widget, chatResource)) {
-				return;
-			}
-			// The agent works in the folder: ask to trust it first, as starting a session in it does
-			const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-				uri: folder,
-				message: localize('chatFolders.trust', "The agent in this chat will read and change files in this folder."),
-			});
-			if (!trusted) {
-				continue;
-			}
-			// The user may have switched chats, closed the widget, or the chat may have ended, while trusting
+		const folders = picked?.filter(folder => folder.scheme === Schemas.file) ?? [];
+		if (!folders.length || !this._getTargetOfWidget(widget, chatResource)) {
+			return;
+		}
+		// The agent works in the folders: ask to trust them first, together, as starting a session in them does
+		const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+			uri: folders[0],
+			uris: folders,
+			message: localize('chatFolders.trust', "The agent in this chat will read and change files in this folder."),
+			pluralMessage: localize('chatFolders.trustMany', "The agent in this chat will read and change files in these folders."),
+		});
+		if (!trusted) {
+			return;
+		}
+		for (const folder of folders) {
+			// The user may have switched chats, closed the widget, or the chat may have ended, while trusting or adding
 			const target = this._getTargetOfWidget(widget, chatResource);
 			if (!target) {
 				return;

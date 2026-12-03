@@ -28,7 +28,6 @@ import { IActionViewItemService } from '../../../../../platform/actions/browser/
 import { SubmenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { getAutomationAfterDate } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
-import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -403,7 +402,6 @@ class AutomationCardsSection extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@IRemoteAgentHostService private readonly remoteAgentHostService: IRemoteAgentHostService,
-		@IMissionControlEnvironmentService private readonly missionControlEnvironmentService: IMissionControlEnvironmentService,
 	) {
 		super();
 		// Storage restores the preference; delayed storage echoes must not overwrite live input.
@@ -489,7 +487,6 @@ class AutomationCardsSection extends Disposable {
 			const presentation = getAutomationRemoteStatusPresentation(
 				unavailableProviders,
 				this.remoteAgentHostService.configuredEntries,
-				this.missionControlEnvironmentService.hosts.read(reader).map(host => host.id),
 				remoteManagementEnabled,
 			);
 			const manageRemotesVisible = catalogueState === 'unavailable' && presentation.replacedTunnelProviderIds.size > 0;
@@ -521,6 +518,7 @@ class AutomationCardsSection extends Disposable {
 				this.partialStateMessage.style.display = '';
 			}
 			this.partialStateContainer.classList.toggle('automations-cards-partial-state-error', catalogueState === 'error');
+			this.partialErrorIcon.style.display = catalogueState === 'unavailable' && presentation.suppressedAllReasons ? 'none' : '';
 			const showPartialState = showsCards && (catalogueState === 'error'
 				|| catalogueState === 'unavailable' && (!presentation.suppressedAllReasons || manageRemotesVisible));
 			if (showPartialState) {
@@ -549,7 +547,7 @@ class AutomationCardsSection extends Disposable {
 				this.partialStateContainer.style.display = 'none';
 			}
 			const partialWarning = showPartialState
-				? [warningMessage || localize('automationsPartialUnavailable', "Some automations are unavailable."), manageRemotesVisible ? localize('automationsManageRemotes', "Manage Remotes") : ''].filter(Boolean).join('\n')
+				? [warningMessage, manageRemotesVisible ? localize('automationsManageRemotes', "Manage Remotes") : ''].filter(Boolean).join('\n')
 				: undefined;
 			if (partialWarning && partialWarning !== announcedPartialWarning) {
 				status(partialWarning);
@@ -1305,12 +1303,12 @@ class AutomationCardsSection extends Disposable {
 
 	private renderUnavailableState(): { readonly createButton: IButton; readonly description: HTMLElement; readonly manageRemotesTarget: HTMLElement } {
 		const title = DOM.append(this.unavailableContainer, $('h3.automations-cards-state-title'));
-		title.textContent = localize('noAutomationsYet', "No automations yet");
+		title.textContent = localize('noAvailableAutomations', "No available automations");
 		const emptyDescription = DOM.append(this.unavailableContainer, $('p.automations-cards-state-description'));
 		emptyDescription.textContent = localize('noAutomationsDesc', "Describe what you want to automate, then choose when it runs.");
 		const manageRemotesTarget = DOM.append(this.unavailableContainer, $('div.automations-manage-remotes-target'));
 		const description = DOM.append(this.unavailableContainer, $('div.automations-cards-state-description.automations-cards-unavailable-message'));
-		description.textContent = localize('automationsUnavailableDescription', "One or more providers are disconnected, disabled, or do not support automations.");
+		description.textContent = localize('automationsUnavailableDescription', "One or more providers are disabled or do not support automations.");
 		return { createButton: this.renderStateCreateButton(this.unavailableContainer), description, manageRemotesTarget };
 	}
 
