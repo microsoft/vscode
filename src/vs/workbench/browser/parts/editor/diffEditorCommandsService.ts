@@ -172,6 +172,32 @@ export class DiffEditorCommandsService implements IDiffEditorCommandsService {
 	navigateInDiffEditor(args: unknown[], next: boolean): void {
 		const resource = args[0] instanceof URI ? args[0] : undefined;
 		if (resource) {
+			const navigateInPane = (pane: IEditorPane | undefined): boolean => {
+				if (pane instanceof TextDiffEditor && pane.input instanceof DiffEditorInput && isEqual(pane.input.primary.resource, resource)) {
+					pane.getControl()?.goToDiff(next ? 'next' : 'previous');
+					return true;
+				}
+
+				const input = pane?.input;
+				if (input instanceof DiffEditorInput) {
+					const modified = input.modified;
+					if (isDiffEditorChangeNavigator(modified) && modified.resource && isEqual(modified.resource, resource)) {
+						void modified.navigateToChange(next);
+						return true;
+					}
+				}
+
+				return false;
+			};
+
+			const context = args.find(isEditorCommandsContext);
+			if (context) {
+				const contextPane = this.editorService.visibleEditorPanes.find(candidate => candidate.group.id === context.groupId);
+				if (navigateInPane(contextPane)) {
+					return;
+				}
+			}
+
 			const panes: (IEditorPane | undefined)[] = [this.editorService.activeEditorPane, ...this.editorService.visibleEditorPanes];
 
 			for (const pane of panes) {

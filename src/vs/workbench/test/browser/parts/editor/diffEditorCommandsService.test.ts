@@ -275,6 +275,54 @@ suite('DiffEditorCommandsService', () => {
 		});
 	});
 
+	test('navigateInDiffEditor prefers the context group custom diff for a shared resource', () => {
+		const resource = URI.file('/shared.md');
+		const group1Calls: Array<'next' | 'previous'> = [];
+		const group2NavigationCalls: boolean[] = [];
+		const group1Input = createDiffEditorInput({ async navigateToChange() { } }, resource);
+		const group1TextDiff = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false, group1Calls), group1Input, 1);
+		const group2Modified = {
+			resource,
+			async navigateToChange(next: boolean) {
+				group2NavigationCalls.push(next);
+			}
+		};
+		const group2Input = createDiffEditorInput(group2Modified, resource);
+		const group2Pane = createEditorPane(group2Input, 2);
+		const { service } = createService(group1TextDiff, [group2Pane], group1Input);
+
+		service.navigateInDiffEditor([resource, { groupId: 2 }], true);
+
+		assert.deepStrictEqual({ group1Calls, group2NavigationCalls }, {
+			group1Calls: [],
+			group2NavigationCalls: [true]
+		});
+	});
+
+	test('navigateInDiffEditor prefers the context group text diff for a shared resource', () => {
+		const resource = URI.file('/shared.md');
+		const group1Calls: Array<'next' | 'previous'> = [];
+		const group2NavigationCalls: boolean[] = [];
+		const group1Input = createDiffEditorInput({ async navigateToChange() { } }, resource);
+		const group1TextDiff = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false, group1Calls), group1Input, 1);
+		const group2Modified = {
+			resource,
+			async navigateToChange(next: boolean) {
+				group2NavigationCalls.push(next);
+			}
+		};
+		const group2Input = createDiffEditorInput(group2Modified, resource);
+		const group2Pane = createEditorPane(group2Input, 2);
+		const { service } = createService(group2Pane, [group1TextDiff], group2Input);
+
+		service.navigateInDiffEditor([resource, { groupId: 1 }], true);
+
+		assert.deepStrictEqual({ group1Calls, group2NavigationCalls }, {
+			group1Calls: ['next'],
+			group2NavigationCalls: []
+		});
+	});
+
 	test('navigateInDiffEditor is a no-op when there is no active text diff editor', () => {
 		const { service } = createService(undefined);
 
