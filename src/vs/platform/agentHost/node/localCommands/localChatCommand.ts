@@ -47,6 +47,7 @@ export interface ILocalChatCommandContext {
 	dispatch(channel: ProtocolURI, action: StateAction): void;
 	/** Read the merged session/chat state for a session or chat channel. */
 	getState(channel: ProtocolURI): ISessionWithDefaultChat | undefined;
+	getProvider(channel: ProtocolURI): string | undefined;
 	/** The session a session or chat channel belongs to. */
 	getOwner(channel: ProtocolURI): ProtocolURI;
 	/** Whether `chat` is the recorded default chat of `session`. */
@@ -149,7 +150,8 @@ export class AgentHostLocalCommands extends Disposable {
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _commands: readonly ILocalChatCommand[];
+	private readonly _commands: Set<ILocalChatCommand>;
+	private readonly _context: ILocalChatCommandContext;
 
 	constructor(
 		@IAgentHostLocalTurns private readonly _localTurns: IAgentHostLocalTurns,
@@ -162,11 +164,12 @@ export class AgentHostLocalCommands extends Disposable {
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 	) {
 		super();
-		const context: ILocalChatCommandContext = {
+		this._context = {
 			logService: this._logService,
 			terminalManager: this._terminalManager,
 			dispatch: (channel, action) => this._stateManager.dispatchServerAction(channel, action),
 			getState: channel => this._stateManager.getSessionState(channel),
+			getProvider: channel => isAhpChatChannel(channel) ? this._stateManager.getChatProvider(channel) : this._stateManager.getSessionSummary(channel)?.provider,
 			getOwner: channel => this._ownerOf(channel),
 			isDefaultChat: (session, chat) => this._chatOwnership.isDefaultChat(session, chat),
 			updateChatTitle: (session, chat, title) => this._stateManager.updateChatTitle(session, chat, title),
@@ -176,7 +179,17 @@ export class AgentHostLocalCommands extends Disposable {
 			},
 			markTitleRenamed: (session, chat, title) => this._titleController.markTitleRenamed(session, chat, title),
 		};
-		this._commands = LocalChatCommandRegistry.createAll(context).map(command => this._register(command));
+		this._commands = new Set(LocalChatCommandRegistry.createAll(this._context).map(command => this._register(command)));
+	}
+
+	/** Registers a host-scoped command with service dependencies for the lifetime of its contribution. */
+	registerCommand(create: (context: ILocalChatCommandContext) => ILocalChatCommand): IDisposable {
+		const command = create(this._context);
+		this._commands.add(command);
+		return toDisposable(() => {
+			this._commands.delete(command);
+			command.dispose();
+		});
 	}
 
 	/**

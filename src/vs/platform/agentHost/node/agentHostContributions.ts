@@ -29,6 +29,8 @@ import { GitHubPullRequestArtifactIntegration } from './artifactIntegrations/git
 import { AGENT_BUILTIN_CUSTOMIZATION_SCHEME, AGENT_BUILTIN_SKILL_SCHEME } from '../common/agentHostCustomizationUri.js';
 import { IAgentHostResourceProviders } from './agentHostResourceProviders.js';
 import { CopilotBuiltinSkillResourceProvider } from './copilot/copilotBuiltinSkills.js';
+import { IAgentHostLocalCommands } from './localCommands/localChatCommand.js';
+import { SandboxGrantsLocalCommand } from './localCommands/sandboxGrantsLocalCommand.js';
 
 export function activateAgentHostContributions(accessor: ServicesAccessor, instantiationService: IInstantiationService): DisposableStore {
 	const store = new DisposableStore();
@@ -58,6 +60,7 @@ export function activateAgentHostContributions(accessor: ServicesAccessor, insta
 			session => stateManager.getSessionSummary(session)?.provider,
 		)));
 		store.add(registerBuiltInChatContributions(accessor.get(IAgentHostChatContributions)));
+		store.add(accessor.get(IAgentHostLocalCommands).registerCommand(context => instantiationService.createInstance(SandboxGrantsLocalCommand, context)));
 		const resources = accessor.get(IAgentHostResourceProviders);
 		const builtinSkills = new CopilotBuiltinSkillResourceProvider();
 		store.add(resources.registerProvider(AGENT_BUILTIN_SKILL_SCHEME, builtinSkills));

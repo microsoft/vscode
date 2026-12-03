@@ -16,7 +16,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AH_META_IS_ARCHIVED_DB_KEY, buildDefaultChatUri, ChatInteractivity, MessageKind, SessionStatus } from '../../common/state/sessionState.js';
-import { SESSION_SANDBOX_PATHS_KEY } from '../../common/sandboxPathGrant.js';
+import { resolveSessionSandboxPaths, SESSION_SANDBOX_PATHS_KEY } from '../../common/sandboxPathGrant.js';
 import { SessionSandboxPathService } from '../../node/sessionSandboxPathService.js';
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
@@ -58,8 +58,8 @@ suite('AgentHostSessionStateStore', () => {
 		return store.add(new AgentHostSessionStateStore(flushDelay, db, service, new NullLogService()));
 	}
 
-	async function oldBuildSession(build: ILegacySessionFixture['build'] = '1.143'): Promise<{ fixture: ILegacySessionFixture; session: URI }> {
-		const fixture = createLegacySessionFixture(build, { historical: true });
+	async function oldBuildSession(build: ILegacySessionFixture['build'] = '1.143', id?: string): Promise<{ fixture: ILegacySessionFixture; session: URI }> {
+		const fixture = createLegacySessionFixture(build, { historical: true, id });
 		await writeLegacySessionState(sessionData.createService(), database, fixture);
 		return { fixture, session: URI.parse(fixture.session) };
 	}
@@ -116,6 +116,51 @@ suite('AgentHostSessionStateStore', () => {
 			unsaved: { readonlyPaths: ['/outside'], readwritePaths: [], removedReadonlyPaths: [] },
 			beforeRetry: undefined,
 			afterRetry: { readonlyPaths: ['/outside'], readwritePaths: ['/second'], removedReadonlyPaths: [] },
+		});
+	});
+
+	test('forgetting an unbindable session read grant survives relaunch and preserves the other rules', async () => {
+		const { session } = await oldBuildSession();
+		const { session: other } = await oldBuildSession('1.143', 'unrelated');
+		await sandboxPaths(other, createStore()).service.grant(other, { path: '/private/config', access: 'read' });
+		const first = sandboxPaths(session, createStore()).service;
+		await first.grant(session, { path: '/private/config', access: 'read' });
+		await first.grant(session, { path: '/keep', access: 'readWrite', removedReadonlyPaths: ['/keep'] });
+		const recovery = sandboxPaths(session, createStore()).service;
+		await recovery.load(session);
+		await Promise.all([
+			recovery.forgetGrants(session, { path: '/private/config' }),
+			recovery.grant(session, { path: '/concurrent', access: 'read' }),
+		]);
+		const restarted = sandboxPaths(session, createStore()).service;
+		const paths = await restarted.getSavedGrants(session);
+		assert.deepStrictEqual(resolveSessionSandboxPaths({ readonlyPaths: ['/inherited', '/keep'], deniedPaths: ['/denied'] }, paths, OperatingSystem.Linux), {
+			readonlyPaths: ['/inherited', '/concurrent'], readwritePaths: ['/keep'], deniedPaths: ['/denied'],
+		});
+		await restarted.forgetGrants(session, { path: '/keep' });
+		assert.deepStrictEqual(await sandboxPaths(session, createStore()).service.getSavedGrants(session), {
+			readonlyPaths: ['/concurrent'], readwritePaths: [], removedReadonlyPaths: [],
+		});
+		assert.deepStrictEqual((await sandboxPaths(other, createStore()).service.getSavedGrants(other)).readonlyPaths, ['/private/config']);
+	});
+
+	test('ambiguous session write overrides are only restored together and a failed reset is not reported as saved', async () => {
+		const { session } = await oldBuildSession();
+		const sessionStore = createStore();
+		const { service } = sandboxPaths(session, sessionStore);
+		await service.grant(session, { path: '/one', access: 'readWrite', removedReadonlyPaths: ['$ONE'] });
+		await service.grant(session, { path: '/two', access: 'readWrite' });
+		await assert.rejects(service.forgetGrants(session, { path: '/one' }), /reset-all/);
+		await assert.rejects(service.forgetGrants(session, { path: '/absent' }), /No session grant/);
+		const update = sinon.stub(sessionStore, 'update').rejects(new Error('disk full'));
+		await assert.rejects(service.forgetGrants(session, 'all'), /disk full/);
+		update.restore();
+		assert.deepStrictEqual(await sandboxPaths(session, createStore()).service.getSavedGrants(session), {
+			readonlyPaths: [], readwritePaths: ['/one', '/two'], removedReadonlyPaths: ['$ONE'],
+		});
+		await service.forgetGrants(session, 'all');
+		assert.deepStrictEqual(await sandboxPaths(session, createStore()).service.getSavedGrants(session), {
+			readonlyPaths: [], readwritePaths: [], removedReadonlyPaths: [],
 		});
 	});
 
