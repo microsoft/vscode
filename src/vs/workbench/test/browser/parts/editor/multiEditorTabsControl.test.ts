@@ -559,7 +559,11 @@ suite('MultiEditorTabsControl', () => {
 				tabs.scrollLeft = 0;
 				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
 				const resting = readClipping(direction, zoom);
-				tabs.scrollLeft = direction === 'rtl' ? -90 : 90;
+				const boundary = direction === 'rtl' ? add.getBoundingClientRect().right + 8 * zoom : add.getBoundingClientRect().left - 8 * zoom;
+				const activeBounds = tabs.querySelector<HTMLElement>('.tab.active')!.getBoundingClientRect();
+				const overlap = direction === 'rtl' ? boundary - activeBounds.left : activeBounds.right - boundary;
+				const scrollAmount = Math.min(90, Math.max(0, overlap / (2 * zoom)));
+				tabs.scrollLeft = direction === 'rtl' ? -scrollAmount : scrollAmount;
 				tabs.dispatchEvent(new mainWindow.Event(EventType.SCROLL));
 				results.push({ direction, zoom, resting, scrolled: readClipping(direction, zoom) });
 			}
@@ -1227,8 +1231,14 @@ suite('MultiEditorTabsControl', () => {
 		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, pinnedTabSizing: 'compact', editorActionsLocation: 'hidden' };
 		control = createControl({ tabsBarAddTab: MenuId.for('test.pillTabs.stickyAddTab') });
 		control.updateOptions(oldOptions, partOptions);
+		// Mirror the editor group: clicking a tab activates it in the model, then reports the open back to the tabs
+		groupView.openEditor = async editor => {
+			model.openEditor(editor, { active: true });
+			control.openEditor(editor);
+			return undefined;
+		};
 		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
-		const [stickyEditor] = openNamedEditors(['pinned.ts', longName, `second-${longName}`]);
+		const [stickyEditor] = openNamedEditors(['pinned.ts', longName, `second-${longName}`, `third-${longName}`]);
 		model.stick(stickyEditor);
 		control.stickEditor(stickyEditor);
 
@@ -1243,17 +1253,30 @@ suite('MultiEditorTabsControl', () => {
 			root.classList.toggle('modern-ui-connected-editor-tabs', connected);
 			await layoutConnectedGroup(group, 200);
 			const terminalTab = longTabs[longTabs.length - 1];
-			const terminalMargin = connected ? Number.parseFloat(mainWindow.getComputedStyle(terminalTab).marginInlineEnd) || 0 : 0;
-			const availableWidth = tabs.offsetWidth - stickyTab.getBoundingClientRect().width - addTab.offsetWidth - terminalMargin;
+			// Connected tabs reserve a shoulder on both sides so a revealed tab fits completely
+			const shoulderReserve = connected ? Number.parseFloat(mainWindow.getComputedStyle(terminalTab).marginInlineEnd) || 0 : 0;
+			const availableWidth = tabs.offsetWidth - stickyTab.getBoundingClientRect().width - addTab.offsetWidth - 2 * shoulderReserve;
 			const tabWidths = longTabs.map(tab => tab.getBoundingClientRect().width);
 			const addTabBounds = addTab.getBoundingClientRect();
 			const activeCloseBounds = activeClose.getBoundingClientRect();
+			const terminalTabEndsBeforeAddTab = terminalTab.getBoundingClientRect().right <= addTabBounds.left + 1 / 32;
+
+			// Click a middle tab that is clipped on the right; its right shoulder must clear Add Tab
+			for (const index of [1, 2]) {
+				longTabs[index - 1].dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, bubbles: true, cancelable: true }));
+				await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+			}
+			const revealedFill = longTabs[1].querySelector<HTMLElement>('.tab-fill')!.getBoundingClientRect();
+			const revealedShoulder = connected ? Number.parseFloat(mainWindow.getComputedStyle(longTabs[1].querySelector<HTMLElement>('.tab-fill')!, '::after').width) : 0;
 			results.push({
 				tabWidthsUseAvailableSpace: tabWidths.every(tabWidth => Math.abs(tabWidth - availableWidth) < 1 / 32),
 				longTabsKeepIndependentFitWidths: Math.abs(tabWidths[0] - tabWidths[1]) < 1 / 32,
 				activeCloseVisibleBeforeAddTab: activeCloseBounds.right <= addTabBounds.left + 1 / 32,
-				terminalTabEndsBeforeAddTab: terminalTab.getBoundingClientRect().right <= addTabBounds.left + 1 / 32,
+				terminalTabEndsBeforeAddTab,
+				revealedTabShouldersBeforeAddTab: revealedFill.left >= stickyTab.getBoundingClientRect().right - 1 / 32 && revealedFill.right + revealedShoulder <= addTabBounds.left + 1 / 32,
 			});
+			model.openEditor(model.getEditorByIndex(3)!, { active: true });
+			control.openEditors(model.getEditors(EditorsOrder.SEQUENTIAL));
 		}
 
 		assert.deepStrictEqual(results, results.map(() => ({
@@ -1261,6 +1284,45 @@ suite('MultiEditorTabsControl', () => {
 			longTabsKeepIndependentFitWidths: true,
 			activeCloseVisibleBeforeAddTab: true,
 			terminalTabEndsBeforeAddTab: true,
+			revealedTabShouldersBeforeAddTab: true,
+		})));
+	});
+
+	test('connected fit tabs reveal Close when clicked without Add Tab', async () => {
+		const group = connectedGroup();
+		const oldOptions = partOptions;
+		partOptions = { ...partOptions, tabSizing: 'fit', wrapTabs: false, editorActionsLocation: 'hidden' };
+		control.updateOptions(oldOptions, partOptions);
+		groupView.openEditor = async editor => {
+			model.openEditor(editor, { active: true });
+			control.openEditor(editor);
+			return undefined;
+		};
+		const longName = `an-exceptionally-long-filename-${'with-more-details-'.repeat(12)}.ts`;
+		openNamedEditors(['short.ts', longName, `second-${longName}`, `third-${longName}`]);
+		const tabs = container.querySelector<HTMLElement>('.tabs-container')!;
+		const longTabs = Array.from(tabs.querySelectorAll<HTMLElement>('.tab')).slice(1);
+		const results = [];
+		for (const width of [285, 200, 600, 285.5]) {
+			await layoutConnectedGroup(group, width);
+			for (const index of [0, 1, 2, 1, 0]) {
+				longTabs[index].dispatchEvent(new MouseEvent(EventType.MOUSE_DOWN, { button: 0, bubbles: true, cancelable: true }));
+				await new Promise<void>(resolve => disposables.add(scheduleAtNextAnimationFrame(mainWindow, () => resolve())));
+				const viewportBounds = tabs.getBoundingClientRect();
+				const close = longTabs[index].querySelector<HTMLElement>('.tab-actions .action-label')!;
+				const closeBounds = close.getBoundingClientRect();
+				const hit = mainWindow.document.elementFromPoint((closeBounds.left + closeBounds.right) / 2, (closeBounds.top + closeBounds.bottom) / 2);
+				results.push({
+					active: longTabs[index].classList.contains('active'),
+					closeFullyVisible: closeBounds.left >= viewportBounds.left && closeBounds.right <= viewportBounds.right,
+					closeHitTarget: hit === close || !!hit && close.contains(hit),
+				});
+			}
+		}
+		assert.deepStrictEqual(results, results.map(() => ({
+			active: true,
+			closeFullyVisible: true,
+			closeHitTarget: true,
 		})));
 	});
 
