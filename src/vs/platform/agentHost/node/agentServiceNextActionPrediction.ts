@@ -35,12 +35,20 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		const nap = provider.nextActionPrediction;
 		if (nap) {
 			this._register(nap.onDidChange(change => {
-				const session = this._chatOwnership.getChatOwner(change.chat);
+				const session = this._ownerOf(change.chat);
 				if (session !== undefined) {
 					this._onDidChange.fire({ ...change, session });
 				}
 			}));
 		}
+	}
+
+	/**
+	 * The session that owns `chat`, also when it was evicted: a provider still publishes for a released chat (it stops
+	 * being served once the user turns Next Action Prediction off), and its session may no longer be resident.
+	 */
+	private _ownerOf(chat: string): string | undefined {
+		return this._chatOwnership.getChatOwner(chat) ?? this._chatOwnership.findRetainedChatOwner(chat);
 	}
 
 	private _forChat(chat: URI): { readonly session: string; readonly nap: IAgentNextActionPrediction } | undefined {
@@ -61,7 +69,7 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 
 	snapshots(): readonly IAgentHostNextActionPredictionSnapshot[] {
 		return this._all.flatMap(nap => nap.snapshots().flatMap(change => {
-			const session = this._chatOwnership.getChatOwner(change.chat);
+			const session = this._ownerOf(change.chat);
 			return session !== undefined ? [{ ...change, session }] : [];
 		}));
 	}

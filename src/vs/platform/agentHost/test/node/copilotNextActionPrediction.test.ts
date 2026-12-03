@@ -7,14 +7,19 @@ import type { NextActionPredictionChangedData, NextActionPredictionOptions, Next
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
-import { Emitter } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { mock } from '../../../../base/test/common/mock.js';
 import { NullLogService } from '../../../log/common/log.js';
-import type { IAgentNextActionPredictionChange } from '../../common/agent.js';
+import type { IAgent, IAgentNextActionPredictionChange } from '../../common/agent.js';
+import type { IAgentHostNextActionPredictionSnapshot } from '../../common/agentHostNextActionPrediction.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
+import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
+import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
+import { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
 import { asksForNextActionPrediction, CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
@@ -251,6 +256,30 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(hub.snapshots(), []);
 		hub.stopServingReleased();
 		assert.strictEqual(published.length, 1);
+	});
+
+	test('the windows learn that a released chat is no longer served after its session was evicted', async () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const provider = new class extends mock<IAgent>() { override readonly nextActionPrediction = hub; }();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override readonly onDidRegisterProvider = Event.None;
+			override getProviders() { return [provider]; }
+		}();
+		// An evicted session's chat is no longer registered; only its retained summary knows the owner.
+		const ownership = new class extends mock<IAgentHostChatOwnershipService>() {
+			override getChatOwner() { return undefined; }
+			override findRetainedChatOwner(chat: string) { return chat === CHAT.toString() ? 'ahp-session:/s1' : undefined; }
+		}();
+		const service = store.add(new AgentServiceNextActionPrediction(providers, ownership));
+		const { bridge } = createBridge(new FakeSession());
+		bridge.start();
+		hub.register(bridge).dispose();
+		assert.deepStrictEqual(service.snapshots().map(c => ({ session: c.session, served: c.served })), [{ session: 'ahp-session:/s1', served: true }]);
+		const published: IAgentHostNextActionPredictionSnapshot[] = [];
+		store.add(service.onDidChange(c => published.push(c)));
+		hub.stopServingReleased();
+		assert.deepStrictEqual(published.map(c => ({ chat: c.chat, session: c.session, served: c.served })), [{ chat: CHAT.toString(), session: 'ahp-session:/s1', served: false }]);
 	});
 
 	test('the notifier falls back to the most recently focused window', async () => {
