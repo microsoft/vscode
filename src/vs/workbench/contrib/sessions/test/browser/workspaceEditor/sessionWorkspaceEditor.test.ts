@@ -115,12 +115,25 @@ suite('SessionWorkspaceEditor', () => {
 			return workspace;
 		};
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
+		// The groups as the groups service has them, as the editor saves them
+		const groups = new Map<string, ISessionGroup>(target.kind === 'group' ? [[target.group.id, target.group]] : []);
+		const updateGroup = (id: string, change: Partial<ISessionGroup>) => {
+			const group = groups.get(id);
+			if (group) {
+				groups.set(id, { ...group, ...change });
+			}
+		};
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({
-			createGroup: (name, sessionIds, parentId) => { calls.push(['createGroup', name, ...[...sessionIds ?? []].map(id => `+${id}`), ...parentId ? [`in ${parentId}`] : []].join(' ')); return { id: 'created', name, createdAt: 1 }; },
-			getGroup: () => undefined,
-			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); },
-			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); },
-			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); },
+			createGroup: (name, sessionIds, parentId) => {
+				calls.push(['createGroup', name, ...[...sessionIds ?? []].map(id => `+${id}`), ...parentId ? [`in ${parentId}`] : []].join(' '));
+				const group: ISessionGroup = { id: 'created', name, createdAt: 1 };
+				groups.set(group.id, group);
+				return group;
+			},
+			getGroup: id => groups.get(id),
+			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); updateGroup(id, { name }); },
+			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); updateGroup(id, { icon }); },
+			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); updateGroup(id, { color }); },
 		}));
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 			createWorkspace: async (name, folders, appearance) => {
@@ -315,6 +328,22 @@ suite('SessionWorkspaceEditor', () => {
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode","/work/extra"]}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}',
 			],
+		});
+	});
+
+	test('a custom color set elsewhere shows on the custom swatch, checked', () => {
+		const { container, setWorkspace } = createWidget({ kind: 'edit', workspace: agents });
+		setWorkspace({ ...agents, color: '#123456' });
+		const custom = container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
+
+		assert.deepStrictEqual({
+			hidden: custom.hidden,
+			label: custom.getAttribute('aria-label'),
+			checked: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+		}, {
+			hidden: false,
+			label: 'Custom Color, #123456',
+			checked: 'Custom Color, #123456',
 		});
 	});
 
@@ -631,6 +660,34 @@ suite('SessionWorkspaceEditor', () => {
 			// Nothing applies while the group has no name
 			calls: ['renameGroup release Release work', 'setGroupColor release undefined'],
 		});
+	});
+
+	test('while its Name is empty, a group is titled by the name it saved last', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
+		const target: SessionWorkspaceEditorTarget = { kind: 'group', group: release };
+		const { instantiationService } = createWidget(target);
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
+		editor.create(container);
+		const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+		await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const typeName = (value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event('input'));
+		};
+		typeName('Release work');
+		// Leaving Name saves the name
+		input.dispatchEvent(new Event('blur'));
+		await timeout(0);
+		typeName('');
+		const title = editorInput.getName();
+		editor.clearInput();
+		editorInput.dispose();
+		await editorInput.whenClosed();
+
+		assert.strictEqual(title, 'Release work');
 	});
 
 	test('a new group is created only on Create, with its name and color, and has no folders', async () => {
