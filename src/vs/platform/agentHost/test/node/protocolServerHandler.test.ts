@@ -3870,7 +3870,7 @@ suite('ProtocolServerHandler', () => {
 			shutdownCalls: agentService.shutdownCalls,
 			removeResponse: await removeResponsePromise,
 			removeSessionArtifactCalls: agentService.removeSessionArtifactCalls,
-			managedSettingsPermissions: managedSettingsService.permissions,
+			managedSettingsPermissions: managedSettingsService.policy.get().permissions,
 		}, {
 			response: { jsonrpc: '2.0', id: 2, error: { code: JsonRpcErrorCodes.MethodNotFound, message: 'Method not found: shutdown' } },
 			shutdownCalls: 0,
@@ -6709,7 +6709,7 @@ suite('ProtocolServerHandler', () => {
 			rejections: findNotifications(transport.sent, 'action').map(message => (message.params as ActionEnvelope).rejectionReason),
 			dispatched: agentService.handledActions,
 			values: stateManager.rootState.config?.values,
-			permissions: managedSettingsService.permissions,
+			permissions: managedSettingsService.policy.get().permissions,
 		}, {
 			rejections: [undefined, undefined],
 			dispatched: [action, replacement],
@@ -13354,7 +13354,7 @@ suite('ProtocolServerHandler', () => {
 		}));
 		await Promise.resolve();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {
 			disableBypassPermissionsMode: 'disable',
 			ask: ['Shell'],
 		});
@@ -13392,7 +13392,7 @@ suite('ProtocolServerHandler', () => {
 			permissions: { disableBypassPermissionsMode: 'disable' },
 		}));
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {
 			disableBypassPermissionsMode: 'disable',
 			ask: ['Shell'],
 		});
@@ -13400,7 +13400,7 @@ suite('ProtocolServerHandler', () => {
 		secondTransport.simulateClose();
 		secondHandler.dispose();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, { ask: ['Shell'] });
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { ask: ['Shell'] });
 	});
 
 	test('removes managed settings contributions for active and grace clients on dispose', () => {
@@ -13414,14 +13414,14 @@ suite('ProtocolServerHandler', () => {
 		}));
 		graceTransport.simulateClose();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {
 			disableBypassPermissionsMode: 'disable',
 			ask: ['Shell'],
 		});
 
 		handler.dispose();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {});
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 	});
 
 	test('removes a managed settings contribution after disconnect grace expires', () => {
@@ -13431,11 +13431,11 @@ suite('ProtocolServerHandler', () => {
 				permissions: { ask: ['Shell'] },
 			}));
 			transport.simulateClose();
-			assert.deepStrictEqual(managedSettingsService.permissions, { ask: ['Shell'] });
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { ask: ['Shell'] });
 
 			await new Promise(resolve => setTimeout(resolve, 30_001));
 
-			assert.deepStrictEqual(managedSettingsService.permissions, {});
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 		});
 	});
 
@@ -13447,9 +13447,9 @@ suite('ProtocolServerHandler', () => {
 			second.simulateMessage(notification('setClientManagedSettingsPermissions', { permissions: { deny: ['Write(**)'] } }));
 			first.simulateClose();
 			await new Promise(resolve => setTimeout(resolve, 30_001));
-			assert.deepStrictEqual(managedSettingsService.permissions, { deny: ['Write(**)'] });
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { deny: ['Write(**)'] });
 			second.simulateMessage(notification('setClientManagedSettingsPermissions', { permissions: {} }));
-			assert.deepStrictEqual(managedSettingsService.permissions, {});
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 		});
 	});
 
@@ -13466,9 +13466,9 @@ suite('ProtocolServerHandler', () => {
 				subscriptions: [],
 			}));
 			await new Promise(resolve => setTimeout(resolve, 30_001));
-			assert.deepStrictEqual(managedSettingsService.permissions, { ask: ['Shell'] });
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { ask: ['Shell'] });
 			reconnected.simulateMessage(notification('setClientManagedSettingsPermissions', { permissions: {} }));
-			assert.deepStrictEqual(managedSettingsService.permissions, {});
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 		});
 	});
 

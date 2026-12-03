@@ -5,6 +5,7 @@
 
 import { stub } from 'sinon';
 import { Event } from '../../../../base/common/event.js';
+import { constObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import type { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
@@ -76,7 +77,7 @@ export function createTestLauncher(managedSettingsPermissions?: IAgentHostManage
 	});
 	return new CopilotSessionLauncher(
 		configurationService,
-		upcastPartial<IAgentHostManagedSettingsService>({ permissions: managedSettingsPermissions ?? {} }),
+		upcastPartial<IAgentHostManagedSettingsService>({ policy: constObservable({ permissions: managedSettingsPermissions ?? {}, deniedHarnesses: new Set() }) }),
 		upcastPartial<IAgentHostTerminalManager>({}),
 		logService,
 		fileService,

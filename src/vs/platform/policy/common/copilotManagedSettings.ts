@@ -130,7 +130,7 @@ export interface IAllowedHarnesses {
 /**
  * Parse an effective {@link COPILOT_ALLOWED_HARNESSES_KEY} value. Entries other than an exact
  * harness ID are ignored rather than invalidating the list, so a list can name a harness that only
- * newer clients know without older clients denying the ones they do know. Returns `undefined` for
+ * newer hosts know without older hosts denying the ones they do know. Returns `undefined` for
  * a value that is not a JSON array, which permits nothing.
  */
 export function parseAllowedHarnesses(value: ManagedSettingValue): IAllowedHarnesses | undefined {
@@ -517,42 +517,21 @@ export function managedSettingsDisabledValue(policyData: IPolicyData): boolean |
 	return policyData.managedSettingsActive === true ? false : undefined;
 }
 
-const thirdPartyAgentEnabledValueCallbacks = new Map<ManagedThirdPartyHarness, (policyData: IPolicyData) => boolean | undefined>();
+/** Whether the Agent Host must deny a harness that cannot enforce Copilot runtime managed settings. */
+export function isThirdPartyHarnessDeniedByManagedSettings(harness: ManagedThirdPartyHarness, managedSettings: ManagedSettingsData | undefined, managedSettingsActive: boolean): boolean {
+	if (managedSettings?.[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY] === false) {
+		return true;
+	}
+	const allowedHarnesses = managedSettings?.[COPILOT_ALLOWED_HARNESSES_KEY];
+	return allowedHarnesses === undefined ? managedSettingsActive : !parseAllowedHarnesses(allowedHarnesses)?.harnesses.includes(harness);
+}
 
 /**
- * `value` callback for a third-party agent harness policy (`Claude3PIntegration`,
- * `Codex3PIntegration`): forces the harness off when the account disables chat preview features,
- * when Local harnesses are explicitly prohibited, or when the user is governed by managed settings
- * and the administrator has not permitted this harness.
- *
- * Managed settings are composed and enforced by the Copilot runtime and never reach the Claude or
- * Codex harnesses, so leaving them available would hand a governed user an ungoverned path around
- * every managed control the enterprise set. {@link COPILOT_ALLOWED_HARNESSES_KEY} is how an
- * administrator accepts that for a harness: a present list replaces the presence block, permitting
- * the harnesses it names and denying the others, while a value that is not a list permits none.
- * Permitting a harness returns `undefined` rather than `true`, so the user's setting, rollout
- * defaults, and every other denial still apply.
- *
- * Memoized per harness so repeated calls return the same reference, matching the identity contract
- * {@link managedSettingValue} relies on for `isSamePolicyDefinition`.
+ * Account preview-features restriction shared by `Claude3PIntegration` and `Codex3PIntegration`.
+ * The Agent Host decides managed-settings availability separately.
  */
-export function thirdPartyAgentEnabledValue(harness: ManagedThirdPartyHarness): (policyData: IPolicyData) => boolean | undefined {
-	let callback = thirdPartyAgentEnabledValueCallbacks.get(harness);
-	if (!callback) {
-		callback = policyData => {
-			const managedSettings = policyData.managedSettings;
-			if (policyData.chat_preview_features_enabled === false || managedSettings?.[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY] === false) {
-				return false;
-			}
-			const allowedHarnesses = managedSettings?.[COPILOT_ALLOWED_HARNESSES_KEY];
-			if (allowedHarnesses === undefined) {
-				return managedSettingsDisabledValue(policyData);
-			}
-			return parseAllowedHarnesses(allowedHarnesses)?.harnesses.includes(harness) ? undefined : false;
-		};
-		thirdPartyAgentEnabledValueCallbacks.set(harness, callback);
-	}
-	return callback;
+export function thirdPartyAgentEnabledValue(policyData: IPolicyData): boolean | undefined {
+	return policyData.chat_preview_features_enabled === false ? false : undefined;
 }
 
 export const INativeManagedSettingsService = createDecorator<INativeManagedSettingsService>('nativeManagedSettingsService');
