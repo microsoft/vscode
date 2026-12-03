@@ -613,8 +613,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const wrappingInfo = options.get(EditorOption.wrappingInfo);
 		const fontLigatures = options.get(EditorOption.fontLigatures) !== EditorFontLigatures.OFF;
 		// An embedder that repaints the DOM backgrounds says which colors to paint.
+		// Where its theme has none, its CSS falls back to the editor's colors.
 		const backgrounds = this._context.configuration.editorViewBackgrounds;
-		const background = this._context.theme.getColor(backgrounds?.content ?? editorBackground);
+		const background = (backgrounds && this._context.theme.getColor(backgrounds.content))
+			?? this._context.theme.getColor(editorBackground);
 		const hasVerifiedAsciiCellWidth =
 			fontInfo.isMonospace || fontInfo.fontFamily.trim().toLowerCase() === 'monospace';
 		const guideColors = [
