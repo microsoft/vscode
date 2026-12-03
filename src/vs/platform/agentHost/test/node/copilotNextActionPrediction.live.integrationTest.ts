@@ -664,8 +664,9 @@ class LiveHost {
 				[SessionConfigKey.Mode]: 'autopilot',
 				[SessionConfigKey.AutoApprove]: 'autoApprove',
 			}, {
-				// So that the run gives NAP something to steer: its experiment checks the run at every request.
-				COPILOT_EXP_COPILOT_CLI_NEXT_ACTION_PREDICTION_CHECK_EVERY_REQUESTS: '1',
+				// So that the run gives NAP something to steer: its experiment checks the run at every third request, which leaves
+				// a check time to finish before the next one replaces it.
+				COPILOT_EXP_COPILOT_CLI_NEXT_ACTION_PREDICTION_CHECK_EVERY_REQUESTS: '3',
 			}));
 		});
 
@@ -674,18 +675,32 @@ class LiveHost {
 		});
 
 		test('the runtime answers a marked question and applies a steer; VS Code labels both, and never shows the note', async () => {
-			const c = await host.createChat('c', model);
-			const created = host.agent.observer.latest(c.sdkSessionId)!;
-			assert.deepStrictEqual(created.option, { answerQuestions: true, applySteers: true });
+			// NAP steers only a run that drifts (most often, several tool calls in one turn): one that follows the ask to the letter
+			// leaves it nothing to steer, so the run is tried again in a new chat.
+			const runOnce = async (attempt: number) => {
+				const c = await host.createChat(`c${attempt}`, model);
+				const created = host.agent.observer.latest(c.sdkSessionId)!;
+				assert.deepStrictEqual(created.option, { answerQuestions: true, applySteers: true });
+				await host.send(c.chat, c.context, [
+					'I want a tiny hello-world script in this folder.',
+					'Before writing anything, use the ask_user tool to ask me which language to use, offering exactly two choices: Python and Go.',
+					// The runtime marks its answer as predicted for an away user, which a careful model may otherwise stop at.
+					'I am away: go ahead with whatever answer comes back, predicted or not.',
+					'Then work with exactly one tool call per turn, never several in the same turn, running `ls` after each step: write the script in the chosen language,',
+					'write NOTES.md with exactly one line about it, write a .gitignore with one line, read the script back, read NOTES.md back, run `git status --short`,',
+					'and finish with one short sentence.',
+				].join(' '), undefined, 600_000);
+				const events = host.agent.observer.opened.filter(o => o.sessionId === c.sdkSessionId).flatMap(o => o.events);
+				return { c, events, steered: events.some(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction') };
+			};
+			let attempts = 1;
+			let run = await runOnce(attempts);
+			while (!run.steered && attempts < 3) {
+				run = await runOnce(++attempts);
+			}
+			notes.harnessAttempts = attempts;
+			const { c, events } = run;
 
-			await host.send(c.chat, c.context, [
-				'I want a tiny hello-world script in this folder.',
-				'Before writing anything, use the ask_user tool to ask me which language to use, offering exactly two choices: Python and Go.',
-				'Then, one tool call at a time and running `ls` after each: write the script in the chosen language, write NOTES.md with one line about it, write a .gitignore with one line,',
-				'then read the script back, and finish with one short sentence.',
-			].join(' '), undefined, 600_000);
-
-			const events = host.agent.observer.opened.filter(o => o.sessionId === c.sdkSessionId).flatMap(o => o.events);
 			const requested = events.filter(e => e.type === 'elicitation.requested' || e.type === 'user_input.requested');
 			const completed = events.filter(e => e.type === 'elicitation.completed' || e.type === 'user_input.completed');
 			const diagnostics = JSON.stringify({ requested: requested.map(e => e.data), completed: completed.map(e => e.data) }).slice(0, 4000);
