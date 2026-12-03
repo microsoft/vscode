@@ -42,33 +42,14 @@ const suggestionValidator = vObj({
 export type IAgentHostNextActionSuggestion = ValidatorType<typeof suggestionValidator>;
 export type IAgentHostNextActionSuggestionAnswerField = ValidatorType<typeof answerFieldValidator>;
 
-const stateValidator = vObj({
-	/** The runtime serves Next Action Prediction for the chat, whether or not it is active. */
-	owned: vBoolean(),
-	active: vBoolean(),
-	userFacing: vBoolean(),
-	reason: vOptionalProp(vString()),
-	harness: vObj({ answerQuestions: vBoolean(), applySteers: vBoolean() }),
-});
-
-export type IAgentHostNextActionPredictionState = ValidatorType<typeof stateValidator>;
-
-/**
- * Whether a client sends its own data for a session: the user's unsent input, moves, the other sessions it lists and
- * their transcripts, edit decisions. It follows the runtime's effective state: whenever Next Action Prediction is
- * active for the session, as the runtime applies the user's settings to what it keeps (CLIENTS.md 3.10, 3.12).
- */
-export function sendsNextActionPredictionClientData(state: Pick<IAgentHostNextActionPredictionState, 'owned' | 'active'> | undefined): boolean {
-	return !!state?.owned && state.active;
-}
-
 export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	session: vString(),
 	chat: vString(),
 	epoch: vNumber(),
 	revision: vNumber(),
 	suggestions: vArray(suggestionValidator),
-	state: vOptionalProp(stateValidator),
+	/** The session asks for Next Action Prediction (unless the user turned it off, or for the harness): the window sends its own data for it. */
+	served: vBoolean(),
 	/** On a pushed change: the suggestion it is about. A window notifies of a steer only when a change is about it. */
 	suggestionId: vOptionalProp(vString()),
 	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
@@ -80,7 +61,7 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	notification: vOptionalProp(vObj({ suggestionId: vString(), body: vString(), title: vOptionalProp(vString()) })),
 	/**
 	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
-	 * republish with the host's request ids linked or a changed state.
+	 * republish with the host's request ids linked, a released session's, or a change of `served`.
 	 */
 	seq: vOptionalProp(vNumber()),
 });
@@ -129,7 +110,6 @@ const transcriptValidator = vObj({
 export type IAgentHostNextActionOutsideTranscript = ValidatorType<typeof transcriptValidator>;
 
 export const agentHostNextActionPredictionChatParamsValidator = vObj({ chat: vString() });
-export const agentHostNextActionPredictionSuggestParamsValidator = vObj({ chat: vString(), kind: vOptionalProp(vEnum('reply', 'steer')), timeoutMs: vOptionalProp(vNumber()) });
 export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: vString(), report: agentHostNextActionPredictionReportValidator });
 /** Every chat a window shows that the host serves, replacing what the window reported before. */
 export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ presence: vArray(agentHostNextActionPredictionPresenceValidator) });
@@ -141,16 +121,7 @@ export const agentHostNextActionPredictionSessionsParamsValidator = vObj({
 	transcripts: vOptionalProp(vArray(transcriptValidator)),
 });
 
-export type IAgentHostNextActionPredictionSuggestRequest = Omit<ValidatorType<typeof agentHostNextActionPredictionSuggestParamsValidator>, 'chat'>;
 export type IAgentHostNextActionPredictionSessionsRequest = Omit<ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>, 'chat'>;
-
-export interface IAgentHostNextActionPredictionSuggestResult {
-	readonly epoch: number;
-	readonly revision: number;
-	readonly suggestion?: IAgentHostNextActionSuggestion;
-	readonly abstained?: boolean;
-	readonly reason?: string;
-}
 
 export interface IAgentHostNextActionPredictionSessionsResult {
 	readonly wanted: readonly { readonly resource: string; readonly from: number }[];

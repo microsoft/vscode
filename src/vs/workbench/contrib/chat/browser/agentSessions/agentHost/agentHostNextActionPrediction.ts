@@ -11,7 +11,7 @@ import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { sendsNextActionPredictionClientData, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -266,14 +266,14 @@ export async function reportOutsideSessions(
 
 // ---- the feeder ---------------------------------------------------------------------------------
 
-/** Keeps the newer of two snapshots (CLIENTS.md 3.2), and the state the host last sent. */
+/** Keeps the newer of two snapshots (CLIENTS.md 3.2), and whether the host last said the chat is served. */
 class ChatEntry {
 	epoch = -1;
 	revision = -1;
-	/** The host's publish counter: orders the host's republishes of one `(epoch, revision)` and its state changes. */
+	/** The host's publish counter: orders the host's republishes of one `(epoch, revision)` and its changes of `served`. */
 	seq = -1;
 	suggestions: readonly IAgentHostNextActionSuggestion[] = [];
-	state: IAgentHostNextActionPredictionState | undefined;
+	served = false;
 	notifier: string | undefined;
 	/** What the input-suggestion service holds of the reply, so a republish with new request ids sets it again. */
 	replyKey: string | undefined;
@@ -288,20 +288,9 @@ class ChatEntry {
 		const later = snapshot.seq === undefined || seq > this.seq;
 		let changed = false;
 		if (later) {
-			if (snapshot.state) {
-				changed = JSON.stringify(snapshot.state) !== JSON.stringify(this.state);
-				this.state = snapshot.state;
-			}
+			changed = snapshot.served !== this.served;
+			this.served = snapshot.served;
 			this.notifier = snapshot.notifier;
-		}
-		if (snapshot.state && !snapshot.state.active) {
-			if (later && this.suggestions.length) {
-				// No engine: nothing on offer; the high-water mark stays, as the next start's epoch is higher.
-				this.suggestions = [];
-				changed = true;
-			}
-			this.seq = Math.max(this.seq, seq);
-			return changed;
 		}
 		// section 3.2 against the runtime's pair; the host's counter only orders its republishes of the same pair.
 		const newer = snapshot.epoch > this.epoch || (snapshot.epoch === this.epoch && (snapshot.revision > this.revision || (snapshot.revision === this.revision && seq > this.seq)));
@@ -379,7 +368,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (taken) {
 				this._taken.delete(taken);
 			}
-			if (!entry?.state?.userFacing) {
+			if (!entry) {
 				return;
 			}
 			const fromSuggestion = s.fromSuggestion?.owner === NAP_OWNER ? s.fromSuggestion.id : undefined;
@@ -445,11 +434,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	/**
-	 * Whether this window sends its own data for the chat (the other sessions it lists): whenever the runtime runs Next
-	 * Action Prediction for it (CLIENTS.md 3.19).
+	 * Whether this window sends its own data for the chat (the other sessions it lists): while the session asks for Next
+	 * Action Prediction (CLIENTS.md 3.19).
 	 */
 	private _takesClientData(entry: ChatEntry): boolean {
-		return this._supports(entry.connection) && sendsNextActionPredictionClientData(entry.state);
+		return this._supports(entry.connection) && entry.served;
 	}
 
 	private _watchConnection(connection: IAgentConnection): void {
@@ -515,8 +504,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	/**
 	 * Reads every chat the host serves, rather than waiting for its push on connect, which can come before this
-	 * window listens: a session served but inactive must read as served (CLIENTS.md 6.10). Chats it no longer serves
-	 * are forgotten.
+	 * window listens: a session served while nothing is on offer must read as served (CLIENTS.md 6.10). Chats it no
+	 * longer serves are forgotten.
 	 */
 	private async _list(connection: IAgentConnection): Promise<void> {
 		if (!this._supports(connection)) {
@@ -552,7 +541,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const resource = this._resourceFor(entry);
 		entry.suggestions = [];
-		entry.state = undefined;
+		entry.served = false;
 		if (resource) {
 			this._render(entry, resource, undefined);
 			agentHostNextActionPredictionRegistry.setServed(resource, false);
@@ -579,9 +568,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const tookClientData = this._takesClientData(entry);
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
-		// Served whether or not it is active (a policy, flag or arm may keep it off) (CLIENTS.md 6.10).
+		// Served while the session asks for Next Action Prediction, whether or not the runtime suggests for it (CLIENTS.md 6.10).
 		if (resource) {
-			agentHostNextActionPredictionRegistry.setServed(resource, !!entry.state?.owned);
+			agentHostNextActionPredictionRegistry.setServed(resource, entry.served);
 		}
 		if (!changed || !resource) {
 			return;
@@ -600,9 +589,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 
 	private _render(entry: ChatEntry, resource: URI, notification?: IAgentHostNextActionPredictionSnapshot['notification']): void {
 		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.chat);
-		const userFacing = !!entry.state?.userFacing;
-		const reply = userFacing && bound ? entry.reply : undefined;
-		const steer = userFacing && bound ? entry.steer : undefined;
+		const reply = bound ? entry.reply : undefined;
+		const steer = bound ? entry.steer : undefined;
 
 		// N2, the reply. The runtime kept what the user typed before it offered it (RUNTIME.md D-017); a republish of the
 		// same reply with the host's request ids now linked sets it again.
@@ -687,9 +675,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 	}
 
-	/** Once per action per suggestion id, unless `repeatable`; never for a session the user doesn't see suggestions for. */
+	/** Once per action per suggestion id, unless `repeatable`. */
 	private _report(entry: ChatEntry, report: IAgentHostNextActionPredictionReport, repeatable = false): void {
-		if (!entry.state?.userFacing || !entry.connection.nextActionPrediction) {
+		if (!entry.connection.nextActionPrediction) {
 			return;
 		}
 		const key = `${report.suggestionId}\u0000${report.action}\u0000${report.hiddenReason ?? ''}\u0000${report.field ?? ''}`;
@@ -718,8 +706,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (recorded >= 0) {
 			return this._submissions.splice(recorded, 1)[0].id;
 		}
-		const entry = this._entryForResource(resource);
-		if (!entry?.state?.userFacing) {
+		if (!this._entryForResource(resource)) {
 			return undefined;
 		}
 		const current = this._suggestions.getSuggestion(resource);

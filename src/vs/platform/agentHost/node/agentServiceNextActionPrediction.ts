@@ -7,7 +7,7 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction } from '../common/agent.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
 import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
@@ -64,10 +64,6 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 			const session = this._chatOwnership.getChatOwner(change.chat);
 			return session !== undefined ? [{ ...change, session }] : [];
 		}));
-	}
-
-	async suggest(chat: URI, request: IAgentHostNextActionPredictionSuggestRequest): Promise<IAgentHostNextActionPredictionSuggestResult | undefined> {
-		return this._forChat(chat)?.nap.suggest(chat, request);
 	}
 
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void {

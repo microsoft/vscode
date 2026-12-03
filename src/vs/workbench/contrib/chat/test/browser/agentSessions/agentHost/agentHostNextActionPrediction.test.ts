@@ -22,7 +22,6 @@ import { NullLogService } from '../../../../../../../platform/log/common/log.js'
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
-import { checkNextActionPredictionNow } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObservedInfo, type IChatSessionObserverService } from '../../../../common/sessionObserver/chatSessionObserver.js';
@@ -105,22 +104,6 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(presenceFor('c', active, true), { chat: 'c', clientFocused: true, sessionVisible: true, inputFocused: true });
 			assert.deepStrictEqual(presenceFor('c', undefined, false), { chat: 'c', clientFocused: false, sessionVisible: false, inputFocused: false });
 		});
-	});
-
-	test('"Check This Session Now" asks the runtime to suggest for the session shown, and only one it serves', () => {
-		const resource = URI.parse('agent-host-copilot:/check-now');
-		const asked: { chat: string; request: object }[] = [];
-		const connection = upcastPartial<IAgentConnection>({ nextActionPrediction: upcastPartial<NonNullable<IAgentConnection['nextActionPrediction']>>({ suggest: async (chat, request) => { asked.push({ chat: chat.toString(), request }); return undefined; } }) });
-		agentHostNextActionPredictionRegistry.bind(resource, 'ahp-chat:/check-now', connection);
-
-		assert.deepStrictEqual([checkNextActionPredictionNow(undefined), checkNextActionPredictionNow(resource), checkNextActionPredictionNow(URI.parse('agent-host-claude:/other'))], ['noSession', 'notServed', 'notServed']);
-		agentHostNextActionPredictionRegistry.setServed(resource, true);
-		try {
-			assert.strictEqual(checkNextActionPredictionNow(resource), 'requested');
-		} finally {
-			agentHostNextActionPredictionRegistry.setServed(resource, false);
-		}
-		assert.deepStrictEqual(asked, [{ chat: 'ahp-chat:/check-now', request: {} }]);
 	});
 
 	suite('sessions the runtime doesn\'t run', () => {
@@ -230,7 +213,6 @@ suite('AgentHostNextActionPrediction', () => {
 					onDidChange: changes.event,
 					get: async () => { await Promise.resolve(); return options.get ? options.get() : last; },
 					list: async () => { await Promise.resolve(); return options.list ? options.list(chat) : last ? [last] : []; },
-					suggest: async () => undefined,
 					report: async (_chat, r) => { reports.push(r); },
 					updatePresence: async p => { presence.push(p); },
 					reportSessions: async () => { ownData.sessions++; return { wanted: [] }; },
@@ -273,8 +255,7 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			let revision = 0;
 			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string, notification?: IAgentHostNextActionPredictionSnapshot['notification']) => changes.fire({
-				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions,
-				state: { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } },
+				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
 				...(suggestionId ? { suggestionId } : {}),
 				...(notification ? { notification } : {}),
 			});
@@ -372,43 +353,40 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true });
 		});
 
-		test('a served session reads as served while it is inactive, from its first snapshot', () => {
+		test('a served session reads as served from its first snapshot, while nothing is on offer', () => {
 			const { resource, chat, suggestions, pushSnapshot } = setup();
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'flag_off', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, served: true });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
 			// The same snapshot again (a window's reconnect) changes nothing, and still reads as served.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'flag_off', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, served: true });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
 			assert.deepStrictEqual(suggestions.set, []);
 		});
 
 		test('takes a republish of the same (epoch, revision) with a higher publish counter, and nothing older', () => {
 			const { chat, suggestions, pushSnapshot } = setup();
-			const state = { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
 			const reply = (requestId: string) => suggestion('q', { text: '', answers: { request: 'user_input', requestId, fields: [{ selectedOptions: ['Blue'] }] } });
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, state });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, served: true });
 			// The host linked the runtime's request id to its own: the same pair, published again.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('ahp-1')], seq: 11, state });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('ahp-1')], seq: 11, served: true });
 			// A late get of the earlier publish changes nothing.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, state });
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 4, suggestions: [], seq: 12, state });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [reply('rt-1')], seq: 10, served: true });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 4, suggestions: [], seq: 12, served: true });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
 		});
 
-		test('a window opened after the host published reads a served, inactive session it doesn\'t show as served (A)', async () => {
-			const state = { owned: true, active: false, reason: 'policy', userFacing: false, harness: { answerQuestions: false, applySteers: false } };
-			const { resource } = setup({ ambient: true, unbound: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 3, state }] });
+		test('a window opened after the host published reads a served session it doesn\'t show as served (A)', async () => {
+			const { resource } = setup({ ambient: true, unbound: true, list: chat => [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 3, served: true }] });
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
 		});
 
 		test('after a reconnect to a restarted host, its lower publish counter is taken, and a chat it no longer serves is forgotten (B)', async () => {
 			let served = true;
-			const { resource, chat, suggestions, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'off_arm', userFacing: false, harness: { answerQuestions: false, applySteers: false } } }] : [] });
-			const on = { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } };
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], seq: 40, state: on });
+			const { resource, chat, suggestions, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], seq: 1, served: true }] : [] });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], seq: 40, served: true });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.id), ['r']);
-			// The restarted host counts from 1 again; its first snapshot says the session is now off.
+			// The restarted host counts from 1 again; its first snapshot has nothing on offer.
 			reinitialize();
 			await timeout(0);
 			assert.deepStrictEqual(suggestions.set.map(x => x?.id), ['r', undefined]);
@@ -424,7 +402,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const { resource, chat, connection } = setup({
 				ambient: true, unbound: true,
 				get: () => undefined,
-				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'policy', userFacing: false, harness: { answerQuestions: false, applySteers: false } } }] : [],
+				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], seq: 1, served: true }] : [],
 			});
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
@@ -435,27 +413,23 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), false);
 		});
 
-		test('the window lists the other sessions whenever the runtime runs for the chat, and not while it doesn\'t', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		test('the window lists the other sessions while the chat asks for Next Action Prediction, and not while the user turned it off', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { chat, ownData, pushSnapshot } = setup();
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, state: { owned: true, active: false, reason: 'not_requested', userFacing: false, harness: { answerQuestions: false, applySteers: false } } });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 1, served: false });
 			await timeout(3_000);
 			assert.strictEqual(ownData.sessions, 0);
-			// Turned on by its experiment or another client: no setting of VS Code's needed.
-			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 1, suggestions: [], seq: 2, state: { owned: true, active: true, userFacing: true, harness: { answerQuestions: false, applySteers: false } } });
+			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 1, revision: 1, suggestions: [], seq: 2, served: true });
 			await timeout(3_000);
 			assert.strictEqual(ownData.sessions, 1);
 		}));
 
-		test('a harness-only session renders nothing and reports nothing', () => {
-			const { reports, suggestions, drafts, resource, chat, pushSnapshot, fire } = setup();
+		test('what the runtime applied itself is never offered', () => {
+			const { suggestions, drafts, resource, chat, pushSnapshot } = setup();
 			pushSnapshot({
-				session: 'ahp-session:/s', chat, epoch: 9, revision: 1, suggestions: [suggestion('r'), suggestion('s', { kind: 'steer' })], suggestionId: 's',
-				state: { owned: true, active: true, userFacing: false, harness: { answerQuestions: true, applySteers: true } },
+				session: 'ahp-session:/s', chat, epoch: 9, revision: 1, suggestions: [suggestion('r', { applied: true }), suggestion('s', { kind: 'steer', applied: true })], suggestionId: 's', served: true,
 			});
-			fire({ id: 'r', state: 'shown' });
 			assert.deepStrictEqual(suggestions.set, []);
 			assert.deepStrictEqual(drafts.getDrafts(resource), []);
-			assert.deepStrictEqual(reports, []);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource), true);
 		});
 	});

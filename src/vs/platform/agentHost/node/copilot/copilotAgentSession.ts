@@ -6,7 +6,7 @@
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
-import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, NextActionPredictionOptions, NextActionPredictionState, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, NextActionPredictionOptions, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
@@ -2208,13 +2208,11 @@ export class CopilotAgentSession extends Disposable {
 	private _retiring = false;
 	private readonly _wrapperDisposables = this._register(new DisposableStore());
 	private readonly _nextActionPredictionHub: CopilotNextActionPredictionHub | undefined;
-	/** The SDK session's Next Action Prediction, while its runtime serves it (CLIENTS.md 6.3). */
+	/** The SDK session's Next Action Prediction (CLIENTS.md 6.3). */
 	private _nextActionPrediction: CopilotNextActionPredictionBridge | undefined;
 	/** The settings this host last applied to the live SDK session, so only the user's changes are written. */
 	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
-	/** Each pending input request's runtime id and question ids, by the host's id, for a bridge created while it waits. */
-	private readonly _inputRequestLinks = new Map<string, { readonly runtimeRequestId: string; readonly questionIds: readonly string[] }>();
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -8536,11 +8534,10 @@ export class CopilotAgentSession extends Disposable {
 		return nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
 	}
 
-	/** Keeps the launched SDK session's effective state and starts its bridge when the runtime serves it (CLIENTS.md 6.3). */
+	/** Starts the launched SDK session's bridge, with what its launch asked of Next Action Prediction (CLIENTS.md 6.3). */
 	private _attachNextActionPrediction(wrapper: CopilotSessionWrapper): void {
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
-		this._inputRequestLinks.clear();
 		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched is applied below.
 		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction ?? {};
 		if (!this._nextActionPredictionHub) {
@@ -8549,29 +8546,17 @@ export class CopilotAgentSession extends Disposable {
 		// The runtime answers a marked question itself (CLIENTS.md 4.2): close the question with its answer.
 		this._wrapperDisposables.add(wrapper.onUserInputCompleted(e => this._onRuntimeAnsweredInput(e.requestId, e.answer)));
 		this._wrapperDisposables.add(wrapper.onElicitationCompleted(e => this._onRuntimeAnsweredElicitation(e.requestId, e.action, e.content)));
-		const state = wrapper.session.nextActionPrediction;
-		if (state) {
-			void this._createNextActionPredictionBridge(wrapper, state).start();
-		}
-		void this._syncNextActionPredictionOptions();
-	}
-
-	private _createNextActionPredictionBridge(wrapper: CopilotSessionWrapper, state: NextActionPredictionState | undefined): CopilotNextActionPredictionBridge {
 		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
 			this._chatChannelUri,
 			wrapper.session,
 			wrapper.onNextActionPredictionChanged,
-			state,
+			wrapper.launchNextActionPrediction,
 			this._logService,
 		));
-		for (const [ahpRequestId, link] of this._inputRequestLinks) {
-			bridge.linkRequest(link.runtimeRequestId, ahpRequestId, link.questionIds);
-		}
-		if (this._nextActionPredictionHub) {
-			this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
-		}
+		this._wrapperDisposables.add(this._nextActionPredictionHub.register(bridge));
 		this._nextActionPrediction = bridge;
-		return bridge;
+		bridge.start();
+		void this._syncNextActionPredictionOptions();
 	}
 
 	/**
@@ -8598,24 +8583,19 @@ export class CopilotAgentSession extends Disposable {
 		turn.completeEventId(e.id);
 	}
 
-	/** Links an input request the host minted an id for to the runtime's, for the bridge it has or a later one. */
+	/** Links an input request the host minted an id for to the runtime's. */
 	private _linkInputRequest(runtimeRequestId: string | undefined, ahpRequestId: string, questionIds: readonly string[]): void {
-		if (!runtimeRequestId) {
-			return;
-		}
-		this._inputRequestLinks.set(ahpRequestId, { runtimeRequestId, questionIds });
 		this._nextActionPrediction?.linkRequest(runtimeRequestId, ahpRequestId, questionIds);
 	}
 
-	/** An input request was answered or ended: its link goes, and so does the text typed in its answer boxes. */
-	private _settleInputRequest(ahpRequestId: string, runtimeRequestId: string | undefined): void {
-		this._inputRequestLinks.delete(ahpRequestId);
+	/** An input request was answered or ended: the text typed in its answer boxes goes. */
+	private _settleInputRequest(runtimeRequestId: string | undefined): void {
 		this._nextActionPrediction?.settleRequest(runtimeRequestId);
 	}
 
 	/**
-	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session,
-	 * then re-reads its state. Changes apply in order; one that fails stays unapplied, so the next change retries it.
+	 * On a change of the mirrored settings, writes each one the user changed, with its value, to the live SDK session.
+	 * Changes apply in order; one that fails stays unapplied, so the next change retries it.
 	 */
 	private _syncNextActionPredictionOptions(): Promise<void> {
 		this._nextActionPredictionSync = this._nextActionPredictionSync.then(() => this._applyNextActionPredictionOptions());
@@ -8625,7 +8605,8 @@ export class CopilotAgentSession extends Disposable {
 	private async _applyNextActionPredictionOptions(): Promise<void> {
 		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
 		const applied = this._nextActionPredictionApplied;
-		if (!this._nextActionPredictionHub || !wrapper || !applied || this._store.isDisposed) {
+		const bridge = this._nextActionPrediction;
+		if (!bridge || !wrapper || !applied || this._store.isDisposed) {
 			return;
 		}
 		const now = this._nextActionPredictionOptionsNow();
@@ -8633,7 +8614,6 @@ export class CopilotAgentSession extends Disposable {
 		if (!update) {
 			return;
 		}
-		const bridge = this._nextActionPrediction ?? this._createNextActionPredictionBridge(wrapper, undefined);
 		if (await bridge.updateOptions(update) && this._wrapper === wrapper) {
 			this._nextActionPredictionApplied = now;
 		}
@@ -11314,7 +11294,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingInput;
-			this._settleInputRequest(requestId, request.requestId);
+			this._settleInputRequest(request.requestId);
 			if (request.requestId) {
 				this._markedInputRequests.delete(request.requestId);
 			}
@@ -11419,7 +11399,7 @@ export class CopilotAgentSession extends Disposable {
 			});
 
 			const result = await pendingElicitation;
-			this._settleInputRequest(requestId, context.requestId);
+			this._settleInputRequest(context.requestId);
 			if (context.requestId) {
 				this._markedInputRequests.delete(context.requestId);
 			}
@@ -14585,7 +14565,7 @@ export class CopilotAgentSession extends Disposable {
 
 		try {
 			const decision = await pendingPlanReview;
-			this._settleInputRequest(requestId, data.requestId);
+			this._settleInputRequest(data.requestId);
 			await this._nextActionPrediction?.beforeAnswer(data.requestId);
 			return decision;
 		} catch (err) {

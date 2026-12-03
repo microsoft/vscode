@@ -23,7 +23,7 @@ import type { IAgentChatInputResponseMeta } from './meta/agentChatInputResponseM
 import type { AgentPermissionDecisionSource } from './meta/agentPermissionResponseMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -2158,7 +2158,6 @@ export interface IAgentNextActionPrediction {
 	get(chat: URI): Promise<IAgentNextActionPredictionChange | undefined>;
 	/** Every served chat's snapshot, for a client that just connected. */
 	snapshots(): readonly IAgentNextActionPredictionChange[];
-	suggest(chat: URI, request: IAgentHostNextActionPredictionSuggestRequest): Promise<IAgentHostNextActionPredictionSuggestResult | undefined>;
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
 	/** Replaces where one client shows the provider's chats. */
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;

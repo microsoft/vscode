@@ -42,7 +42,7 @@ import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCop
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from './meta/agentNextActionPredictionMeta.js';
-import type { agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, agentHostNextActionPredictionSuggestParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
+import type { agentHostNextActionPredictionListParamsValidator, agentHostNextActionPredictionChatParamsValidator, agentHostNextActionPredictionPresenceParamsValidator, agentHostNextActionPredictionReportParamsValidator, agentHostNextActionPredictionSessionsParamsValidator, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
@@ -167,8 +167,6 @@ export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/ch
 export const NextActionPredictionChangedNotification = 'vscode/nextActionPrediction/changed';
 /** Client → host, under `vscode.nextActionPrediction`: a chat's current snapshot, or null when the runtime doesn't serve it. */
 export const NextActionPredictionGetExtensionMethod = 'vscode/nextActionPrediction/get';
-/** Asks the runtime for a suggestion now (a manual trigger). */
-export const NextActionPredictionSuggestExtensionMethod = 'vscode/nextActionPrediction/suggest';
 /** What the user did with a suggestion; `used` is registered before the host processes any later message of the client. */
 export const NextActionPredictionReportExtensionMethod = 'vscode/nextActionPrediction/report';
 /** Where the client's window shows the chats the host serves; the host picks the window that notifies from it. */
@@ -498,7 +496,6 @@ export interface IAgentHostExtensionCommandMap {
 		result: { stopped: boolean };
 	};
 	[NextActionPredictionGetExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionChatParamsValidator>; result: IAgentHostNextActionPredictionSnapshot | null };
-	[NextActionPredictionSuggestExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSuggestParamsValidator>; result: IAgentHostNextActionPredictionSuggestResult | null };
 	[NextActionPredictionReportExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionReportParamsValidator>; result: void };
 	[NextActionPredictionPresenceExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionPresenceParamsValidator>; result: void };
 	[NextActionPredictionSessionsExtensionMethod]: { params: ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>; result: IAgentHostNextActionPredictionSessionsResult };

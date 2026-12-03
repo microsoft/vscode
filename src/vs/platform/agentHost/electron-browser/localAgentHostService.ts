@@ -234,7 +234,6 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	readonly nextActionPrediction: IAgentConnectionNextActionPrediction = {
 		onDidChange: this._nextActionPredictionChanges.event,
 		get: chat => this._requireClient().nextActionPrediction.get(chat),
-		suggest: (chat, request) => this._requireClient().nextActionPrediction.suggest(chat, request),
 		report: (chat, report) => this._requireClient().nextActionPrediction.report(chat, report),
 		updatePresence: presence => this._requireClient().nextActionPrediction.updatePresence(presence),
 		reportSessions: (chat, request) => this._requireClient().nextActionPrediction.reportSessions(chat, request),

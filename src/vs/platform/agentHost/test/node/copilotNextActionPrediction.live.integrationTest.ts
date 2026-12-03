@@ -92,7 +92,6 @@ interface IOpenedSession {
 	/** The session's methods as another client of it calls them: unrecorded, since VS Code didn't make the call. */
 	readonly otherClient: {
 		updateOptions(nextActionPrediction: NextActionPredictionOptions): Promise<unknown>;
-		get(): ReturnType<CopilotSession['rpc']['nextActionPrediction']['get']>;
 	};
 }
 
@@ -122,10 +121,9 @@ class RuntimeObserver {
 		});
 		const sentOption = !!execution && Object.prototype.hasOwnProperty.call(execution, 'nextActionPrediction');
 		const { update } = session.rpc.options;
-		const { get } = session.rpc.nextActionPrediction;
 		this.opened.push({
 			kind, sessionId: session.sessionId, sentOption, option: execution?.nextActionPrediction && JSON.parse(JSON.stringify(execution.nextActionPrediction)), session, events,
-			otherClient: { updateOptions: nextActionPrediction => update({ execution: { nextActionPrediction } }), get },
+			otherClient: { updateOptions: nextActionPrediction => update({ execution: { nextActionPrediction } }) },
 		});
 		const record = (target: Record<string, unknown>, key: string, method: string) => {
 			const original = target[key] as (params?: Record<string, unknown>) => Promise<unknown>;
@@ -511,13 +509,11 @@ class LiveHost {
 			await host?.dispose();
 		});
 
-		test('create sends VS Code\'s opt-in, and the runtime serves the session', async () => {
+		test('create sends VS Code\'s opt-in, and the host serves the session', async () => {
 			a = await host.createChat('a', model);
 			const created = host.agent.observer.latest(a.sdkSessionId)!;
 			assert.deepStrictEqual({ sent: created.sentOption, option: created.option }, { sent: true, option: { enabled: true } });
-			assert.deepStrictEqual({ active: created.session.nextActionPrediction?.active, userFacing: created.session.nextActionPrediction?.userFacing }, { active: true, userFacing: true });
-			const state = await until('the served state', () => host.publishedFor(a.chat).findLast(s => s.state?.owned)?.state, 30_000, () => host.agent.observer.summary());
-			assert.deepStrictEqual({ owned: state.owned, active: state.active, userFacing: state.userFacing }, { owned: true, active: true, userFacing: true });
+			await until('the served chat', () => host.publishedFor(a.chat).some(s => s.served), 30_000, () => host.agent.observer.summary());
 			assert.strictEqual(host.publishedFor(a.chat).at(-1)?.session, a.context.resource.toString(), 'The agent service names the chat\'s session');
 		});
 
@@ -570,12 +566,9 @@ class LiveHost {
 			const newest = raw().reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });
 			assert.deepStrictEqual([publishes.at(-1)!.epoch, publishes.at(-1)!.revision], [newest.epoch, newest.revision]);
 
-			// A late `get` never takes the chat back.
-			const before = host.publishedFor(a.chat).length;
-			await host.agent.nextActionPrediction.bridgeFor(a.chat)!.start();
+			// A window that reads the chat later gets the newest.
 			const got = await host.service.get(a.chat);
 			assert.deepStrictEqual({ epoch: got?.epoch, revision: got?.revision, reply: got?.suggestions.find(s => s.kind === 'reply')?.id }, { epoch: newest.epoch, revision: newest.revision, reply: reply.id });
-			assert.ok(host.publishedFor(a.chat).slice(before).every(p => !isAfter(newest, p)), 'No older snapshot was published after the late get');
 		});
 
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s telemetry', async () => {
@@ -637,15 +630,10 @@ class LiveHost {
 			assert.ok(resumed, 'The chat resumed its SDK session');
 			// The option is there, so the runtime knows VS Code renders NAP; with `enabled` unset, its experiment decides.
 			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: true, option: {} });
-			notes.stateAfterResumeWithoutEnabled = resumed.session.nextActionPrediction ?? null;
 
-			// Another client of the session turns NAP on: VS Code follows the runtime's effective state.
+			// Another client of the session turns NAP on: VS Code shows what the runtime then offers.
 			const before = host.agent.observer.changes(a.sdkSessionId).reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });
 			await resumed.otherClient.updateOptions({ enabled: true });
-			const state = await until('the runtime to serve the session', async () => (await resumed.otherClient.get()).state, 30_000);
-			notes.stateAfterOtherClient = state;
-			assert.deepStrictEqual({ active: state.active, userFacing: state.userFacing }, { active: true, userFacing: true });
-			await host.agent.nextActionPrediction.bridgeFor(a.chat)!.start();
 			const since = host.agent.observer.calls.length;
 			await host.send(a.chat, a.context, 'Thanks, that is all. Reply with one word. Do not use any tools.');
 			const shownReply = await until('the reply at the hand-back, published to the windows', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && s.text && s.trigger === 'handback' && host.agent.observer.changes(a.sdkSessionId).some(c => isAfter(c, before) && c.suggestions.some(x => x.id === s.id))), 120_000,
@@ -688,8 +676,6 @@ class LiveHost {
 			const c = await host.createChat('c', model);
 			const created = host.agent.observer.latest(c.sdkSessionId)!;
 			assert.deepStrictEqual(created.option, { answerQuestions: true, applySteers: true });
-			const harness = created.session.nextActionPrediction?.harness;
-			assert.deepStrictEqual(harness, { answerQuestions: true, applySteers: true }, `The runtime's state: ${JSON.stringify(created.session.nextActionPrediction)}`);
 
 			await host.send(c.chat, c.context, [
 				'I want a tiny hello-world script in this folder.',
