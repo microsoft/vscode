@@ -81,8 +81,9 @@ export interface IPaneCompositePartService {
 
 	/**
 	 * Gives this window its own pinned view containers for the bar of a part, which it keeps for its workspace: the bar then neither
-	 * follows nor changes the pinned view containers of the profile, which the windows of the profile share. With `undefined`, the
-	 * bar shares those of the profile again.
+	 * follows nor changes the pinned view containers of the profile, which the windows of the profile share. The bar adds the view
+	 * containers registered in the part that they do not have, and stores them, so that they are stored as the bar shows them.
+	 * With `undefined`, the bar shares those of the profile again.
 	 */
 	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void;
 

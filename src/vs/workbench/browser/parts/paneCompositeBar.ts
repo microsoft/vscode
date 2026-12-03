@@ -299,7 +299,7 @@ export class PaneCompositeBar extends Disposable {
 		// Pinned view containers changed by another window, or the window got or gave up its own. Also followed before extensions
 		// are registered, so that the bar never saves the pinned view containers it read before
 		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, this.options.pinnedViewContainersKey, this._store)(() => this.updateCompositeBarItemsFromStorage(false)));
-		this._register(this.storageService.onDidChangeValue(StorageScope.WORKSPACE, this.options.pinnedViewContainersKey, this._store)(() => this.updateCompositeBarItemsFromStorage(false)));
+		this._register(this.storageService.onDidChangeValue(StorageScope.WORKSPACE, this.options.pinnedViewContainersKey, this._store)(() => this.onDidChangeWindowPinnedViewContainers()));
 
 		// Extension registration
 		this.extensionService.whenInstalledExtensionsRegistered().then(() => {
@@ -312,6 +312,16 @@ export class PaneCompositeBar extends Disposable {
 				this.saveCachedViewContainers();
 			}));
 		});
+	}
+
+	private onDidChangeWindowPinnedViewContainers(): void {
+		const changed = this.updateCompositeBarItemsFromStorage(false);
+
+		// The bar stores the registered view containers that it adds to the pinned view containers that the window got, so that what is
+		// stored is what the bar shows. It does not for those of the profile, which another window that does not have them can store
+		if (changed && this.hasExtensionsRegistered && this.storageService.get(this.options.pinnedViewContainersKey, StorageScope.WORKSPACE) !== undefined) {
+			this.saveCachedViewContainers();
+		}
 	}
 
 	private onDidChangeViewContainers(added: readonly { container: ViewContainer; location: ViewContainerLocation }[], removed: readonly { container: ViewContainer; location: ViewContainerLocation }[]) {
@@ -607,9 +617,13 @@ export class PaneCompositeBar extends Disposable {
 		return this.viewDescriptorService.getViewContainersByLocation(this.location);
 	}
 
-	private updateCompositeBarItemsFromStorage(retainExisting: boolean): void {
+	/**
+	 * Shows the stored pinned view containers, with the registered view containers that they do not have. Returns whether the stored
+	 * value changed since the bar read it.
+	 */
+	private updateCompositeBarItemsFromStorage(retainExisting: boolean): boolean {
 		if (this.pinnedViewContainersValue === this.getStoredPinnedViewContainersValue()) {
-			return;
+			return false;
 		}
 
 		this._placeholderViewContainersValue = undefined;
@@ -667,6 +681,7 @@ export class PaneCompositeBar extends Disposable {
 		}
 
 		this.compositeBar.setCompositeBarItems(newCompositeItems);
+		return true;
 	}
 
 	private saveCachedViewContainers(): void {

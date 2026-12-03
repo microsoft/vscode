@@ -106,10 +106,10 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private baseline: INamedLayoutState | undefined;
 
 	/**
-	 * The pinned view containers of the bars as this service saw them last, so that it tells a view container that a bar adds, as the
-	 * view container is registered, from what the user changes (see {@link onDidChangePinnedViewContainers}).
+	 * The view containers that the bars stored as this service saw them last, so that it tells a view container that a bar adds, as the
+	 * view container is registered in its part, from what the user changes (see {@link onDidChangePinnedViewContainers}).
 	 */
-	private readonly lastPinnedViewContainers = new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>();
+	private readonly lastBarViewContainers = new Map<ViewContainerLocation, ReadonlySet<string>>();
 
 	/** Whether this service is giving the bars pinned view containers, which is not a change that the user made. */
 	private settingWindowPinnedViewContainers = false;
@@ -379,20 +379,21 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * Saves the pinned view containers into the active named layout as they change, rather than when the layout is saved, so that a change
 	 * that comes before does not get lost: a bar drops a view container that is deregistered, which the user can have unpinned or moved.
 	 * The layout keeps the view containers that a bar drops, as it keeps those that the window does not have. A view container that a bar
-	 * adds is not a change of the layout: a bar adds a view container, pinned, as it is registered, which this service can learn of before
-	 * or after, and stores a registered view container that the layout does not have only as it stores the next change of the user.
+	 * adds is not a change of the layout: a bar adds a view container, pinned, as it is registered in its part, which this service can
+	 * learn of before or after. A view container that the bar had before, also one that was not registered, is not one that it adds, so
+	 * that what the user changes of it, also the first time that the bar stores it, is a change.
 	 */
 	private onDidChangePinnedViewContainers(location: ViewContainerLocation): void {
-		const previous = this.lastPinnedViewContainers.get(location);
+		const previous = this.lastBarViewContainers.get(location);
+		this.lastBarViewContainers.set(location, this.getBarViewContainers(location));
 		const current = this.getPinnedViewContainers(location);
-		this.lastPinnedViewContainers.set(location, current);
 		const key = PINNED_VIEW_CONTAINERS.find(([, pinnedLocation]) => pinnedLocation === location)?.[0];
 		const pinned = key && this.baseline?.[key];
 		if (!key || !pinned || !previous || this.settingWindowPinnedViewContainers) {
 			return;
 		}
 
-		const added = new Set(current.filter(({ id }) => !previous.some(viewContainer => viewContainer.id === id)).map(({ id }) => id));
+		const added = new Set(current.filter(({ id }) => !previous.has(id)).map(({ id }) => id));
 		if (added.size) {
 			this.baseline = { ...this.baseline, [key]: withRegisteredViewContainers(pinned, current, added) };
 		}
@@ -499,7 +500,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		} finally {
 			this.settingWindowPinnedViewContainers = false;
 		}
-		this.lastPinnedViewContainers.set(location, this.getPinnedViewContainers(location));
+		this.lastBarViewContainers.set(location, this.getBarViewContainers(location));
 	}
 
 	private captureState(): INamedLayoutState {
@@ -532,6 +533,14 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			const viewContainer = this.viewDescriptorService.getViewContainerById(id);
 			return !!viewContainer && this.viewDescriptorService.getViewContainerLocation(viewContainer) === location;
 		});
+	}
+
+	/**
+	 * Returns the view containers that the bar of a part stores, also those that are not registered, which it keeps. A bar stores the
+	 * registered view containers that it adds to the pinned view containers that the window gets, so that they are those that it shows.
+	 */
+	private getBarViewContainers(location: ViewContainerLocation): Set<string> {
+		return new Set(this.paneCompositePartService.getPinnedViewContainers(location).map(({ id }) => id));
 	}
 
 	/**

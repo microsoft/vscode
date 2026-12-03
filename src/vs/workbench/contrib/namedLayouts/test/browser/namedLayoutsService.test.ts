@@ -65,9 +65,11 @@ suite('NamedLayoutsService', () => {
 	 * arrangement that it restores itself. With `defaultLayout`, the stored state of the default layout. With
 	 * `missingViewContainers`, the view containers that the window does not have. With `disabled`, named layouts are
 	 * disabled, and with `sideBarWindowPinned`, the window has its own pinned view containers of the side bar, as stored
-	 * for its workspace. The layout service reports the window restored, including its editors, once `whenRestored` resolves.
+	 * for its workspace. With `otherViewContainers`, registered view containers that the pinned view containers of the bars do not
+	 * have, which a bar adds, pinned, to those that the window gets. The layout service reports the window restored, including its
+	 * editors, once `whenRestored` resolves.
 	 */
-	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; whenRestored?: Promise<void> }) {
+	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; otherViewContainers?: string[]; whenRestored?: Promise<void> }) {
 		const storageService = store.add(new TestStorageService());
 		const configurationService = new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: !restore?.disabled });
 		const onDidChangeZenMode = store.add(new Emitter<boolean>());
@@ -79,6 +81,8 @@ suite('NamedLayoutsService', () => {
 			missingViewContainers: new Set(restore?.missingViewContainers),
 			/** The parts of the view containers that are not in the primary side bar. */
 			viewContainerLocations: new Map<string, ViewContainerLocation>([['terminal', ViewContainerLocation.Panel]]),
+			/** Registered view containers that the pinned view containers of the bars do not have. */
+			otherViewContainers: new Set(restore?.otherViewContainers),
 			profilePinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>([
 				[ViewContainerLocation.Sidebar, profilePinned.sideBarPinnedViewContainers],
 				[ViewContainerLocation.Panel, profilePinned.panelPinnedViewContainers],
@@ -98,9 +102,10 @@ suite('NamedLayoutsService', () => {
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => Promise.resolve(true) });
+		const getViewContainerLocation = (id: string) => window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
 		instantiationService.stub(IViewDescriptorService, {
 			getViewContainerById: (id: string) => window.missingViewContainers.has(id) ? null : upcastPartial<ViewContainer>({ id }),
-			getViewContainerLocation: (viewContainer: ViewContainer) => window.viewContainerLocations.get(viewContainer.id) ?? ViewContainerLocation.Sidebar,
+			getViewContainerLocation: (viewContainer: ViewContainer) => getViewContainerLocation(viewContainer.id),
 			onDidChangeViewContainers: onDidChangeViewContainers.event,
 		});
 		const getPinned = (location: ViewContainerLocation) => window.windowPinned.get(location) ?? window.profilePinned.get(location)!;
@@ -115,7 +120,9 @@ suite('NamedLayoutsService', () => {
 			getPinnedViewContainers: (location: ViewContainerLocation) => [...getPinned(location)],
 			setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => {
 				if (pinned) {
-					window.windowPinned.set(location, pinned);
+					// The bar adds the registered view containers that they do not have, pinned, and stores them
+					const added = [...window.otherViewContainers].filter(id => !window.missingViewContainers.has(id) && getViewContainerLocation(id) === location && !pinned.some(viewContainer => viewContainer.id === id));
+					window.windowPinned.set(location, [...pinned, ...added.map(id => ({ id, pinned: true }))]);
 				} else {
 					window.windowPinned.delete(location);
 				}
@@ -492,6 +499,25 @@ suite('NamedLayoutsService', () => {
 		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, {
 			sideBarPinnedViewContainers: [explorer, search, gitlens],
 			panelPinnedViewContainers: profilePinned.panelPinnedViewContainers,
+		});
+	});
+
+	test('moving a registered view container that the layout does not have, or one that the bar kept while it was not registered, changes the layout the first time', async () => {
+		const extensionView = { id: 'extension.view', pinned: true };
+		const { service, window, storedLayouts, setPinned } = createWindow({ layout: { name: 'Review', sideBarPinnedViewContainers: [explorer, search, gitlens] }, missingViewContainers: ['gitlens'], otherViewContainers: [extensionView.id] });
+		await service.saveLayout();
+
+		// The bar added the registered view container that the layout does not have as the layout applied, which the user moves to the top
+		setPinned(ViewContainerLocation.Sidebar, [extensionView, explorer, search, gitlens]);
+		const firstMove = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		// GitLens is installed: the bar shows it, as it kept it, without storing anything, and the user moves it
+		window.missingViewContainers.delete(gitlens.id);
+		setPinned(ViewContainerLocation.Sidebar, [extensionView, gitlens, explorer, search]);
+
+		assert.deepStrictEqual({ firstMove, secondMove: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			firstMove: [extensionView, explorer, search, gitlens],
+			secondMove: [extensionView, gitlens, explorer, search],
 		});
 	});
 
