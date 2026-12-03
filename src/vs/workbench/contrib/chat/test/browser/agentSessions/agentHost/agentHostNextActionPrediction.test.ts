@@ -387,7 +387,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notificationSkipped', reason: 'windowFocused' });
 
 			drafts.reportDraftState(draft.id, 'shown', 'chatView');
-			drafts.reportDraftState(draft.id, 'editing', 'chatView');
+			drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'editing' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
@@ -464,7 +464,7 @@ suite('AgentHostNextActionPrediction', () => {
 				local.fire({ state: 'shown', session: host.resource });
 			}
 			local.fire({ state: 'accepted' });
-			local.drafts.reportDraftState(local.drafts.getDrafts(remote.resource)[0].id, 'editing', 'chatView');
+			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, 'chatView', URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
 				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['reply', 'accepted']],
 				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['steer', 'editing']],

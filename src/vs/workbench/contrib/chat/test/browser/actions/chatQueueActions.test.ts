@@ -12,6 +12,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
+import { EditorContextKeys } from '../../../../../../editor/common/editorContextKeys.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { isISubmenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -24,7 +25,8 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
-import { ChatAskInSideChatAction, ChatDiscardDraftAction, ChatQueueMessageAction, ChatSteerWithMessageAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
+import { ChatAskInSideChatAction, ChatDiscardDraftAction, ChatDismissDraftAction, ChatQueueDraftAction, ChatQueueMessageAction, ChatSteerWithMessageAction, ChatTakeDraftIntoInputAction, registerChatQueueActions } from '../../../browser/actions/chatQueueActions.js';
+import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../../common/constants.js';
@@ -93,6 +95,19 @@ suite('Queue/Steer keybinding resolution', () => {
 				dispose();
 			}
 		}
+	});
+
+	test('Tab Moves Focus leaves Tab available for navigation but still allows dismissing a draft', () => {
+		const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const ids = [ChatTakeDraftIntoInputAction.ID, ChatDismissDraftAction.ID];
+		const resolver = buildResolverForCommands(ids);
+		assert.deepStrictEqual([false, true].map(tabMovesFocus => {
+			const overlay = context.createOverlay([
+				[ChatContextKeys.hasDraftRequest.key, true], [ChatContextKeys.inChatInput.key, true],
+				[EditorContextKeys.tabMovesFocus.key, tabMovesFocus],
+			]);
+			return ids.map(id => resolver.lookupPrimaryKeybinding(id, overlay, true)?.resolvedKeybinding?.getDispatchChords()[0]);
+		}), [['Tab', 'Escape'], [undefined, 'Escape']]);
 	});
 
 	test('attachment-only busy inputs expose contributed send options without changing the default menu', () => {
@@ -244,7 +259,33 @@ suite('ChatAskInSideChatAction', () => {
 
 suite('Suggested draft actions', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('queue targets only its row and leaves the draft available on blocked and rejected submissions', async () => {
+		const session = URI.parse('test:///chat');
+		const drafts = store.add(new ChatDraftRequestService());
+		const draft = { id: 'd1', owner: 'nap', session, text: 'Run tests', label: 'Suggested', createdAt: 0 };
+		drafts.setDraft(draft);
+		const row = { id: draft.id, message: draft.text, pendingKind: ChatRequestQueueKind.Draft };
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IChatDraftRequestService, drafts);
+		const sends: unknown[] = [];
+		const widget = upcastPartial<IChatWidget>({
+			acceptInput: async (query, options) => {
+				sends.push([query, options?.suggestedDraftId, options?.queue, options?.preserveInput]);
+				if (sends.length === 2) {
+					throw new Error('Rejected');
+				}
+				return undefined;
+			},
+		});
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => widget }));
+		const run = () => instantiationService.invokeFunction(accessor => new ChatQueueDraftAction().run(accessor, row));
+		await run();
+		await assert.rejects(run(), /Rejected/);
+		const expected = [draft.text, draft.id, ChatRequestQueueKind.Queued, true];
+		assert.deepStrictEqual({ sends, pending: drafts.getDrafts(session), editing: drafts.editingDraft(session) }, { sends: [expected, expected], pending: [draft], editing: undefined });
+	});
 
 	test('Discard on the draft\'s row reports it dismissed as Escape does', () => {
 		const resolved: unknown[] = [];

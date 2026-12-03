@@ -3002,4 +3002,3 @@ suite('ChatQuestionCarouselPart', () => {
 		});
 	});
 });
-

@@ -164,8 +164,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				return;
 			}
 			const session = e.chatSessionResource;
-			const entry = this.composerEntry(session);
-			const draft = this.drafts.editingDraft(session);
+			// A draft sent from its row does not use (or consume) an unrelated composer suggestion.
+			const entry = e.suggestedDraftId === undefined ? this.composerEntry(session) : undefined;
+			const draft = e.suggestedDraftId === undefined ? undefined : this.drafts.dispatchingDraft(e.suggestedDraftId);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			// Sent from an input Tab or a word-accept took the suggestion into: its owner decides whether it counts.
 			const fromSuggestion = entry?.accepted ? { id: entry.suggestion.id, owner: entry.owner, acceptedChars: entry.accepted.chars } : undefined;

@@ -14,14 +14,14 @@ import { inspectValue } from '../../../../../../platform/agentHost/common/agentH
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { supportsAgentHostNextActionPrediction, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
-import { IChatWidgetService, type IChatWidget } from '../../chat.js';
+import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionEvent, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatWidgetService } from '../../chat.js';
 import { NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../sessionObserver/sessionObserver.contribution.js';
 import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
@@ -38,8 +38,6 @@ const DAY = 86_400_000;
 export const REPORT_SESSIONS_MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
-/** An editing steer's input must stay empty this long to count as cleared: a send empties it too, just before. */
-const CLEARED_SETTLE_MS = 300;
 /** How long a submission's suggestion waits for the message the session handler builds from it. */
 const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
@@ -76,6 +74,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 		session,
 		text: s.text,
 		label: localize('nap.draft.label', "Suggested by NAP"),
+		requestMetadata: withNextActionSuggestionId(undefined, s.id),
 		...(s.reason ? { detail: s.reason } : {}),
 		...(s.externalInstruction ? { warning: localize('nap.draft.external', "Relays someone else's instruction: check it before sending") } : {}),
 		createdAt: Date.parse(s.createdAt) || Date.now(),
@@ -114,6 +113,9 @@ export function reportForDraftState(draft: Pick<IChatDraftRequest, 'id'>, state:
 
 /** N3, the steer: how its draft ended. A sent one is attributed by the message it rides; an expired one the runtime ended. */
 export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
+	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
+		return { suggestionId: resolution.draft.id, action: 'cleared' };
+	}
 	return resolution.outcome === 'discarded'
 		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(resolution.reason ? { reason: resolution.reason } : {}) }
 		: undefined;
@@ -158,8 +160,8 @@ export function toOutsideSessionInfo(info: IChatSessionObservedInfo): Record<str
 	return plain(info) as Record<string, unknown>;
 }
 
-/** N1's event as the runtime's `ChatSessionEvent` takes it, an unsent input's text included: the runtime applies the user's setting to it. */
-export function toOutsideSessionEvent(event: object): Record<string, unknown> {
+/** Converts an observed transcript event to the runtime's session contract. */
+export function toOutsideSessionEvent(event: IChatSessionEvent): Record<string, unknown> {
 	const out = plain(event) as Record<string, unknown>;
 	if (out.kind === 'userMessage' && Array.isArray(out.attachments)) {
 		out.attachments = (out.attachments as Record<string, unknown>[]).map(a => {
@@ -357,8 +359,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _generations = new Map<IAgentConnection, number>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._reportSessionsForAll(), REPORT_SESSIONS_DEBOUNCE_MS));
-	private readonly _clearedChecks = this._register(new DisposableMap<string>());
-	private readonly _widgetListeners = this._register(new DisposableMap<IChatWidget>());
 
 	constructor(
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
@@ -403,7 +403,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				return;
 			}
 			const fromSuggestion = s.fromSuggestion?.owner === NAP_OWNER ? entry.suggestionId(s.fromSuggestion.id) : undefined;
-			const fromDraft = s.fromDraft?.owner === NAP_OWNER ? entry.suggestionId(s.fromDraft.id) : undefined;
 			const reply = fromSuggestion ? entry.suggestions.find(x => x.id === fromSuggestion) : undefined;
 			if (s.kind === 'answer' || s.kind === 'planDecision') {
 				if (reply?.answers && reply.answers.requestId === s.requestId && (reply.answers.request === 'exit_plan_mode') === (s.kind === 'planDecision')) {
@@ -412,8 +411,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				}
 				return;
 			}
+			if (s.fromDraft) {
+				return; // Drafts carry their attribution on the request itself, not the next matching message.
+			}
 			entry.takenReplyId = undefined;
-			const id = (!reply?.answers ? fromSuggestion : undefined) ?? fromDraft;
+			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
 				this._submissions.push({ entry, resource: s.session, text: s.text, id, at: Date.now() });
 			}
@@ -458,10 +460,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				}
 			}
 		}));
-
-		this._widgets.getAllWidgets().forEach(w => this._bindWidget(w));
-		this._register(this._widgets.onDidAddWidget(w => this._bindWidget(w)));
-		this._register(this._widgets.onDidRemoveWidget(w => this._widgetListeners.deleteAndDispose(w)));
 	}
 
 	private _connectionsServiceValue: IAgentHostConnectionsService | null | undefined;
@@ -782,8 +780,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	/**
 	 * The suggestion taken into the input a message the window is sending came from (CLIENTS.md 3.9); the runtime decides
 	 * whether the message counts as its. A send the chat service accepted before the message was built carries its
-	 * submission; a queued or steering message is built first, from the services' state of the moment: the reply Tab or
-	 * a word-accept took into the input, else the steer being edited.
+	 * submission; a queued or steering message is built first, from the reply taken into the input.
 	 */
 	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): string | undefined {
 		const now = Date.now();
@@ -802,35 +799,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (current?.owner === NAP_OWNER && !current.answer && entry.takenReplyId !== undefined && entry.suggestionId(current.id) === entry.takenReplyId) {
 			return entry.takenReplyId;
 		}
-		const draft = this._drafts.editingDraft(resource);
-		return draft?.owner === NAP_OWNER ? entry.suggestionId(draft.id) : undefined;
-	}
-
-	// ---- an edited steer's input emptied: `cleared` (CLIENTS.md 6.6 N3) ----
-
-	private _bindWidget(w: IChatWidget): void {
-		if (this._widgetListeners.has(w)) {
-			return;
-		}
-		this._widgetListeners.set(w, w.inputEditor.onDidChangeModelContent(() => {
-			const resource = w.viewModel?.sessionResource;
-			const draft = resource && this._drafts.editingDraft(resource);
-			if (!resource || draft?.owner !== NAP_OWNER || w.inputEditor.getModel()?.getValue().trim()) {
-				return;
-			}
-			const id = draft.id;
-			const check = new RunOnceScheduler(() => {
-				this._clearedChecks.deleteAndDispose(id);
-				const entry = this._entryForResource(resource);
-				const suggestionId = entry?.suggestionId(id);
-				if (entry && suggestionId !== undefined && this._drafts.editingDraft(resource)?.id === id && !w.inputEditor.getModel()?.getValue().trim()) {
-					this._report(entry, { suggestionId, action: 'cleared' });
-					this._drafts.resolveDraft(id, 'expired', { reason: 'cleared' });
-				}
-			}, CLEARED_SETTLE_MS);
-			this._clearedChecks.set(id, check);
-			check.schedule();
-		}));
+		return undefined;
 	}
 
 	// ---- presence (CLIENTS.md 3.11, 6.7) ----

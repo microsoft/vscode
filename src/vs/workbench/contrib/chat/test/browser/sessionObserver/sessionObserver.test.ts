@@ -4,124 +4,97 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
-import { CopilotCliEventMapper, cliUserOrigin } from '../../../browser/sessionObserver/copilotCliTranscriptSource.js';
 import { chatSessionAttentionRegistry, IChatDraftResolution, IChatInputSuggestionEvent, IChatRequestSubmission, IChatSessionEventInput, IChatSessionObservedInfo, IChatSessionObserverService, IChatSessionsObservedChangeEvent, IChatSessionTranscriptSink } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from '../../../../../../editor/common/languages.js';
+import { ITextModel } from '../../../../../../editor/common/model.js';
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
+import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ChatInputSuggestionService } from '../../../browser/sessionObserver/chatInputSuggestionService.js';
+import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatRequestQueueKind, IChatRequestAcceptedEvent, IChatService } from '../../../common/chatService/chatService.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { ChatModelProjector } from '../../../browser/sessionObserver/chatModelTranscriptSource.js';
+import { ChatModelProjector, ChatModelTranscriptSource } from '../../../browser/sessionObserver/chatModelTranscriptSource.js';
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
-import { ChatConfiguration } from '../../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
 import { IChatModel } from '../../../common/model/chatModel.js';
-import { ChatSessionObserverService } from '../../../browser/sessionObserver/chatSessionObserverService.js';
-import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { ChatSessionObserverService, providerOf } from '../../../browser/sessionObserver/chatSessionObserverService.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	const t = (s: number) => new Date(Date.UTC(2026, 10, 8, 18, 0, s)).toISOString();
-	let n = 0;
-	const ev = (type: string, s: number, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ type, id: `e${++n}`, timestamp: t(s), data, ...extra });
-
-	test('the CLI mapper tells the user\'s words from injected ones', () => {
-		assert.strictEqual(cliUserOrigin({}, 'Fix it'), 'user');
-		assert.strictEqual(cliUserOrigin({ source: 'autopilot' }, 'continue'), 'autopilot');
-		assert.strictEqual(cliUserOrigin({ source: 'skill-pdf' }, 'x'), 'skill');
-		assert.strictEqual(cliUserOrigin({}, '<system_notification>done</system_notification>'), 'notification');
-	});
-
-	test('the CLI mapper reads an ask_user form as the agent host shows it: the message leads the first question, a title then its body, True and False, enumNames', () => {
-		n = 0;
-		const m = new CopilotCliEventMapper();
-		const out = m.map([
-			ev('user.message', 1, { content: 'Plan it' }),
-			ev('assistant.message', 2, {
-				content: '', toolRequests: [{
-					toolCallId: 'q7', name: 'ask_user', arguments: {
-						message: 'A few choices first.', requestedSchema: {
-							properties: {
-								tone: { type: 'string', title: 'Tone', description: 'How it reads.', enum: ['c', 'b'], enumNames: ['Calm', 'Bold'] },
-								extras: { type: 'array', title: 'Extras', items: { enum: ['Colors', 'Help flag'] }, maxItems: 2 },
-								remind: { type: 'boolean', title: 'Daily reminder?' },
-								count: { type: 'integer', title: 'Tasks a day', minimum: 0, maximum: 50 },
-							},
-						},
-					},
-				}],
-			}),
-		]);
-		const q = out.find(e => e.kind === 'question');
-		assert.deepStrictEqual(q?.kind === 'question' ? q.questions : undefined, [
-			{ text: 'A few choices first.\n\nTone', description: 'How it reads.', kind: 'single', options: ['Calm', 'Bold'], freeform: true },
-			{ text: 'Extras', kind: 'multi', options: ['Colors', 'Help flag'], freeform: true, max: 2 },
-			{ text: 'Daily reminder?', kind: 'single', options: ['True', 'False'], freeform: true },
-			{ text: 'Tasks a day', kind: 'text', format: 'integer', min: 0, max: 50 },
+	test('hyphenated remote authorities do not become part of the observed harness name', () => {
+		assert.deepStrictEqual(['remote-my-dev-box-copilotcli', 'remote-my-dev-box-claude', 'agent-host-copilot', 'copilotcli'].map(scheme =>
+			providerOf(URI.from({ scheme, path: '/session' }), scheme)), [
+			{ provider: 'agentHost', harness: 'copilot' },
+			{ provider: 'agentHost', harness: 'claude' },
+			{ provider: 'agentHost', harness: 'copilot' },
+			{ provider: 'copilotCli' },
 		]);
 	});
 
-	test('the CLI mapper keeps state across batches: tools, edits, questions, steering and hand-backs', () => {
-		n = 0;
-		const m = new CopilotCliEventMapper();
-		const first = m.map([
-			ev('session.start', 0, { selectedModel: 'claude-opus-5.5', context: { repository: 'acme/pay', branch: 'fix/retry' } }),
-			ev('user.message', 1, { content: 'Fix retries; keep it minimal' }),
-			ev('assistant.message', 2, { content: '', reasoningText: 'Look first.', toolRequests: [{ toolCallId: 'c1', name: 'edit', arguments: { path: '/w/a.ts', old_str: 'a', new_str: 'b' } }] }),
-			ev('tool.execution_start', 3, { toolCallId: 'c1', toolName: 'edit', arguments: { path: '/w/a.ts', old_str: 'a', new_str: 'b' } }),
-		]);
-		assert.deepStrictEqual(first.map(e => e.kind), ['turnStarted', 'userMessage', 'reasoning', 'toolCall']);
-		assert.strictEqual(m.status, 'working');
-
-		const second = m.map([
-			ev('tool.execution_complete', 4, { toolCallId: 'c1', success: true, result: { content: 'edited' } }),
-			ev('user.message', 5, { content: 'also add a test', delivery: 'steering' }),
-			ev('assistant.message', 6, { content: '', toolRequests: [{ toolCallId: 'q1', name: 'ask_user', arguments: { question: 'Which runner?', choices: ['vitest', 'mocha'] } }] }),
-		]);
-		assert.deepStrictEqual(second.map(e => e.kind), ['toolOutput', 'toolResult', 'edit', 'userMessage', 'toolCall', 'question']);
-		// A steering message joins the running turn rather than starting one.
-		assert.strictEqual(second[3].turnId, first[0].turnId);
-		const q = second[5];
-		assert.ok(q.kind === 'question' && q.questions[0].options?.join() === 'vitest,mocha');
-		assert.strictEqual(m.status, 'question');
-
-		const third = m.map([
-			ev('tool.execution_complete', 7, { toolCallId: 'q1', success: true, result: { content: 'vitest' } }),
-			ev('assistant.message', 8, { content: 'Done: retries fixed, test added.' }),
-			ev('assistant.turn_end', 9, {}),
-		]);
-		assert.deepStrictEqual(third.map(e => e.kind), ['toolOutput', 'toolResult', 'questionAnswer', 'agentText', 'turnEnded']);
-		assert.strictEqual(m.status, 'waiting');
-		assert.strictEqual(m.repository, 'acme/pay');
-	});
-
-	test('the CLI mapper still sees hand-backs after a tool that never logged its completion', () => {
-		const handBack = (s: number) => [ev('assistant.message', s, { content: 'Done. Commit?' }), ev('assistant.turn_end', s + 1, {})];
-		const orphan = (s: number) => [ev('assistant.message', s, { content: '', toolRequests: [{ toolCallId: `o${s}`, name: 'bash', arguments: { command: 'sleep 999' } }] }), ev('tool.execution_start', s + 1, { toolCallId: `o${s}`, toolName: 'bash', arguments: {} })];
-		for (const cut of ['abort', 'session.shutdown']) {
-			n = 0;
-			const m = new CopilotCliEventMapper();
-			m.map([ev('user.message', 1, { content: 'go', delivery: 'idle' }), ...orphan(2), ev(cut, 4, {}), ev('user.message', 5, { content: 'try again' }), ...handBack(6)]);
-			assert.strictEqual(m.status, 'waiting', cut);
-		}
-		n = 0;
-		const m = new CopilotCliEventMapper();
-		const out = m.map([ev('user.message', 1, { content: 'go', delivery: 'idle' }), ...orphan(2), ...handBack(4), ev('user.message', 6, { content: 'next', delivery: 'idle' }), ...handBack(7)]);
-		assert.strictEqual(out.filter(e => e.kind === 'turnEnded').length, 1);
-		assert.strictEqual(m.status, 'waiting');
-	});
+	test('outside transcripts exclude unsent composer and answer text, including while a log is kept warm', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const resource = URI.parse('vscode-chat-session://local/outside');
+		const composer = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/composer' })));
+		const answer = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/answer', query: resource.toString(), fragment: 'q0of1@q' })));
+		const reads: URI[] = [];
+		const trackReads = (model: ITextModel) => upcastPartial<ITextModel>({
+			uri: model.uri, onDidChangeContent: model.onDidChangeContent, onWillDispose: model.onWillDispose,
+			getValue: () => { reads.push(model.uri); return model.getValue(); },
+		});
+		const widget = upcastDeepPartial<IChatWidget>({
+			location: ChatAgentLocation.Chat, viewModel: { sessionResource: resource }, domNode: { isConnected: true }, onDidChangeViewModel: Event.None,
+			inputEditor: { getModel: () => trackReads(composer), hasTextFocus: () => true, onDidFocusEditorText: Event.None, onDidBlurEditorText: Event.None, onDidChangeModelContent: composer.onDidChangeContent },
+		});
+		const services = store.add(new TestInstantiationService());
+		services.stub(IChatWidgetService, { onDidAddWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None, getAllWidgets: () => [widget], lastFocusedWidget: widget });
+		services.stub(IAgentSessionsService, { model: upcastPartial<IAgentSessionsService['model']>({ resolved: true, sessions: [], onDidChangeSessions: Event.None, onDidChangeSessionArchivedState: Event.None }) });
+		services.stub(IHostService, { hasFocus: true, onDidChangeFocus: Event.None });
+		services.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
+		services.stub(ILogService, new NullLogService());
+		services.stub(IChatService, {});
+		services.stub(IModelService, { getModels: () => [trackReads(answer)], onModelAdded: Event.None });
+		const released = new DeferredPromise<void>();
+		services.stubInstance(ChatModelTranscriptSource, {
+			priority: 10, canObserve: () => true, observe: async (_resource, sink) => {
+				sink.append([{ id: 'sent', at: 1, kind: 'userMessage', text: 'Submitted', origin: 'user', attachments: [] }]);
+				return toDisposable(() => released.complete());
+			}, dispose() { },
+		});
+		const observer = store.add(services.createInstance(ChatSessionObserverService));
+		const first = store.add(await observer.observe(resource));
+		const appended: IChatSessionEventInput[] = [];
+		store.add(first.onDidAppend(events => appended.push(...events)));
+		composer.setValue('Unsent composer');
+		answer.setValue('Unsubmitted answer');
+		await timeout(1_000);
+		first.dispose();
+		composer.setValue('Private edit between observations');
+		answer.setValue('Private answer between observations');
+		await timeout(1_000);
+		const second = store.add(await observer.observe(resource));
+		assert.deepStrictEqual({ reads, live: appended, history: second.events.map(e => e.id) }, { reads: [], live: [], history: ['sent'] });
+		second.dispose();
+		await released.p;
+	}));
 
 	test('drafts: one per session per owner, edit then send resolves with the edit', () => {
 		const drafts = store.add(new ChatDraftRequestService());
@@ -133,9 +106,10 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(drafts.getDrafts(session).map(d => d.id), ['d2']);
 		assert.deepStrictEqual(resolved.map(r => [r.draft.id, r.outcome]), [['d1', 'expired']]);
 
-		drafts.reportDraftState('d2', 'editing', 'chatView');
+		const composer = URI.parse('vscode-chat-input:input-1');
+		drafts.takeForEditing('d2', 'chatView', composer);
 		assert.strictEqual(drafts.getDrafts(session).length, 0);
-		assert.strictEqual(drafts.editingDraft(session)?.id, 'd2');
+		assert.deepStrictEqual([composer, URI.parse('vscode-chat-input:input-2')].map(input => drafts.editingDraft(session, input)?.id), ['d2', undefined]);
 		drafts.resolveDraft('d2', 'steered', { finalText: 'Run the full suite first', edited: true });
 		assert.deepStrictEqual(resolved.at(-1), { draft: resolved.at(-1)!.draft, outcome: 'steered', edited: true, finalText: 'Run the full suite first' });
 		assert.strictEqual(drafts.editingDraft(session), undefined);
@@ -186,10 +160,12 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(states.slice(1).map(s => s.state), ['shown', 'accepted']);
 
 		drafts.setDraft({ id: 'd1', owner: 'ext', session, text: 'Check the CHANGELOG', label: 'Suggested', createdAt: 1 });
-		drafts.stageForSubmit('d1');
+		const dispatch = store.add(drafts.beginDispatch(drafts.getDraft('d1')!)!);
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Check the CHANGELOG', queue: ChatRequestQueueKind.Queued, suggestedDraftId: 'd1' });
+		dispatch.dispose();
+		assert.deepStrictEqual([drafts.getDraft('d1')?.id, service.getSuggestion(session)?.id], [undefined, 'r1']);
 		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the full suite, then commit.', queue: ChatRequestQueueKind.Steering });
-		assert.strictEqual(submissions.length, 1);
-		assert.deepStrictEqual({ kind: submissions[0].kind, from: submissions[0].fromSuggestion?.id, draft: submissions[0].fromDraft?.id }, { kind: 'steer', from: 'r1', draft: 'd1' });
+		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id, s.fromDraft?.id]), [['queue', undefined, 'd1'], ['steer', 'r1', undefined]]);
 		assert.strictEqual(service.getSuggestion(session), undefined);
 	});
 
@@ -213,8 +189,35 @@ suite('chatSessionObserver', () => {
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async (model = input) => (await features.inlineCompletionsProvider.all(model)[0].provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
-		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, placeholders, accepted };
+		return { service, drafts, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, placeholders, accepted };
 	}
+
+	test('a failed attempt or an unrelated accepted send cannot consume an edited draft', () => {
+		const session = URI.parse('agent-host-copilot:/s');
+		const { drafts, submissions, accepted } = suggestionHarness(session);
+		const draft = { id: 'd1', owner: 'nap', session, text: 'Run tests', label: 'Suggested', createdAt: 1 };
+		const resolutions: IChatDraftResolution[] = [];
+		store.add(drafts.onDidResolveDraft(e => resolutions.push(e)));
+		drafts.setDraft(draft);
+		drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
+		const attempt = drafts.beginDispatch(draft)!;
+		try {
+			accepted.fire({ chatSessionResource: session, isNewSession: false, text: draft.text });
+			assert.deepStrictEqual([drafts.beginDispatch(draft), drafts.editingDraft(session)?.id, resolutions.length], [undefined, draft.id, 0]);
+		} finally {
+			attempt.dispose();
+		}
+		const retry = store.add(drafts.beginDispatch(draft)!);
+		drafts.releaseInput(URI.parse('vscode-chat-input:composer'));
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run tests first', queue: ChatRequestQueueKind.Steering, suggestedDraftId: draft.id });
+		retry.dispose();
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run tests first' });
+		assert.deepStrictEqual({
+			attributions: submissions.map(s => s.fromDraft?.id),
+			resolutions: resolutions.map(r => [r.outcome, r.edited, r.finalText, r.requestId === submissions[1].requestId]),
+			editing: drafts.editingDraft(session),
+		}, { attributions: [undefined, 'd1', undefined], resolutions: [['steered', true, 'Run tests first', true]], editing: undefined });
+	});
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
 		const session = URI.parse('agent-host-claude:/s2');
@@ -510,7 +513,7 @@ suite('chatSessionObserver', () => {
 		const source = { priority: 0, canObserve: () => false, observe: async () => ({ dispose() { } }), dispose() { } };
 		const observer = store.add(new ChatSessionObserverService(
 			{ model } as never, widgets as never, { onDidChangeFocus: Event.None, hasFocus: false } as never, { isSessionsWindow: true } as never,
-			{ createInstance: () => source } as never, new NullLogService(), { onModelAdded: Event.None, getModels: () => [] } as never,
+			{ createInstance: () => source } as never, new NullLogService(),
 		));
 		const changed = store.add(new Emitter<void>());
 		let listed = [info('agent-host-copilotcli:/a', 'Only in the window'), info('agent-host-copilotcli:/b', 'From the window')];
@@ -563,4 +566,3 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(calls.at(-1), 'open');
 	});
 });
-
