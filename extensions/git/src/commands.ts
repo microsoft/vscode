@@ -2047,15 +2047,21 @@ export class CommandCenter {
 		const originalUri = toGitUri(modifiedUri, '~');
 		const originalDocument = await workspace.openTextDocument(originalUri);
 		const visibleRangesBeforeRevert = textEditor.visibleRanges;
+		const lineCountBeforeRevert = modifiedDocument.lineCount;
 		const result = applyLineChanges(originalDocument, modifiedDocument, changes);
 
 		const edit = new WorkspaceEdit();
 		edit.replace(modifiedUri, new Range(new Position(0, 0), modifiedDocument.lineAt(modifiedDocument.lineCount - 1).range.end), result);
-		workspace.applyEdit(edit);
+		if (!await workspace.applyEdit(edit)) {
+			return;
+		}
 
 		await modifiedDocument.save();
 
-		textEditor.revealRange(visibleRangesBeforeRevert[0]);
+		// Revealing a range adds scroll padding even when the document's line count is unchanged.
+		if (modifiedDocument.lineCount !== lineCountBeforeRevert && visibleRangesBeforeRevert[0]) {
+			textEditor.revealRange(visibleRangesBeforeRevert[0]);
+		}
 	}
 
 	@command('git.unstage')
