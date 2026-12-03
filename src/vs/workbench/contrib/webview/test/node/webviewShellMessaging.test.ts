@@ -353,10 +353,10 @@ suite('Webview shell messaging', () => {
 				handleInnerKeydown: (e: { key: string; shiftKey: boolean; preventDefault: () => void }) => void;
 				contextmenuHandler: (e: { defaultPrevented: boolean; pointerType: string; button: number; clientX: number; clientY: number; target: null; preventDefault: () => void }) => void;
 			};
-			const dispatchContextMenu = (event: { pointerType: string; button: number }) => {
+			const dispatchContextMenu = (event: { pointerType: string; button: number; defaultPrevented?: boolean }) => {
 				let prevented = false;
 				messages.length = 0;
-				dispatch({ defaultPrevented: false, pointerType: event.pointerType, button: event.button, clientX: 0, clientY: 0, target: null, preventDefault: () => { prevented = true; } });
+				dispatch({ defaultPrevented: event.defaultPrevented ?? false, pointerType: event.pointerType, button: event.button, clientX: 0, clientY: 0, target: null, preventDefault: () => { prevented = true; } });
 				return { prevented, posted: messages.some(message => message.channel === 'did-context-menu') };
 			};
 			const dispatchKeydown = (key: string, shiftKey: boolean) => {
@@ -425,6 +425,17 @@ suite('Webview shell messaging', () => {
 			harness.dispatchKeydown('F10', true);
 			harness.clock.now += 1;
 			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: true, posted: true });
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
+		}
+		// An extension-handled keyboard menu also forgets the pending keyboard
+		// request, so a handle release that follows keeps the native menu.
+		{
+			const harness = createHarness();
+			harness.touchOnly.matches = true;
+			harness.dispatchKeydown('F10', true);
+			harness.clock.now += 1;
+			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1, defaultPrevented: true }), { prevented: false, posted: false });
 			harness.clock.now += 1;
 			assert.deepStrictEqual(harness.dispatchContextMenu({ pointerType: 'mouse', button: -1 }), { prevented: false, posted: false });
 		}

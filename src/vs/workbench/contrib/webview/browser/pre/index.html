@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-GSxj2h71xAt6e/Lt9AiH5VNwYfV/jFgHr/+yZZPG+Gs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-710MCRBZi8sPDf/CIk/GvSCKPqjJsEgifY4K1iShhao=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1286,7 +1286,11 @@
 					contentWindow.addEventListener('mousemove', handleMouseMove, true);
 					contentWindow.addEventListener('contextmenu', e => {
 						if (e.defaultPrevented) {
-							// Extension code has already handled this event
+							// Extension code has already handled this event.
+							// Forget a pending keyboard request too, so a touch
+							// handle release that follows is not mistaken for
+							// keyboard input.
+							lastKeyboardContextMenuRequest = 0;
 							return;
 						}
 
