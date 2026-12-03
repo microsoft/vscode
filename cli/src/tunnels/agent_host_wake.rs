@@ -46,8 +46,7 @@ const NEXT_WAKE_FILE_NAME: &str = "agent-host-next-wake";
 /// start and restore its scheduler before the work is due.
 const WAKE_LEAD: Duration = Duration::from_secs(60);
 
-/// Longest wait between reads of the file, which bounds how long a replaced
-/// or cleared deadline goes unnoticed.
+/// Normal polling interval; startup and filesystem work can delay the next read.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Returns the next-wake file for a backend whose server data directory is
@@ -93,9 +92,20 @@ struct WakeState {
 }
 
 impl WakeState {
-	/// Records that the backend was started for `deadline` at `now_ms`. Only a
-	/// start at or after the deadline suppresses it: after an early start,
-	/// the backend may still stop before the deadline without replacing it.
+	async fn start_for_deadline<T, E>(
+		&mut self,
+		deadline: u64,
+		started_at: u64,
+		start: impl std::future::Future<Output = Result<T, E>>,
+	) -> Result<T, E> {
+		let result = start.await?;
+		self.mark_woken(deadline, started_at);
+		Ok(result)
+	}
+
+	/// Records a successful start using its attempt time, not its completion
+	/// time. An early attempt may finish after the deadline and still need an
+	/// overdue retry if the backend stops without replacing its intent.
 	fn mark_woken(&mut self, deadline: u64, now_ms: u64) {
 		if now_ms >= deadline {
 			self.woken_for = Some(deadline);
@@ -363,9 +373,11 @@ pub async fn run_wake_loop(
 					log,
 					"Starting retired agent host for scheduled work due at {} (epoch ms)", deadline
 				);
-				match manager.ensure_server().await {
+				match state
+					.start_for_deadline(deadline, now, manager.ensure_server())
+					.await
+				{
 					Ok(_) => {
-						state.mark_woken(deadline, now_ms());
 						info!(
 							log,
 							"Agent host started for scheduled work due at {} (epoch ms)", deadline
@@ -518,6 +530,40 @@ mod tests {
 		assert_eq!(
 			decide(&mut state, Some(&contents), false, 2 * MINUTE, None),
 			WakeDecision::Wake(MINUTE)
+		);
+	}
+
+	#[tokio::test]
+	async fn an_early_start_completing_after_due_retains_one_overdue_retry() {
+		let mut state = WakeState::default();
+		let started_at = now_ms();
+		let deadline = started_at + 10;
+		let contents = contents(deadline);
+		state
+			.start_for_deadline(deadline, started_at, async {
+				tokio::time::sleep(Duration::from_millis(20)).await;
+				Ok::<_, ()>(())
+			})
+			.await
+			.unwrap();
+		assert_eq!(
+			(
+				now_ms() >= deadline,
+				state.has_pending_work(Some(&contents)),
+				decide(&mut state, Some(&contents), false, now_ms(), None),
+			),
+			(true, true, WakeDecision::Wake(deadline))
+		);
+		state
+			.start_for_deadline(deadline, now_ms(), std::future::ready(Ok::<_, ()>(())))
+			.await
+			.unwrap();
+		assert_eq!(
+			(
+				state.has_pending_work(Some(&contents)),
+				decide(&mut state, Some(&contents), false, now_ms(), None),
+			),
+			(false, WakeDecision::Wait(POLL_INTERVAL))
 		);
 	}
 
