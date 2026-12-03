@@ -60,6 +60,8 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, SESSION_WORKSPACE_COLORS } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
+import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 
 /**
  * The folders table draws no selection, focus or hover fill of its own, as the Profiles editor's tables, but keeps the
@@ -298,6 +300,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 	private readonly scrollable: DomScrollableElement;
 	private readonly body: HTMLElement;
+	/** Says that the workspace's file is missing, and offers to recreate it or remove the workspace. */
+	private readonly missingNotice: HTMLElement;
+	private readonly missingMessage: HTMLElement;
 	private readonly nameInput: InputBox;
 	/** What the name still needs, under the Name field. */
 	private readonly nameMessage: HTMLElement;
@@ -327,6 +332,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		@IStorageService private readonly storageService: IStorageService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super();
 		const isEqual = (a: URI, b: URI) => uriIdentityService.extUri.isEqual(a, b);
@@ -353,6 +359,23 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.scrollable = this._register(new DomScrollableElement(body, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto }));
 		DOM.append(container, DOM.append(DOM.$('.session-workspace-editor'), this.scrollable.getDomNode()));
 
+		// A workspace whose file is missing, which the workspace picker opens here to repair or remove
+		const missingNotice = this.missingNotice = DOM.append(body, DOM.$('.session-workspace-editor-missing'));
+		missingNotice.hidden = true;
+		DOM.append(missingNotice, renderIcon(Codicon.warning)).setAttribute('aria-hidden', 'true');
+		this.missingMessage = DOM.append(missingNotice, DOM.$('span.session-workspace-editor-missing-message', { id: 'session-workspace-editor-missing-message' }));
+		const missingActions = DOM.append(missingNotice, DOM.$('.session-workspace-editor-missing-actions'));
+		const recreate = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
+		recreate.label = localize('workspaceEditor.recreateFile', "Recreate File");
+		this._register(recreate.onDidClick(() => void this.recreateFile()));
+		const remove = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
+		remove.label = localize('workspaceEditor.removeWorkspace', "Remove Workspace...");
+		this._register(remove.onDidClick(() => {
+			if (this.workspace) {
+				void this.commandService.executeCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID, this.workspace.uri);
+			}
+		}));
+
 		// Name: its error shows under it, as the Folders' does, rather than in a popup shown only while it has focus
 		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"), undefined, this.isNew);
 		this.nameInput = this._register(new InputBox(nameRow, undefined, {
@@ -367,7 +390,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			},
 		}));
 		this.nameMessage = DOM.append(nameRow, DOM.$('.session-workspace-editor-name-message', { id: 'session-workspace-editor-name-message', role: 'status' }));
-		this.nameInput.inputElement.setAttribute('aria-describedby', this.nameMessage.id);
+		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} ${this.nameMessage.id}`);
 		this.nameInput.value = this.model.name;
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
@@ -502,6 +525,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.fireName();
 		this.renderIconButton();
 		this.renderFolders();
+		this.renderMissing();
 
 		// The workspace's file can change elsewhere, such as in another window or editor: the editor shows that change and keeps
 		// it, so that saving what the user changes does not undo it
@@ -665,6 +689,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Shows the workspace as the workspaces service has it now, with what the user changed since the editor last saved it. */
 	private follow(workspace: IRecentSessionWorkspace): void {
 		this.workspace = workspace;
+		this.renderMissing();
 		if (!this.applied) {
 			return;
 		}
@@ -686,6 +711,41 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.renderIconButton();
 		this.updateColors();
 		this.renderFolders();
+	}
+
+	/** Shows whether the workspace's file is missing, which the Name field describes to screen readers as the editor opens. */
+	private renderMissing(): void {
+		const workspace = this.workspace;
+		const message = workspace?.missing ? localize('workspaceEditor.fileMissing', "The workspace file '{0}' is missing.", basename(workspace.uri)) : '';
+		if (this.missingMessage.textContent === message) {
+			return;
+		}
+		this.missingNotice.hidden = !message;
+		this.missingMessage.textContent = message;
+		this.scrollable.scanDomNode();
+		this._onDidChangeContentHeight.fire();
+	}
+
+	/** Writes the workspace's missing file again, with the name, folders, icon and color known of the workspace. */
+	private recreateFile(): Promise<void> {
+		return this.applies.queue(async () => {
+			const workspace = this.workspace;
+			if (!workspace?.missing || this._store.isDisposed) {
+				return;
+			}
+			try {
+				this.workspace = await this.workspacesService.updateWorkspace(workspace.uri, { name: workspace.name, folders: workspace.folders });
+				this.renderMissing();
+				this._onDidApply.fire(this.workspace);
+			} catch (error) {
+				// The workspace was removed meanwhile
+				if (isCancellationError(error)) {
+					return;
+				}
+				this.logService.error(error);
+				this.notificationService.error(error instanceof SessionWorkspaceError ? error.message : localize('workspaceEditor.recreateFailed', "Could not recreate the workspace file of '{0}'. See the log for details.", workspace.name));
+			}
+		});
 	}
 
 	/** The modal's title shows the name. */
@@ -1023,6 +1083,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				}
 				this.workspace = workspace;
 				this.applied = saving;
+				this.renderMissing();
 				this._onDidApply.fire(workspace);
 			} catch (error) {
 				// The workspace was removed while this change waited its turn: there is nothing left to save

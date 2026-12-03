@@ -106,6 +106,12 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		labels: { kind: 'screenshot' },
 		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: AGENTS }, 'rest', '#ff8800'),
 	}),
+	// A workspace whose file is missing: what is wrong, and how to repair it
+	EditMissingFile: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'edit', workspace: { ...AGENTS, missing: true } }),
+	}),
 	// A new custom group, as New Group... and New Subgroup... in the sessions list create it, also from sessions
 	NewGroup: defineComponentFixture({
 		labels: { kind: 'screenshot' },

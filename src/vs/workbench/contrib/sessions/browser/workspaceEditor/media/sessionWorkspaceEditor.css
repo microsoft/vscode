@@ -48,6 +48,43 @@
 	margin-top: var(--vscode-spacing-size40);
 }
 
+/* A workspace whose file is missing: what is wrong, and how to repair it */
+.session-workspace-editor-missing {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-top: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border: var(--vscode-strokeThickness) solid var(--vscode-inputValidation-warningBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background-color: var(--vscode-inputValidation-warningBackground);
+	color: var(--vscode-inputValidation-warningForeground);
+
+	&[hidden] {
+		display: none;
+	}
+
+	> .codicon {
+		color: var(--vscode-problemsWarningIcon-foreground);
+	}
+}
+
+.session-workspace-editor-missing-message {
+	flex: 1;
+	min-width: 0;
+}
+
+.session-workspace-editor-missing-actions {
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+
+	> .monaco-button {
+		width: auto;
+		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	}
+}
+
 /* Icon: the workspace's icon, which opens the icon picker, and what it is for */
 .session-workspace-editor-icon-container {
 	display: flex;
