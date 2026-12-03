@@ -19,7 +19,7 @@ import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
 import { disposableTimeout, raceCancellationError, raceTimeout, SequencerByKey } from '../../../base/common/async.js';
-import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { agentDecisionErrorData, agentDecisionsRequestValidator, type IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { lstat, realpath, stat } from 'fs/promises';
 import { parseSessionDbUri } from '../common/sessionDbUri.js';
@@ -163,6 +163,9 @@ const CLIENT_PING_INTERVAL = 10_000;
 const CLIENT_LIVENESS_TIMEOUT = 20_000;
 
 const CLIENT_ACTION_ACKNOWLEDGEMENT_TIMEOUT = 30_000;
+/** The longest a client's decisions request runs, and how long past its own timeout the host waits for the runtime. */
+const MAX_DECISIONS_TIMEOUT_MS = 30_000;
+const DECISIONS_TIMEOUT_GRACE_MS = 5_000;
 
 const readOnlyConnectionMessage = localize('agentHost.readOnlyConnection', "This connection is read-only. You can view sessions, but you cannot create sessions, send messages, or make changes.");
 
@@ -4022,12 +4025,18 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (validated.error) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message);
 		}
+		// Bounded here too, as a runtime that never answers would otherwise hold the request and its client forever.
+		const cts = new CancellationTokenSource();
+		const timeout = disposableTimeout(() => cts.cancel(), Math.min(validated.content.timeoutMs ?? MAX_DECISIONS_TIMEOUT_MS, MAX_DECISIONS_TIMEOUT_MS) + DECISIONS_TIMEOUT_GRACE_MS);
 		try {
-			return await this._agentService.askDecisions!(validated.content, this._config.scopedRelayCredentials ? this._getScopedAuthentication(client) : undefined, CancellationToken.None);
+			return await this._agentService.askDecisions!(validated.content, this._config.scopedRelayCredentials ? this._getScopedAuthentication(client) : undefined, cts.token);
 		} catch (error) {
 			// Keeps the typed failure kind, so the client can back off as the service asks.
-			const data = agentDecisionErrorData(error);
+			const data = cts.token.isCancellationRequested && isCancellationError(error) ? { kind: 'timeout' as const } : agentDecisionErrorData(error);
 			throw data ? new ProtocolError(JSON_RPC_INTERNAL_ERROR, `Decisions are unavailable: ${data.kind}`, data) : error;
+		} finally {
+			timeout.dispose();
+			cts.dispose();
 		}
 	}
 

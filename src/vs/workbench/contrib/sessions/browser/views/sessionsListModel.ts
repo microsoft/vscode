@@ -58,7 +58,7 @@ export function getSessionListItemId(element: SessionListItem): string {
 		return `show-more:${element.kind}:${element.mode}:${element.sectionId}`;
 	}
 	if (isSessionPlaceholder(element)) {
-		return `placeholder:${element.sectionId}`;
+		return element.id ? `placeholder:${element.sectionId}:${element.id}` : `placeholder:${element.sectionId}`;
 	}
 	if (isSessionChatItem(element)) {
 		return `chat:${element.session.sessionId}:${element.chat.resource.toString()}`;
@@ -85,6 +85,7 @@ function getInboxPrioritiesHint(sectionId: string): ISessionPlaceholder {
 	return {
 		placeholder: true,
 		sectionId,
+		id: 'inboxPrioritiesHint',
 		label: localize('inboxPrioritiesHint', "Tell Inbox what matters to you"),
 		hover: localize('inboxPrioritiesHintHover', "Write your priorities in ~/.copilot/inbox.md, and Inbox lists the sessions that match them first."),
 		command: EDIT_INBOX_PRIORITIES_COMMAND_ID,

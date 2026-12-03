@@ -64,7 +64,7 @@ suite('SessionInboxDecisionsService', () => {
 		return { session, title, updatedAt, lastTurnEnd, lastMessage };
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[] } = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[] } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -87,7 +87,7 @@ suite('SessionInboxDecisionsService', () => {
 		const service = store.add(new SessionInboxDecisionsService(
 			upcastPartial<IAgentHostService>({ askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); } }),
 			upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event, getSessions: () => sessions.map(({ session }) => session) }),
-			upcastPartial<ISessionAttentionService>({ sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map()) }),
+			upcastPartial<ISessionAttentionService>({ sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map((settings.historical ?? []).map(id => [id, upcastPartial<IInboxSessionAttention>({ isHistoricalCompletion: true })]))) }),
 			upcastPartial<ISessionsListModelService>({ getInboxState: (session: ISession) => settings.onHold?.includes(session.sessionId) ? { kind: 'hold' } : undefined }),
 			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: (resource: URI) => sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString())?.hangs ? new Promise(() => { }) : Promise.resolve(undefined) }),
 			upcastPartial<IFileService>({
@@ -272,6 +272,38 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.service.decisions, decisions => decisions.get('a')?.needsYou === true);
 
 		assert.strictEqual(fixture.requests.get().length, 2);
+	}));
+
+	test('asks whether a session needs the user even when newer held sessions fill the priorities pool, and keeps showing older answers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const older = createSession('older', 'Which option?');
+		const held = Array.from({ length: 31 }, (_, index) => {
+			const session = createSession(`held${index}`, 'Done.');
+			session.updatedAt.set(new Date(200 + index), undefined);
+			return session;
+		});
+		const sessions = [older, ...held];
+		const fixture = createFixture(sessions, undefined, async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }),
+			{ needsYou: true, priorities: false, onHold: held.map(({ session }) => session.sessionId) });
+		await waitForState(fixture.service.decisions, decisions => decisions.get('older')?.needsYou === true);
+
+		// Thirty newer finished sessions take the request pool, but the older session's answer still shows.
+		for (let index = 0; index < 30; index++) {
+			const newer = createSession(`newer${index}`, 'Done.');
+			newer.updatedAt.set(new Date(1000 + index), undefined);
+			sessions.push(newer);
+		}
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [] });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('newer0'));
+
+		assert.deepStrictEqual(fixture.service.decisions.get().get('older'), { needsYou: true });
+	}));
+
+	test('asks about a historical completion that Inbox still lists, such as a recently changed unread one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createFixture([createSession('recent', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }), { needsYou: true, priorities: false, historical: ['recent'] });
+		await waitForState(fixture.service.decisions, decisions => decisions.get('recent')?.needsYou === true);
+
+		assert.strictEqual(fixture.requests.get().length, 1);
 	}));
 
 	test('outside Inbox, asks only whether finished sessions need the user', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

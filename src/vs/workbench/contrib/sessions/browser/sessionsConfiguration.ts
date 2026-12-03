@@ -7,6 +7,7 @@ import { localize } from '../../../../nls.js';
 import { Extensions as ConfigurationExtensions, AgentHostConfigurationSyncScope, ConfigurationScope, IConfigurationNode, IConfigurationPropertySchema, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { NeedsYouDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
+import { PolicyCategory } from '../../../../base/common/policy.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { SESSIONS_LIST_CANVASES_SECTION_SETTING, SESSIONS_LIST_INDENT_ITEMS_SETTING, SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING, SESSIONS_LIST_SHOW_EMPTY_DEFAULT_GROUPS_SETTING, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING } from './views/sessionsListCommon.js';
 import { SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../platform/chat/common/sessionArchiveActions.js';
@@ -65,15 +66,27 @@ export const sessionsListConfigurationProperties = {
 		scope: ConfigurationScope.APPLICATION,
 		experiment: { mode: 'auto' },
 		agentHost: { key: NeedsYouDecisionsConfigKey, scope: AgentHostConfigurationSyncScope.Local },
+		policy: {
+			name: 'ChatSessionsDecisionModels',
+			category: PolicyCategory.InteractiveSession,
+			minimumVersion: '1.150',
+			localization: {
+				description: {
+					key: 'sessions.list.decisionModels.policy',
+					value: localize('sessions.list.decisionModels.policy', "Controls whether the sessions list may ask Copilot decision models about sessions in the background: whether a finished session needs the user (`sessions.list.needsYou.enabled`) and which of the user's Inbox priorities a session matches (`sessions.list.inboxPriorities.enabled`). Asking sends session titles, the agents' last messages and the user's priorities to a decision model with the user's Copilot account."),
+				},
+			},
+		},
 	},
 	[SESSIONS_LIST_INBOX_PRIORITIES_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental', 'advanced'],
-		markdownDescription: localize('sessions.list.inboxPriorities.enabled', "In Inbox Mode (`#sessions.list.inboxEnabled#`), asks a Copilot decision model which of your priorities in `~/.copilot/inbox.md` each finished session without another notification matches. Write each priority as a heading, optionally followed by a description. Matching sessions are listed as if they had a notification, and their hover names the priority. Sends each session's title and last message, and your priorities, to the decision model with your Copilot account."),
+		markdownDescription: localize('sessions.list.inboxPriorities.enabled', "In Inbox Mode (`#sessions.list.inboxEnabled#`), asks a Copilot decision model which of your priorities in `~/.copilot/inbox.md` each session in Inbox matches, including working sessions and ones you put on hold or acknowledged. Write each priority as a heading, optionally followed by a description. Matching sessions are listed first in their Inbox section, ahead of sessions with notifications, and their hover names the priority. Sends each session's title and last message, and your priorities, to the decision model with your Copilot account."),
 		default: false,
 		scope: ConfigurationScope.APPLICATION,
 		experiment: { mode: 'auto' },
 		agentHost: { key: InboxPrioritiesDecisionsConfigKey, scope: AgentHostConfigurationSyncScope.Local },
+		policyReference: { name: 'ChatSessionsDecisionModels' },
 	},
 	[SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING]: {
 		type: 'boolean',

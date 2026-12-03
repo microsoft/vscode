@@ -197,6 +197,8 @@ export interface ISessionShowMore {
 export interface ISessionPlaceholder {
 	readonly placeholder: true;
 	readonly sectionId: string;
+	/** Tells it apart from another placeholder in the same section, such as the section's empty state. */
+	readonly id?: string;
 	readonly label: string;
 	readonly hover?: string;
 	/** Runs when the row is activated, which styles the row as an action. */

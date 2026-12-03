@@ -36,7 +36,8 @@ import { ISessionsListModelService } from './sessionsListModelService.js';
 const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
 const MAX_STORED_ANSWERS = 200;
 /** Only the most recently updated sessions are asked about, so a long history doesn't load every chat. */
-const MAX_CANDIDATES = 30;
+/** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
+const MAX_ASKED_PER_QUESTION = 30;
 const DEFAULT_RETRY_MS = 5 * 60_000;
 /** How long a session whose chat history could not load waits before it is asked about again; others are asked meanwhile. */
 const HISTORY_RETRY_MS = 60_000;
@@ -145,8 +146,16 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			return this.sessionsManagementService.getSessions()
 				.map(session => this.getCandidate(session, reader))
 				.filter((candidate): candidate is ICandidate => candidate !== undefined && (inbox || candidate.canNeedYou))
-				.sort((a, b) => b.session.updatedAt.read(reader).getTime() - a.session.updatedAt.read(reader).getTime())
-				.slice(0, MAX_CANDIDATES);
+				.sort((a, b) => b.session.updatedAt.read(reader).getTime() - a.session.updatedAt.read(reader).getTime());
+		});
+		// Each question is asked only about its own most recent sessions, so sessions that only priorities apply to don't
+		// crowd out ones that may need the user. Answers already given still show for every candidate.
+		const asked = derived(this, reader => {
+			const current = candidates.read(reader);
+			return {
+				needsYou: new Set(current.filter(candidate => candidate.canNeedYou).slice(0, MAX_ASKED_PER_QUESTION).map(candidate => candidate.session.sessionId)),
+				priorities: new Set(inboxAvailable.read(reader) ? current.slice(0, MAX_ASKED_PER_QUESTION).map(candidate => candidate.session.sessionId) : []),
+			};
 		});
 
 		this.decisions = derived(this, reader => {
@@ -213,8 +222,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._historyRetryDue.read(reader);
 			const historyRetries = this._historyRetries.read(reader);
 			const now = Date.now();
+			const pools = asked.read(reader);
 			for (const { session, canNeedYou } of candidates.read(reader)) {
-				if ((historyRetries.get(session.sessionId) ?? 0) > now) {
+				const askNeedsYouHere = askNeedsYou && canNeedYou && pools.needsYou.has(session.sessionId);
+				const askPrioritiesHere = pools.priorities.has(session.sessionId);
+				if ((!askNeedsYouHere && !askPrioritiesHere) || (historyRetries.get(session.sessionId) ?? 0) > now) {
 					continue;
 				}
 				const activity = getSessionInboxActivity(session, reader);
@@ -222,8 +234,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				const answer = answers.get(session.sessionId);
 				// Ask only what the stored answer doesn't cover yet.
 				const questions: IInboxDecisionQuestions = {
-					needsYou: askNeedsYou && canNeedYou && !(answer?.askedNeedsYou && isSameSessionInboxActivity(answer.activity, activity)),
-					areas: areas.length && !(answer && answer.areas === focus.key && answer.focusTitle === title) ? areas : [],
+					needsYou: askNeedsYouHere && !(answer?.askedNeedsYou && isSameSessionInboxActivity(answer.activity, activity)),
+					areas: askPrioritiesHere && areas.length && !(answer && answer.areas === focus.key && answer.focusTitle === title) ? areas : [],
 				};
 				if (questions.needsYou || questions.areas.length) {
 					void this.ask(session, activity, title, questions, focus.key);
@@ -244,7 +256,9 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		}
 		const attention = this.sessionAttentionService.sessionAttention.read(reader).get(session.sessionId);
 		const state = this.sessionsListModelService.getInboxState(session, reader);
-		if (attention?.isHistoricalCompletion || (state?.kind === 'done' && state.isHistoricalCompletion)) {
+		// Only sessions that Inbox itself treats as old completions; a recently changed unread one, or one returned to
+		// Inbox, is listed and can be asked about.
+		if (state?.kind === 'done' && state.isHistoricalCompletion) {
 			return undefined;
 		}
 		return { session, canNeedYou: !state && status === SessionStatus.Completed && getSessionInboxPriority(session, attention, reader) === InboxNotificationPriority.Later };
@@ -346,7 +360,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	private retryHistoryLater(sessionId: string, error: unknown): void {
 		this.logService.trace(`[SessionInboxDecisions] Retrying ${sessionId} in ${HISTORY_RETRY_MS}ms: ${error instanceof Error ? error.message : String(error)}`);
 		this._historyRetries.set(new Map([...this._historyRetries.get(), [sessionId, Date.now() + HISTORY_RETRY_MS]]), undefined);
-		this._historyRetryTimers.add(disposableTimeout(() => this._historyRetryDue.trigger(undefined), HISTORY_RETRY_MS));
+		// Passing the store removes each timer from it once it fires.
+		disposableTimeout(() => this._historyRetryDue.trigger(undefined), HISTORY_RETRY_MS, this._historyRetryTimers);
 	}
 
 	private clearHistoryRetry(sessionId: string): void {

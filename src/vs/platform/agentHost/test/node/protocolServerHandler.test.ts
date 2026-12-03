@@ -293,6 +293,7 @@ class MockAgentService extends Disposable implements IAgentService {
 	readonly answerShellAuthenticationCalls: { chat: string; requestId: string; answer: string | undefined }[] = [];
 	readonly askDecisionsCalls: IAgentDecisionsRequest[] = [];
 	askDecisionsError: unknown;
+	askDecisionsHangs = false;
 	installSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
 	rotateSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
 	removeSandboxCertificate: ((chat: string, scopeId: string) => Promise<void>) | undefined;
@@ -489,8 +490,11 @@ class MockAgentService extends Disposable implements IAgentService {
 		this.answerShellAuthenticationCalls.push({ chat: chat.toString(), requestId, answer });
 		return true;
 	}
-	async askDecisions(request: IAgentDecisionsRequest): Promise<IAgentDecisionsResult> {
+	async askDecisions(request: IAgentDecisionsRequest, _credentials: unknown, token: CancellationToken): Promise<IAgentDecisionsResult> {
 		this.askDecisionsCalls.push(request);
+		if (this.askDecisionsHangs) {
+			return raceCancellationError(new Promise<IAgentDecisionsResult>(() => { }), token);
+		}
 		if (this.askDecisionsError) {
 			throw this.askDecisionsError;
 		}
@@ -3591,6 +3595,16 @@ suite('ProtocolServerHandler', () => {
 			],
 		});
 	});
+
+	test('fails a decisions request that the runtime never answers with a timeout', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const transport = connectClient('client-decisions-timeout');
+		agentService.askDecisionsHangs = true;
+		const response = waitForResponse(transport, 30);
+		transport.simulateMessage(request(30, AskDecisionsExtensionMethod, { context: { kind: 'text', text: 'Done.' }, questions: [{ kind: 'boolean', name: 'needsYou', instructions: 'Needs the user?' }], timeoutMs: 1_000 }));
+		const result = await response as { error: { code: number; data?: unknown } };
+
+		assert.deepStrictEqual({ code: result.error.code, data: result.error.data }, { code: JSON_RPC_INTERNAL_ERROR, data: { kind: 'timeout' } });
+	}));
 
 	test('creates a detached worktree through the extension request', async () => {
 		const transport = connectClient('client-prepare-worktree');
