@@ -58,7 +58,7 @@ export const sessionsListConfigurationProperties = {
 	},
 	[SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING]: {
 		type: 'boolean',
-		tags: ['experimental'],
+		tags: ['experimental', 'advanced'],
 		markdownDescription: localize('sessions.list.inboxNeedsYou.enabled', "In Inbox Mode (`#sessions.list.inboxEnabled#`), asks a Copilot decision model whether the last message of each finished session without another notification needs you, such as a question or a request to review. Such sessions are listed as if they had a notification, and their hover says why. Sends each session's title and last message to the decision model with your Copilot account."),
 		default: false,
 		// Application-wide, like the host permission it mirrors to, which reads only global layers.
@@ -68,7 +68,7 @@ export const sessionsListConfigurationProperties = {
 	},
 	[SESSIONS_LIST_INBOX_PRIORITIES_SETTING]: {
 		type: 'boolean',
-		tags: ['experimental'],
+		tags: ['experimental', 'advanced'],
 		markdownDescription: localize('sessions.list.inboxPriorities.enabled', "In Inbox Mode (`#sessions.list.inboxEnabled#`), asks a Copilot decision model which of your priorities in `~/.copilot/inbox.md` each finished session without another notification matches. Write each priority as a heading, optionally followed by a description. Matching sessions are listed as if they had a notification, and their hover names the priority. Sends each session's title and last message, and your priorities, to the decision model with your Copilot account."),
 		default: false,
 		scope: ConfigurationScope.APPLICATION,
