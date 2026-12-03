@@ -589,7 +589,8 @@ suite('Sessions list context menus', () => {
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
-		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+		const menuService = store.add(instantiationService.createInstance(MenuService));
+		instantiationService.stub(IMenuService, menuService);
 		store.add(instantiationService.createInstance(SessionsArchiveActionsContribution));
 		const opened: string[] = [];
 		instantiationService.stub(IOpenerService, { open: async (resource: URI | string) => { opened.push(resource.toString()); return true; } });
@@ -616,10 +617,13 @@ suite('Sessions list context menus', () => {
 		assert.deepStrictEqual({
 			navigation: actions.slice(0, actions.findIndex(action => action instanceof Separator)).map(action => action.label),
 			openOn: openOn?.actions.map(action => action.label),
+			multiSelection: menuService.getMenuActions(Menus.SessionOpenOn, contextKeyService.createOverlay([['sessionItem.isMultiSelection', true]]))
+				.flatMap(([, actions]) => actions.map(action => ({ label: action.label, enabled: action.enabled }))),
 			opened,
 		}, {
 			navigation: ['Open in', 'Open on', 'Open Customizations'],
 			openOn: isWeb ? ['Mobile'] : ['Web', 'Mobile'],
+			multiSelection: [...isWeb ? [] : [{ label: 'Web', enabled: false }], { label: 'Mobile', enabled: false }],
 			opened: ['https://vscode.dev/agents?session=cloud-sandbox-task%3A%2Ftask-1'],
 		});
 	});
