@@ -111,24 +111,29 @@ export class SessionWorkspaceDraftModel {
 	/**
 	 * Takes a change made to the workspace elsewhere, from `applied` to `current`: each field that the user did not change
 	 * since `applied` becomes `current`'s, and each one they did change stays theirs. Returns whether the draft changed.
+	 * @param saving The workspace as a save in progress writes it, while one is: a field that `current` has as `applied` or
+	 * as `saving` was not changed elsewhere, and a field the user changed since the save started stays theirs.
 	 */
-	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft): boolean {
+	rebase(applied: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft, saving: ISessionWorkspaceDraft = applied): boolean {
 		const draft = this.draft;
+		const changedElsewhere = <T>(get: (workspace: ISessionWorkspaceDraft) => T, same: (a: T, b: T) => boolean) =>
+			same(get(draft), get(saving)) && !same(get(current), get(applied)) && !same(get(current), get(saving));
+		const sameValue = <T>(a: T, b: T) => a === b;
 		let changed = false;
-		if (draft.name === applied.name && draft.name !== current.name) {
+		if (changedElsewhere(workspace => workspace.name, sameValue)) {
 			this._name = current.name;
 			this._nameEdited = true;
 			changed = true;
 		}
-		if (this.isSameFolders(draft.folders, applied.folders) && !this.isSameFolders(draft.folders, current.folders)) {
+		if (changedElsewhere(workspace => workspace.folders, (a, b) => this.isSameFolders(a, b))) {
 			this._folders = [...current.folders];
 			changed = true;
 		}
-		if (draft.icon === applied.icon && draft.icon !== current.icon) {
+		if (changedElsewhere(workspace => workspace.icon, sameValue)) {
 			this._icon = current.icon;
 			changed = true;
 		}
-		if (draft.color === applied.color && draft.color !== current.color) {
+		if (changedElsewhere(workspace => workspace.color, sameValue)) {
 			this._color = current.color;
 			changed = true;
 		}

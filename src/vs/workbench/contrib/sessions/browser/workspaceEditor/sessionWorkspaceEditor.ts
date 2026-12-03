@@ -99,6 +99,11 @@ const FOLDER_CELL_PADDING = 4;
 const SET_DEFAULT_FOLDER_ACTION_ID = 'workspaceEditor.setDefaultFolder';
 const REMOVE_FOLDER_ACTION_ID = 'workspaceEditor.removeFolder';
 
+/** The fields of a workspace that the editor edits. */
+function toDraft(workspace: IRecentSessionWorkspace): ISessionWorkspaceDraft {
+	return { name: workspace.name, folders: workspace.folders, icon: workspace.icon, color: workspace.color };
+}
+
 /** A folder of the workspace, a row of the folders table. */
 interface IFolderRow {
 	readonly folder: URI;
@@ -274,6 +279,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** The workspace as last applied, `undefined` until a new workspace is created. */
 	private workspace: IRecentSessionWorkspace | undefined;
 	private applied: ISessionWorkspaceDraft | undefined;
+	/** The workspace as the save in progress writes it, which the workspace it publishes meanwhile is compared with. */
+	private saving: ISessionWorkspaceDraft | undefined;
 	private readonly applies = new Sequencer();
 	/** Whether the editor creates a new workspace or group once the user chooses Create, rather than applying changes as made. */
 	private readonly isNew: boolean;
@@ -337,7 +344,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		super();
 		const isEqual = (a: URI, b: URI) => uriIdentityService.extUri.isEqual(a, b);
 		const initial: ISessionWorkspaceDraft = target.kind === 'edit'
-			? { name: target.workspace.name, folders: target.workspace.folders, icon: target.workspace.icon, color: target.workspace.color }
+			? toDraft(target.workspace)
 			: target.kind === 'group'
 				? { name: target.group.name, folders: [], icon: target.group.icon, color: target.group.color }
 				: { name: '', folders: [] };
@@ -693,12 +700,30 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (!this.applied) {
 			return;
 		}
-		const current: ISessionWorkspaceDraft = { name: workspace.name, folders: workspace.folders, icon: workspace.icon, color: workspace.color };
-		const changed = this.model.rebase(this.applied, current);
-		this.applied = current;
+		const current = toDraft(workspace);
+		// While a save is in progress, the workspace it publishes is no change made elsewhere; it becomes what the editor
+		// saved once the save ends
+		const changed = this.model.rebase(this.applied, current, this.saving);
+		if (!this.saving) {
+			this.applied = current;
+		}
 		// An empty name says which name the workspace keeps
 		this.validateName();
 		if (changed) {
+			this.renderDraft();
+		}
+	}
+
+	/**
+	 * Ends a save: each field that the user did not change since the save started takes what the workspace has now, which
+	 * becomes what the editor saved.
+	 */
+	private settle(saving: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft): void {
+		this.saving = undefined;
+		const changed = this.model.rebase(saving, current);
+		this.applied = current;
+		this.validateName();
+		if (changed && !this._store.isDisposed) {
 			this.renderDraft();
 		}
 	}
@@ -1070,6 +1095,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				return;
 			}
 			const saving = draft.name || !applied ? draft : { ...draft, name: applied.name };
+			this.saving = saving;
 			try {
 				let workspace: IRecentSessionWorkspace;
 				if (!this.workspace || !applied) {
@@ -1077,17 +1103,21 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				} else {
 					const update = this.model.getUpdate(applied);
 					if (!update) {
+						this.saving = undefined;
 						return;
 					}
 					workspace = await this.workspacesService.updateWorkspace(this.workspace.uri, update);
 				}
-				this.workspace = workspace;
-				this.applied = saving;
+				// The workspace as listed now, which may have changed elsewhere since the save
+				this.workspace = this.workspacesService.getWorkspace(workspace.uri) ?? workspace;
+				this.settle(saving, toDraft(this.workspace));
 				this.renderMissing();
-				this._onDidApply.fire(workspace);
+				this._onDidApply.fire(this.workspace);
 			} catch (error) {
+				const current = this.workspace && this.workspacesService.getWorkspace(this.workspace.uri);
 				// The workspace was removed while this change waited its turn: there is nothing left to save
 				if (isCancellationError(error)) {
+					this.saving = undefined;
 					return;
 				}
 				this.logService.error(error);
@@ -1096,8 +1126,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 					? localize('workspaceEditor.saveFailed', "Could not save the workspace '{0}'. See the log for details.", this.workspace.name)
 					: localize('workspaceEditor.createFailed', "Could not create the workspace '{0}'. See the log for details.", draft.name));
 				// An existing workspace shows what it has saved again, in each field that the user did not change since
-				if (this.workspace && this.applied && !this._store.isDisposed && this.model.rebase(saving, this.applied)) {
-					this.renderDraft();
+				const saved = current ? toDraft(current) : this.workspace && this.applied;
+				if (saved) {
+					this.settle(saving, saved);
+				} else {
+					this.saving = undefined;
 				}
 			}
 		});
