@@ -856,12 +856,13 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 						this.hideColors();
 					}
 				}));
-				// Tab out of the popup closes it; the system's color panel taking the focus from the window does not
-				store.add(DOM.addDisposableListener(this.colors, DOM.EventType.FOCUS_OUT, (e: FocusEvent) => {
-					if (DOM.isHTMLElement(e.relatedTarget) && !this.colors.contains(e.relatedTarget)) {
+				// Tab out of the popup closes it once the keyboard is outside it, as closing it while the keyboard is on its way
+				// would take the keyboard back to the button. The system's color panel taking the focus from the window does not
+				store.add(DOM.addDisposableListener(this.colorButton.ownerDocument, DOM.EventType.FOCUS_IN, (e: FocusEvent) => {
+					if (DOM.isHTMLElement(e.target) && !this.colors.contains(e.target)) {
 						this.hideColors();
 					}
-				}));
+				}, true));
 				store.add(toDisposable(() => this.colors.remove()));
 				return store;
 			},
