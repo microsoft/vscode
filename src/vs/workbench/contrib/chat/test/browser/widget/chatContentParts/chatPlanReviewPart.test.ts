@@ -1339,22 +1339,24 @@ suite('ChatPlanReviewPart', () => {
 	});
 
 	suite('Suggested decision (Next Action Prediction)', () => {
-		function suggesting(selectedOptions: string[]) {
+		function suggesting(selectedOptions: string[], freeform?: string) {
 			const interactions: string[] = [];
 			const service = {
-				getSuggestion: () => ({ id: 's1', owner: 'nap', answer: { reviewId: 'r1', selectedOptions } }),
-				claimAnswerSurface: () => toDisposable(() => { }),
-				onDidChangeSuggestions: VSCodeEvent.None,
-				reportAnswer: () => { },
-				reportAnswerInteraction: (_session: URI, state: string) => interactions.push(state),
-			} as unknown as IChatInputSuggestionService;
+				claimAnswerSurface: (_session, kind, requestId) => ({
+					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', selectedOptions, freeform } : undefined,
+					onDidChangeAnswer: VSCodeEvent.None,
+					dispose() { },
+					submit() { },
+					reportInteraction: state => interactions.push(state),
+				}),
+			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
 			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
 		}
 		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
 
 		test('the runtime\'s Approve stars the review\'s own action, never choosing it', () => {
 			const s = suggesting(['Approve']);
-			createWidget(createMockReview({ actions: [{ label: 'Implement Plan', default: true }, { label: 'Autopilot' }] }), undefined, undefined, s.setup);
+			createWidget(createMockReview({ resolveId: 'r1', actions: [{ label: 'Implement Plan', default: true }, { label: 'Autopilot' }] }), undefined, undefined, s.setup);
 			assert.deepStrictEqual(starred(), ['Implement Plan']);
 			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
 			assert.strictEqual(submitCount, 0);
@@ -1362,9 +1364,17 @@ suite('ChatPlanReviewPart', () => {
 
 		test('the runtime\'s Request changes stars Reject', () => {
 			const s = suggesting(['Request changes']);
-			createWidget(createMockReview(), undefined, undefined, s.setup);
+			createWidget(createMockReview({ resolveId: 'r1' }), undefined, undefined, s.setup);
 			assert.deepStrictEqual(starred(), ['Reject']);
 			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
+		});
+
+		test('a different review cannot show or insert the suggested decision and feedback', () => {
+			const s = suggesting(['Approve'], 'Split step two');
+			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true }));
+			assert.deepStrictEqual([starred(), textarea.placeholder.includes('Split step two'), textarea.value, s.interactions], [[], false, '', []]);
 		});
 	});
 

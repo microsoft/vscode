@@ -2662,7 +2662,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, kind: 'steer' | 'queue', known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
 		let id = this._nextActionSuggestionByPendingId.get(pendingId);
 		if (id === undefined) {
-			id = readNextActionSuggestionId(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(sessionResource, text, kind)) ?? null;
+			id = readNextActionSuggestionId(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text, kind)) ?? null;
 			this._nextActionSuggestionByPendingId.set(pendingId, id);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
@@ -4036,7 +4036,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			turnId,
 			startedAt: new Date().toISOString(),
 			message: withMessageHiddenFromTranscript({
-				...requestMessage(request.message, messageAttachments, request.isSystemInitiated ? request.metadata : withNextActionSuggestionId(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(request.sessionResource, request.message, 'send')), request.isSystemInitiated, request.agentHostMessageOrigin),
+				...requestMessage(request.message, messageAttachments, request.isSystemInitiated ? request.metadata : withNextActionSuggestionId(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message, 'send')), request.isSystemInitiated, request.agentHostMessageOrigin),
 				...(selectedModel ? { model: selectedModel } : {}),
 				...(requestedAgentUri ? { agent: { uri: requestedAgentUri } } : {}),
 			}, request.hideFromTranscript),
@@ -5763,7 +5763,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		const watching = store.add(new MutableDisposable<DisposableStore>());
 		const update = () => {
-			if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource)) {
+			if (part$.get().response !== undefined || !agentHostNextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
 				watching.clear();
 				return;
 			}
@@ -7809,7 +7809,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
 			// Next Action Prediction reads the unsent input at the runtime's 0.4 s debounce (CLIENTS.md 3.10).
-			const delay = agentHostNextActionPredictionRegistry.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
+			const delay = agentHostNextActionPredictionRegistry.isServed(sessionResource, this._config.connection) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
 			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
 		store.add(chatSubscription.onDidChange(() => {

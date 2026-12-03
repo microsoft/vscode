@@ -201,7 +201,8 @@ suite('chatSessionObserver', () => {
 			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, updateOptions: (o: { placeholder?: string }) => { if (o.placeholder !== undefined) { placeholders.push(o.placeholder); } }, getOption: () => '', getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
-		const chatService = { onDidAcceptRequest: Event.None } as unknown as IChatService;
+		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
+		const chatService = { onDidAcceptRequest: accepted.event } as unknown as IChatService;
 		const observer = { activeSessions: [{ resource: session, host: 'agentsWindow' }] } as unknown as IChatSessionObserverService;
 		const features = new LanguageFeaturesService();
 		const drafts = store.add(new ChatDraftRequestService());
@@ -212,23 +213,22 @@ suite('chatSessionObserver', () => {
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async (model = input) => (await features.inlineCompletionsProvider.all(model)[0].provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
-		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, placeholders };
+		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, placeholders, accepted };
 	}
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
 		const session = URI.parse('agent-host-claude:/s2');
 		const { service, states, submissions, provide } = suggestionHarness(session);
-		const answerBox = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a1', query: session.toString() })));
+		const answerBox = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a1', query: session.toString(), fragment: 'q0of1@q1' })));
 		service.setSuggestion('ext', session, { id: 'a1', answer: { questionId: 'q1', selectedOptions: ['vitest'], freeform: 'with coverage' } });
 
-		const claim = service.claimAnswerSurface(session);
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
 		assert.strictEqual(await provide(), undefined);
 		assert.strictEqual((await provide(answerBox))?.insertText, 'with coverage');
 
-		service.reportAnswerInteraction(session, 'shown');
-		service.reportAnswerInteraction(session, 'shown');
-		service.reportAnswer(session, { kind: 'answer', selected: ['vitest'], text: '' });
-		claim.dispose();
+		claim.reportInteraction('shown');
+		claim.reportInteraction('shown');
+		claim.submit(['vitest'], '');
 		// Whether it counts as the suggestion's is the suggestion owner's call, not the surface's: no take was reported.
 		assert.deepStrictEqual(states.map(s => [s.state, s.host]), [['shown', 'agentsWindow']]);
 		assert.deepStrictEqual(submissions.map(s => [s.kind, s.text, s.fromSuggestion?.id, s.fromSuggestion?.acceptedChars]), [['answer', 'vitest', 'a1', 0]]);
@@ -239,9 +239,9 @@ suite('chatSessionObserver', () => {
 		const session = URI.parse('agent-host-copilotcli:/s7');
 		const { service, states, submissions, provide, provider, placeholders } = suggestionHarness(session);
 		const box = (fragment: string) => store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/${fragment}`, query: session.toString(), fragment })));
-		const [first, second] = [box('q0of2'), box('q1of2')];
+		const [first, second] = [box('q0of2@c1'), box('q1of2@c1')];
 		service.setSuggestion('ext', session, { id: 'm1', answer: { questionId: 'c1', questions: [{ selectedOptions: ['Weekly'] }, { freeform: 'Personal' }] } });
-		const claim = service.claimAnswerSurface(session);
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'c1'));
 		assert.strictEqual(await provide(first), undefined, 'the first question is a pick, with no words');
 		const shown = (await provide(second))!;
 		assert.strictEqual(shown.insertText, 'Personal');
@@ -255,8 +255,7 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(await provide(second), undefined);
 
 		service.setSuggestion('ext', session, { id: 'm3', answer: { questionId: 'c1', questions: [{ selectedOptions: ['Weekly'] }, { freeform: 'Personal' }] } });
-		service.reportAnswer(session, { kind: 'answer', selected: ['Weekly'], text: 'Personal' });
-		claim.dispose();
+		claim.submit(['Weekly'], 'Personal');
 		assert.deepStrictEqual(states.filter(s => s.state === 'accepted' && s.id === 'm3'), []);
 		assert.deepStrictEqual(submissions.map(s => [s.text, s.fromSuggestion?.id]), [['Weekly — Personal', 'm3']]);
 	});
@@ -265,12 +264,58 @@ suite('chatSessionObserver', () => {
 		const session = URI.parse('agent-host-codex:/s3');
 		const { service, states, submissions } = suggestionHarness(session);
 		service.setSuggestion('ext', session, { id: 'p1', answer: { reviewId: 'r1', freeform: 'Split step 3 into two PRs' } });
-		const claim = service.claimAnswerSurface(session);
-		service.reportAnswerInteraction(session, 'accepted', 25);
-		service.reportAnswer(session, { kind: 'planDecision', selected: [], text: 'Keep one PR, but add a migration test' });
-		claim.dispose();
+		const claim = store.add(service.claimAnswerSurface(session, 'planDecision', 'r1'));
+		claim.reportInteraction('accepted', 25);
+		claim.submit([], 'Keep one PR, but add a migration test');
 		assert.deepStrictEqual(states.map(s => [s.state, s.acceptedChars]), [['accepted', 25]]);
 		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id, s.fromSuggestion?.acceptedChars]), [['planDecision', 'p1', 25]]);
+	});
+
+	test('a targeted answer belongs only to its request, even when reused suggestion ids and stale editor callbacks overlap', async () => {
+		const session = URI.parse('agent-host-copilot:/s1');
+		const { service, states, submissions, provide, provider, accepted } = suggestionHarness(session);
+		const stale = store.add(service.claimAnswerSurface(session, 'answer', 'old'));
+		const wrongKind = store.add(service.claimAnswerSurface(session, 'planDecision', 'next'));
+		const current = store.add(service.claimAnswerSurface(session, 'answer', 'next'));
+		const box = (fragment: string) => store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/${fragment}`, query: session.toString(), fragment })));
+		const oldBox = box('q0of1@old');
+		service.setSuggestion('nap', session, { id: 's1', answer: { questionId: 'old', freeform: 'old answer' } });
+		const oldItem = (await provide(oldBox))!;
+		service.setSuggestion('nap', session, { id: 's1', answer: { questionId: 'next', freeform: 'new answer' } });
+
+		assert.deepStrictEqual([stale.answer, wrongKind.answer, await provide(oldBox), await provide(box('q0of1')), await provide()], Array(5).fill(undefined));
+		provider.handleEndOfLifetime?.({ items: [oldItem] }, oldItem, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never);
+		stale.reportInteraction('shown');
+		wrongKind.reportInteraction('accepted');
+		stale.submit([], 'old answer');
+		wrongKind.submit(['Approve'], '');
+		const currentItem = (await provide(box('q0of1@next')))!;
+		assert.strictEqual(currentItem.insertText, 'new answer');
+		provider.handleEndOfLifetime?.({ items: [currentItem] }, currentItem, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
+		accepted.fire({ chatSessionResource: session, text: 'unrelated message', isNewSession: false });
+		current.submit([], 'new answer');
+		assert.deepStrictEqual({
+			states: states.map(e => e.state),
+			submissions: submissions.map(s => [s.kind, s.fromSuggestion?.id]),
+			remaining: service.getSuggestion(session),
+		}, {
+			states: ['accepted'],
+			submissions: [['answer', undefined], ['planDecision', undefined], ['send', undefined], ['answer', 's1']],
+			remaining: undefined,
+		});
+	});
+
+	test('only an unaddressed answer falls back to a composer with no open answer surface', async () => {
+		const session = URI.parse('agent-host-copilot:/s2');
+		const { service, provide } = suggestionHarness(session);
+		service.setSuggestion('nap', session, { id: 'p', answer: { reviewId: 'pending', freeform: 'Plan feedback' } });
+		assert.strictEqual(await provide(), undefined);
+		const noId = store.add(service.claimAnswerSurface(session, 'answer', undefined));
+		service.setSuggestion('ext', session, { id: 'a', answer: { freeform: 'Follow up' } });
+		assert.strictEqual(noId.answer, undefined);
+		assert.strictEqual(await provide(), undefined);
+		noId.submit([], 'Answer');
+		assert.strictEqual((await provide())?.insertText, 'Follow up');
 	});
 
 	test('input suggestions: Esc dismisses it for good; only a newer one shows again', async () => {

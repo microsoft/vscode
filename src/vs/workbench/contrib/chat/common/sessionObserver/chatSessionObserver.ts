@@ -263,6 +263,14 @@ export interface IChatRequestSubmission {
 	readonly fromDraft?: { readonly id: string; readonly owner: string };
 }
 
+/** A pending request's view of the session's suggestion. A disposed surface can no longer act on it. */
+export interface IChatInputAnswerSurface extends IDisposable {
+	readonly answer: IChatInputSuggestion['answer'];
+	readonly onDidChangeAnswer: Event<void>;
+	reportInteraction(state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
+	submit(selected: readonly string[], text: string): void;
+}
+
 export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionService>('chatInputSuggestionService');
 
 export interface IChatInputSuggestionService {
@@ -274,12 +282,8 @@ export interface IChatInputSuggestionService {
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
 	reportState(session: URI, id: string, state: ChatInputSuggestionState, host: ActiveChatSessionHost, details?: { acceptedChars?: number; reason?: string }): void;
-	/** A question carousel or plan review was answered: reports it as a submission, with the suggested answer it showed. */
-	reportAnswer(session: URI, answer: { readonly kind: 'answer' | 'planDecision'; readonly selected: readonly string[]; readonly text: string }): void;
-	/** An open question carousel or plan review takes the session's answer while it is shown; the chat input defers to it. */
-	claimAnswerSurface(session: URI): IDisposable;
-	/** An answer surface showed the suggestion (a marked option, a placeholder) or inserted its free-form text, on a question of its carousel if `questionIndex`. */
-	reportAnswerInteraction(session: URI, state: 'shown' | 'accepted', acceptedChars?: number, questionIndex?: number): void;
+	/** Binds an answer surface to its input request (not a turn, tool invocation, or individual question). */
+	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
 }
 
 // ---- N6: calling the user to a session -------------------------------------------------------

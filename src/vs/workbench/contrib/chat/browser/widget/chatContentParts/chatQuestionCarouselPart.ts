@@ -23,7 +23,7 @@ import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js
 import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Checkbox } from '../../../../../../base/browser/ui/toggle/toggle.js';
 import { IChatQuestion, IChatQuestionCarousel, IChatQuestionAnswerValue, IChatQuestionValidation, IChatSingleSelectAnswer, IChatMultiSelectAnswer } from '../../../common/chatService/chatService.js';
-import { IChatInputSuggestion, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatInputAnswerSurface, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, suggestedAnswerForQuestion } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { findQuestionValidationFailure, getDisplayedQuestionText, getOptionsWithDefaultsFirst, isBooleanQuestion } from '../../../common/chatService/chatQuestionCarouselHelpers.js';
 import { CHAT_QUESTION_PASSWORD_MASK, ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
@@ -184,8 +184,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	private _isSkipped = false;
 
 	/** Pushed answer suggestions (Next Action Prediction), when the service exists. */
-	private readonly _suggestions: IChatInputSuggestionService | undefined;
-	private readonly _answerClaim = this._register(new MutableDisposable());
+	private readonly _answerClaim = this._register(new MutableDisposable<IChatInputAnswerSurface>());
 	/** Questions the user has answered themselves: a suggestion selects options only in the others. */
 	private readonly _touched = new Set<string>();
 
@@ -245,17 +244,22 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}));
 		this._register({ dispose: () => { this._inChatQuestionCarouselContextKey.reset(); this._chatQuestionCarouselHasTerminalContextKey.reset(); } });
 
-		this._suggestions = this.resolveSuggestionService();
+		const suggestions = this.resolveSuggestionService();
 		const session = this.sessionResource;
-		if (this._suggestions && session && !carousel.isUsed) {
-			this._answerClaim.value = this._suggestions.claimAnswerSurface(session);
-			this._register(this._suggestions.onDidChangeSuggestions(uri => {
-				if (uri.toString() === session.toString() && this._answerClaim.value && !this.carousel.isUsed) {
+		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
+		if (suggestions && session && !carousel.isUsed && !responseIsComplete) {
+			const claim = this._answerClaim.value = suggestions.claimAnswerSurface(session, 'answer', carousel.resolveId);
+			this._register(claim.onDidChangeAnswer(() => {
+				const question = this.carousel.questions[this._currentIndex];
+				if (question && !this.carousel.isUsed) {
 					// A new suggestion often comes while the user is typing an answer: keep their focus and caret.
 					const typing = ([this._freeformAnswerEditors, this._textAnswerEditors] as const)
 						.flatMap(editors => [...editors].filter(([, e]) => e.hasFocus()).map(([id, e]) => ({ editors, id, caret: e.caretOffset() })))[0];
-					this.saveCurrentAnswer();
+					if (!this._touched.has(question.id) && !question.password) {
+						this._answers.delete(question.id);
+					}
 					this.renderCurrentQuestion();
+					this.saveCurrentAnswer();
 					if (typing) {
 						typing.editors.get(typing.id)?.focusAt(typing.caret);
 					}
@@ -297,7 +301,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 		// If carousel was already used OR the response is complete, show summary of answers
 		// When response is complete, the carousel can no longer be interacted with
-		const responseIsComplete = !!this._context && isResponseVM(this._context.element) && this._context.element.isComplete;
 		if (carousel.isUsed || responseIsComplete) {
 			this._isSkipped = true;
 			this.domNode.classList.add('chat-question-carousel-used');
@@ -474,7 +477,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			return;
 		}
 
-		this.carousel.draftAnswers = Object.fromEntries(this.getAnswersWithoutPasswords().entries());
+		const draft = this.getAnswersWithoutPasswords();
+		const question = this.carousel.questions[this._currentIndex];
+		if (question && !this._touched.has(question.id) && this.suggestionFor(question)) {
+			// Restored draft answers are user choices, not a pending suggestion's initial selection.
+			draft.delete(question.id);
+		}
+		this.carousel.draftAnswers = Object.fromEntries(draft);
 		this.carousel.draftCurrentIndex = this._currentIndex;
 		this.carousel.draftCollapsed = this._isCollapsed;
 	}
@@ -785,6 +794,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		this.saveCurrentAnswer();
 		this._options.onDidDismiss?.(this.getAnswersWithoutPasswords());
 		this._isSkipped = true;
+		this._answerClaim.clear();
 
 		this._options.onSubmit(undefined, byUser);
 
@@ -1398,12 +1408,6 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		return this._options.sessionResource ?? this._context?.element?.sessionResource;
 	}
 
-	/** The suggested answer for this carousel's session, while the carousel takes answers. */
-	private get suggestedAnswer(): IChatInputSuggestion['answer'] | undefined {
-		const session = this.sessionResource;
-		return session && this._answerClaim.value ? this._suggestions?.getSuggestion(session)?.answer : undefined;
-	}
-
 	/** Moving on from a question keeps the answer the user saw there: a later suggestion doesn't change it. */
 	private markCurrentAnswered(): void {
 		const question = this.carousel.questions[this._currentIndex];
@@ -1414,7 +1418,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 
 	/** The suggestion's answer to this question of the carousel. */
 	private suggestionFor(question: IChatQuestion): IChatInputSuggestionQuestionAnswer | undefined {
-		return suggestedAnswerForQuestion(this.suggestedAnswer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
+		return suggestedAnswerForQuestion(this._answerClaim.value?.answer, this.carousel.questions.indexOf(question), this.carousel.questions.length);
 	}
 
 	/**
@@ -1447,14 +1451,13 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			listItem.appendChild(marker);
 			const current = listItem.getAttribute('aria-label') ?? label;
 			listItem.setAttribute('aria-label', localize('chat.questionCarousel.suggestedAria', "{0} (suggested)", current));
-			this._suggestions?.reportAnswerInteraction(this.sessionResource!, 'shown', undefined, this.carousel.questions.indexOf(question));
+			this._answerClaim.value?.reportInteraction('shown', undefined, this.carousel.questions.indexOf(question));
 		}
 	}
 
 	/** Reports the submitted answer, so a suggestion it matches counts as accepted. */
 	private reportAnswer(answers: ReadonlyMap<string, IChatQuestionAnswerValue>): void {
-		const session = this.sessionResource;
-		if (!this._suggestions || !session) {
+		if (!this._answerClaim.value) {
 			return;
 		}
 		const selected: string[] = [];
@@ -1482,8 +1485,8 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 				}
 			}
 		}
+		this._answerClaim.value.submit(selected, texts.join('\n'));
 		this._answerClaim.clear();
-		this._suggestions.reportAnswer(session, { kind: 'answer', selected, text: texts.join('\n') });
 	}
 
 	/**
