@@ -319,6 +319,8 @@ export interface IRemoteAgentHostProtocolClient extends IAgentConnection, IDispo
 	reconnectNow(): boolean;
 	notifyTransportClosed(): void;
 	triggerVscodeUpgrade(method: string): Promise<IVscodeUpgradeResult>;
+	/** Updates equivalent `vscode-remote` authorities whose persisted trust applies to this host. */
+	setRemoteTrustAuthorities?(authorities: readonly string[]): void;
 }
 
 /** Options describing why a connection is being built. */

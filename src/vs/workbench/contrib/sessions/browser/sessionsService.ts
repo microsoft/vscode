@@ -147,6 +147,8 @@ export interface IOpenNewComposerOptions {
 	readonly modeId?: string;
 	/** Require the composer's drafts to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
+	/** Aims the composer at a chat without a workspace, a quick chat, rather than at the window's folder ({@link INewSessionTarget.noWorkspace}). */
+	readonly noWorkspace?: boolean;
 	/** Opens the composer to the side. */
 	readonly toSide?: boolean;
 	readonly draftSlot?: never;
@@ -702,10 +704,14 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._register(this.sessionsManagementService.onDidDeleteSession(session => this._recencyHistory.remove(entry => entry.kind === 'session' && this.uriIdentityService.extUri.isEqual(entry.sessionResource, session.resource))));
 
 		this._register(autorun(reader => {
-			if (this.customViewService.activeCustomViewOpen.read(reader)) {
+			const customViewOpen = this.customViewService.activeCustomViewOpen.read(reader);
+			if (customViewOpen) {
 				this._openSessionCts.value?.cancel();
 				this.windowCanvasService.deactivateCanvas();
-				this._recordNavigation();
+				// Like a restored canvas, a restored view is not the user's navigation.
+				if (customViewOpen.source !== 'restore') {
+					this._recordNavigation();
+				}
 			}
 		}));
 		this._register(autorun(reader => {

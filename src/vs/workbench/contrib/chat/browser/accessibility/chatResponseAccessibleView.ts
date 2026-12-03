@@ -30,6 +30,7 @@ import { getChatRequestAccessibleText, getChatScheduledRequestAccessibleText } f
 import { IToolResultInputOutputDetails, IToolResultOutputDetails, isToolResultInputOutputDetails, isToolResultOutputDetails, toolContentToA11yString } from '../../common/tools/languageModelToolsService.js';
 import { ChatTreeItem, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getChatNativeComponentsRenderer, getNativeComponentsFenceInfo } from '../widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer, isWorkPresentationCodeBlock } from '../widget/chatContentParts/chatWorkPresentation.js';
 import { isLocation, Location } from '../../../../../editor/common/languages.js';
 import { EditorContextKeys } from '../../../../../editor/common/editorContextKeys.js';
 
@@ -90,6 +91,10 @@ export class ChatResponseAccessibleView implements IAccessibleViewImplementation
 
 		// A block that the widget shows as native components reads as its text alternative, not as markup.
 		const describeCodeBlock: ChatCodeBlockDescriber = (languageId, text, raw) => {
+			const presentations = verifiedWidget.rendersNativeComponents ? getChatWorkPresentationRenderer(configurationService) : undefined;
+			if (presentations && isWorkPresentationCodeBlock(languageId, raw)) {
+				return presentations.describe(text);
+			}
 			const renderer = verifiedWidget.rendersNativeComponents ? getChatNativeComponentsRenderer(configurationService) : undefined;
 			const fenceInfo = renderer && getNativeComponentsFenceInfo(languageId, raw);
 			return renderer && fenceInfo !== undefined ? renderer.describe(text, fenceInfo) : undefined;

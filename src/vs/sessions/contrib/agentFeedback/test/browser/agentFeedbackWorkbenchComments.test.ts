@@ -167,7 +167,7 @@ suite('Agent Feedback Workbench Comments', () => {
 				return range.startLineNumber === 2
 					? pullRequests
 						.filter(candidate => !pullRequest || candidate.number === pullRequest.number)
-						.map(target => ({ pullRequest: target, commitId: 'commit', path: 'file.ts', startLine: undefined, line: 2, pendingReview: undefined }))
+						.map(target => ({ pullRequest: target, commitId: 'commit', path: 'file.ts', startLine: undefined, line: 2 }))
 					: [];
 			}
 			override async createPRReviewComment(target: IPRReviewCommentTarget, body: string): Promise<void> {

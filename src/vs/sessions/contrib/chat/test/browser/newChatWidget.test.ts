@@ -8129,6 +8129,36 @@ suite('NewChatWidget', () => {
 				});
 			});
 
+			test('in an editor window whose host offers chats without a workspace, as in Agents mode, a composer aimed at No Workspace selects Chat, in a folder and in an empty window; aimed at no folder only, it works in the window\'s folder', () => {
+				const run = (allowedFolders: URI[], target: INewSessionTarget) => {
+					const agents = createAgents([new ModelProvider(LOCAL_AGENT_HOST_PROVIDER_ID, ['t'])]);
+					const calls: string[] = [];
+					const composer = withWidgetMethods(Object.assign(hostedComposer(agents, observableValue<INewSessionTarget | undefined>('target', undefined)), {
+						_inEditorWindow: true,
+						_reconcileWorkspaceEnvironment: () => { },
+						_createNewSession: async (folderUri: URI) => { calls.push(`draft of ${folderUri.path}`); return undefined; },
+					}), ['_seedRequestedTarget', '_getEditorWindowFolder']);
+					Object.assign(composer._draftHost, { allowedFolders: constObservable(allowedFolders), offersQuickChat: constObservable(true) });
+					Object.assign(composer._workspacePicker, {
+						setSelectedWorkspace: (folderUri: URI) => calls.push(`picked ${folderUri.path}`),
+						selectNoWorkspace: () => calls.push('picked Chat'),
+					});
+					composer._seedRequestedTarget(target);
+					return { calls, quickChat: !!agents.slot.newSession.get()?.isQuickChat?.get() };
+				};
+				const window = [URI.file('/window')];
+
+				assert.deepStrictEqual({
+					folderWindow: run(window, { noWorkspace: true }),
+					emptyWindow: run([], { noWorkspace: true }),
+					folderWindowNoFolder: run(window, {}),
+				}, {
+					folderWindow: { calls: ['picked Chat'], quickChat: true },
+					emptyWindow: { calls: ['picked Chat'], quickChat: true },
+					folderWindowNoFolder: { calls: ['picked /window', 'draft of /window'], quickChat: false },
+				});
+			});
+
 			test('the custom agent of the requested target is the chat\'s mode: it is selected on a draft of the requested agent once the agent offers it, never sent as the session mode of its creation, and the requested model stays; an agent that is not offered leaves the draft as it starts', () => {
 				const provider = new ModelProvider(LOCAL_AGENT_HOST_PROVIDER_ID, ['t']);
 				const agents = createAgents([provider]);

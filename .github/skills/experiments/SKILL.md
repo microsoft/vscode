@@ -33,6 +33,8 @@ logExperimentTrigger(telemetryService, 'myTreatment'); // treatment
 
 They log the shared `experimentTrigger` event with the treatment name as `treatmentName`, at most once per window or process, so they can run on every evaluation. Base the scorecard's trigger on that event (`monacoworkbench/experimentTrigger`) and its `treatmentName`. Don't add feature-specific trigger events.
 
+When users who configured an experiment-controlled setting themselves can't be affected by the experiment, use `logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, MY_SETTING_ID)` instead of `logSettingExperimentTrigger`.
+
 ### When to use one
 
 Use a trigger when only some assigned users are affected, at an identifiable moment: an action, a surface that only appears in some situations, or a code path that only some sessions reach. Don't use one when:

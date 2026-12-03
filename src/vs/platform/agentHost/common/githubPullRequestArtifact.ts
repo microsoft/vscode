@@ -8,8 +8,8 @@ import { isArrayOf, isString } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { ArtifactAutomationOption } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { FragmentState, PullRequestCheck, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
-import { isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
+import { FragmentState, PullRequestCheck, PullRequestMergeability, PullRequestReview, PullRequestReviewThread, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
+import { getLatestPullRequestReviews, isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState, PullRequestCheckState, toMissingRequiredCheck, toUnreportedCheckSuiteCheck } from '../../github/common/pullRequestRequiredChecks.js';
 import { deriveGitHubEndpoints } from '../../github/common/githubEndpoints.js';
 
@@ -94,6 +94,19 @@ export function getPullRequestArtifactThreads(snapshot: PullRequestSnapshot): re
 	return snapshot.reviewThreads.value?.filter(thread => !thread.isResolved && thread.comments.some(comment => isPullRequestFeedbackAuthor(comment.author))) ?? [];
 }
 
+/**
+ * The reviews in effect from collaborators: approvals count only for the pull request's latest commit, while change
+ * requests stay in effect until their reviewer approves or they are dismissed, like on GitHub.
+ */
+export function getPullRequestArtifactReviews(snapshot: PullRequestSnapshot): { readonly approved: readonly PullRequestReview[]; readonly changesRequested: readonly PullRequestReview[] } {
+	const headSha = snapshot.core.value?.headSha;
+	const reviews = getLatestPullRequestReviews(snapshot.submittedReviews.value).filter(review => isPullRequestFeedbackAuthor(review.author));
+	return {
+		approved: reviews.filter(review => review.state.toUpperCase() === 'APPROVED' && !!headSha && review.commitId === headSha),
+		changesRequested: reviews.filter(review => review.state.toUpperCase() === 'CHANGES_REQUESTED'),
+	};
+}
+
 export function getPullRequestArtifactChecks(snapshot: PullRequestSnapshot): readonly PullRequestCheck[] {
 	const checks = snapshot.checks.value;
 	return checks ? [
@@ -154,13 +167,36 @@ export function isPullRequestArtifactMergeable(snapshot: PullRequestSnapshot, au
 	}
 	const mergeability = snapshot.mergeability.value;
 	if (!mergeability.viewerCanMerge || mergeability.mergeable !== 'MERGEABLE' || !mergeability.queueRequirementKnown
-		|| !['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(mergeability.mergeStateStatus ?? '')
+		|| !isPullRequestArtifactMergeStateReady(snapshot, mergeability)
 		|| mergeability.reviewDecision === 'CHANGES_REQUESTED'
 		|| mergeability.mergeQueueEntryId || mergeability.autoMergeEnabled) {
 		return false;
 	}
 	return !automatic || (isCurrentPullRequestFragment(snapshot.reviewThreads)
 		&& getPullRequestArtifactThreads(snapshot).length === 0 && arePullRequestArtifactChecksReady(snapshot));
+}
+
+/**
+ * Whether GitHub's merge state permits merging the pull request, or adding it to the merge queue its base branch
+ * requires. Such a branch blocks direct merges, so GitHub reports a pull request that is ready for the queue as
+ * `BLOCKED`, the same as one that still lacks a required review, check or conversation resolution. Those are then
+ * confirmed directly: the checks only once the base branch's required checks are known, since a required check that
+ * never reported is otherwise missed, and every conversation must be resolved, whoever started it, since the branch's
+ * protection may require that without the host being able to read it.
+ */
+function isPullRequestArtifactMergeStateReady(snapshot: PullRequestSnapshot, mergeability: PullRequestMergeability): boolean {
+	switch (mergeability.mergeStateStatus) {
+		case 'CLEAN':
+		case 'HAS_HOOKS':
+		case 'UNSTABLE':
+			return true;
+		case 'BLOCKED':
+			return mergeability.mergeQueueRequired && mergeability.reviewDecision !== 'REVIEW_REQUIRED'
+				&& arePullRequestArtifactChecksReady(snapshot) && snapshot.checks.value?.requiredContexts !== undefined
+				&& isCurrentPullRequestFragment(snapshot.reviewThreads) && snapshot.reviewThreads.value.every(thread => thread.isResolved);
+		default:
+			return false;
+	}
 }
 
 export interface GitHubPullRequestArtifactWorkspaceSettings {
