@@ -38,7 +38,7 @@ import { getFocusedSessionChatSource, IFocusedSessionHostService } from '../../.
 import { ISessionWorkspaceTitle } from '../../../services/sessions/browser/sessionWorkspaceTitle.js';
 import { getSessionWorkspaceDisplayInfo } from '../../../services/sessions/common/sessionWorkspaceDisplay.js';
 import { autorun, derived, IObservable, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getAgentsWorkspaceLabel, IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { COMMAND_CENTER_ACTIVEBACKGROUND, COMMAND_CENTER_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../common/theme.js';
@@ -110,6 +110,7 @@ export class WindowTitle extends Disposable {
 	}
 
 	private readonly _sessionWorkspaceTitle: IObservable<ISessionWorkspaceTitle | undefined>;
+	private readonly _agentsWindowName: IObservable<string | undefined>;
 	get fileName() {
 		const activeEditor = this.editorService.activeEditor;
 		if (!activeEditor) {
@@ -205,6 +206,20 @@ export class WindowTitle extends Disposable {
 				}
 			}, () => { /* the title then shows the workspace as the label service names it */ });
 		}));
+		// The name of a window whose workspace file the session workspaces don't list, such as one that shows a label or group of
+		// the Sessions list: it names the window, not the folders of the session it shows
+		this._agentsWindowName = derived(this, reader => {
+			agentsModeChanged.read(reader);
+			const windowWorkspace = agentsModeService.isActive ? agentsModeService.getWindowWorkspace() : undefined;
+			if (!isWorkspaceIdentifier(windowWorkspace)) {
+				return undefined;
+			}
+			sessionWorkspacesService.workspaces.read(reader);
+			const resolved = resolvedWindowWorkspace.read(reader);
+			return !sessionWorkspacesService.getWorkspace(windowWorkspace.configPath) && resolved && resolved.uri.toString() === windowWorkspace.configPath.toString()
+				? resolved.workspace.name
+				: undefined;
+		});
 		this._sessionWorkspaceTitle = derived(this, reader => {
 			agentsModeChanged.read(reader);
 			if (!agentsModeService.isActive) {
@@ -213,15 +228,14 @@ export class WindowTitle extends Disposable {
 			const windowWorkspace = agentsModeService.getWindowWorkspace();
 			if (isWorkspaceIdentifier(windowWorkspace)) {
 				sessionWorkspacesService.workspaces.read(reader);
-				const resolved = resolvedWindowWorkspace.read(reader);
 				const listed = sessionWorkspacesService.getWorkspace(windowWorkspace.configPath);
 				// A workspace file the session workspaces don't list has no folders of its own, such as the one of a window that
 				// shows a label or group of the Sessions list: it is named as its file names it, for the Agents and not as a workspace
-				const unlisted = !listed && resolved && resolved.uri.toString() === windowWorkspace.configPath.toString() ? resolved.workspace : undefined;
-				const workspace = listed ?? unlisted;
+				const agentsWindowName = this._agentsWindowName.read(reader);
+				const workspace = listed ?? (agentsWindowName !== undefined ? resolvedWindowWorkspace.read(reader)?.workspace : undefined);
 				themeChanged.read(reader);
 				return {
-					label: unlisted ? localize('commandCenterAgentsWorkspace', "{0} (Agents)", unlisted.name) : workspace ? localize('commandCenterWorkspace', "{0} (Workspace)", workspace.name) : this.labelService.getWorkspaceLabel(windowWorkspace),
+					label: agentsWindowName !== undefined ? getAgentsWorkspaceLabel(agentsWindowName) : workspace ? localize('commandCenterWorkspace', "{0} (Workspace)", workspace.name) : this.labelService.getWorkspaceLabel(windowWorkspace),
 					icon: getSessionWorkspaceIcon(workspace?.icon),
 					color: getSessionWorkspaceCssColor(workspace?.color, themeService.getColorTheme(), COMMAND_CENTER_SURFACES, 'none'),
 					branch: undefined,
@@ -505,8 +519,9 @@ export class WindowTitle extends Disposable {
 		const activeFolderShort = editorFolderResource ? basename(editorFolderResource) : '';
 		const activeFolderMedium = editorFolderResource ? this.labelService.getUriLabel(editorFolderResource, { relative: true }) : '';
 		const activeFolderLong = editorFolderResource ? this.labelService.getUriLabel(editorFolderResource) : '';
-		const rootName = this.labelService.getWorkspaceLabel(workspace);
-		const rootNameShort = this.labelService.getWorkspaceLabel(workspace, { verbose: LabelVerbosity.SHORT });
+		const agentsWindowName = this._agentsWindowName.get();
+		const rootName = agentsWindowName !== undefined ? getAgentsWorkspaceLabel(agentsWindowName) : this.labelService.getWorkspaceLabel(workspace);
+		const rootNameShort = agentsWindowName ?? this.labelService.getWorkspaceLabel(workspace, { verbose: LabelVerbosity.SHORT });
 		const rootPath = root ? this.labelService.getUriLabel(root) : '';
 		const folderName = folder ? folder.name : '';
 		const folderPath = folder ? this.labelService.getUriLabel(folder.uri) : '';

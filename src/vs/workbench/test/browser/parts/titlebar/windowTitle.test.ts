@@ -292,13 +292,16 @@ suite('Folder Location in Window Title and Command Center', () => {
 			});
 		}
 
-		test('a window of a workspace file the session workspaces do not list, such as an untitled one, shows the name of its file for the Agents, not as a workspace, with its icon and color', async () => {
+		test('a window of a workspace file the session workspaces do not list, such as an untitled one, is named for the Agents by its file, in the command center with its icon and color and in the window title, not by the folders it shows', async () => {
 			const uri = URI.file('/untitled/1234/workspace.json');
 			const window = createModeWindowTitle({ id: 'untitled', configPath: uri }, { uri, name: 'Auth', folders: [], owned: false, icon: Codicon.tag.id, color: 'terminal.ansiBlue' });
 			await window.setActive(true);
 			await timeout(0);
 
-			assert.deepStrictEqual(window.state().session, { label: 'Auth (Agents)', icon: Codicon.tag.id, color: 'var(--vscode-terminal-ansiBlue)', branch: undefined });
+			assert.deepStrictEqual(window.state(), {
+				session: { label: 'Auth (Agents)', icon: Codicon.tag.id, color: 'var(--vscode-terminal-ansiBlue)', branch: undefined },
+				title: 'Auth (Agents)',
+			});
 		});
 
 		test('a workspace icon uses readable custom colors and refreshes across all four theme kinds', async () => {
