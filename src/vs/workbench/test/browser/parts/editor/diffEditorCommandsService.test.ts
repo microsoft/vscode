@@ -67,6 +67,23 @@ suite('DiffEditorCommandsService', () => {
 		return input;
 	}
 
+	function createVisibleTextDiffEditor(control: IDiffEditor | undefined, input: DiffEditorInput, groupId: number): TextDiffEditor & IVisibleEditorPane {
+		const editor = Object.create(TextDiffEditor.prototype) as TextDiffEditor & IVisibleEditorPane;
+		Object.defineProperties(editor, {
+			getControl: { value: () => control },
+			group: { value: { id: groupId } as IVisibleEditorPane['group'] },
+			input: { value: input }
+		});
+		return editor;
+	}
+
+	function createEditorPane(input: DiffEditorInput, groupId: number): IVisibleEditorPane {
+		return new class extends mock<IVisibleEditorPane>() {
+			override get group() { return { id: groupId } as IVisibleEditorPane['group']; }
+			override get input() { return input; }
+		};
+	}
+
 	function createService(activeEditorPane: IEditorPane | undefined, visibleEditorPanes: readonly IVisibleEditorPane[] = [], activeEditor: IEditorService['activeEditor'] = undefined): { service: DiffEditorCommandsService; resourceWrites: IWrite[] } {
 		const resourceWrites: IWrite[] = [];
 
@@ -137,6 +154,52 @@ suite('DiffEditorCommandsService', () => {
 		assert.deepStrictEqual({ goToDiffCalls, navigateCalls }, {
 			goToDiffCalls: ['next'],
 			navigateCalls: []
+		});
+	});
+
+	test('navigateInDiffEditor prefers the active custom diff over an inactive text diff in another group', () => {
+		const navigateCalls: boolean[] = [];
+		const modified: IDiffEditorChangeNavigator = {
+			async navigateToChange(next) {
+				navigateCalls.push(next);
+			}
+		};
+		const activeInput = createDiffEditorInput(modified);
+		const activePane = createEditorPane(activeInput, 2);
+		const inactiveTextDiffInput = createDiffEditorInput({ async navigateToChange() { } });
+		const inactiveTextDiff = createVisibleTextDiffEditor(createDiffEditorControl(undefined, false, false), inactiveTextDiffInput, 1);
+		const { service } = createService(activePane, [inactiveTextDiff], activeInput);
+
+		service.navigateInDiffEditor([], true);
+
+		assert.deepStrictEqual({ navigateCalls, goToDiffCalls }, {
+			navigateCalls: [true],
+			goToDiffCalls: []
+		});
+	});
+
+	test('navigateInDiffEditor targets the custom diff in the editor commands context', () => {
+		const activeNavigationCalls: boolean[] = [];
+		const targetNavigationCalls: boolean[] = [];
+		const activeInput = createDiffEditorInput({
+			async navigateToChange(next) {
+				activeNavigationCalls.push(next);
+			}
+		});
+		const targetInput = createDiffEditorInput({
+			async navigateToChange(next) {
+				targetNavigationCalls.push(next);
+			}
+		});
+		const activePane = createEditorPane(activeInput, 1);
+		const targetPane = createEditorPane(targetInput, 2);
+		const { service } = createService(activePane, [targetPane], activeInput);
+
+		service.navigateInDiffEditor([{ groupId: 2 }], true);
+
+		assert.deepStrictEqual({ activeNavigationCalls, targetNavigationCalls }, {
+			activeNavigationCalls: [],
+			targetNavigationCalls: [true]
 		});
 	});
 
