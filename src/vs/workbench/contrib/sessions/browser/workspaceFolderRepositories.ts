@@ -4,19 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../base/common/event.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { IObservable, observableFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
+import { derived, IObservable, IReader, observableFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { basename, dirname, isEqual, joinPath } from '../../../../base/common/resources.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
+import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchMode, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ISessionsListingScope } from '../common/sessionsProvider.js';
 import { parseGitHubRepositoryFromGitConfig } from './gitHubRepositoryResolver.js';
+import { ISessionWorkspacesService } from '../../../services/sessions/common/sessionWorkspaces.js';
 
 /** The hosts of the GitHub repositories that Copilot Cloud sessions work in (`github-remote-file://github/...`). */
 const GITHUB_HOSTS = ['github.com'];
@@ -27,17 +30,43 @@ interface IFolderCheckout {
 	readonly gitHubRepository: string | undefined;
 }
 
+export const IWorkspaceFolderRepositories = createDecorator<IWorkspaceFolderRepositories>('workspaceFolderRepositories');
+
+/** The window's {@link WorkspaceFolderRepositories}, read once per window for its sessions providers and Sessions lists. */
+export interface IWorkspaceFolderRepositories extends ISessionsListingScope {
+	readonly _serviceBrand: undefined;
+	readonly folders: IObservable<readonly URI[]>;
+	readonly workspaceFile: IObservable<URI | undefined>;
+	readonly previousWorkspaceFiles: IObservable<readonly URI[]>;
+	/**
+	 * Sets how the former locations of a workspace file, such as before a rename, are found, for
+	 * {@link previousWorkspaceFiles}; none are without it. Undone with the returned disposable.
+	 */
+	setPreviousWorkspaceFilesResolver(resolve: (workspaceFile: URI, reader: IReader) => readonly URI[]): IDisposable;
+	readonly repositories: IObservable<readonly URI[]>;
+	readonly gitHubRepositories: IObservable<readonly string[]>;
+}
+
 /**
  * The scope the sessions providers of an editor window list their sessions in: the folders of the window's workspace, also
  * the folder's own location while it is at another, such as a worktree the window followed a session into, so that the
  * sessions it lists stay as they were; and the GitHub repositories of the `origin` of its local folders' git repositories,
  * read from their `.git` and `.git/config`, such as for Copilot Cloud sessions. Each folder's `.git` and its repository's
  * `.git/config` are read once, as the folder joins the workspace, and again only after a read that failed; there are no
- * watchers. A folder that leaves the workspace stops counting at once.
+ * watchers. A folder that leaves the workspace stops counting at once. Nothing is read in the Agents mode, whose scope has no
+ * folders, and the folders are read as the workbench leaves it. A workbench about all sessions
+ * (it has no {@link IWorkspaceContextService.getWorkbenchScope scope}) has no folders in the scope, so its providers list every session.
  */
-export class WorkspaceFolderRepositories extends Disposable implements ISessionsListingScope {
+export class WorkspaceFolderRepositories extends Disposable implements IWorkspaceFolderRepositories {
+
+	declare readonly _serviceBrand: undefined;
 
 	readonly folders: IObservable<readonly URI[]>;
+	/** The window's `.code-workspace` file while it has {@link folders} in the scope, which then has only the sessions of that file. */
+	readonly workspaceFile: IObservable<URI | undefined>;
+	/** The former locations of {@link workspaceFile}, such as before a rename, as {@link setPreviousWorkspaceFilesResolver} finds them. */
+	readonly previousWorkspaceFiles: IObservable<readonly URI[]>;
+	private readonly _previousWorkspaceFilesResolver = observableValue<((workspaceFile: URI, reader: IReader) => readonly URI[]) | undefined>(this, undefined);
 
 	/** The git repositories its local folders are checkouts of, such as the main checkout of an open worktree, whose `origin` it reads. */
 	private readonly _repositories = observableValue<readonly URI[]>(this, []);
@@ -58,14 +87,39 @@ export class WorkspaceFolderRepositories extends Disposable implements ISessions
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
-		// Also as only the workbench state changes, such as the folder saved as a workspace, without a change of its folders
-		this.folders = observableFromEvent(this, Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchState), () => this._getScopeFolders());
-		this._register(_workspaceContextService.onDidChangeWorkspaceFolders(() => void this._update()));
+		// Also as only the workbench state changes, such as the folder saved as a workspace, without a change of its folders,
+		// and as the workbench scope or mode changes: a workbench about all sessions has no scope or is in the Agents mode, its
+		// folders follow the focused session
+		const scopeChanged = Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchState, _workspaceContextService.onDidChangeWorkbenchScope, _workspaceContextService.onDidChangeWorkbenchMode);
+		this.folders = observableFromEvent(this, scopeChanged, () => this._getScopeFolders());
+		this.workspaceFile = observableFromEvent(this, scopeChanged, () => this._getScopeFolders().length && this._workspaceContextService.getWorkbenchState() === WorkbenchState.WORKSPACE ? this._workspaceContextService.getWorkspace().configuration ?? undefined : undefined);
+		this.previousWorkspaceFiles = derived(this, reader => {
+			const workspaceFile = this.workspaceFile.read(reader);
+			const resolve = this._previousWorkspaceFilesResolver.read(reader);
+			return workspaceFile && resolve ? resolve(workspaceFile, reader) : [];
+		});
+		this._register(Event.any<unknown>(_workspaceContextService.onDidChangeWorkspaceFolders, _workspaceContextService.onDidChangeWorkbenchMode)(() => void this._update()));
 		void this._update();
 	}
 
-	/** The folders of the workspace where they are now, and the folder's own location while it is at another. */
+	setPreviousWorkspaceFilesResolver(resolve: (workspaceFile: URI, reader: IReader) => readonly URI[]): IDisposable {
+		this._previousWorkspaceFilesResolver.set(resolve, undefined);
+		return toDisposable(() => {
+			if (this._previousWorkspaceFilesResolver.get() === resolve) {
+				this._previousWorkspaceFilesResolver.set(undefined, undefined);
+			}
+		});
+	}
+
+	/**
+	 * The folders of the workspace where they are now, and the folder's own location while it is at another; none while the
+	 * workbench is about all sessions (it has no scope, or it is in the Agents mode, whose Sessions list shows only the sessions
+	 * of the scope it picked), so that every session is listed.
+	 */
 	private _getScopeFolders(): readonly URI[] {
+		if (!this._workspaceContextService.getWorkbenchScope() || this._workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+			return [];
+		}
 		const workspace = this._workspaceContextService.getWorkspace();
 		const folders = workspace.folders.map(folder => folder.uri);
 		const own = this._workspaceContextService.getWorkbenchState() === WorkbenchState.FOLDER ? workspace.uri : undefined;
@@ -74,6 +128,13 @@ export class WorkspaceFolderRepositories extends Disposable implements ISessions
 
 	private async _update(): Promise<void> {
 		const generation = ++this._generation;
+		// The Agents mode has no folders in the scope, so the checkouts of the folders that follow its focused session are not read
+		if (this._workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents) {
+			if (this._repositories.get().length || this._gitHubRepositories.get().length) {
+				this._publish([]);
+			}
+			return;
+		}
 		const folders = this._workspaceContextService.getWorkspace().folders.map(folder => folder.uri).filter(folder => folder.scheme === Schemas.file);
 		for (const folder of [...this._reads.keys(), ...this._resolved.keys()]) {
 			if (!folders.some(candidate => isEqual(candidate, folder))) {
@@ -191,5 +252,26 @@ export class WorkspaceFolderRepositories extends Disposable implements ISessions
 			}
 			throw error;
 		}
+	}
+}
+
+/**
+ * Has the window's {@link IWorkspaceFolderRepositories} find the former locations of its workspace file in the workspaces
+ * service, such as before a rename, so that the window keeps listing the sessions recorded there. A contribution, as the
+ * workspaces service depends on the sessions providers, which depend on the repositories.
+ */
+export class WorkspaceFolderRepositoriesPreviousWorkspaceFiles extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.workspaceFolderRepositoriesPreviousWorkspaceFiles';
+
+	constructor(
+		@IWorkspaceFolderRepositories repositories: IWorkspaceFolderRepositories,
+		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
+	) {
+		super();
+		this._register(repositories.setPreviousWorkspaceFilesResolver((workspaceFile, reader) => {
+			sessionWorkspacesService.workspaces.read(reader);
+			return sessionWorkspacesService.getWorkspace(workspaceFile)?.previousUris ?? [];
+		}));
 	}
 }

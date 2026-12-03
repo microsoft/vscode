@@ -67,7 +67,9 @@ export interface IToolData {
 	 */
 	readonly runsInWorkspace?: boolean;
 	readonly alwaysDisplayInputOutput?: boolean;
-	/** True if this tool might ask for pre-approval */
+	/** True if Agent Host client execution requires a live chat request, independently of approval preferences. */
+	readonly requiresChatContext?: boolean;
+	/** True if this tool might ask for pre-approval. Agent Host clients wait for a live chat observer before invoking it. */
 	readonly canRequestPreApproval?: boolean;
 	/** True if this tool might ask for post-approval */
 	readonly canRequestPostApproval?: boolean;
@@ -132,6 +134,9 @@ export type ToolDataSource =
 		type: 'internal';
 		label: string;
 	} | {
+		type: 'agent-host-mcp';
+		label: string;
+	} | {
 		type: 'external';
 		label: string;
 	};
@@ -139,6 +144,9 @@ export type ToolDataSource =
 export namespace ToolDataSource {
 
 	export const Internal: ToolDataSource = { type: 'internal', label: 'Built-In' };
+
+	/** Agent Host MCP invocations are not registered with the workbench MCP service. */
+	export const AgentHostMcp: ToolDataSource = { type: 'agent-host-mcp', label: localize('agentHostMcp', "Agent Host MCP") };
 
 	/** External tools may not be contributed or invoked, but may be invoked externally and described in an IChatToolInvocationSerialized */
 	export const External: ToolDataSource = { type: 'external', label: 'External' };
@@ -149,6 +157,7 @@ export namespace ToolDataSource {
 			case 'mcp': return `mcp:${source.collectionId}:${source.definitionId}`;
 			case 'user': return `user:${source.file.toString()}`;
 			case 'internal': return 'internal';
+			case 'agent-host-mcp': return 'agent-host-mcp';
 			case 'external': return 'external';
 		}
 	}
@@ -453,6 +462,7 @@ export interface IPreparedToolInvocation {
 	confirmationMessages?: IToolConfirmationMessages;
 	presentation?: ToolInvocationPresentation;
 	icon?: ThemeIcon;
+	source?: Extract<ToolDataSource, { type: 'agent-host-mcp' }>;
 	toolSpecificData?: IChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData;
 }
 
@@ -768,10 +778,6 @@ export interface ILanguageModelToolsService {
 	toToolReferences(variableReferences: readonly IVariableReference[]): ChatRequestToolReferenceEntry[];
 }
 
-
-export function createToolInputUri(toolCallId: string): URI {
-	return URI.from({ scheme: Schemas.inMemory, path: `/lm/tool/${toolCallId}/tool_input.json` });
-}
 
 export function createToolSchemaUri(toolOrId: IToolData | string): URI {
 	if (typeof toolOrId !== 'string') {

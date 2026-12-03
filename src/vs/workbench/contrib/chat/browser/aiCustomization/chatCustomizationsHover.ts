@@ -69,11 +69,11 @@ export class ChatCustomizationsHover {
 		this.telemetry = instantiationService.createInstance(ChatCustomizationsTelemetry);
 	}
 
-	logButtonClicked(location: Exclude<ChatCustomizationsLocation, 'auto'>): void {
+	logButtonClicked(location: ChatCustomizationsLocation): void {
 		this.telemetry.logInteraction('buttonClicked', location);
 	}
 
-	getHoverOptions(location: Exclude<ChatCustomizationsLocation, 'auto'>): IManagedHoverOptions {
+	getHoverOptions(location: ChatCustomizationsLocation): IManagedHoverOptions {
 		return {
 			trapFocus: true,
 			additionalClasses: ['chat-customizations-hover'],
@@ -252,12 +252,12 @@ export class ChatCustomizationsHover {
 			content.appendMarkdown('\n\n---\n\n');
 			content.appendLink(commandLink({ showDiscover: true }, 'browseAdditional'), `$(${Codicon.add.id})${localize('customizationsHover.browseAdditional', "Browse Additional")}`);
 			content.appendMarkdown(' ');
-			const locationLabel = localize('customizationsHover.location', "Change Button Location...");
+			const locationLabel = localize('customizationsHover.inputVisibility', "Configure Chat Input Button...");
 			const gearLabel = new MarkdownString();
 			gearLabel.appendMarkdown(`$(${Codicon.settingsGear.id})<span>`);
 			gearLabel.appendText(locationLabel);
 			gearLabel.appendMarkdown('</span>');
-			const settingsLink = `command:workbench.action.openSettings?${encodeURIComponent(JSON.stringify([ChatConfiguration.ChatCustomizationsLocation]))}`;
+			const settingsLink = `command:workbench.action.openSettings?${encodeURIComponent(JSON.stringify([ChatConfiguration.ChatCustomizationsShowInChatInput]))}`;
 			linkTargets.set(settingsLink, 'locationSetting');
 			content.appendLink(settingsLink, gearLabel.value, locationLabel);
 			this.linkTargets.clear();
@@ -279,7 +279,7 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 		action: MenuItemAction,
 		options: IMenuEntryActionViewItemOptions | undefined,
 		private readonly hover: ChatCustomizationsHover,
-		private readonly location: Exclude<ChatCustomizationsLocation, 'auto'>,
+		private readonly location: ChatCustomizationsLocation,
 		migrationAvailable: IObservable<boolean> | undefined,
 		private readonly showLabel = false,
 		private readonly badge: IObservable<string | undefined> = constObservable(undefined),
