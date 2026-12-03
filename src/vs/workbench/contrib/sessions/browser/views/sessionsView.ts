@@ -50,12 +50,15 @@ import { SessionsWindowScopeController } from './sessionsWindowScopeController.j
 import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, NO_LABEL_FILTER_ID, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { ISessionLabelsService } from '../sessionLabelsService.js';
+import { SessionsViewHasLabelsContext } from './sessionLabelActions.js';
+import { SessionLabelFilterActionViewItem } from './sessionLabelFilterActionViewItem.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
 import { Action2, IMenuService, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { getFlatContextMenuActions, MenuEntryActionViewItem, SubmenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IDropdownMenuActionViewItemOptions } from '../../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { IActionViewItem } from '../../../../../base/browser/ui/actionbar/actionbar.js';
+import { IBaseActionViewItemOptions } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { IAction } from '../../../../../base/common/actions.js';
 import { agentsBackground } from '../../common/theme.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -426,6 +429,7 @@ export function renderSessionsHeader(
 	disposables: DisposableStore,
 	getGrouping: () => SessionsGrouping = () => SessionsGrouping.Workspace,
 	onDidShowFilters?: () => void,
+	createActionViewItem?: (action: IAction, options: IBaseActionViewItemOptions | undefined) => IActionViewItem | undefined,
 ): ISessionsHeaderElements {
 	const row = DOM.append(parent, $('.agent-sessions-header-row'));
 	const label = DOM.append(row, $('.agent-sessions-header-label'));
@@ -441,9 +445,9 @@ export function renderSessionsHeader(
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			telemetrySource: 'sessionsView.header',
 			toolbarOptions: { primaryGroup: group => group.startsWith('navigation') },
-			actionViewItemProvider: (action, options) => onDidShowFilters && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewFilter
+			actionViewItemProvider: (action, options) => createActionViewItem?.(action, options) ?? (onDidShowFilters && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewFilter
 				? scopedInstantiationService.createInstance(SessionsFilterActionViewItem, action, options, onDidShowFilters)
-				: undefined,
+				: undefined),
 		}));
 	} else {
 		row.classList.add('phone-layout-empty');
@@ -1062,6 +1066,10 @@ export class SessionsView extends ViewPane {
 	}
 
 	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
+		const labelFilter = this.headerInTitle ? this.createLabelFilterActionViewItem(action, options) : undefined;
+		if (labelFilter) {
+			return labelFilter;
+		}
 		if (this.headerInTitle && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewFilter) {
 			return this.instantiationService.createInstance(SessionsFilterActionViewItem, action, options, () => this.sessionsControl?.reportFilterMenuShown());
 		}
@@ -1103,11 +1111,19 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
-		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown());
+		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown(), (action, options) => this.createLabelFilterActionViewItem(action, options));
 		this.sessionsHeaders.add(header);
 		disposables.add(toDisposable(() => this.sessionsHeaders.delete(header)));
 		this.updateHeaderLayout();
 		return header;
+	}
+
+	/** The header's label filter dropdown, which filters the view's list. */
+	private createLabelFilterActionViewItem(action: IAction, options: IBaseActionViewItemOptions | undefined): IActionViewItem | undefined {
+		const filters = this.sessionsControl?.filters;
+		return filters && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewLabel
+			? this.instantiationService.createInstance(SessionLabelFilterActionViewItem, action, options, filters)
+			: undefined;
 	}
 
 	showApplicationFilters(): void {
@@ -1277,9 +1293,11 @@ export class SessionsView extends ViewPane {
 		const filters = sessionsControl.filters;
 		const changed = observableSignalFromEvent(this, Event.any<unknown>(this.sessionLabelsService.onDidChange, filters.onDidChange));
 		const getSelected = () => filters.getSelectedLabels(new Set(this.sessionLabelsService.getLabels().map(label => label.id)));
+		const hasLabels = SessionsViewHasLabelsContext.bindTo(this.scopedContextKeyService);
 		this._register(autorun(reader => {
 			changed.read(reader);
 			const labels = this.sessionLabelsService.getLabels();
+			hasLabels.set(labels.length > 0);
 			if (labels.length === 0) {
 				return;
 			}

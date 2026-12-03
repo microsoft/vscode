@@ -568,6 +568,15 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		this.save();
 	}
 
+	/** Shows the sessions of the labels `labelIds` (and of {@link NO_LABEL_FILTER_ID} among them) alone. */
+	setSelectedLabels(labelIds: Iterable<string>): void {
+		this._labels.clear();
+		for (const labelId of labelIds) {
+			this._labels.add(labelId);
+		}
+		this.save();
+	}
+
 	/** Shows the sessions of every label, and without one. */
 	clearSelectedLabels(): void {
 		if (this._labels.size > 0) {

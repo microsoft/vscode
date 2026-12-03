@@ -8,8 +8,9 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon, themeColorFromId } from '../../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../../nls.js';
-import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { ContextKeyExpr, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputButton, IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
@@ -36,6 +37,9 @@ export const MANAGE_SESSION_LABELS_COMMAND_ID = 'sessions.manageLabels';
 
 /** How many of the most recently used labels the Labels submenu of a session lists. */
 export const RECENT_SESSION_LABELS_LIMIT = 10;
+
+/** Whether labels exist, while the Sessions view's header shows its label filter dropdown. */
+export const SessionsViewHasLabelsContext = new RawContextKey<boolean>('sessionsViewHasLabels', false, localize('sessionsViewHasLabels', "Whether any session labels exist"));
 
 /** The icon of a label in a quick pick: a dot of its color, else a tag. */
 function getSessionLabelPickIcon(color: string | undefined): Pick<IQuickPickItem, 'iconClass' | 'iconPath' | 'iconColor'> {
@@ -375,6 +379,16 @@ export function registerSessionLabelActions(): IDisposable {
 		run(accessor: ServicesAccessor): Promise<void> {
 			return manageSessionLabels(accessor.get(ISessionLabelsService), accessor.get(IQuickInputService), accessor.get(ISessionsListUndoService));
 		}
+	}));
+
+	// The dropdown before New in the Sessions view's header, which the view shows as SessionLabelFilterActionViewItem
+	store.add(MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
+		submenu: Menus.SessionsViewLabel,
+		title: localize2('filterByLabel', "Filter by Label"),
+		icon: Codicon.tag,
+		group: 'navigation',
+		order: -1,
+		when: ContextKeyExpr.and(ChatContextKeys.enabled, SessionsViewHasLabelsContext),
 	}));
 
 	store.add(CommandsRegistry.registerCommand(EDIT_WORKSPACE_LABELS_COMMAND_ID, (accessor, workspaceKey: string, name: string) => editWorkspaceLabels(accessor.get(ISessionLabelsService), accessor.get(IQuickInputService), workspaceKey, name)));
