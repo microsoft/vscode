@@ -6,14 +6,13 @@
 import { raceCancellationError } from '../../../base/common/async.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Lazy } from '../../../base/common/lazy.js';
-import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { isDefined } from '../../../base/common/types.js';
 import { captureCredentialSource, isAuthRequiredError, type IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 import { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { AgentModelSourceUnavailableError, AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID, type IAgent, type IAgentModelInfo, type IAgentModelSourceCompletionRequest } from '../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentSession, AgentUtilityModelUnavailableError, COPILOT_CLI_AGENT_PROVIDER_ID, type IAgent, type IAgentModelInfo } from '../common/agent.js';
 import { getByokLmAgentModelId, getByokLmSelectionModelId, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo, isByokLmAgentModelId, resolveByokLmEnablement } from '../common/agentHostByokLm.js';
 import { AgentHostByokModelsEnabledConfigKey, AgentHostByokUtilityModelDefault, AgentHostByokUtilityModelDefaultConfigKey, AgentHostUtilitySmallModelConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { readAgentModelByokIdentifier } from '../common/agentModelByokMeta.js';
@@ -30,7 +29,8 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IByokLmBridgeRegistry } from './byokLmBridgeRegistry.js';
 import { isModelSourceModelId } from './copilot/copilotModelSources.js';
-import { ICopilotApiService, ICopilotApiServiceRequestOptions, ICopilotUtilityChatCompletionRequest, UTILITY_DEFAULT_TEMPERATURE, UTILITY_DEFAULT_TOP_P } from './shared/copilotApiService.js';
+import { ICopilotApiService } from './shared/copilotApiService.js';
+import { ICopilotUtilityModelService, toUtilityCompletionRequest, UTILITY_DEFAULT_TEMPERATURE, UTILITY_DEFAULT_TOP_P, type ICopilotUtilityChatCompletionRequest } from './shared/copilotUtilityModelService.js';
 import { getUtilityModelCallFailureOutcome, reportUtilityModelCall, toUtilityModelCallGitHubTelemetry, type IAgentHostUtilityModelCallReport } from './shared/utilityModelCallTelemetry.js';
 import type { IAgentHostGitHubTelemetryContext } from './agentHostRestrictedTelemetry.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
@@ -54,6 +54,8 @@ export interface IAgentHostUtilityModelContext {
 export const enum AgentHostUtilityModelUnavailableReason {
 	/** The Copilot utility model is selected but no Copilot token is available. */
 	CopilotSignInRequired = 'copilotSignInRequired',
+	/** The Copilot utility model is selected but the Copilot account offers none. */
+	CopilotUtilityModelUnavailable = 'copilotUtilityModelUnavailable',
 	/** The main agent model is BYOK and the BYOK default is `none`. */
 	NotConfigured = 'notConfigured',
 	/**
@@ -74,7 +76,7 @@ export class AgentHostUtilityModelUnavailableError extends Error {
 
 export const IAgentHostUtilityModelService = createDecorator<IAgentHostUtilityModelService>('agentHostUtilityModelService');
 
-export interface IAgentHostUtilityModelRequestOptions extends Omit<ICopilotApiServiceRequestOptions, 'signal'> {
+export interface IAgentHostUtilityModelRequestOptions {
 	readonly cancellationToken?: CancellationToken;
 }
 
@@ -86,7 +88,9 @@ export interface IAgentHostUtilityModelRequestOptions extends Omit<ICopilotApiSe
  * 1. A resolvable BYOK `utilitySmallModel` override.
  * 2. When the chat's selected main agent model is BYOK, `byokUtilityModelDefault`:
  *    the main agent model, no model, or the Copilot default.
- * 3. The Copilot default utility model.
+ * 3. The Copilot default utility model: the first utility model the Copilot
+ *    account lists, in a short-lived runtime session (see
+ *    {@link ICopilotUtilityModelService}).
  *
  * A BYOK model that a registered model source serves is called directly, in
  * a short-lived runtime session on the source's endpoint (see
@@ -160,6 +164,7 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 		private readonly _byokUtilityModelsSupported: boolean,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
 		@ICopilotApiService private readonly _copilotApiService: ICopilotApiService,
+		@ICopilotUtilityModelService private readonly _copilotUtilityModelService: ICopilotUtilityModelService,
 		@IByokLmBridgeRegistry private readonly _byokBridgeRegistry: IByokLmBridgeRegistry,
 		@IAgentHostProviderService private readonly _providerService: IAgentHostProviderService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
@@ -172,22 +177,22 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 	) { }
 
 	async chatCompletion(context: IAgentHostUtilityModelContext, request: ICopilotUtilityChatCompletionRequest, options?: IAgentHostUtilityModelRequestOptions): Promise<string> {
-		const { cancellationToken = CancellationToken.None, ...requestOptions } = options ?? {};
+		const { cancellationToken = CancellationToken.None } = options ?? {};
 		const route = this._resolveRoute(context);
 		const attributedRequest: ICopilotUtilityChatCompletionRequest = { ...request, telemetry: { ...request.telemetry, agentSessionId: AgentSession.id(context.session) } };
 		if (route.kind === 'modelSource') {
 			return this._modelSourceChatCompletion(context, route, attributedRequest, cancellationToken);
 		}
 		if (route.kind === 'copilot') {
-			// The Copilot API service reports Copilot calls.
-			const lifetime = new DisposableStore();
+			// The Copilot utility model service reports Copilot calls.
 			try {
-				return await this._copilotApiService.utilityChatCompletion(route.githubToken, attributedRequest, {
-					...requestOptions,
-					signal: cancellationToken === CancellationToken.None ? undefined : CancellationToken.toAbortSignal(cancellationToken, lifetime),
-				});
-			} finally {
-				lifetime.dispose();
+				return await this._copilotUtilityModelService.chatCompletion(route.githubToken, attributedRequest, cancellationToken);
+			} catch (error) {
+				if (error instanceof AgentUtilityModelUnavailableError) {
+					this._logService.debug(`[AgentHostUtilityModelService] Copilot utility model unavailable: ${error.message}`);
+					throw new AgentHostUtilityModelUnavailableError(AgentHostUtilityModelUnavailableReason.CopilotUtilityModelUnavailable);
+				}
+				throw error;
 			}
 		}
 		return this._byokChatCompletion(context, route.vendor, route.modelId, attributedRequest, cancellationToken);
@@ -406,7 +411,7 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 	 */
 	private async _modelSourceChatCompletion(context: IAgentHostUtilityModelContext, route: Extract<UtilityModelRoute, { readonly kind: 'modelSource' }>, request: ICopilotUtilityChatCompletionRequest, cancellationToken: CancellationToken): Promise<string> {
 		const { agent, modelId } = route;
-		const completionRequest = toModelSourceCompletionRequest(request);
+		const completionRequest = toUtilityCompletionRequest(request);
 		if (completionRequest && agent.completeWithModelSource) {
 			try {
 				return await this._reportByokChatCompletion(context, request, modelId, cancellationToken, () => agent.completeWithModelSource!(modelId, completionRequest, cancellationToken));
@@ -425,7 +430,7 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 	}
 
 	private async _byokChatCompletion(context: IAgentHostUtilityModelContext, vendor: string, modelId: string, request: ICopilotUtilityChatCompletionRequest, cancellationToken: CancellationToken): Promise<string> {
-		// Same keys as the Responses translation, and the same defaults as the Copilot route.
+		// Same keys as the Responses translation, with the Copilot Chat extension's defaults.
 		const modelOptions: Record<string, unknown> = {
 			temperature: request.temperature ?? UTILITY_DEFAULT_TEMPERATURE,
 			top_p: UTILITY_DEFAULT_TOP_P,
@@ -455,7 +460,7 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
 		});
 	}
 
-	/** Runs a BYOK utility request with `complete`, and reports the call as the Copilot API service reports Copilot calls. */
+	/** Runs a BYOK utility request with `complete`, and reports the call as the Copilot utility model service reports Copilot calls. */
 	private async _reportByokChatCompletion(context: IAgentHostUtilityModelContext, request: ICopilotUtilityChatCompletionRequest, model: string, cancellationToken: CancellationToken, complete: () => Promise<{ readonly text: string; readonly usage?: IByokLmChatResult['usage']; readonly error?: string }>): Promise<string> {
 		const startTime = Date.now();
 		const gitHubTelemetry = this._resolveByokGitHubTelemetry(context);
@@ -526,22 +531,6 @@ export class AgentHostUtilityModelService implements IAgentHostUtilityModelServi
  */
 function isModelSourceSelection(agent: IAgent, selection: ModelSelection, model: IAgentModelInfo | undefined): boolean {
 	return model ? model.modelSourceId !== undefined : agent.id === COPILOT_CLI_AGENT_PROVIDER_ID && isModelSourceModelId(selection.id);
-}
-
-/**
- * A utility request as a direct completion takes it: one user message after the system messages. A completion can't
- * replay an assistant message, which no utility request sends, and the runtime chooses the sampling temperature.
- */
-function toModelSourceCompletionRequest(request: ICopilotUtilityChatCompletionRequest): IAgentModelSourceCompletionRequest | undefined {
-	const prompts = request.messages.filter(message => message.role !== 'system');
-	if (prompts.length !== 1 || prompts[0].role !== 'user') {
-		return undefined;
-	}
-	return {
-		system: request.messages.filter(message => message.role === 'system').map(message => message.content).join('\n\n'),
-		prompt: prompts[0].content,
-		...(request.maxTokens !== undefined ? { maxOutputTokens: request.maxTokens } : {}),
-	};
 }
 
 /** How the bridge addresses the window language model `identifier`, `<vendor>/[<group>/]<id>`. */

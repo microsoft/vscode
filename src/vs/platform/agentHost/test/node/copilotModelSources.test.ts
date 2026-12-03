@@ -4,16 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { AssistantMessageEvent, CreateSessionOptions, MessageOptions, SessionEvent, SessionEventHandler } from '@microsoft/copilot-sdk';
+import type { AssistantMessageEvent, CopilotClient, CreateSessionOptions, MessageOptions, SessionEvent, SessionEventHandler } from '@microsoft/copilot-sdk';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import type { IAgentModelSource } from '../../common/agent.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpointsDefinition } from '../../common/byokModelSource.js';
+import { AgentCompletionRequestError, type IAgentModelSource } from '../../common/agent.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME } from '../../node/copilot/copilotManagedSettings.js';
-import { CopilotModelSourceCompletions } from '../../node/copilot/copilotModelSourceCompletions.js';
+import { CopilotCompletionSessions } from '../../node/copilot/copilotCompletionSessions.js';
 import { describeCopilotModelSource, getCopilotModelSourceModels } from '../../node/copilot/copilotModelSources.js';
 
 suite('Copilot model sources', () => {
@@ -85,7 +85,10 @@ suite('Copilot model sources', () => {
 	});
 });
 
-suite('CopilotModelSourceCompletions', () => {
+type ModelsListRequest = Parameters<CopilotClient['rpc']['models']['list']>[0];
+type ModelsListResult = Awaited<ReturnType<CopilotClient['rpc']['models']['list']>>;
+
+suite('CopilotCompletionSessions', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -105,6 +108,8 @@ suite('CopilotModelSourceCompletions', () => {
 		readonly registrations?: readonly (typeof model | undefined)[];
 		/** Resolves the client when it completes; defaults to at once. */
 		readonly clientStarted?: Promise<void>;
+		/** The models the Copilot account lists with its utility models. */
+		readonly accountModels?: readonly { readonly id: string; readonly utility?: boolean }[];
 	}
 
 	function setup(run: IRun) {
@@ -148,20 +153,28 @@ suite('CopilotModelSourceCompletions', () => {
 			async deleteSession(sessionId: string) {
 				calls.push(`delete ${sessionId === config?.sessionId ? 'the session' : sessionId}`);
 			},
+			rpc: {
+				models: {
+					async list(request: ModelsListRequest) {
+						calls.push(`list ${request.gitHubToken ?? 'the client account'}${request.includeUtilityModels ? ' with utility models' : ''}`);
+						return { models: (run.accountModels ?? []) as ModelsListResult['models'] };
+					},
+				},
+			},
 		};
 		const registrations = [...run.registrations ?? [model]];
 		const resolveModel = (id: string) => {
 			const registration = registrations.length > 1 ? registrations.shift() : registrations[0];
 			return registration?.id === id ? registration : undefined;
 		};
-		const completions = disposables.add(new CopilotModelSourceCompletions(async () => { await run.clientStarted; return client; }, resolveModel, '/copilot-home', new NullLogService()));
+		const completions = disposables.add(new CopilotCompletionSessions(async () => { await run.clientStarted; return client; }, resolveModel, '/copilot-home', new NullLogService()));
 		const settled = Event.toPromise(completions.onDidSettle);
 		return { completions, calls, settled, sent: sent.p, config: () => config };
 	}
 
 	test('runs a completion in a session that can only call the model, hidden until it is deleted', async () => {
 		const { completions, calls, settled, config } = setup({ events: [{ type: 'assistant.usage', data: { model: 'gpt-x', inputTokens: 20, outputTokens: 5, reasoningTokens: 2 } } as Partial<SessionEvent>] });
-		const result = await completions.complete(model.id, { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => calls.push('rejected'));
+		const result = await completions.completeWithModelSource(model.id, { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => calls.push('rejected'));
 		const { sessionId, ...options } = config()!;
 		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && completions.usesModel(new Set([model.id]));
 		await settled;
@@ -208,7 +221,7 @@ suite('CopilotModelSourceCompletions', () => {
 		};
 		for (const [name, data] of Object.entries(cases)) {
 			const { completions, calls, settled } = setup({ events: [{ type: 'session.error', data } as Partial<SessionEvent>], error: new Error('failed') });
-			const error = await completions.complete(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected')).then(() => undefined, err => err.message);
+			const error = await completions.completeWithModelSource(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected')).then(() => undefined, err => err.message);
 			await settled;
 			outcomes[name] = { error, calls };
 		}
@@ -222,7 +235,7 @@ suite('CopilotModelSourceCompletions', () => {
 	test('cancellation aborts the run and still deletes its session', async () => {
 		const { completions, calls, settled, sent } = setup({ hang: true });
 		const cts = new CancellationTokenSource();
-		const completion = completions.complete(model.id, { system: '', prompt: 'request' }, cts.token, () => calls.push('rejected')).then(() => 'completed', err => err.name);
+		const completion = completions.completeWithModelSource(model.id, { system: '', prompt: 'request' }, cts.token, () => calls.push('rejected')).then(() => 'completed', err => err.name);
 		await sent;
 		cts.cancel();
 		const outcome = await completion;
@@ -246,7 +259,7 @@ suite('CopilotModelSourceCompletions', () => {
 		for (const [name, registrations] of Object.entries(cases)) {
 			const clientStarted = new DeferredPromise<void>();
 			const { completions, calls, settled } = setup({ registrations, clientStarted: clientStarted.p });
-			const completion = completions.complete(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected'));
+			const completion = completions.completeWithModelSource(model.id, { system: '', prompt: 'request' }, new CancellationTokenSource().token, () => calls.push('rejected'));
 			const runningWhileClientStarts = completions.isBusy && completions.usesModel(new Set([model.id]));
 			clientStarted.complete();
 			const error = await completion.then(() => undefined, err => err.code);
@@ -263,8 +276,85 @@ suite('CopilotModelSourceCompletions', () => {
 	test('sends no output cap to a Chat Completions model, as in its chats', async () => {
 		const [chatCompletions] = getCopilotModelSourceModels({ id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: { requiresCredential: true, models: [{ id: 'o-reasoning', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, maxOutputTokens: 4096 }] }, credential: 'key-1' });
 		const { completions, settled, config } = setup({ registrations: [chatCompletions] });
-		await completions.complete(chatCompletions.id, { system: '', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => { });
+		await completions.completeWithModelSource(chatCompletions.id, { system: '', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token, () => { });
 		await settled;
 		assert.deepStrictEqual(config()!.inference, { providers: [chatCompletions.runtimeProvider], models: [chatCompletions.runtimeModel] });
+	});
+
+	const accountModels = [{ id: 'gpt-5.6-sol' }, { id: 'gpt-4o-mini', utility: true }, { id: 'gpt-5.4-nano', utility: true }];
+
+	test('runs a utility completion on the account\'s first utility model, with the caller\'s account, and remembers the model', async () => {
+		const usage = { type: 'assistant.usage', data: { model: 'gpt-4o-mini', responseModel: 'gpt-4o-mini-2024-07-18', finishReason: 'stop', serviceRequestId: 'service-1', providerCallId: 'github-1', inputTokens: 20, outputTokens: 5, cacheReadTokens: 4 } } as Partial<SessionEvent>;
+		const { completions, calls, settled, config } = setup({ accountModels, events: [usage] });
+		const result = await completions.completeWithUtilityModel('gh-token', { system: 'rules', prompt: 'request', maxOutputTokens: 32 }, new CancellationTokenSource().token);
+		const { sessionId, ...options } = config()!;
+		const hiddenWhileAlive = completions.isCompletionSession(sessionId!) && !completions.usesModel(new Set(['gpt-4o-mini']));
+		await settled;
+		const settledAgain = Event.toPromise(completions.onDidSettle);
+		await completions.completeWithUtilityModel('gh-token', { system: 'rules', prompt: 'again' }, new CancellationTokenSource().token);
+		await settledAgain;
+		assert.deepStrictEqual({ result, options, hiddenWhileAlive, calls }, {
+			result: { text: 'reply', model: 'gpt-4o-mini', modelInvoked: 'gpt-4o-mini-2024-07-18', finishReason: 'stop', serviceRequestId: 'service-1', gitHubRequestId: 'github-1', usage: { inputTokens: 20, outputTokens: 5, reasoningTokens: undefined, cacheReadTokens: 4 } },
+			options: {
+				clientName: AGENT_HOST_COPILOT_CLIENT_NAME,
+				configDirectory: '/copilot-home',
+				// No output cap: the runtime has none for Copilot models.
+				model: 'gpt-4o-mini',
+				systemMessage: { mode: 'replace', content: 'rules' },
+				events: { streaming: true },
+				enableConfigDiscovery: false,
+				state: { enableCrossSessionStore: false, infiniteSessions: { enabled: false }, memory: { enabled: false } },
+				github: { token: 'gh-token', telemetryEnabled: false },
+				tools: { availableTools: [] },
+				skills: { enabled: false },
+				instructions: { skipCustomInstructions: true },
+				mcp: { disabledServers: ['github-mcp-server'] },
+				extensions: { enabled: false },
+				canvases: { requestRenderer: false },
+				git: { enableHostGitOperations: false },
+				experiments: { flags: { TGREP: false } },
+			},
+			hiddenWhileAlive: true,
+			calls: ['list gh-token with utility models', 'create', 'send: request', 'disconnect', 'delete the session', 'create', 'send: again', 'disconnect', 'delete the session'],
+		});
+	});
+
+	test('runs a utility completion with the client\'s own account', async () => {
+		const { completions, calls, settled, config } = setup({ accountModels });
+		await completions.completeWithUtilityModel(undefined, { system: '', prompt: 'request' }, new CancellationTokenSource().token);
+		await settled;
+		assert.deepStrictEqual({ github: config()!.github, calls }, {
+			github: { telemetryEnabled: false },
+			calls: ['list the client account with utility models', 'create', 'send: request', 'disconnect', 'delete the session'],
+		});
+	});
+
+	test('fails without a session when the account lists no utility model, and looks again next time', async () => {
+		const { completions, calls } = setup({ accountModels: [{ id: 'gpt-5.6-sol' }] });
+		const errors: unknown[] = [];
+		for (let i = 0; i < 2; i++) {
+			errors.push(await completions.completeWithUtilityModel('gh-token', { system: '', prompt: 'request' }, new CancellationTokenSource().token).then(() => undefined, err => err.code));
+		}
+		assert.deepStrictEqual({ errors, calls }, {
+			errors: ['utilityModelUnavailable', 'utilityModelUnavailable'],
+			calls: ['list gh-token with utility models', 'list gh-token with utility models'],
+		});
+	});
+
+	test('reports a failed utility request with its status and request IDs, and looks the model up again', async () => {
+		const failure = { type: 'session.error', data: { errorType: 'authorization', statusCode: 403, message: 'Forbidden', serviceRequestId: 'service-1', providerCallId: 'github-1' } } as Partial<SessionEvent>;
+		const { completions, calls, settled } = setup({ accountModels, events: [failure], error: new Error('failed') });
+		const error = await completions.completeWithUtilityModel('gh-token', { system: '', prompt: 'request' }, new CancellationTokenSource().token).then(() => undefined, err => err);
+		await settled;
+		const settledAgain = Event.toPromise(completions.onDidSettle);
+		await completions.completeWithUtilityModel('gh-token', { system: '', prompt: 'request' }, new CancellationTokenSource().token).catch(() => { });
+		await settledAgain;
+		assert.deepStrictEqual({
+			error: error instanceof AgentCompletionRequestError ? { message: error.message, model: error.model, statusCode: error.statusCode, serviceRequestId: error.serviceRequestId, gitHubRequestId: error.gitHubRequestId } : error,
+			lookups: calls.filter(call => call.startsWith('list')).length,
+		}, {
+			error: { message: 'Forbidden', model: 'gpt-4o-mini', statusCode: 403, serviceRequestId: 'service-1', gitHubRequestId: 'github-1' },
+			lookups: 2,
+		});
 	});
 });

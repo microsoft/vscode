@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import type { ITelemetryData, ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
-import { AgentModelSourceUnavailableError, COPILOT_CLI_AGENT_PROVIDER_ID, GITHUB_COPILOT_PROTECTED_RESOURCE, type IAgent, type IAgentChats, type IAgentModelInfo, type IAgentHostAuthTokenRequest, type IAgentModelSourceCompletionRequest, type IAgentModelSourceCompletionResult } from '../../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentUtilityModelUnavailableError, COPILOT_CLI_AGENT_PROVIDER_ID, GITHUB_COPILOT_PROTECTED_RESOURCE, type IAgent, type IAgentChats, type IAgentModelInfo, type IAgentHostAuthTokenRequest, type IAgentCompletionRequest, type IAgentCompletionResult } from '../../common/agent.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
 import { AgentHostByokModelsEnabledConfigKey, AgentHostByokUtilityModelDefaultConfigKey, AgentHostUtilitySmallModelConfigKey } from '../../common/agentHostSchema.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
@@ -27,7 +27,8 @@ import type { IAgentHostProviderService } from '../../node/agentHostProviderServ
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentHostUtilityModelService, AgentHostUtilityModelUnavailableError } from '../../node/agentHostUtilityModelService.js';
 import type { IByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
-import type { ICopilotApiService, ICopilotUtilityChatCompletionRequest } from '../../node/shared/copilotApiService.js';
+import type { ICopilotApiService } from '../../node/shared/copilotApiService.js';
+import type { ICopilotUtilityChatCompletionRequest, ICopilotUtilityModelService } from '../../node/shared/copilotUtilityModelService.js';
 import type { IAgentHostGitHubTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../node/agentHostRestrictedTelemetry.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
@@ -78,10 +79,12 @@ interface IScenario {
 	/** Whether the agent can call {@link SOURCE_MODEL} at its source's endpoint now; defaults to `true`. */
 	readonly sourceServable?: boolean;
 	/** Token usage a model source completion reports. */
-	readonly sourceUsage?: IAgentModelSourceCompletionResult['usage'];
+	readonly sourceUsage?: IAgentCompletionResult['usage'];
 	/** Whether looking up the Copilot account for telemetry fails. */
 	readonly copilotAccountUnavailable?: boolean;
 	readonly onCopilotRequest?: (request: ICopilotUtilityChatCompletionRequest) => void;
+	/** Whether the Copilot account lists no utility model. */
+	readonly copilotUtilityModelUnavailable?: boolean;
 }
 
 class RecordingTelemetryService extends NullTelemetryServiceShape {
@@ -111,12 +114,17 @@ suite('AgentHostUtilityModelService', () => {
 			}
 		}();
 		const copilotCalls: string[] = [];
-		const copilotApiService = upcastPartial<ICopilotApiService>({
-			utilityChatCompletion: async (token, request) => {
+		const copilotUtilityModelService = upcastPartial<ICopilotUtilityModelService>({
+			chatCompletion: async (token, request) => {
 				copilotCalls.push(token);
 				scenario.onCopilotRequest?.(request);
+				if (scenario.copilotUtilityModelUnavailable) {
+					throw new AgentUtilityModelUnavailableError('no utility model');
+				}
 				return 'copilot text';
 			},
+		});
+		const copilotApiService = upcastPartial<ICopilotApiService>({
 			resolveRestrictedTelemetryContext: async token => {
 				if (scenario.copilotAccountUnavailable) {
 					throw new Error('account unavailable');
@@ -139,7 +147,7 @@ suite('AgentHostUtilityModelService', () => {
 			getServingConnection: () => rendererConnected ? connection : undefined,
 			onDidChangeModels: () => Disposable.None,
 		});
-		const sourceRequests: { model: string; request: IAgentModelSourceCompletionRequest }[] = [];
+		const sourceRequests: { model: string; request: IAgentCompletionRequest }[] = [];
 		const agent = upcastPartial<IAgent>({
 			id: scenario.agentId ?? COPILOT_CLI_AGENT_PROVIDER_ID,
 			completeWithModelSource: async (model, request) => {
@@ -188,7 +196,7 @@ suite('AgentHostUtilityModelService', () => {
 				state: TurnState.Complete,
 			}]);
 		}
-		const service = new AgentHostUtilityModelService(scenario.byokUtilityModelsSupported ?? true, configurationService, copilotApiService, bridgeRegistry, providerService, stateManager, authenticationService, createTestGitHubEndpointService(), new NullLogService(), createTestChatOwnershipService(stateManager), new class extends mock<IAgentHostSessionStateStore>() { override peek() { return undefined; } }(), scenario.telemetryService ?? NullTelemetryService);
+		const service = new AgentHostUtilityModelService(scenario.byokUtilityModelsSupported ?? true, configurationService, copilotApiService, copilotUtilityModelService, bridgeRegistry, providerService, stateManager, authenticationService, createTestGitHubEndpointService(), new NullLogService(), createTestChatOwnershipService(stateManager), new class extends mock<IAgentHostSessionStateStore>() { override peek() { return undefined; } }(), scenario.telemetryService ?? NullTelemetryService);
 
 		let result: string;
 		try {
@@ -228,6 +236,12 @@ suite('AgentHostUtilityModelService', () => {
 		};
 		assert.deepStrictEqual(await run({ chat: 'ahp-chat:/peer', chatCredentialSource: source }), {
 			result: 'copilot text', copilotCalls: ['chat-token'], byokRequests: [],
+		});
+	});
+
+	test('reports a Copilot account without a utility model as unavailable', async () => {
+		assert.deepStrictEqual(await run({ copilotUtilityModelUnavailable: true }), {
+			result: 'unavailable: copilotUtilityModelUnavailable', copilotCalls: ['copilot-token'], byokRequests: [],
 		});
 	});
 

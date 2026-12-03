@@ -19,7 +19,7 @@ import { resolveCustomEndpointRuntimeEndpoint, type ICustomEndpointModelSettings
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint } from '../../../common/byokModelSource.js';
 import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
-import { CopilotModelSourceCompletions } from '../../../node/copilot/copilotModelSourceCompletions.js';
+import { CopilotCompletionSessions } from '../../../node/copilot/copilotCompletionSessions.js';
 import { getCopilotModelSourceModels, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
 import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessionLauncher.js';
 import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDeferral.js';
@@ -438,10 +438,10 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 			const source = createSourceModel('customendpoint/utility', { id: 'model-utility', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: `${server.base}/v1` } }, API_KEYS.chatCompletions);
 			const { result, keyFiles, sessionStates } = await withRuntime(async (client, homeDirectory) => {
 				// As the Copilot agent runs a utility request on a model source's model.
-				const completions = new CopilotModelSourceCompletions(async () => client, id => id === source.id ? source : undefined, join(homeDirectory, '.copilot'), new NullLogService());
+				const completions = new CopilotCompletionSessions(async () => client, id => id === source.id ? source : undefined, join(homeDirectory, '.copilot'), new NullLogService());
 				try {
 					const settled = Event.toPromise(completions.onDidSettle);
-					const reply = await completions.complete(source.id, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
+					const reply = await completions.completeWithModelSource(source.id, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
 					await settled;
 					return { text: reply.text, remainingSessions: (await client.listSessions()).length };
 				} finally {

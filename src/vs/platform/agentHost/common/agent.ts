@@ -1760,8 +1760,8 @@ export interface IAgentModelSource {
 	readonly draining?: boolean;
 }
 
-/** A tool-free completion on a registered model source's model, outside any chat. */
-export interface IAgentModelSourceCompletionRequest {
+/** A tool-free completion outside any chat. */
+export interface IAgentCompletionRequest {
 	/** Replaces the agent's system prompt. */
 	readonly system: string;
 	/** The user message the completion answers. */
@@ -1769,13 +1769,48 @@ export interface IAgentModelSourceCompletionRequest {
 	readonly maxOutputTokens?: number;
 }
 
-export interface IAgentModelSourceCompletionResult {
+export interface IAgentCompletionResult {
 	readonly text: string;
 	readonly usage?: {
 		readonly inputTokens?: number;
 		readonly outputTokens?: number;
 		readonly reasoningTokens?: number;
+		readonly cacheReadTokens?: number;
 	};
+}
+
+/** A completion on a Copilot utility model, with what the Copilot API reported about it. */
+export interface IAgentUtilityModelCompletionResult extends IAgentCompletionResult {
+	/** The utility model the completion ran on. */
+	readonly model: string;
+	/** The model the Copilot API reported serving. */
+	readonly modelInvoked?: string;
+	readonly finishReason?: string;
+	/** The `x-copilot-service-request-id` of the model request. */
+	readonly serviceRequestId?: string;
+	/** The `x-github-request-id` of the model request. */
+	readonly gitHubRequestId?: string;
+}
+
+/** The account lists no Copilot utility model an agent can run a completion on. */
+export class AgentUtilityModelUnavailableError extends Error {
+	readonly code = 'utilityModelUnavailable';
+}
+
+/** A completion's model request failed, with what the Copilot API reported about it. */
+export class AgentCompletionRequestError extends Error {
+	constructor(
+		message: string,
+		/** The utility model the completion ran on. */
+		readonly model: string,
+		/** The HTTP status of the failed model request, when it got a response. */
+		readonly statusCode: number | undefined,
+		readonly serviceRequestId: string | undefined,
+		readonly gitHubRequestId: string | undefined,
+	) {
+		super(message);
+		this.name = 'AgentCompletionRequestError';
+	}
 }
 
 /** What an agent read from a model source's definition. */
@@ -2341,7 +2376,17 @@ export interface IAgent {
 	 * @throws {@link AgentModelSourceUnavailableError} when the source can't serve
 	 * the model now, for example because it has no credential or is draining.
 	 */
-	completeWithModelSource?(model: string, request: IAgentModelSourceCompletionRequest, token: CancellationToken): Promise<IAgentModelSourceCompletionResult>;
+	completeWithModelSource?(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult>;
+
+	/**
+	 * Runs one tool-free completion outside any chat on the first utility model
+	 * the Copilot account of `githubToken` lists, as background work. Used for
+	 * the host's utility requests on Copilot.
+	 *
+	 * @throws {@link AgentUtilityModelUnavailableError} when the account lists no utility model.
+	 * @throws {@link AgentCompletionRequestError} when the utility model's request fails.
+	 */
+	completeWithUtilityModel?(request: IAgentCompletionRequest, githubToken: string, token: CancellationToken): Promise<IAgentUtilityModelCompletionResult>;
 
 	/**
 	 * Chooses the model for a main-agent turn that selected a model router
