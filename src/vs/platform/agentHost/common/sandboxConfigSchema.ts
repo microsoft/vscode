@@ -70,6 +70,7 @@ export interface ISandboxProfileAssignment {
 	readonly id: string;
 	readonly name: string;
 	readonly sandbox: ISandboxConfigValue;
+	readonly updatedAt?: number;
 }
 
 /** Protocol schema of one set of sandbox values, shared by the root values and each profile. */
@@ -212,6 +213,7 @@ export const sandboxConfigSchema = createSchema({
 			id: { type: 'string', title: localize('agentHost.config.sandboxProfile.id.title', "ID") },
 			name: { type: 'string', title: localize('agentHost.config.sandboxProfile.name.title', "Name") },
 			sandbox: sandboxValueSchema,
+			updatedAt: { type: 'number', title: localize('agentHost.config.sandboxProfile.updatedAt.title', "Updated At") },
 		},
 	}),
 });
@@ -330,7 +332,9 @@ export const defaultAgentHostSandbox: ISandboxConfigValue = {
 
 /** Returns the assignment when it is complete; `{}` and partial values mean no profile. */
 export function getSandboxProfileAssignment(value: Partial<ISandboxProfileAssignment> | undefined): ISandboxProfileAssignment | undefined {
-	return value?.id && typeof value.name === 'string' && value.sandbox ? { id: value.id, name: value.name, sandbox: value.sandbox } : undefined;
+	return value?.id && typeof value.name === 'string' && value.sandbox
+		? { id: value.id, name: value.name, sandbox: value.sandbox, ...(typeof value.updatedAt === 'number' ? { updatedAt: value.updatedAt } : undefined) }
+		: undefined;
 }
 
 /** Overlay only the rules supplied; an explicit empty list clears that list, not its siblings. */

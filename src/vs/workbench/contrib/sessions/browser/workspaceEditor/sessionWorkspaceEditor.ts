@@ -20,8 +20,10 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { mnemonicButtonLabel } from '../../../../../base/common/labels.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
@@ -30,7 +32,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -55,10 +56,12 @@ import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/
 import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { SessionWorkspaceEditorFocusedContext, SessionWorkspaceEditorIsGroupContext } from '../../common/contextkeys.js';
 import { ISessionGroup, ISessionGroupsService } from '../sessionGroupsService.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../common/sessionWorkspaces.js';
-import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, SESSION_WORKSPACE_COLORS } from './sessionWorkspaceAppearance.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor, SESSION_WORKSPACE_COLORS } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { ISessionWorkspaceDraft, SessionWorkspaceDraftModel } from './sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from './sessionWorkspaceEditorInput.js';
+import { REMOVE_SESSION_WORKSPACE_COMMAND_ID } from './sessionWorkspaceEditorCommands.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 
 /**
  * The folders table draws no selection, focus or hover fill of its own, as the Profiles editor's tables, but keeps the
@@ -95,6 +98,11 @@ const FOLDER_NAME_COLUMN_PERCENTAGE = 30;
 const FOLDER_CELL_PADDING = 4;
 const SET_DEFAULT_FOLDER_ACTION_ID = 'workspaceEditor.setDefaultFolder';
 const REMOVE_FOLDER_ACTION_ID = 'workspaceEditor.removeFolder';
+
+/** The fields of a workspace that the editor edits. */
+function toDraft(workspace: IRecentSessionWorkspace): ISessionWorkspaceDraft {
+	return { name: workspace.name, folders: workspace.folders, icon: workspace.icon, color: workspace.color };
+}
 
 /** A folder of the workspace, a row of the folders table. */
 interface IFolderRow {
@@ -261,9 +269,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Fires with the workspace as applied, also when the editor created it. */
 	readonly onDidApply = this._onDidApply.event;
 
-	private readonly _onDidCreateGroup = this._register(new Emitter<ISessionGroup>());
-	/** Fires with the group that the editor created. */
-	readonly onDidCreateGroup = this._onDidCreateGroup.event;
+	private readonly _onDidApplyGroup = this._register(new Emitter<ISessionGroup>());
+	/** Fires with the group as the editor saved it, also when the editor created it. */
+	readonly onDidApplyGroup = this._onDidApplyGroup.event;
 
 	private readonly model: SessionWorkspaceDraftModel;
 	/** The custom color that the system's color panel previews until the user picks it. */
@@ -271,6 +279,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** The workspace as last applied, `undefined` until a new workspace is created. */
 	private workspace: IRecentSessionWorkspace | undefined;
 	private applied: ISessionWorkspaceDraft | undefined;
+	/** The workspace as the save in progress writes it, which the workspace it publishes meanwhile is compared with. */
+	private saving: ISessionWorkspaceDraft | undefined;
 	private readonly applies = new Sequencer();
 	/** Whether the editor creates a new workspace or group once the user chooses Create, rather than applying changes as made. */
 	private readonly isNew: boolean;
@@ -292,10 +302,19 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly createReason: HTMLElement | undefined;
 	private readonly nameApply = this._register(new RunOnceScheduler(() => this.apply(), NAME_APPLY_DELAY));
 	private readonly iconPicker: IconPicker;
+	/** Shows the color the workspace has, which a change made elsewhere can set. */
+	private updateColors: () => void = () => { };
 
 	private readonly scrollable: DomScrollableElement;
 	private readonly body: HTMLElement;
+	/** Says that the workspace's file is missing, and offers to recreate it or remove the workspace. */
+	private readonly missingNotice: HTMLElement;
+	private readonly missingMessage: HTMLElement;
+	/** Recreate File, which the notice offers only for a file that is gone, not for one that cannot be read. */
+	private readonly recreateButton: Button;
 	private readonly nameInput: InputBox;
+	/** What the name still needs, under the Name field. */
+	private readonly nameMessage: HTMLElement;
 	private readonly iconButton: HTMLElement;
 	private readonly foldersTable: WorkbenchTable<IFolderRow>;
 	private readonly addFolderButton: Button;
@@ -317,17 +336,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILogService private readonly logService: ILogService,
 		@IThemeService private readonly themeService: IThemeService,
-		@IContextViewService contextViewService: IContextViewService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super();
 		const isEqual = (a: URI, b: URI) => uriIdentityService.extUri.isEqual(a, b);
 		const initial: ISessionWorkspaceDraft = target.kind === 'edit'
-			? { name: target.workspace.name, folders: target.workspace.folders, icon: target.workspace.icon, color: target.workspace.color }
+			? toDraft(target.workspace)
 			: target.kind === 'group'
 				? { name: target.group.name, folders: [], icon: target.group.icon, color: target.group.color }
 				: { name: '', folders: [] };
@@ -349,21 +368,44 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.scrollable = this._register(new DomScrollableElement(body, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto }));
 		DOM.append(container, DOM.append(DOM.$('.session-workspace-editor'), this.scrollable.getDomNode()));
 
-		// Name
+		// A workspace whose file is missing, which the workspace picker opens here to repair or remove
+		const missingNotice = this.missingNotice = DOM.append(body, DOM.$('.session-workspace-editor-missing'));
+		missingNotice.hidden = true;
+		DOM.append(missingNotice, renderIcon(Codicon.warning)).setAttribute('aria-hidden', 'true');
+		this.missingMessage = DOM.append(missingNotice, DOM.$('span.session-workspace-editor-missing-message', { id: 'session-workspace-editor-missing-message' }));
+		const missingActions = DOM.append(missingNotice, DOM.$('.session-workspace-editor-missing-actions'));
+		const recreate = this.recreateButton = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
+		recreate.label = localize('workspaceEditor.recreateFile', "Recreate File");
+		this._register(recreate.onDidClick(() => void this.recreateFile()));
+		const remove = this._register(new Button(missingActions, { ...defaultButtonStyles, secondary: true }));
+		remove.label = localize('workspaceEditor.removeWorkspace', "Remove Workspace...");
+		this._register(remove.onDidClick(() => {
+			if (this.workspace) {
+				void this.commandService.executeCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID, this.workspace.uri);
+			}
+		}));
+
+		// Name: its error shows under it, as the Folders' does, rather than in a popup shown only while it has focus
 		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"), undefined, this.isNew);
-		this.nameInput = this._register(new InputBox(nameRow, contextViewService, {
+		this.nameInput = this._register(new InputBox(nameRow, undefined, {
 			inputBoxStyles: defaultInputBoxStyles,
 			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
 			ariaLabel: this.withHelpHint(this.isGroup ? (this.isNew ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.groupNameAria', "Group Name")) : this.isNew ? localize('workspaceEditor.nameRequiredAria', "Workspace Name, required") : localize('workspaceEditor.nameAria', "Workspace Name")),
 			validationOptions: {
-				validation: value => value.trim() || !this.validationShown ? null : { content: this.isGroup ? localize('workspaceEditor.groupNameRequired', "A group needs a name.") : localize('workspaceEditor.nameRequired', "A workspace needs a name."), type: MessageType.ERROR },
+				validation: () => {
+					const error = this.nameError;
+					return error ? { content: error, type: MessageType.ERROR } : null;
+				},
 			},
 		}));
+		this.nameMessage = DOM.append(nameRow, DOM.$('.session-workspace-editor-name-message', { id: 'session-workspace-editor-name-message', role: 'status' }));
+		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} ${this.nameMessage.id}`);
 		this.nameInput.value = this.model.name;
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
 				this.model.setName(value);
 				this.fireName();
+				this.validateName();
 				this.updateCreateButton();
 				this.nameApply.schedule();
 			}
@@ -492,6 +534,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.fireName();
 		this.renderIconButton();
 		this.renderFolders();
+		this.renderMissing();
+
+		// The workspace's file can change elsewhere, such as in another window or editor: the editor shows that change and keeps
+		// it, so that saving what the user changes does not undo it
+		this._register(autorun(reader => {
+			this.workspacesService.workspaces.read(reader);
+			const workspace = this.workspace && this.workspacesService.getWorkspace(this.workspace.uri);
+			if (workspace) {
+				this.follow(workspace);
+			}
+		}));
 	}
 
 	focus(): void {
@@ -516,6 +569,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			await this.apply();
 		}
 		await this.applies.queue(async () => undefined);
+	}
+
+	/** Applies what the user changed as the editor closes, and says when the workspace or group kept its saved name. */
+	async close(): Promise<void> {
+		await this.flush();
+		if (this.applied && !this.model.name.trim()) {
+			this.notificationService.info(this.isGroup
+				? localize('workspaceEditor.groupNameKept', "The name of the group '{0}' was not changed, as a group needs a name.", this.applied.name)
+				: localize('workspaceEditor.nameKept', "The name of the workspace '{0}' was not changed, as a workspace needs a name.", this.applied.name));
+		}
 	}
 
 	/** The Name field, which has focus when the editor opens, says how to open accessibility help, unless turned off. */
@@ -571,8 +634,32 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private showValidation(): void {
 		if (!this.validationShown) {
 			this.validationShown = true;
-			this.nameInput.validate();
+			this.validateName();
 			this.renderFolders();
+		}
+	}
+
+	/** What the name needs, once shown: an existing workspace or group keeps its saved name until it has one. */
+	private get nameError(): string | undefined {
+		if (this.model.name.trim() || !this.validationShown) {
+			return undefined;
+		}
+		if (this.applied) {
+			return this.isGroup
+				? localize('workspaceEditor.groupNameRequiredKept', "A group needs a name. It keeps the name '{0}' until you give it one.", this.applied.name)
+				: localize('workspaceEditor.nameRequiredKept', "A workspace needs a name. It keeps the name '{0}' until you give it one.", this.applied.name);
+		}
+		return this.isGroup ? localize('workspaceEditor.groupNameRequired', "A group needs a name.") : localize('workspaceEditor.nameRequired', "A workspace needs a name.");
+	}
+
+	/** Shows the name's error under the Name field, which marks it invalid to screen readers. */
+	private validateName(): void {
+		this.nameInput.validate();
+		const message = this.nameError ?? '';
+		if (this.nameMessage.textContent !== message) {
+			this.nameMessage.textContent = message;
+			this.scrollable.scanDomNode();
+			this._onDidChangeContentHeight.fire();
 		}
 	}
 
@@ -606,6 +693,105 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			this.createRequested = false;
 			this.updateCreateButton();
 		}
+	}
+
+	/** Shows the workspace as the workspaces service has it now, with what the user changed since the editor last saved it. */
+	private follow(workspace: IRecentSessionWorkspace): void {
+		this.workspace = workspace;
+		this.renderMissing();
+		if (!this.applied) {
+			return;
+		}
+		const current = toDraft(workspace);
+		// While a save is in progress, the workspace it publishes is no change made elsewhere; it becomes what the editor
+		// saved once the save ends
+		const changed = this.model.rebase(this.applied, current, this.saving);
+		if (!this.saving) {
+			this.applied = current;
+		}
+		// An empty name says which name the workspace keeps
+		this.validateName();
+		if (changed) {
+			this.renderDraft();
+		}
+	}
+
+	/**
+	 * Ends a save: each field that the user did not change since the save started takes what the workspace has now, which
+	 * becomes what the editor saved.
+	 */
+	private settle(saving: ISessionWorkspaceDraft, current: ISessionWorkspaceDraft): void {
+		this.saving = undefined;
+		const changed = this.model.rebase(saving, current);
+		this.applied = current;
+		this.validateName();
+		if (changed && !this._store.isDisposed) {
+			this.renderDraft();
+		}
+	}
+
+	/** Shows each field as the draft has it, after a change that the user did not make in the editor. */
+	private renderDraft(): void {
+		this.nameInput.value = this.model.name;
+		this.fireName();
+		this.validateName();
+		this.renderIconButton();
+		this.updateColors();
+		this.renderFolders();
+	}
+
+	/**
+	 * Shows whether the workspace's file is missing, or there but not readable, which the Name field describes to screen
+	 * readers as the editor opens. Only a file that is gone can be recreated; one that cannot be read is the user's to fix.
+	 */
+	private renderMissing(): void {
+		const workspace = this.workspace;
+		const message = !workspace?.missing ? ''
+			: workspace.unreadable
+				? localize('workspaceEditor.fileUnreadable', "The workspace file '{0}' cannot be read.", basename(workspace.uri))
+				: localize('workspaceEditor.fileMissing', "The workspace file '{0}' is missing.", basename(workspace.uri));
+		const focusInNotice = DOM.isAncestorOfActiveElement(this.missingNotice);
+		const focusOnRecreate = DOM.isAncestorOfActiveElement(this.recreateButton.element);
+		this.recreateButton.element.hidden = !!workspace?.unreadable;
+		const messageChanged = this.missingMessage.textContent !== message;
+		if (messageChanged) {
+			this.missingNotice.hidden = !message;
+			this.missingMessage.textContent = message;
+		}
+		// Focus on an action that hides, such as Recreate File once the file is back, moves to Name, so that it stays in the editor
+		if ((focusInNotice && this.missingNotice.hidden) || (focusOnRecreate && this.recreateButton.element.hidden)) {
+			this.nameInput.focus();
+		}
+		if (messageChanged) {
+			this.scrollable.scanDomNode();
+			this._onDidChangeContentHeight.fire();
+		}
+	}
+
+	/**
+	 * Writes the workspace's missing file again, with the name, folders, icon and color known of the workspace, unless it
+	 * exists again meanwhile, which the workspace then takes.
+	 */
+	private recreateFile(): Promise<void> {
+		return this.applies.queue(async () => {
+			const workspace = this.workspace;
+			if (!workspace?.missing || workspace.unreadable || this._store.isDisposed) {
+				return;
+			}
+			try {
+				const restored = await this.workspacesService.restoreWorkspaceFile(workspace.uri);
+				this.workspace = this.workspacesService.getWorkspace(restored.uri) ?? restored;
+				this.renderMissing();
+				this._onDidApply.fire(this.workspace);
+			} catch (error) {
+				// The workspace was removed meanwhile
+				if (isCancellationError(error)) {
+					return;
+				}
+				this.logService.error(error);
+				this.notificationService.error(error instanceof SessionWorkspaceError ? error.message : localize('workspaceEditor.recreateFailed', "Could not recreate the workspace file of '{0}'. See the log for details.", workspace.name));
+			}
+		});
 	}
 
 	/** The modal's title shows the name. */
@@ -675,6 +861,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const radios = () => shownCustomColor() ? all : fixed;
 
 		const update = () => {
+			// A custom color the workspace has, also one set elsewhere, is the custom swatch's
+			if (this.model.color && isCustomSessionWorkspaceColor(this.model.color)) {
+				customColor = this.model.color;
+			}
 			const choices = radios();
 			// Without a custom color, only the palette shows
 			const shown = shownCustomColor();
@@ -694,6 +884,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			}
 			this.renderIconButton();
 		};
+		this.updateColors = update;
 		const pickCustomColor = (color: string) => {
 			customColor = color;
 			this.storageService.store(LAST_CUSTOM_COLOR_STORAGE_KEY, color, StorageScope.PROFILE, StorageTarget.USER);
@@ -779,9 +970,9 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.model.setIcon(icon?.id);
 		this.renderIconButton();
 		this.iconButton.focus();
-		status(icon
-			? localize('workspaceEditor.iconSet', "Workspace icon set to {0}", icon.id)
-			: localize('workspaceEditor.iconReset', "Workspace icon reset to the default"));
+		status(this.isGroup
+			? icon ? localize('workspaceEditor.groupIconSet', "Group icon set to {0}", icon.id) : localize('workspaceEditor.groupIconReset', "Group icon reset to the default")
+			: icon ? localize('workspaceEditor.iconSet', "Workspace icon set to {0}", icon.id) : localize('workspaceEditor.iconReset', "Workspace icon reset to the default"));
 		void this.apply();
 	}
 
@@ -866,7 +1057,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private async addFolders(): Promise<void> {
 		const folders = await this.fileDialogService.showOpenDialog({
 			title: localize('workspaceEditor.addFolderTitle', "Add Folder to Workspace"),
-			openLabel: localize({ key: 'workspaceEditor.select', comment: ['&& denotes a mnemonic'] }, "&&Select"),
+			openLabel: mnemonicButtonLabel(localize({ key: 'workspaceEditor.select', comment: ['&& denotes a mnemonic'] }, "&&Select")),
 			canSelectFiles: false,
 			canSelectFolders: true,
 			canSelectMany: true,
@@ -875,12 +1066,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			return;
 		}
 		const added = this.model.addFolders(folders);
+		const had = folders.filter(folder => !added.some(candidate => this.uriIdentityService.extUri.isEqual(candidate, folder))).map(folder => basename(folder)).join(', ');
 		if (!added.length) {
+			status(localize('workspaceEditor.alreadyAdded', "Already in the workspace: {0}", had));
 			return;
 		}
 		this.renderFolders();
 		this.syncName();
-		status(localize('workspaceEditor.added', "Added {0}", added.map(folder => basename(folder)).join(', ')));
+		const addedNames = added.map(folder => basename(folder)).join(', ');
+		status(had
+			? localize('workspaceEditor.addedAndAlreadyAdded', "Added {0}. Already in the workspace: {1}", addedNames, had)
+			: localize('workspaceEditor.added', "Added {0}", addedNames));
 		void this.apply();
 	}
 
@@ -889,6 +1085,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (!this.model.nameEdited && this.nameInput.value !== this.model.name) {
 			this.nameInput.value = this.model.name;
 			this.fireName();
+			this.validateName();
 		}
 	}
 
@@ -910,37 +1107,56 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 				this.applyGroup();
 				return;
 			}
-			if (!this.model.isValid || this._store.isDisposed) {
+			if (this._store.isDisposed) {
 				return;
 			}
 			if (this.isNew && !this.workspace && !this.createRequested) {
 				return;
 			}
 			const draft = this.model.draft;
+			const applied = this.workspace ? this.applied : undefined;
+			// A workspace needs a folder, and a name to be created; an existing one keeps its saved name until it has one
+			if (!draft.folders.length || (!applied && !draft.name)) {
+				return;
+			}
+			const saving = draft.name || !applied ? draft : { ...draft, name: applied.name };
+			this.saving = saving;
 			try {
 				let workspace: IRecentSessionWorkspace;
-				if (!this.workspace || !this.applied) {
+				if (!this.workspace || !applied) {
 					workspace = await this.workspacesService.createWorkspace(draft.name, draft.folders, { icon: draft.icon, color: draft.color });
 				} else {
-					const update = this.model.getUpdate(this.applied);
+					const update = this.model.getUpdate(applied);
 					if (!update) {
+						this.saving = undefined;
 						return;
 					}
 					workspace = await this.workspacesService.updateWorkspace(this.workspace.uri, update);
 				}
-				this.workspace = workspace;
-				this.applied = draft;
-				this._onDidApply.fire(workspace);
+				// The workspace as listed now, which may have changed elsewhere since the save
+				this.workspace = this.workspacesService.getWorkspace(workspace.uri) ?? workspace;
+				this.settle(saving, toDraft(this.workspace));
+				this.renderMissing();
+				this._onDidApply.fire(this.workspace);
 			} catch (error) {
+				const current = this.workspace && this.workspacesService.getWorkspace(this.workspace.uri);
 				// The workspace was removed while this change waited its turn: there is nothing left to save
 				if (isCancellationError(error)) {
+					this.saving = undefined;
 					return;
 				}
 				this.logService.error(error);
 				// A refusal of the workspaces service explains itself; any other error stays in the log
 				this.notificationService.error(error instanceof SessionWorkspaceError ? error.message : this.workspace
-					? localize('workspaceEditor.saveFailed', "Could not save the workspace '{0}'. See the log for details.", draft.name)
+					? localize('workspaceEditor.saveFailed', "Could not save the workspace '{0}'. See the log for details.", this.workspace.name)
 					: localize('workspaceEditor.createFailed', "Could not create the workspace '{0}'. See the log for details.", draft.name));
+				// An existing workspace shows what it has saved again, in each field that the user did not change since
+				const saved = current ? toDraft(current) : this.workspace && this.applied;
+				if (saved) {
+					this.settle(saving, saved);
+				} else {
+					this.saving = undefined;
+				}
 			}
 		});
 	}
@@ -969,11 +1185,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			group = this.groupsService.getGroup(group.id) ?? group;
 			this.groupId = group.id;
 			this.applied = draft;
-			this._onDidCreateGroup.fire(group);
+			this._onDidApplyGroup.fire(group);
 			return;
 		}
-		const update = draft.name && this.applied ? this.model.getUpdate(this.applied) : undefined;
-		if (!update) {
+		const applied = this.applied;
+		const update = applied ? this.model.getUpdate(applied) : undefined;
+		if (!applied || !update) {
 			return;
 		}
 		if (update.name !== undefined) {
@@ -985,7 +1202,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		if (update.color !== undefined) {
 			this.groupsService.setGroupColor(groupId, update.color ?? undefined);
 		}
-		this.applied = draft;
+		// A group keeps its saved name until it has one
+		this.applied = draft.name ? draft : { ...draft, name: applied.name };
+		const group = this.groupsService.getGroup(groupId);
+		if (group) {
+			this._onDidApplyGroup.fire(group);
+		}
 	}
 }
 
@@ -1047,7 +1269,7 @@ export class SessionWorkspaceEditor extends EditorPane {
 		const widget = this.instantiationService.createInstance(SessionWorkspaceEditorWidget, this.container, input.target);
 		bindings.add(widget.onDidChangeName(name => input.setName(name)));
 		bindings.add(widget.onDidApply(workspace => input.didApply(workspace)));
-		bindings.add(widget.onDidCreateGroup(group => input.didCreateGroup(group)));
+		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
 		this.current = { widget, input, bindings };
@@ -1077,7 +1299,7 @@ export class SessionWorkspaceEditor extends EditorPane {
 		const current = this.current;
 		this.current = undefined;
 		if (current) {
-			current.input.trackApply(current.widget.flush().finally(() => {
+			current.input.trackApply(current.widget.close().finally(() => {
 				current.bindings.dispose();
 				current.widget.dispose();
 			}));

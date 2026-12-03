@@ -14,18 +14,20 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
-import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
-import { IQuickInputService, IQuickPickItem } from '../../../../../../platform/quickinput/common/quickInput.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
+import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
+import { Emitter } from '../../../../../../base/common/event.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
-import { isIMenuItem, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../../chat/common/actions/chatContextKeys.js';
@@ -41,13 +43,16 @@ import { IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspac
 import { SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
-import { SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
+import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { IEditorGroup } from '../../../../../services/editor/common/editorGroupsService.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
+import { EditorWindowSessionsContext } from '../../../browser/views/sessionsView.js';
 
 suite('SessionWorkspaceEditor', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -60,38 +65,101 @@ suite('SessionWorkspaceEditor', () => {
 	const agents: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Agents.code-workspace'), name: 'Agents', folders: [vscode, docs], owned: true, color: 'terminal.ansiGreen' };
 	const isEqual = (a: URI, b: URI) => a.toString() === b.toString();
 
-	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error) {
+	/** The icon picker's quick widget, shown in the page as the quick input shows it. */
+	function createQuickWidget(): IQuickWidget {
+		const onDidHide = new Emitter<IQuickInputHideEvent>();
+		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		let content: HTMLElement | undefined;
+		return upcastPartial<IQuickWidget>({
+			set widget(widget: unknown) { content = widget as HTMLElement; },
+			onDidHide: onDidHide.event,
+			show: () => { host.appendChild(content!); },
+			hide: () => onDidHide.fire({ reason: QuickInputHideReason.Other }),
+			dispose: () => {
+				host.remove();
+				onDidHide.dispose();
+			},
+		});
+	}
+
+	/** What screen readers were last told, politely, through a live region of the page. */
+	function trackAnnouncements(): () => string {
+		const host = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		setARIAContainer(host);
+		return () => Array.from(host.querySelectorAll('.monaco-status'), status => status.textContent).join('');
+	}
+
+	/**
+	 * @param whenUpdated Holds each update until it resolves, as the workspaces service writes the file: the workspace is
+	 * listed as saved after, and the update resolves after that.
+	 */
+	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
 		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({ setupDelayedHover: () => Disposable.None }));
-		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async () => pickedFolders }));
+		const dialogs: IOpenDialogOptions[] = [];
+		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
 		const calls: string[] = [];
 		const errors: string[] = [];
-		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); } }));
+		const notices: string[] = [];
+		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { errors.push(String(message)); }, info: message => { notices.push(String(message)); } }));
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({ createQuickWidget }));
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
+		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
+		/** The workspace as the workspaces service lists it, also after a change to its file made elsewhere. */
+		const setWorkspace = (workspace: IRecentSessionWorkspace) => {
+			current = workspace;
+			workspaces.set([workspace], undefined);
+			return workspace;
+		};
 		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
+		// The groups as the groups service has them, as the editor saves them
+		const groups = new Map<string, ISessionGroup>(target.kind === 'group' ? [[target.group.id, target.group]] : []);
+		const updateGroup = (id: string, change: Partial<ISessionGroup>) => {
+			const group = groups.get(id);
+			if (group) {
+				groups.set(id, { ...group, ...change });
+			}
+		};
 		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({
-			createGroup: (name, sessionIds, parentId) => { calls.push(['createGroup', name, ...[...sessionIds ?? []].map(id => `+${id}`), ...parentId ? [`in ${parentId}`] : []].join(' ')); return { id: 'created', name, createdAt: 1 }; },
-			getGroup: () => undefined,
-			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); },
-			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); },
-			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); },
+			createGroup: (name, sessionIds, parentId) => {
+				calls.push(['createGroup', name, ...[...sessionIds ?? []].map(id => `+${id}`), ...parentId ? [`in ${parentId}`] : []].join(' '));
+				const group: ISessionGroup = { id: 'created', name, createdAt: 1 };
+				groups.set(group.id, group);
+				return group;
+			},
+			getGroup: id => groups.get(id),
+			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); updateGroup(id, { name }); },
+			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); updateGroup(id, { icon }); },
+			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); updateGroup(id, { color }); },
 		}));
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
 			createWorkspace: async (name, folders, appearance) => {
 				calls.push(`create ${describe({ name, folders, ...appearance })}`);
 				await whenCreated;
-				return current = { uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders, owned: true, ...appearance };
+				return setWorkspace({ uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders, owned: true, ...appearance });
 			},
 			updateWorkspace: async (uri, update) => {
 				calls.push(`update ${uri.path} ${describe(update)}`);
+				await whenUpdated;
 				if (updateError) {
 					throw updateError;
 				}
-				return current = { ...current!, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined };
+				// Saving writes the workspace's file, also one that was missing
+				const { missing: _missing, unreadable: _unreadable, ...saved } = current!;
+				return setWorkspace({ ...saved, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
 			},
+			restoreWorkspaceFile: async uri => {
+				calls.push(`restore ${uri.path}`);
+				const { missing: _missing, unreadable: _unreadable, ...restored } = current!;
+				return setWorkspace(restored);
+			},
+			workspaces,
+			getWorkspace: uri => workspaces.get().find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => candidate.toString() === uri.toString())),
 		}));
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async (id: string, ...args: unknown[]) => { calls.push(`command ${id} ${args.map(arg => URI.isUri(arg) ? arg.path : String(arg)).join(' ')}`); return undefined; } }));
 		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => container.remove()));
 		const widget = disposables.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, container, target));
@@ -109,7 +177,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, state, typeName, button };
+		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -164,6 +232,36 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('Add Folder... asks for folders with a Select button that shows no mnemonic marker', async () => {
+		const { widget, button, dialogs } = createWidget({ kind: 'new' }, [vscode]);
+		button('Add Folder...').click();
+		await widget.flush();
+
+		// As the simple file dialog shows the label; the system's dialog takes the label with its mnemonic
+		assert.deepStrictEqual(dialogs.map(options => typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic), ['Select']);
+	});
+
+	test('adding folders tells screen readers which were added and which the workspace already has', async () => {
+		const announced = trackAnnouncements();
+		const add = async (folders: URI[]) => {
+			const { widget, button } = createWidget({ kind: 'edit', workspace: agents }, folders);
+			button('Add Folder...').click();
+			await timeout(0);
+			await widget.flush();
+			return announced();
+		};
+
+		assert.deepStrictEqual({
+			added: await add([URI.file('/work/extra')]),
+			had: await add([vscode]),
+			both: await add([docs, URI.file('/work/extra')]),
+		}, {
+			added: 'Added extra',
+			had: 'Already in the workspace: vscode',
+			both: 'Added extra. Already in the workspace: vscode-docs',
+		});
+	});
+
 	test('an existing workspace applies each change as the user makes it, a custom color once picked, and keeps its last folder', async () => {
 		const { container, widget, calls, state } = createWidget({ kind: 'edit', workspace: agents });
 		const initial = state();
@@ -198,6 +296,100 @@ suite('SessionWorkspaceEditor', () => {
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"#ff8800"}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode"]}',
+			],
+		});
+	});
+
+	test('an existing workspace follows changes to its file made elsewhere, keeping the change the user is making', async () => {
+		const extra = URI.file('/work/extra');
+		const { container, widget, calls, state, typeName, setWorkspace } = createWidget({ kind: 'edit', workspace: agents });
+		const view = () => ({
+			...state(),
+			name: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value,
+			color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+		});
+
+		// Another window or tool adds a folder and renames the workspace in its file
+		setWorkspace({ ...agents, name: 'Agents Team', folders: [vscode, docs, extra] });
+		const followed = view();
+		// Removing a folder keeps the folder added elsewhere
+		Array.from(container.querySelectorAll('.monaco-list-row')).find(row => posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)?.endsWith('/work/vscode-docs'))!
+			.querySelector<HTMLElement>('.action-label.codicon-close-small')!.click();
+		await widget.flush();
+		// A name the user is typing stays, and saves, when the file changes meanwhile
+		typeName('Agents Mine');
+		setWorkspace({ ...agents, name: 'Agents Elsewhere', folders: [vscode, extra], color: 'terminal.ansiRed' });
+		await widget.flush();
+
+		assert.deepStrictEqual({ followed, final: view(), calls }, {
+			followed: { title: 'Agents Team', folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`], message: '', name: 'Agents Team', color: 'Green' },
+			final: { title: 'Agents Mine', folders: [`${home}/work/vscode (default)`, `${home}/work/extra`], message: '', name: 'Agents Mine', color: 'Red' },
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode","/work/extra"]}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Agents Mine"}',
+			],
+		});
+	});
+
+	test('a custom color set elsewhere shows on the custom swatch, checked', () => {
+		const { container, setWorkspace } = createWidget({ kind: 'edit', workspace: agents });
+		setWorkspace({ ...agents, color: '#123456' });
+		const custom = container.querySelector<HTMLElement>('.session-workspace-editor-swatch.custom')!;
+
+		assert.deepStrictEqual({
+			hidden: custom.hidden,
+			label: custom.getAttribute('aria-label'),
+			checked: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+		}, {
+			hidden: false,
+			label: 'Custom Color, #123456',
+			checked: 'Custom Color, #123456',
+		});
+	});
+
+	test('a change the user makes while a save is in progress stays, and saves, when the save lists the workspace as it saved it', async () => {
+		const saved = new DeferredPromise<void>();
+		const { container, widget, calls } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
+		const swatch = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(candidate => candidate.getAttribute('aria-label') === label)!;
+		swatch('Blue').click();
+		await timeout(0);
+		// Back to Green while Blue is still being saved
+		swatch('Green').click();
+		saved.complete();
+		await widget.flush();
+
+		assert.deepStrictEqual({ color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'), calls }, {
+			color: 'Green',
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiGreen"}',
+			],
+		});
+	});
+
+	test('a folder added elsewhere while a save is in progress, and removed elsewhere after it, stays removed', async () => {
+		const saved = new DeferredPromise<void>();
+		const extra = URI.file('/work/extra');
+		const { container, widget, calls, state, setWorkspace } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, undefined, saved.p);
+		const swatch = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(candidate => candidate.getAttribute('aria-label') === label)!;
+		swatch('Blue').click();
+		await timeout(0);
+		// Another window adds a folder while Blue is being saved, which the save keeps
+		setWorkspace({ ...agents, folders: [vscode, docs, extra] });
+		saved.complete();
+		await widget.flush();
+		const added = state().folders;
+		// Another window removes it again
+		setWorkspace({ ...agents, folders: [vscode, docs], color: 'terminal.ansiBlue' });
+		swatch('Red').click();
+		await widget.flush();
+
+		assert.deepStrictEqual({ added, removed: state().folders, calls }, {
+			added: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`, `${home}/work/extra`],
+			removed: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`],
+			calls: [
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
+				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiRed"}',
 			],
 		});
 	});
@@ -281,12 +473,17 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('a failed save shows the workspaces service\'s refusal as it is, any other error as a generic message, and nothing once the workspace was removed meanwhile', async () => {
+	test('a failed save shows the workspaces service\'s refusal as it is, any other error as a generic message, and nothing once the workspace was removed meanwhile; the editor shows the workspace as it was saved again', async () => {
 		const save = async (error: Error) => {
-			const { container, widget, errors } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, error);
+			const { container, widget, errors, typeName } = createWidget({ kind: 'edit', workspace: agents }, [], undefined, error);
+			typeName('Platform');
 			Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
 			await widget.flush();
-			return errors;
+			return {
+				errors,
+				name: container.querySelector<HTMLInputElement>('.monaco-inputbox input')!.value,
+				color: container.querySelector('.session-workspace-editor-swatch[aria-checked="true"]')?.getAttribute('aria-label'),
+			};
 		};
 
 		assert.deepStrictEqual({
@@ -295,9 +492,151 @@ suite('SessionWorkspaceEditor', () => {
 			// The workspace was removed while the change waited its turn
 			cancelled: await save(new CancellationError()),
 		}, {
-			refused: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'],
-			other: ['Could not save the workspace \'Agents\'. See the log for details.'],
-			cancelled: [],
+			refused: { errors: ['The folders of the workspace file \'Agents.code-workspace\' were not changed.'], name: 'Agents', color: 'Green' },
+			other: { errors: ['Could not save the workspace \'Agents\'. See the log for details.'], name: 'Agents', color: 'Green' },
+			cancelled: { errors: [], name: 'Platform', color: 'Blue' },
+		});
+	});
+
+	/** The notice of a workspace whose file is missing or cannot be read, its actions, and what the Name field is described by. */
+	function missingNotice(container: HTMLElement) {
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const notice = container.querySelector<HTMLElement>('.session-workspace-editor-missing');
+		return {
+			notice: notice && !notice.hidden ? notice.querySelector('.session-workspace-editor-missing-message')?.textContent : undefined,
+			actions: notice && !notice.hidden ? Array.from(notice.querySelectorAll<HTMLElement>('.monaco-button'), action => action).filter(action => !action.hidden).map(action => action.textContent) : [],
+			describedBy: input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text),
+		};
+	}
+
+	test('a workspace whose file is missing says so, and offers to recreate the file or remove the workspace; recreating it from the keyboard leaves focus in the editor', async () => {
+		const { container, widget, calls, button, setWorkspace } = createWidget({ kind: 'edit', workspace: { ...agents, missing: true } });
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const view = () => missingNotice(container);
+
+		const opened = view();
+		button('Remove Workspace...').click();
+		button('Recreate File').focus();
+		button('Recreate File').click();
+		await widget.flush();
+		const recreated = { ...view(), focus: mainWindow.document.activeElement === input ? 'Name' : mainWindow.document.activeElement?.tagName };
+		// Missing again, as another window found
+		setWorkspace({ ...agents, missing: true });
+		const missingAgain = view();
+
+		assert.deepStrictEqual({ opened, recreated, missingAgain, calls }, {
+			opened: {
+				notice: 'The workspace file \'Agents.code-workspace\' is missing.',
+				actions: ['Recreate File', 'Remove Workspace...'],
+				describedBy: ['The workspace file \'Agents.code-workspace\' is missing.'],
+			},
+			recreated: { notice: undefined, actions: [], describedBy: [], focus: 'Name' },
+			missingAgain: {
+				notice: 'The workspace file \'Agents.code-workspace\' is missing.',
+				actions: ['Recreate File', 'Remove Workspace...'],
+				describedBy: ['The workspace file \'Agents.code-workspace\' is missing.'],
+			},
+			calls: [
+				'command sessions.workspaces.remove /user/AgentsWorkspaces/Agents.code-workspace',
+				'restore /user/AgentsWorkspaces/Agents.code-workspace',
+			],
+		});
+	});
+
+	test('a workspace whose file exists but cannot be read says so, and offers only to remove the workspace, until the file can be read again', () => {
+		const { container, setWorkspace } = createWidget({ kind: 'edit', workspace: { ...agents, missing: true, unreadable: true } });
+		const unreadable = missingNotice(container);
+		setWorkspace(agents);
+
+		assert.deepStrictEqual({ unreadable, readAgain: missingNotice(container) }, {
+			unreadable: {
+				notice: 'The workspace file \'Agents.code-workspace\' cannot be read.',
+				actions: ['Remove Workspace...'],
+				describedBy: ['The workspace file \'Agents.code-workspace\' cannot be read.'],
+			},
+			readAgain: { notice: undefined, actions: [], describedBy: [] },
+		});
+	});
+
+	test('picking or resetting an icon tells screen readers, for a group as for a workspace', async () => {
+		const announced = trackAnnouncements();
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'flame' };
+		const pick = async (target: SessionWorkspaceEditorTarget, icon: string | undefined) => {
+			const { container, widget } = createWidget(target);
+			container.querySelector<HTMLElement>('.session-workspace-editor-icon')!.click();
+			await timeout(0);
+			const picker = mainWindow.document.querySelector<HTMLElement>('.icon-select-box')!;
+			const choice = icon
+				? picker.querySelector<HTMLElement>(`.icon-container[aria-label="${icon}"]`)
+				: Array.from(picker.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === 'Reset to default');
+			choice!.click();
+			await timeout(0);
+			await widget.flush();
+			return announced();
+		};
+
+		assert.deepStrictEqual({
+			workspace: await pick({ kind: 'edit', workspace: agents }, 'rocket'),
+			workspaceReset: await pick({ kind: 'edit', workspace: { ...agents, icon: 'rocket' } }, undefined),
+			group: await pick({ kind: 'group', group: release }, 'rocket'),
+			groupReset: await pick({ kind: 'group', group: release }, undefined),
+		}, {
+			workspace: 'Workspace icon set to rocket',
+			workspaceReset: 'Workspace icon reset to the default',
+			group: 'Group icon set to rocket',
+			groupReset: 'Group icon reset to the default',
+		});
+	});
+
+	test('an empty name shows its error under the field, also without focus, keeps the saved name while other changes save, and closing the editor says so', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
+		const run = async (target: SessionWorkspaceEditorTarget) => {
+			const { instantiationService, calls, notices } = createWidget(target);
+			const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			disposables.add(toDisposable(() => container.remove()));
+			const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
+			editor.create(container);
+			const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+			await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
+			editor.layout(new Dimension(640, 600));
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			input.value = '  ';
+			input.dispatchEvent(new Event('input'));
+			if (target.kind === 'new') {
+				// A new workspace shows what it needs once the user tried to create it
+				input.dispatchEvent(new Event('blur'));
+			}
+			const describedBy = input.getAttribute('aria-describedby')?.split(' ').map(id => container.querySelector(`#${id}`)?.textContent).filter(text => !!text);
+			const shown = { message: container.querySelector('.session-workspace-editor-name-message')?.textContent, describedBy, invalid: input.getAttribute('aria-invalid') };
+			Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
+			// The editor closes
+			editor.clearInput();
+			editorInput.dispose();
+			await editorInput.whenClosed();
+			return { shown, calls, notices };
+		};
+
+		assert.deepStrictEqual({
+			workspace: await run({ kind: 'edit', workspace: agents }),
+			group: await run({ kind: 'group', group: release }),
+			// Nothing was created, so there is no name to keep
+			new: await run({ kind: 'new' }),
+		}, {
+			workspace: {
+				shown: { message: 'A workspace needs a name. It keeps the name \'Agents\' until you give it one.', describedBy: ['A workspace needs a name. It keeps the name \'Agents\' until you give it one.'], invalid: 'true' },
+				calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}'],
+				notices: ['The name of the workspace \'Agents\' was not changed, as a workspace needs a name.'],
+			},
+			group: {
+				shown: { message: 'A group needs a name. It keeps the name \'Release\' until you give it one.', describedBy: ['A group needs a name. It keeps the name \'Release\' until you give it one.'], invalid: 'true' },
+				calls: ['setGroupColor release terminal.ansiBlue'],
+				notices: ['The name of the group \'Release\' was not changed, as a group needs a name.'],
+			},
+			new: {
+				shown: { message: 'A workspace needs a name.', describedBy: ['A workspace needs a name.'], invalid: 'true' },
+				calls: [],
+				notices: [],
+			},
 		});
 	});
 
@@ -323,12 +662,41 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
+	test('while its Name is empty, a group is titled by the name it saved last', async () => {
+		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
+		const target: SessionWorkspaceEditorTarget = { kind: 'group', group: release };
+		const { instantiationService } = createWidget(target);
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const editor = disposables.add(instantiationService.createInstance(SessionWorkspaceEditor, upcastPartial<IEditorGroup>({})));
+		editor.create(container);
+		const editorInput = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
+		await editor.setInput(editorInput, undefined, {}, CancellationToken.None);
+		const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+		const typeName = (value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event('input'));
+		};
+		typeName('Release work');
+		// Leaving Name saves the name
+		input.dispatchEvent(new Event('blur'));
+		await timeout(0);
+		typeName('');
+		const title = editorInput.getName();
+		editor.clearInput();
+		editorInput.dispose();
+		await editorInput.whenClosed();
+
+		assert.strictEqual(title, 'Release work');
+	});
+
 	test('a new group is created only on Create, with its name and color, and has no folders', async () => {
 		const { container, widget, calls, typeName, button } = createWidget({ kind: 'newGroup' });
 		let closes = 0;
 		disposables.add(widget.onDidRequestClose(() => closes++));
-		const created: string[] = [];
-		disposables.add(widget.onDidCreateGroup(group => created.push(group.id)));
+		// The group as saved, created and then renamed
+		const applied: string[] = [];
+		disposables.add(widget.onDidApplyGroup(group => applied.push(`${group.id} ${group.name}`)));
 		const disabledWithoutName = button('Create').classList.contains('disabled');
 		typeName('Release');
 		Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-swatch')).find(swatch => swatch.getAttribute('aria-label') === 'Blue')!.click();
@@ -341,13 +709,13 @@ suite('SessionWorkspaceEditor', () => {
 
 		assert.deepStrictEqual({
 			foldersHidden: container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')[3].hidden,
-			disabledWithoutName, beforeCreate, closes, created, calls,
+			disabledWithoutName, beforeCreate, closes, applied, calls,
 		}, {
 			foldersHidden: true,
 			disabledWithoutName: true,
 			beforeCreate: [],
 			closes: 1,
-			created: ['created'],
+			applied: ['created Release', 'created Release work'],
 			calls: ['createGroup Release', 'setGroupColor created terminal.ansiBlue', 'renameGroup created Release work'],
 		});
 	});
@@ -387,6 +755,20 @@ suite('SessionWorkspaceEditor', () => {
 			options: { alwaysModal: true, canMoveToEditorArea: false, canMaximize: false, compactHeader: true, fitToContent: true },
 			matchesRenamed: true, matchesOther: false, matchesOtherCase: true, newMatchesNew: false,
 		});
+	});
+
+	test('while its Name is empty, an existing workspace or group keeps its saved name as the title', () => {
+		const workspace = disposables.add(new SessionWorkspaceEditorInput({ kind: 'edit', workspace: agents }, extUriIgnorePathCase));
+		const group = disposables.add(new SessionWorkspaceEditorInput({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }, extUriIgnorePathCase));
+		const created = disposables.add(new SessionWorkspaceEditorInput({ kind: 'new' }, extUriIgnorePathCase));
+		created.didApply(agents);
+		const fresh = disposables.add(new SessionWorkspaceEditorInput({ kind: 'newGroup' }, extUriIgnorePathCase));
+		for (const input of [workspace, group, created, fresh]) {
+			input.setName('x');
+			input.setName('');
+		}
+
+		assert.deepStrictEqual([workspace, group, created, fresh].map(input => input.getName()), ['Agents', 'Release', 'Agents', 'New Group']);
 	});
 
 	test('Remove Workspace removes it as chosen, then moves its sessions to their folders; failures show no raw error', async () => {
@@ -572,6 +954,41 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ groups: items(GROUPS_SECTION_ID), workspaces: items(WORKSPACES_SECTION_ID) }, {
 			groups: [`toolbar ${NEW_SESSION_GROUP_COMMAND_ID}`],
 			workspaces: [`toolbar ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+		});
+	});
+
+	test('Chat New offers New Workspace only with the editor sessions list, the workspace editor, workspaces and Chat enabled', () => {
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const list = EditorWindowSessionsContext.bindTo(contextKeyService);
+		const editor = SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService);
+		const workspaces = SessionWorkspacesEnabledContext.bindTo(contextKeyService);
+		const chat = ChatContextKeys.enabled.bindTo(contextKeyService);
+		list.set(true);
+		editor.set(true);
+		workspaces.set(true);
+		chat.set(true);
+		const items = () => MenuRegistry.getMenuItems(MenuId.ChatNewMenu)
+			.filter(isIMenuItem)
+			.filter(item => item.command.id === NEW_SESSION_WORKSPACE_COMMAND_ID && contextKeyService.contextMatchesRules(item.when))
+			.map(item => `${item.group} ${item.command.id}`);
+		const on = items();
+		list.set(false);
+		const listOff = items();
+		list.set(true);
+		editor.set(false);
+		const editorOff = items();
+		editor.set(true);
+		workspaces.set(false);
+		const workspacesOff = items();
+		workspaces.set(true);
+		chat.set(false);
+
+		assert.deepStrictEqual({ on, listOff, editorOff, workspacesOff, chatOff: items() }, {
+			on: [`3_workspace ${NEW_SESSION_WORKSPACE_COMMAND_ID}`],
+			listOff: [],
+			editorOff: [],
+			workspacesOff: [],
+			chatOff: [],
 		});
 	});
 

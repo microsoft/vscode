@@ -324,7 +324,7 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			token: 'gho_login_1',
 			authorizationServer,
 			expiresAfter: 7_200_000,
-			logins: [{ scopes: SCOPES, options: { microsoftAccount: undefined } }],
+			logins: [{ scopes: SCOPES, options: { microsoftAccount: undefined, keepMicrosoftAccount: false } }],
 			announced: [`added ${GITHUB_ACCOUNT_LABEL}`],
 		});
 	});
@@ -573,6 +573,121 @@ function registerMicrosoftBrokeredSessionTests(type: AuthProviderType, baseUri: 
 			first: [GITHUB_ACCOUNT_LABEL],
 			secondIsTheSame: true,
 			renewals: 1,
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+		});
+	});
+
+	test('a request naming a Microsoft account is answered with the GitHub account linked through it and no other, restored with nothing shown', async () => {
+		const harness = createHarness({
+			microsoftAccounts: () => [MICROSOFT_ACCOUNT, HUBOT_MICROSOFT_ACCOUNT],
+			// Longer than the renewal window, so that the second request is answered without one.
+			renew: async (_call, renewal) => ({ token: 'gho_restored', expiresAfter: 7_200_000, account: GITHUB_ACCOUNT, scopes: renewal.scopes ?? SCOPES })
+		});
+		// A link through another Microsoft account, which the request does not name.
+		await harness.accountLinks.link(HUBOT_MICROSOFT_ACCOUNT.label, { id: HUBOT.id, label: HUBOT.accountName });
+		await withLink(harness);
+
+		const first = await harness.provider.getSessions(SCOPES, { account: MICROSOFT_ACCOUNT });
+		const second = await harness.provider.getSessions(SCOPES, { account: MICROSOFT_ACCOUNT });
+
+		assert.deepStrictEqual({
+			first: first.map(session => session.account.label),
+			secondIsTheSame: second.length === 1 && second[0].id === first[0]?.id,
+			renewals: harness.renewals.length,
+			announced: harness.announced
+		}, {
+			first: [GITHUB_ACCOUNT_LABEL],
+			secondIsTheSame: true,
+			renewals: 1,
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+		});
+	});
+
+	test('a request naming a Microsoft account is answered with the held session of the GitHub account linked through it', async () => {
+		const harness = await withLink(createHarness({
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'usable', 'gho_usable'), 2 * 60 * 60 * 1000]]
+		}));
+
+		const sessions = await harness.provider.getSessions(SCOPES, { account: MICROSOFT_ACCOUNT });
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			renewals: harness.renewals.length,
+			announced: harness.announced
+		}, {
+			sessions: ['gho_usable'],
+			renewals: 0,
+			announced: []
+		});
+	});
+
+	test('a request naming a signed out Microsoft account is answered with a stored sign in of the GitHub account linked through it', async () => {
+		const harness = await withLink(createHarness({
+			persisted: [sessionFor(GITHUB_ACCOUNT.accountName, 'stored', 'gho_stored')],
+			microsoftAccounts: () => []
+		}));
+
+		const sessions = await harness.provider.getSessions(SCOPES, { account: MICROSOFT_ACCOUNT });
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			renewals: harness.renewals.length,
+			announced: harness.announced
+		}, {
+			sessions: ['gho_stored'],
+			renewals: 0,
+			announced: []
+		});
+	});
+
+	test('a request naming a Microsoft account is answered with nothing when the account links cannot be read', async () => {
+		const harness = await withLink(createHarness({
+			transient: [[sessionFor(GITHUB_ACCOUNT.accountName, 'usable', 'gho_usable'), 2 * 60 * 60 * 1000]]
+		}));
+		// Another window writes the same link, so it is read again, and that read fails.
+		await rewriteSameValue(harness.secrets, MONA_LINK_KEY);
+		sinon.stub(harness.secrets, 'get').withArgs(MONA_LINK_KEY).rejects(new Error('the keychain is locked'));
+
+		const sessions = await harness.provider.getSessions(SCOPES, { account: MICROSOFT_ACCOUNT });
+
+		assert.deepStrictEqual({
+			sessions: sessions.map(session => session.accessToken),
+			renewals: harness.renewals.length,
+			announced: harness.announced,
+			held: harness.heldSessions()
+		}, {
+			sessions: [],
+			renewals: 0,
+			announced: [],
+			held: [`${GITHUB_ACCOUNT_LABEL} live`]
+		});
+	});
+
+	test('a Microsoft sign in naming a signed in Microsoft account exchanges with that account', async () => {
+		const harness = createHarness();
+
+		await harness.provider.createSession(SCOPES, { provider: GitHubSignInProvider.Microsoft, account: MICROSOFT_ACCOUNT });
+
+		assert.deepStrictEqual({
+			logins: harness.logins,
+			announced: harness.announced
+		}, {
+			// The caller's own Microsoft account, unlike one reached through a GitHub account's link (the test below).
+			logins: [{ scopes: SCOPES, options: { microsoftAccount: MICROSOFT_ACCOUNT, keepMicrosoftAccount: true } }],
+			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
+		});
+	});
+
+	test('a Microsoft sign in naming a GitHub account exchanges with the Microsoft account it is linked through', async () => {
+		const harness = await withLink(createHarness());
+
+		await harness.provider.createSession(SCOPES, { provider: GitHubSignInProvider.Microsoft, account: { id: GITHUB_ACCOUNT.id, label: GITHUB_ACCOUNT_LABEL } });
+
+		assert.deepStrictEqual({
+			logins: harness.logins,
+			announced: harness.announced
+		}, {
+			logins: [{ scopes: SCOPES, options: { microsoftAccount: MICROSOFT_ACCOUNT, keepMicrosoftAccount: false } }],
 			announced: [`added ${GITHUB_ACCOUNT_LABEL}`]
 		});
 	});

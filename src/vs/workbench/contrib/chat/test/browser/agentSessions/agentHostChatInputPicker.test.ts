@@ -2000,7 +2000,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 				gearPadding: targetWindow.getComputedStyle(row.querySelector('.action-list-item-toolbar .action-label')!).paddingLeft,
 			});
 		}
-		assert.deepStrictEqual(states, ['rgb(119, 119, 119)', 'rgb(170, 136, 0)', 'rgb(0, 102, 204)'].map(color => ({
+		assert.deepStrictEqual(states, ['color(srgb 0.466667 0.466667 0.466667 / 0.85)', 'color(srgb 0.666667 0.533333 0 / 0.85)', 'color(srgb 0 0.4 0.8 / 0.85)'].map(color => ({
 			color, matchesTrigger: true, gearVisible: true, visibleAtRest: true, visibleOnFocus: true, compact: true, gearSummaryGap: 4, gearPadding: '2px',
 		})));
 	});

@@ -25,7 +25,7 @@ import { IAgentConnection, IAgentHostService } from '../../../../../../platform/
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
-import { readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -35,18 +35,16 @@ import { CommandsRegistry } from '../../../../../../platform/commands/common/com
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
-import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { updateSandboxProfile } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { AgentHostSandboxSettingsSource } from '../../../common/agentHostSandboxPreferences.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
-import { ITerminalInstance, ITerminalService } from '../../../../terminal/browser/terminal.js';
-import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IChatWidgetService } from '../../chat.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationAction, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
+import { IAgentHostSandboxRepairCommandRunner, IAgentHostSandboxRepairService } from './agentHostSandboxRepairService.js';
 
 type CertificateOperation = 'install' | 'rotate' | 'remove';
 
@@ -136,8 +134,8 @@ export class AgentHostSandboxNotification extends Disposable {
 	/** Cancelled on disposal, so outstanding repair waits stop and their continuations do not run. */
 	private readonly _repairLifetime = new CancellationTokenSource();
 	private readonly _sandboxSettingsSource: AgentHostSandboxSettingsSource;
-	/** The terminal Repair runs its commands in, reused so `sudo` asks for the password once. */
-	private _repairTerminal: { readonly host: IAgentConnection; readonly instance: ITerminalInstance } | undefined;
+	/** Runs Repair's commands in a terminal; undefined in a window without terminals, which does not offer Repair. */
+	private readonly _repairCommands: IAgentHostSandboxRepairCommandRunner | undefined;
 	private _required = false;
 
 	constructor(
@@ -155,12 +153,11 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IProductService private readonly _productService: IProductService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IInstantiationService instantiationService: IInstantiationService,
-		@ITerminalService private readonly _terminalService: ITerminalService,
-		@ITerminalSandboxService private readonly _terminalSandboxService: ITerminalSandboxService,
-		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
+		@IAgentHostSandboxRepairService repairService: IAgentHostSandboxRepairService,
 	) {
 		super();
 		this._sandboxSettingsSource = instantiationService.createInstance(AgentHostSandboxSettingsSource);
+		this._repairCommands = repairService.createCommandRunner();
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
 		this._certificateId = `agentHost.sandboxCertificate.${_sessionResource.toString()}`;
 		let dismissedSessions = AgentHostSandboxNotification._dismissedSessions.get(this._notificationService);
@@ -624,11 +621,12 @@ export class AgentHostSandboxNotification extends Disposable {
 			}
 			return;
 		}
-		const library = readSandboxProfiles(this._storageService);
-		const saved = library.find(p => p.id === profileId);
+		if (!current.profile) {
+			throw new Error(localize('agentHost.localNetworkUnavailable', "The sandbox configuration changed. Review the current local network guidance before trying again."));
+		}
+		const updated = updateSandboxProfile(this._storageService, current.profile.id, saved => ({ ...saved, settings: { ...saved.settings, [key]: true } }));
 		const connections = new Set([connection]);
-		if (saved) {
-			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true } } : p));
+		if (updated) {
 			for (const info of this._connectionsService.connections) {
 				if (info.connection) {
 					connections.add(info.connection);
@@ -638,7 +636,13 @@ export class AgentHostSandboxNotification extends Disposable {
 		for (const host of connections) {
 			const assigned = readHostSandboxProfile(host);
 			if (assigned && assigned.id === profileId) {
-				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true } });
+				// Send the whole saved profile, so a host with an older copy catches up with this machine's other
+				// settings too. A profile that is only on the host has nothing else to send, so only its setting changes.
+				if (updated) {
+					assignHostSandboxProfile(host, updated);
+				} else {
+					setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt: Date.now() });
+				}
 			}
 		}
 	}
@@ -733,33 +737,16 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	/**
 	 * Repair is offered, when enabled, for any agent host that serves the sandbox requirement
-	 * methods. The host's runtime decides what is missing on its own machine, so this does not
-	 * check the operating system.
+	 * methods, in a window that can show the terminal Repair runs in. The host's runtime decides
+	 * what is missing on its own machine, so this does not check the operating system.
 	 */
 	private _isRepairAvailable(): boolean {
-		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
+		if (!this._repairCommands || this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
 			return false;
 		}
 		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
 		return !!connection?.checkSandboxRequirements && !!connection.verifySandboxRequirements
 			&& connection.sandboxRequirementsSupported?.get() === true;
-	}
-
-	/**
-	 * Opens the install terminal on the agent host's machine. This window's own host
-	 * uses an ordinary integrated terminal, which already runs on that machine (locally,
-	 * or on the remote of a remote window). Any other host gets an agent host terminal.
-	 */
-	private async _createRepairTerminal(connection: IAgentConnection): Promise<ITerminalInstance> {
-		// The Agents window shows only the session's terminals: one started in its folder is the session's.
-		const cwd = this._sessionWorkingDirectory(connection);
-		if (connection === this._agentHostService && !isWeb) {
-			return this._terminalService.createTerminal({ cwd });
-		}
-		return this._agentHostTerminalService.createTerminal(connection, {
-			name: localize('agentHost.repairSandbox.terminalName', "Repair Sandbox"),
-			cwd,
-		});
 	}
 
 	/** The session's primary working directory, mapped from the host's space into this window's. */
@@ -825,7 +812,8 @@ export class AgentHostSandboxNotification extends Disposable {
 	 */
 	private async _runReviewedFixes(): Promise<void> {
 		const phase = this._repairPhase;
-		if (this._repairing || (phase?.kind !== 'review' && phase?.kind !== 'reviewSecurity') || !phase.host.checkSandboxRequirements) {
+		const repairCommands = this._repairCommands;
+		if (this._repairing || !repairCommands || (phase?.kind !== 'review' && phase?.kind !== 'reviewSecurity') || !phase.host.checkSandboxRequirements) {
 			return;
 		}
 		const { host, fixes } = phase;
@@ -842,17 +830,8 @@ export class AgentHostSandboxNotification extends Disposable {
 				const installWait = this._installWait = new CancellationTokenSource(this._repairLifetime.token);
 				let exitCode: number | undefined;
 				try {
-					// The notification explains the password prompt; a chat prompt would need an in-progress response.
-					({ exitCode } = await this._terminalSandboxService.runSandboxCommand(command.argv, undefined, installWait.token, {
-						// The command may stop at a `sudo` password prompt, so show the terminal it types into.
-						createTerminal: async () => {
-							const instance = await this._getRepairTerminal(host);
-							await this._focusRepairTerminal(instance);
-							return instance;
-						},
-						focusTerminal: terminal => this._focusRepairTerminal(terminal as ITerminalInstance),
-						onDidFinishCommand: terminal => this._agentHostTerminalService.onDidFinishCommand(terminal as ITerminalInstance),
-					}));
+					// The Agents window shows only the session's terminals: one started in its folder is the session's.
+					({ exitCode } = await repairCommands.run(host, command.argv, this._sessionWorkingDirectory(host), installWait.token));
 				} finally {
 					if (this._installWait === installWait) {
 						this._installWait = undefined;
@@ -880,7 +859,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				// next one must not be typed into it; checking again settles what is left,
 				// and a later attempt opens a fresh terminal.
 				if (exitCode === undefined) {
-					this._repairTerminal = undefined;
+					repairCommands.releaseTerminal();
 					break;
 				}
 			}
@@ -899,22 +878,6 @@ export class AgentHostSandboxNotification extends Disposable {
 		} finally {
 			this._repairing = false;
 		}
-	}
-
-	private async _getRepairTerminal(host: IAgentConnection): Promise<ITerminalInstance> {
-		const existing = this._repairTerminal;
-		if (existing && existing.host === host && !existing.instance.isDisposed) {
-			return existing.instance;
-		}
-		const instance = await this._createRepairTerminal(host);
-		this._repairTerminal = { host, instance };
-		return instance;
-	}
-
-	private async _focusRepairTerminal(instance: ITerminalInstance): Promise<void> {
-		this._terminalService.setActiveInstance(instance);
-		await this._terminalService.revealTerminal(instance, true);
-		instance.focus();
 	}
 
 	/** Verifies a host whose packages are installed and offers to restart it. */

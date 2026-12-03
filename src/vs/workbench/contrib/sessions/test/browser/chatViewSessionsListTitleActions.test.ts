@@ -13,7 +13,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
-import { bindSessionsViewGroupings, ChatViewSessionsListContext, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsView, SessionsViewGroupingContext } from '../../browser/views/sessionsView.js';
+import { bindSessionsViewGroupings, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsView, SessionsViewGroupingContext } from '../../browser/views/sessionsView.js';
 import { IsPhoneLayoutContext, SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
@@ -65,7 +65,7 @@ suite('Chat view sessions list title actions', () => {
 				const contextKeyService = new ContextKeyService(configurationService);
 				try {
 					contextKeyService.createKey('view', 'workbench.panel.chat.view.copilot');
-					ChatViewSessionsListContext.bindTo(contextKeyService).set(list);
+					ChatContextKeys.chatViewSessionsList.bindTo(contextKeyService).set(list);
 					ChatContextKeys.enabled.bindTo(contextKeyService).set(aiEnabled);
 					ChatContextKeys.agentSessionsViewerVisible.bindTo(contextKeyService).set(true);
 					ChatEntitlementContextKeys.Setup.hidden.bindTo(contextKeyService).set(setupHidden);
@@ -96,7 +96,7 @@ suite('Chat view sessions list title actions', () => {
 				const contextKeyService = new ContextKeyService(new TestConfigurationService());
 				try {
 					contextKeyService.createKey('view', 'workbench.panel.chat.view.copilot');
-					ChatViewSessionsListContext.bindTo(contextKeyService).set(list);
+					ChatContextKeys.chatViewSessionsList.bindTo(contextKeyService).set(list);
 					ChatContextKeys.enabled.bindTo(contextKeyService).set(aiEnabled);
 					ChatContextKeys.agentSessionsViewerVisible.bindTo(contextKeyService).set(true);
 					SessionsViewGroupingContext.bindTo(contextKeyService).set(grouping);

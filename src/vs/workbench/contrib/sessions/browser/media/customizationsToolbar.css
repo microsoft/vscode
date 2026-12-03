@@ -225,8 +225,8 @@
 
 .ai-customization-toolbar .source-count-num {
 	font-size: var(--vscode-fontSize-label2, 11px);
-	color: var(--vscode-descriptionForeground);
-	opacity: 0.8;
+	/* Dimmed with its color rather than with opacity, which would render the text without subpixel antialiasing. */
+	color: color-mix(in srgb, var(--vscode-descriptionForeground) 80%, transparent);
 }
 
 .ai-customization-toolbar > .monaco-scrollable-element {

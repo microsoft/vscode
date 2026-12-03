@@ -159,7 +159,7 @@ import { readSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { AgentServerToolHost } from '../../node/shared/agentServerToolHost.js';
 import { artifactServerToolDefinitions, createArtifactServerToolGroup } from '../../node/shared/artifactServerTools.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
-import { ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
+import { ICopilotApiService, type ICopilotApiServiceRequestOptions, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
 import { IAgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpointService.js';
 import type { IAgentHostRestrictedTelemetry, IAgentHostRestrictedTelemetryContext, IAgentHostInternalTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../node/agentHostRestrictedTelemetry.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
@@ -1159,7 +1159,6 @@ class TestCopilotApiService implements ICopilotApiService {
 	async countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used'); }
 	async models(): Promise<CCAModel[]> { return []; }
 	async responses(): Promise<Response> { throw new Error('not used'); }
-	async utilityChatCompletion(_githubToken: string, _request: ICopilotUtilityChatCompletionRequest): Promise<string> { throw new Error('not used'); }
 	async resolveRestrictedTelemetryContext() {
 		if (this.restrictedTelemetryContextError) {
 			throw this.restrictedTelemetryContextError;
@@ -1719,7 +1718,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			if (duringLaunch) {
 				await duringLaunch;
 			}
-			return new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, logService);
+			return new CopilotSessionWrapper(mockSession as unknown as CopilotSession, options?.canvasRuntimeEnabled ?? true, options?.launchByokConfig ?? {}, imageGenerationEnabled, imageGenerationWatermark, undefined, true, true, options?.sessionTelemetryEnabled ?? true, rootValues[AgentHostMcpSkillsEnabledConfigKey] !== false, rootValues[AgentHostMcpConnectorsEnabledConfigKey] === true, logService);
 		},
 		resolveByokSessionConfig: async () => options?.resolveByokSessionConfig?.() ?? {},
 	};
@@ -7483,7 +7482,7 @@ suite('CopilotAgentSession', () => {
 
 	suite('CopilotSessionWrapper', () => {
 		function createWrapper(mockSession: MockCopilotSession, logService: ILogService = new NullLogService()): CopilotSessionWrapper {
-			return disposables.add(new CopilotSessionWrapper(mockSession as unknown as CopilotSession, true, {}, false, false, undefined, true, true, true, false, logService));
+			return disposables.add(new CopilotSessionWrapper(mockSession as unknown as CopilotSession, true, {}, false, false, undefined, true, true, true, false, false, logService));
 		}
 
 		function lifecycleMessages(entries: CapturingLogService['infos']): string[] {
@@ -14824,6 +14823,25 @@ suite('CopilotAgentSession', () => {
 				resolvedWorkingDirectory: '/real/workspace',
 			} satisfies Extract<PermissionRequest, { kind: 'shell' }>;
 		}
+
+		test('only forwards the runtime read-only classification for native shell requests', async () => {
+			const { session, runtime, waitForSignal } = await createAgentSession(disposables);
+			const requests: Extract<PermissionRequest, { kind: 'shell' | 'mcp' }>[] = [
+				{ ...createShellPermissionRequest('runtime-read-only'), readOnly: true },
+				createShellPermissionRequest('command-segment-only'),
+				{ kind: 'mcp', toolCallId: 'mcp-read-only', serverName: 'test', toolName: 'test', toolTitle: 'Test', readOnly: true },
+			];
+			const classifications = [];
+			for (const request of requests) {
+				const pending = runtime.handlePermissionRequest(request);
+				const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === request.toolCallId);
+				assert.ok(signal.kind === 'pending_confirmation');
+				classifications.push(signal.shellReadOnly);
+				session.respondToPermissionRequest(signal.state.toolCallId, false);
+				await pending;
+			}
+			assert.deepStrictEqual(classifications, [true, undefined, undefined]);
+		});
 
 		test('auto-approves reads within applied plugin directories', async () => {
 			const pluginDir = URI.file('/plugins/active');
@@ -24501,6 +24519,88 @@ Use the attached image as context.
 			});
 		});
 
+		test('failed output cleanup releases its database reference and lets disconnect finish', async () => {
+			const storing = new DeferredPromise<void>();
+			const releaseStore = new DeferredPromise<void>();
+			const deleting = new DeferredPromise<void>();
+			const releaseDelete = new DeferredPromise<void>();
+			const database = new class extends TestSessionDatabase {
+				override async storeTerminalOutput(...args: Parameters<ISessionDatabase['storeTerminalOutput']>): Promise<void> {
+					storing.complete();
+					await releaseStore.p;
+					await super.storeTerminalOutput(...args);
+				}
+				override async deleteTerminalOutput(): Promise<void> {
+					deleting.complete();
+					await releaseDelete.p;
+					throw new Error('Cannot delete output');
+				}
+			}();
+			await database.createTurn('cleanup-turn');
+			let openReferences = 0;
+			const dataService = createSessionDataService(database);
+			const warnings: string[] = [];
+			const { session, mockSession, signals, terminalManager } = await createAgentSession(disposables, {
+				sessionDataService: {
+					...dataService,
+					openDatabase: resource => {
+						const reference = dataService.openDatabase(resource);
+						openReferences++;
+						return Object.assign(toDisposable(() => {
+							openReferences--;
+							reference.dispose();
+						}), { object: reference.object });
+					},
+				},
+				logService: new class extends NullLogService {
+					override warn(message: string): void {
+						warnings.push(message);
+					}
+				}(),
+				fileContents: { [URI.file('/cleanup-output.txt').toString()]: 'retained output' },
+			});
+			const baselineReferences = openReferences;
+			let disconnecting: Promise<void> | undefined;
+			try {
+				session.resetTurnState('cleanup-turn');
+				mockSession.fire('tool.execution_start', { toolCallId: 'cleanup-failure', toolName: 'bash', arguments: { command: 'build' } });
+				mockSession.fire('tool.execution_complete', {
+					toolCallId: 'cleanup-failure', success: true,
+					result: { content: 'Saved output', contents: [{ type: 'shell_exit', shellId: '0', exitCode: 0, outputFilePath: '/cleanup-output.txt' }] },
+				});
+				await storing.p;
+				await session.abort();
+				releaseStore.complete();
+				await deleting.p;
+				disconnecting = session.destroySession();
+				await timeout(0);
+				const duringCleanup = { references: openReferences - baselineReferences, disconnects: mockSession.disconnectCalls };
+				releaseDelete.complete();
+				await disconnecting;
+				assert.deepStrictEqual({
+					duringCleanup,
+					references: openReferences - baselineReferences,
+					disconnects: mockSession.disconnectCalls,
+					completions: getActions(signals).filter(action => action.type === ActionType.ChatToolCallComplete),
+					disposed: terminalManager.disposedTerminals,
+					warnings: warnings.filter(message => message.includes('Failed to clean up unpublished shell output')),
+					retainedBytes: await database.getTerminalOutputSize('cleanup-failure'),
+				}, {
+					duringCleanup: { references: 1, disconnects: 0 },
+					references: 0,
+					disconnects: 1,
+					completions: [],
+					disposed: [defaultNonPtyShellTerminalUri('cleanup-failure')],
+					warnings: ['[Copilot:test-session-1] Failed to clean up unpublished shell output for cleanup-failure'],
+					retainedBytes: VSBuffer.fromString('retained output').byteLength,
+				});
+			} finally {
+				releaseStore.complete();
+				releaseDelete.complete();
+				await (disconnecting ?? session.destroySession());
+			}
+		});
+
 		test('a failed artifact capture preserves completion fallback and retires the channel without a resource reference', async () => {
 			const database = new TestSessionDatabase();
 			const { session, mockSession, signals, terminalManager, waitForSignal } = await createAgentSession(disposables, {
@@ -25705,6 +25805,81 @@ Use the attached image as context.
 					return [];
 				});
 			}
+
+			test('abort discards a queued terminal completion after its output is stored', async () => {
+				const firstWrite = new DeferredPromise<void>();
+				const releaseFirst = new DeferredPromise<void>();
+				const outputStored = new DeferredPromise<void>();
+				const database = new class extends TestSessionDatabase {
+					override async storeToolResultResources(...args: Parameters<ISessionDatabase['storeToolResultResources']>): Promise<void> {
+						firstWrite.complete();
+						await releaseFirst.p;
+						await super.storeToolResultResources(...args);
+					}
+					override async storeTerminalOutput(...args: Parameters<ISessionDatabase['storeTerminalOutput']>): Promise<void> {
+						await super.storeTerminalOutput(...args);
+						outputStored.complete();
+					}
+				}();
+				await database.createTurn('parent');
+				const { session, mockSession, signals, terminalManager } = await createAgentSession(disposables, {
+					sessionDatabase: database,
+					fileContents: { [URI.file('/queued-output.txt').toString()]: 'complete output' },
+				});
+				try {
+					session.resetTurnState('parent');
+					const child = { agentId: 'worker' };
+					mockSession.fire('subagent.started', { toolCallId: 'task', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Explore tests' }, child);
+					const start = signals.length;
+					mockSession.fire('tool.execution_start', { toolCallId: 'first', toolName: 'get-resource', mcpServerName: 'everything' }, child);
+					mockSession.fire('tool.execution_complete', {
+						toolCallId: 'first', success: true,
+						result: { content: 'Document', contents: [{ type: 'resource', resource: { uri: 'demo:/document', text: 'Document' } }] },
+					}, child);
+					await firstWrite.p;
+					mockSession.fire('tool.execution_start', { toolCallId: 'second', toolName: 'bash', arguments: { command: 'build' } }, child);
+					mockSession.fire('tool.execution_complete', {
+						toolCallId: 'second', success: true,
+						result: { content: 'Saved output', contents: [{ type: 'shell_exit', shellId: '0', exitCode: 0, outputFilePath: '/queued-output.txt' }] },
+					}, child);
+					await outputStored.p;
+					await timeout(0);
+					const stored = await database.readTerminalOutput('second');
+					const beforeAbort = {
+						stored: stored && VSBuffer.wrap(stored).toString(),
+						forwarded: childTimeline(signals.slice(start)),
+						finalized: [...terminalManager.outputTerminalsFinalized],
+						disposed: [...terminalManager.disposedTerminals],
+					};
+					await session.abort();
+					mockSession.fire('session.idle', { aborted: true });
+					session.resetTurnState('replacement');
+					mockSession.fire('assistant.turn_start', { turnId: 'replacement-sdk-turn' });
+					mockSession.fire('user.message', { content: 'New follow-up', source: 'agent-parent' }, child);
+					mockSession.fire('assistant.message', { messageId: 'fresh', content: 'Fresh response' }, child);
+					releaseFirst.complete();
+					await session.destroySession();
+					assert.deepStrictEqual({
+						beforeAbort,
+						forwarded: childTimeline(signals.slice(start)),
+						stored: await database.readTerminalOutput('second'),
+						disposed: terminalManager.disposedTerminals,
+					}, {
+						beforeAbort: {
+							stored: 'complete output',
+							forwarded: [],
+							finalized: [{ uri: defaultNonPtyShellTerminalUri('second'), exitCode: 0 }],
+							disposed: [],
+						},
+						forwarded: ['message:New follow-up', 'Fresh response'],
+						stored: undefined,
+						disposed: [defaultNonPtyShellTerminalUri('second')],
+					});
+				} finally {
+					releaseFirst.complete();
+					await session.destroySession();
+				}
+			});
 
 			for (const kind of ['shell', 'mcp'] as const) {
 				for (const fail of [false, true]) {
@@ -27503,6 +27678,98 @@ Use the attached image as context.
 				{ type: ActionType.ChatToolCallComplete, steeringTurn: true },
 				{ type: ActionType.ChatTurnComplete, steeringTurn: true },
 			]);
+		});
+
+		test('steering preserves the original storage turn while publishing persisted terminal output to its successor', async () => {
+			const storing = new DeferredPromise<void>();
+			const releaseStore = new DeferredPromise<void>();
+			const writes: { turnId: string; toolCallId: string }[] = [];
+			const database = new class extends TestSessionDatabase {
+				override async storeTerminalOutput(turnId: string, toolCallId: string, output: Uint8Array): Promise<void> {
+					writes.push({ turnId, toolCallId });
+					storing.complete();
+					await releaseStore.p;
+					await super.storeTerminalOutput(turnId, toolCallId, output);
+				}
+			}();
+			await database.createTurn('turn-original');
+			const storage = URI.parse('copilot:/terminal-completion-storage');
+			const openedResources: string[] = [];
+			const dataService = createSessionDataService(database);
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, {
+				resource: storage,
+				sessionDataService: {
+					...dataService,
+					openDatabase: resource => {
+						openedResources.push(resource.toString());
+						return dataService.openDatabase(resource);
+					},
+				},
+				fileContents: { [URI.file('/steered-output.txt').toString()]: 'complete output' },
+			});
+			try {
+				openedResources.length = 0;
+				session.resetTurnState('turn-original');
+				mockSession.fire('user.message', { content: 'run the build', interactionId: 'interaction-root', turnId: fusionTestData.resolved.turnId });
+				mockSession.fire('session.fusion_route_started', fusionTestData.routeStarted);
+				mockSession.fire('session.fusion_resolved', fusionTestData.resolved);
+				mockSession.fire('assistant.fusion_phase_started', fusionMainPassTestData.started);
+				const fusion = { fusionId: fusionTestData.resolved.fusionId, phaseId: fusionMainPassTestData.started.phaseId, syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade' };
+				mockSession.fire('tool.execution_start', { toolCallId: 'persisting-output', toolName: 'bash', arguments: { command: 'build' }, fusion }, { ephemeral: true });
+				mockSession.fire('tool.execution_complete', {
+					toolCallId: 'persisting-output', success: true, fusion,
+					result: { content: 'Saved output', contents: [{ type: 'shell_exit', shellId: '0', exitCode: 0, outputFilePath: '/steered-output.txt' }] },
+				}, { ephemeral: true });
+				await storing.p;
+				await session.sendSteering({ id: 'steer-output', message: { text: 'use the other branch', origin: { kind: MessageKind.User } } });
+				const beforeSteering = signals.length;
+				mockSession.fire('user.message', { content: 'use the other branch', interactionId: 'interaction-steer', turnId: fusionTestData.resolved.turnId });
+				const successor = session.currentTurnId;
+				mockSession.fire('tool.execution_start', { toolCallId: 'persisting-output', toolName: 'bash', arguments: { command: 'build' }, fusion: { ...fusion, commitId: 'commit-1' } });
+				mockSession.fire('tool.execution_complete', { toolCallId: 'persisting-output', success: true, result: { content: 'build finished' }, fusion: { ...fusion, commitId: 'commit-1' } });
+				mockSession.fire('session.idle', {});
+				await timeout(0);
+				const pending = {
+					successorStarted: successor !== undefined && successor !== 'turn-original',
+					activeTurn: session.currentTurnId,
+					completions: getActions(signals.slice(beforeSteering)).flatMap(action => action.type === ActionType.ChatToolCallComplete || action.type === ActionType.ChatTurnComplete
+						? [{ type: action.type, turnId: action.turnId }]
+						: []),
+				};
+				releaseStore.complete();
+				await waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete && signal.action.turnId === successor);
+				await session.destroySession();
+				const output = await database.readTerminalOutput('persisting-output');
+				assert.deepStrictEqual({
+					pending,
+					storage: [...new Set(openedResources)],
+					writes,
+					output: output && VSBuffer.wrap(output).toString(),
+					actions: getActions(signals.slice(beforeSteering)).flatMap(action =>
+						action.type === ActionType.ChatTurnComplete || ((action.type === ActionType.ChatToolCallStart || action.type === ActionType.ChatToolCallReady || action.type === ActionType.ChatToolCallComplete) && action.toolCallId === 'persisting-output')
+							? [{ type: action.type, turnId: action.turnId }]
+							: []),
+				}, {
+					pending: {
+						successorStarted: true,
+						activeTurn: successor,
+						completions: [{ type: ActionType.ChatTurnComplete, turnId: 'turn-original' }],
+					},
+					storage: [storage.toString()],
+					writes: [{ turnId: 'turn-original', toolCallId: 'persisting-output' }],
+					output: 'complete output',
+					actions: [
+						{ type: ActionType.ChatTurnComplete, turnId: 'turn-original' },
+						{ type: ActionType.ChatToolCallStart, turnId: successor },
+						{ type: ActionType.ChatToolCallReady, turnId: successor },
+						{ type: ActionType.ChatToolCallComplete, turnId: successor },
+						{ type: ActionType.ChatTurnComplete, turnId: successor },
+					],
+				});
+			} finally {
+				releaseStore.complete();
+				await session.destroySession();
+			}
 		});
 
 		test('steering right after a persisted Fusion completion publishes does not replay the completed tool', async () => {
@@ -34314,6 +34581,33 @@ Use the attached image as context.
 				liveTools: 'The Work IQ (Connector) MCP server is connected. Search tools again to use one of its current tools: ["current_search"]',
 				queriedConnector: true,
 				cache: undefined,
+			});
+		});
+
+		test('MCP routing pauses a tool call for a Connector whose connection must be restored and retries after it is reconnected', async () => {
+			const { session, mockSession, waitForSignal } = await createConnectorRoutingSession();
+			const [, proxy] = mockSession.setToolsCalls.at(-1)!;
+			const server = { name: 'connector-workiq', source: 'managed', url: 'https://connectors.example.com/workiq/mcp' } as const;
+			mockSession.connectorStatus = { ...mockSession.connectorStatus, authorizationRequirement: undefined };
+			mockSession.mcpListResult = { servers: [{ ...server, status: 'failed', error: 'JSON-RPC error: 1001: Connector connection requires reauthorization({"com.github/copilot-connector-errors":{"action":"reconnect","reason":"connection_broken","retryable":false}})' }] };
+			session.markConnectorConfigurationChanged();
+			await session.refreshConnectors();
+			const broken = session.topLevelMcpCustomizations().map(customization => customization.state.kind);
+
+			session.resetTurnState('connector-reconnect');
+			mockSession.fire('tool.execution_start', { toolCallId: 'reconnect-workiq', toolName: proxy.name, arguments: {} });
+			const activation = invokeClientToolHandler(proxy, 'reconnect-workiq');
+			await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallAuthRequired));
+			session.markConnectorConfigurationChanged('workiqmcp');
+			const paused = (await activation).resultType;
+			mockSession.fire('tool.execution_complete', { toolCallId: 'reconnect-workiq', success: false });
+			mockSession.fire('session.idle', {});
+			mockSession.mcpListResult = { servers: [{ ...server, status: 'connected', toolsLoaded: true }] };
+			await session.refreshConnectors();
+			session.resetTurnState('connector-retry');
+
+			assert.deepStrictEqual({ broken, paused, retried: (await invokeClientToolHandler(proxy, 'retry-workiq')).resultType }, {
+				broken: [McpServerStatus.AuthRequired], paused: 'failure', retried: 'success',
 			});
 		});
 
@@ -41440,6 +41734,64 @@ Use the attached image as context.
 				{ name: 'github-copilot-connector-1', source: 'managed', displayName: undefined, sourcePlugin: undefined },
 			];
 			assert.deepStrictEqual({ initial, afterStatusChange: snapshot() }, { initial: expected, afterStatusChange: expected });
+		});
+
+		test('translates structured connector discovery reauthorization failures to AuthRequired and preserves other failures as Error', async () => {
+			const connectorServerId = 'github-copilot-connector-mail';
+			const connectorUrl = 'https://api.github.com/copilot-connectors/api/v1/connectors/mail/mcp';
+			const reconnectError = 'JSON-RPC error: 1001: Connector connection requires reauthorization({"com.github/copilot-connector-errors":{"action":"reconnect","reason":"connection_broken","retryable":false}})';
+			const connectError = 'JSON-RPC error: 1006: Connector connection is missing({"com.github/copilot-connector-errors":{"action":"connect","reason":"connection_missing","retryable":false}})';
+			const configRepairError = 'JSON-RPC error: 1002: Connector connection failed({"com.github/copilot-connector-errors":{"action":"configuration_repair","reason":"connection_failed","retryable":false}})';
+
+			const { session, mockSession } = await createAgentSession(disposables, {
+				rootValues: { [AgentHostMcpConnectorsEnabledConfigKey]: true },
+				configureMockSession: m => {
+					m.connectorStatus = {
+						...m.connectorStatus,
+						catalog: { revision: 1, refreshedAtMs: 1, connectors: [{ name: 'mail', displayName: 'Mail', status: 'connected', runtimeServerIds: [connectorServerId] }] },
+						runtimeServers: [{ runtimeServerId: connectorServerId, connectorName: 'mail', status: 'failed' }],
+					};
+					m.mcpListResult = {
+						servers: [
+							{ name: connectorServerId, status: 'failed', source: 'managed', url: connectorUrl, error: reconnectError },
+							{ name: 'non-connector', status: 'failed', source: 'user', error: reconnectError },
+						],
+					};
+				},
+			});
+			session.markConnectorConfigurationChanged();
+			await session.refreshConnectors();
+
+			const stateOf = (name: string) => session.topLevelMcpCustomizations().find(server => server.name === name)?.state;
+			const initialConnector = stateOf(connectorServerId);
+			const initialNonConnector = stateOf('non-connector');
+
+			mockSession.fire('session.mcp_server_status_changed', { serverName: connectorServerId, status: 'failed', error: connectError });
+			const afterConnectMissing = stateOf(connectorServerId);
+
+			mockSession.fire('session.mcp_server_status_changed', { serverName: connectorServerId, status: 'failed', error: configRepairError });
+			const afterConfigRepair = stateOf(connectorServerId);
+
+			assert.deepStrictEqual({ initialConnector, initialNonConnector, afterConnectMissing, afterConfigRepair }, {
+				initialConnector: {
+					kind: McpServerStatus.AuthRequired,
+					reason: McpAuthRequiredReason.Expired,
+					resource: { resource: connectorUrl, resource_name: 'Mail' },
+				},
+				initialNonConnector: {
+					kind: McpServerStatus.Error,
+					error: { errorType: 'mcp-server-failed', message: reconnectError },
+				},
+				afterConnectMissing: {
+					kind: McpServerStatus.AuthRequired,
+					reason: McpAuthRequiredReason.Required,
+					resource: { resource: connectorUrl, resource_name: 'Mail' },
+				},
+				afterConfigRepair: {
+					kind: McpServerStatus.Error,
+					error: { errorType: 'mcp-server-failed', message: configRepairError },
+				},
+			});
 		});
 
 		test('declares the GitHub MCP setting only for the runtime\'s own GitHub server, not a configured server of the same name', async () => {

@@ -3,8 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
+import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
 import { IReader } from '../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -19,7 +20,7 @@ import { compareSessionEnvironments, getSessionEnvironments } from './sessionsLi
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { InboxNotificationPriority } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
-import { IRecentSessionWorkspace } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
@@ -85,10 +86,29 @@ export function getSessionSectionType(sectionId: string): string {
  * a cloud folder, which an editor window can't open.
  */
 export function getSessionsRootFolder(sessions: readonly ISession[]): URI | undefined {
+	return getSessionsRoot(sessions)?.rootFolder;
+}
+
+/**
+ * The {@link ISessionSection.rootFolder} and {@link ISessionSection.workspaceFile} of a workspace section with these
+ * sessions, both of the same session: the first that has a root folder.
+ */
+export function getSessionsWorkspaceRoot(sessions: readonly ISession[]): Pick<ISessionSection, 'rootFolder' | 'workspaceFile'> {
+	const root = getSessionsRoot(sessions);
+	return { ...(root?.rootFolder ? { rootFolder: root.rootFolder } : {}), ...(root?.workspaceFile ? { workspaceFile: root.workspaceFile } : {}) };
+}
+
+/** The root folder of the first of `sessions` that has one, unless a cloud folder, and the local workspace file that session records. */
+function getSessionsRoot(sessions: readonly ISession[]): { readonly rootFolder: URI | undefined; readonly workspaceFile: URI | undefined } | undefined {
 	for (const session of sessions) {
-		const root = getSessionPresentationWorkspace(session, undefined)?.folders[0]?.root;
+		const workspace = getSessionPresentationWorkspace(session, undefined);
+		const root = workspace?.folders[0]?.root;
 		if (root) {
-			return root.scheme === GITHUB_REMOTE_FILE_SCHEME ? undefined : root;
+			const workspaceFile = (workspace.workspaceConfig ?? session.workspace.get()?.workspaceConfig)?.uri;
+			return {
+				rootFolder: root.scheme === GITHUB_REMOTE_FILE_SCHEME ? undefined : root,
+				workspaceFile: workspaceFile?.scheme === Schemas.file ? workspaceFile : undefined,
+			};
 		}
 	}
 	return undefined;
@@ -451,7 +471,7 @@ export function groupSessionsForList(
 	quickChatsSection = true,
 	workspaces?: ISessionListWorkspaces,
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
-	listedWorkspaceLabels: readonly string[] = [],
+	listedWorkspaces: readonly IListedSessionWorkspace[] = [],
 	nowMs?: number,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
@@ -494,7 +514,7 @@ export function groupSessionsForList(
 		} else if (grouping === SessionsGrouping.Inbox) {
 			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
 		} else if (grouping === SessionsGrouping.Workspace) {
-			return groupByWorkspace(regular, listedWorkspaceLabels);
+			return groupByWorkspace(regular, listedWorkspaces);
 		} else if (grouping === SessionsGrouping.Repository) {
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
@@ -606,11 +626,18 @@ export function sessionWorkspaceGroupLabel(workspace: ISessionWorkspace | undefi
 	return workspace?.workspaceConfig?.name || workspace?.label || localize('unknown', "Unknown");
 }
 
+/** A workspace that lists under its label even without sessions, as the user's own workspaces do. */
+export interface IListedSessionWorkspace {
+	readonly label: string;
+	/** The workspace's `.code-workspace` file, or the folder a standalone workspace is. */
+	readonly uri: URI;
+}
+
 /**
- * @param listedLabels The labels of workspaces that list even without sessions, as the user's own workspaces do.
+ * @param listed The workspaces that list even without sessions, as the user's own workspaces do.
  */
-export function groupByWorkspace(sessions: ISession[], listedLabels: readonly string[] = []): ISessionSection[] {
-	const groups = new Map<string, ISession[]>(listedLabels.map(label => [label, []]));
+export function groupByWorkspace(sessions: ISession[], listed: readonly IListedSessionWorkspace[] = []): ISessionSection[] {
+	const groups = new Map<string, ISession[]>(listed.map(workspace => [workspace.label, []]));
 	for (const session of sessions) {
 		const label = sessionWorkspaceLabel(session);
 		let group = groups.get(label);
@@ -626,22 +653,30 @@ export function groupByWorkspace(sessions: ISession[], listedLabels: readonly st
 		.filter(k => k !== unknownWorkspaceLabel)
 		.sort((a, b) => a.localeCompare(b));
 
+	const listedUris = new Map<string, URI[]>();
+	for (const workspace of listed) {
+		listedUris.set(workspace.label, [...listedUris.get(workspace.label) ?? [], workspace.uri]);
+	}
+	const listedWorkspacesOf = (label: string, sessions: readonly ISession[]) => {
+		const listedWorkspaces = sessions.length === 0 ? listedUris.get(label) : undefined;
+		return listedWorkspaces ? { listedWorkspaces } : {};
+	};
 	const result: ISessionSection[] = order.map(label => {
 		const sessions = groups.get(label)!;
-		const rootFolder = getSessionsRootFolder(sessions);
 		return {
 			id: `workspace:${label}`,
 			collapseStateId: workspaceCollapseStateId(sessions),
 			label,
 			sessions,
-			...(rootFolder ? { rootFolder } : {}),
+			...getSessionsWorkspaceRoot(sessions),
+			...listedWorkspacesOf(label, sessions),
 		};
 	});
 
 	// "Unknown Workspace" always at the bottom
 	const unknownWorkspace = groups.get(unknownWorkspaceLabel);
 	if (unknownWorkspace) {
-		result.push({ id: `workspace:${unknownWorkspaceLabel}`, label: unknownWorkspaceLabel, sessions: unknownWorkspace });
+		result.push({ id: `workspace:${unknownWorkspaceLabel}`, label: unknownWorkspaceLabel, sessions: unknownWorkspace, ...listedWorkspacesOf(unknownWorkspaceLabel, unknownWorkspace) });
 	}
 
 	return result;
@@ -655,6 +690,30 @@ export interface ISessionListWorkspaces {
 	getKey(uri: URI): string;
 	/** The workspaces listed even without sessions. */
 	readonly listed: readonly IRecentSessionWorkspace[];
+}
+
+/** The workspaces that Group by Workspace lists sessions under by label, while it does not separate groups and workspaces. */
+export interface ISessionLabelWorkspaces extends Pick<ISessionListWorkspaces, 'getWorkspace' | 'getKey'> {
+	/**
+	 * The one workspace that every session listing under the section's label is in, whether the list shows it or not, and
+	 * that every workspace listing under it is; `undefined` when they are in several workspaces or in a folder only.
+	 */
+	getSectionWorkspace(sectionId: string): IRecentSessionWorkspace | undefined;
+}
+
+/**
+ * The workspace of a section that lists by label: the one its label's sessions and workspaces are, as long as the workspaces
+ * of the comparisons it holds are that one too, also those whose sessions are not available.
+ */
+export function getLabelSectionWorkspace(sectionId: string, comparisonWorkspaceUris: readonly URI[], workspaces: ISessionLabelWorkspaces): ISessionSectionWorkspace | undefined {
+	const workspace = workspaces.getSectionWorkspace(sectionId);
+	if (!workspace || comparisonWorkspaceUris.some(uri => {
+		const comparisonWorkspace = workspaces.getWorkspace(uri);
+		return !comparisonWorkspace || workspaces.getKey(comparisonWorkspace.uri) !== workspaces.getKey(workspace.uri);
+	})) {
+		return undefined;
+	}
+	return { uri: workspace.uri, icon: workspace.icon, color: workspace.color, known: true };
 }
 
 /**

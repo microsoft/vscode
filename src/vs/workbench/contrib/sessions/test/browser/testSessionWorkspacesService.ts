@@ -6,7 +6,7 @@
 import { IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 
 /** A workspaces service for tests: the workspaces are what a test sets, and nothing is read or written. */
 export class TestSessionWorkspacesService implements ISessionWorkspacesService {
@@ -31,6 +31,7 @@ export class TestSessionWorkspacesService implements ISessionWorkspacesService {
 	async resolveWorkspaceFile(_workspaceFile: URI): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	async createWorkspace(): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	async updateWorkspace(): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
+	async restoreWorkspaceFile(): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	async removeWorkspace(): Promise<void> { }
 	async openWorkspace(_workspaceFile: URI): Promise<IRecentSessionWorkspace> { throw new Error('Not supported in tests'); }
 	touchWorkspace(): void { }

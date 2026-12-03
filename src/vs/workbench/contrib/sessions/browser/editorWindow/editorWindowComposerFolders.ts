@@ -10,9 +10,9 @@ import { derived, IObservable, observableFromEvent, observableFromEventOpts, obs
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
-import { isWorkspaceIdentifier, IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
-import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { IWorkspaceContextService, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
+import { getAgentsModeWindowWorkspaceFile, IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { IChatWindowComposerInit } from '../chatEditor/chatWindowComposer.js';
 
 /** The folders new-session composers create sessions in, besides the folder each aims at, and how they show them. */
@@ -98,12 +98,11 @@ export class EditorWindowComposerFoldersService implements IEditorWindowComposer
 			Event.any<unknown>(workspaceContextService.onDidChangeWorkbenchScope, workspaceContextService.onDidChangeWorkbenchMode, agentsModeService.onDidChange),
 			() => {
 				const agentsMode = workspaceContextService.getWorkbenchMode() === WorkbenchMode.Agents;
-				const ownWorkspace = agentsMode ? agentsModeService.getWindowWorkspace() : undefined;
 				return {
 					scope: workspaceContextService.getWorkbenchScope(),
 					agentsMode,
 					ownFolder: agentsMode ? agentsModeService.windowFolders.at(0) : undefined,
-					ownWorkspaceFile: isWorkspaceIdentifier(ownWorkspace) ? ownWorkspace.configPath : undefined,
+					ownWorkspaceFile: agentsMode ? getAgentsModeWindowWorkspaceFile(agentsModeService) : undefined,
 				};
 			}
 		);

@@ -574,9 +574,9 @@ export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
 /**
  * Root config key forwarded from the renderer's `chat.useHooks` setting. When
- * `false`, Copilot sessions launch without the hooks VS Code controls:
- * repository hooks, custom agent hooks, and the plugin hooks VS Code runs
- * itself. VS Code's own SDK callbacks are unaffected.
+ * `false`, Copilot sessions launch without repository, user, plugin and custom
+ * agent hooks. Managed policy hooks, hooks of plugins that managed policy
+ * requires, and VS Code's own SDK callbacks are unaffected.
  */
 export const AgentHostHooksEnabledConfigKey = 'hooksEnabled';
 
@@ -717,6 +717,9 @@ export const AgentHostChatResourcesConfigKey = 'chatResources';
 export const AgentHostArtifactIntegrationsConfigKey = 'artifactIntegrations';
 export const AgentHostGitHubArtifactIgnoredChecksConfigKey = 'githubArtifactMarkReadyIgnoredChecks';
 
+/** Root config key forwarded from the renderer for the `present_work` tool. */
+export const AgentHostWorkPresentationConfigKey = 'workPresentation';
+
 /** Root config key controlling Canvas extensions in Copilot sessions. */
 export const AgentHostCanvasesEnabledConfigKey = 'canvasesEnabled';
 
@@ -742,6 +745,42 @@ export const AgentHostOverlapProviderPreparationConfigKey = 'overlapProviderPrep
  * Copilot draft starts its SDK session and MCP servers before the first send.
  */
 export const AgentHostPrewarmSessionsConfigKey = 'prewarmSessions';
+
+/**
+ * Root config key forwarded from the renderer's
+ * `chat.agentHost.resumeSessionsAfterRestart` setting. Controls after which
+ * graceful shutdowns the host remembers the chats that were working and resumes
+ * their interrupted turns once it has started again.
+ */
+export const AgentHostResumeSessionsAfterRestartConfigKey = 'resumeSessionsAfterRestart';
+
+export const enum AgentHostResumeSessionsMode {
+	/** After VS Code restarts itself, to install an update or relaunch, but not after it quits. */
+	AfterRestart = 'afterRestart',
+	/** After any graceful shutdown, including quitting VS Code. */
+	AfterShutdown = 'afterShutdown',
+	Off = 'off',
+}
+
+export const agentHostResumeSessionsConfiguration = {
+	type: 'string' as const,
+	enum: [AgentHostResumeSessionsMode.AfterRestart, AgentHostResumeSessionsMode.AfterShutdown, AgentHostResumeSessionsMode.Off],
+	enumDescriptions: [
+		localize('agentHost.config.resumeSessions.afterRestart', "Continue working sessions after VS Code restarts itself, for example to install an update, but not after it quits."),
+		localize('agentHost.config.resumeSessions.afterShutdown', "Continue working sessions whenever VS Code starts again after it shut down, including after it quits."),
+		localize('agentHost.config.resumeSessions.off', "Never continue working sessions automatically."),
+	],
+	default: AgentHostResumeSessionsMode.AfterRestart,
+};
+
+/**
+ * Whether working sessions continue after a graceful shutdown in `mode`, which is the setting's raw value.
+ *
+ * @param restart Whether the shutdown is followed by a start right away, e.g. to install an update.
+ */
+export function resumesSessionsAfterShutdown(mode: unknown, restart: boolean): boolean {
+	return mode === AgentHostResumeSessionsMode.AfterShutdown || (mode === AgentHostResumeSessionsMode.AfterRestart && restart);
+}
 export const AgentHostKeepAwakeConfigKey = 'keepAwakeWhileWorking';
 
 export const enum AgentHostKeepAwakeMode {
@@ -1004,7 +1043,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostHooksEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.hooksEnabled.title', "Hooks"),
-		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository hooks, custom agent hooks, or plugin hooks that VS Code runs itself."),
+		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository, user, plugin or custom agent hooks. Managed policy hooks, and hooks of plugins that managed policy requires, still run."),
 		default: true,
 	}),
 	[AgentHostAutoReplyEnabledConfigKey]: schemaProperty<boolean>({
@@ -1147,6 +1186,12 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.artifactTools.description', "Whether agents can record artifacts — pull requests, issues, commits, websites, files and other resources — with the artifact tools."),
 		default: false,
 	}),
+	[AgentHostWorkPresentationConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.workPresentation.title', "Work Presentations"),
+		description: localize('agentHost.config.workPresentation.description', "Whether agents can present finished work to the user with the `present_work` tool."),
+		default: false,
+	}),
 	[AgentHostChatResourcesConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.chatResources.title', "Chat Resources"),
@@ -1207,6 +1252,11 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.prewarmSessions.title', "Prewarm Sessions"),
 		description: localize('agentHost.config.prewarmSessions.description', "Whether new Copilot chats start their runtime and MCP servers before the first message."),
 		default: true,
+	}),
+	[AgentHostResumeSessionsAfterRestartConfigKey]: schemaProperty<AgentHostResumeSessionsMode>({
+		...agentHostResumeSessionsConfiguration,
+		title: localize('agentHost.config.resumeSessionsAfterRestart.title', "Resume Sessions After Restart"),
+		description: localize('agentHost.config.resumeSessionsAfterRestart.description', "Controls after which shutdowns chats that were working continue automatically once the Agent Host has started again."),
 	}),
 	[AgentHostKeepAwakeConfigKey]: schemaProperty<AgentHostKeepAwakeMode>({
 		...agentHostKeepAwakeConfiguration,
@@ -1275,7 +1325,9 @@ export const platformRootSchema = createSchema({
  * persisted value is a snapshot of one client's settings, so reviving it would
  * re-grant approvals that a user, workspace, or policy tightened while the host
  * was stopped. Falling back to the schema default until the client republishes
- * is the fail-safe direction.
+ * is the fail-safe direction. The one exception is a persisted `true`
+ * {@link AgentHostAutoApprovePolicyRestrictedConfigKey}, which is restored
+ * because keeping a restriction is the fail-safe direction for that key.
  */
 export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostGlobalAutoApproveEnabledConfigKey,
