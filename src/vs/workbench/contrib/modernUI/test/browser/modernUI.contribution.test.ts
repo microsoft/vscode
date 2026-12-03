@@ -54,6 +54,7 @@ import '../../../../browser/parts/sidebar/media/sidebarpart.css';
 import '../../../../browser/parts/auxiliarybar/media/auxiliaryBarPart.css';
 import '../../../chat/browser/widget/media/chatViewWelcome.css';
 import '../../../chat/browser/widget/media/chat.css';
+import '../../../chat/browser/widget/input/media/chatInputStack.css';
 import '../../../sessions/browser/chat/media/chatView.css';
 import '../../browser/media/sidebarColors.css';
 import '../../../../browser/parts/statusbar/media/statusbarpart.css';
@@ -3338,7 +3339,7 @@ suite('ModernUIContribution', () => {
 		}), Array.from({ length: 2 }, () => ['rgb(238, 238, 238)', 'rgb(34, 34, 34)', 'rgb(238, 238, 238)', 'rgb(51, 51, 51)', 'rgb(221, 221, 221)']));
 	});
 
-	test('matches Agents window chat input bottom spacing only in compact density', () => {
+	test('matches Agents window chat input bottom spacing in both densities', () => {
 		const root = appendElement(document.body, 'monaco-workbench modern-ui');
 		root.style.setProperty('--vscode-spacing-size40', '4px');
 		store.add(toDisposable(() => root.remove()));
@@ -3348,44 +3349,42 @@ suite('ModernUIContribution', () => {
 		agentsRoot.style.setProperty('--vscode-spacing-size240', '24px');
 		store.add(toDisposable(() => agentsRoot.remove()));
 
-		const inputs = ['chat-editor-relative', 'part auxiliarybar'].map(className => {
-			const host = appendElement(root, className);
-			const session = appendElement(host, 'interactive-session');
-			const input = appendElement(session, 'interactive-input-part');
-			appendElement(input, 'chat-input-container').style.height = '100px';
-			return input;
-		});
+		const createInput = (session: HTMLElement) => {
+			const input = appendElement(session, 'interactive-input-part chat-input-surface-stack');
+			const stack = appendElement(input, 'chat-input-stack');
+			appendElement(stack, 'chat-input-container').style.height = '100px';
+			const toolbar = appendElement(input, 'chat-secondary-toolbar');
+			appendElement(toolbar, 'chat-responsive-picker-container').style.height = '22px';
+			return { input, toolbar };
+		};
+		const inputs = ['chat-editor-relative', 'part auxiliarybar'].map(className =>
+			createInput(appendElement(appendElement(root, className), 'interactive-session'))
+		);
 		const agentsSession = appendElement(appendElement(agentsRoot, 'part sessionspart'), 'interactive-session');
-		const agentsInput = appendElement(agentsSession, 'interactive-input-part');
-		appendElement(agentsInput, 'chat-input-container').style.height = '100px';
-		inputs.push(agentsInput);
-		const inlineContainer = appendElement(appendElement(appendElement(inputs[0].parentElement!, 'interactive-list'), 'interactive-request'), 'chat-edit-input-container');
-		const inlineInput = appendElement(inlineContainer, 'interactive-input-part');
-		appendElement(inlineInput, 'chat-input-container').style.height = '100px';
-		inputs.push(inlineInput);
-		const read = () => inputs.map(input => ({
+		inputs.push(createInput(agentsSession));
+		const inlineContainer = appendElement(appendElement(appendElement(inputs[0].input.parentElement!, 'interactive-list'), 'interactive-request'), 'chat-edit-input-container');
+		inputs.push(createInput(inlineContainer));
+		const read = () => inputs.map(({ input, toolbar }) => ({
 			paddingBottom: getWindow(input).getComputedStyle(input).paddingBottom,
-			bottomGap: input.getBoundingClientRect().bottom - input.firstElementChild!.getBoundingClientRect().bottom,
+			bottomGap: input.getBoundingClientRect().bottom - toolbar.getBoundingClientRect().bottom,
 		}));
 		const defaultDensity = read();
 		root.classList.add('modern-ui-compact');
 		const compactDensity = read();
 		root.classList.remove('modern-ui-compact');
+		const restoredDefaultDensity = read();
 		root.classList.remove('modern-ui');
 
-		assert.deepStrictEqual({ defaultDensity, compactDensity, classic: read() }, {
-			defaultDensity: [
-				{ paddingBottom: '0px', bottomGap: 0 },
-				{ paddingBottom: '0px', bottomGap: 0 },
-				{ paddingBottom: '4px', bottomGap: 4 },
-				{ paddingBottom: '0px', bottomGap: 0 },
-			],
-			compactDensity: [
-				{ paddingBottom: '4px', bottomGap: 4 },
-				{ paddingBottom: '0px', bottomGap: 0 },
-				{ paddingBottom: '4px', bottomGap: 4 },
-				{ paddingBottom: '0px', bottomGap: 0 },
-			],
+		const expectedModern = [
+			{ paddingBottom: '4px', bottomGap: 4 },
+			{ paddingBottom: '0px', bottomGap: 0 },
+			{ paddingBottom: '4px', bottomGap: 4 },
+			{ paddingBottom: '0px', bottomGap: 0 },
+		];
+		assert.deepStrictEqual({ defaultDensity, compactDensity, restoredDefaultDensity, classic: read() }, {
+			defaultDensity: expectedModern,
+			compactDensity: expectedModern,
+			restoredDefaultDensity: expectedModern,
 			classic: [
 				{ paddingBottom: '4px', bottomGap: 4 },
 				{ paddingBottom: '4px', bottomGap: 4 },
