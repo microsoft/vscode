@@ -2248,6 +2248,23 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('hides the sync button when neither copy is known to be newer, while the picker still reports the profile as out of sync', () => {
+		const host = store.add(new TestSandboxProfilesHost());
+		const { parent, storageService, addHost } = createWidget();
+		// Profiles saved before timestamps existed: neither copy has `updatedAt`.
+		writeSandboxProfiles(storageService, [{ id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: false } }]);
+		addHost('tunnel:laptop', host);
+		assignHostSandboxProfile(host, { id: 'strict', name: 'Strict', settings: { [AgentSandboxSettingId.AgentSandboxAllowNetwork]: true } });
+		const row = parent.querySelector<HTMLElement>('[data-remote-id="tunnel:laptop"]')!;
+		assert.deepStrictEqual({
+			syncHidden: row.querySelector<HTMLElement>('.remotes-sandbox-profile-sync')!.hidden,
+			pickerLabel: row.querySelector<HTMLSelectElement>('select')!.getAttribute('aria-label'),
+		}, {
+			syncHidden: true,
+			pickerLabel: 'Sandbox profile for Laptop: Strict, out of sync',
+		});
+	});
+
 	test('sandbox profile picker keeps navigation keys from moving table focus and is hidden on non-remote rows', () => {
 		const { parent } = createWidget();
 		parent.querySelector('[data-remote-id="tunnel:laptop"] .remotes-name')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));

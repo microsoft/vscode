@@ -671,13 +671,16 @@ export class RemotesTableRenderer implements ITableRenderer<IRemoteTableRow, Rem
 						const localProfile = selectedOption?.kind === 'assign' ? selectedOption.profile : undefined;
 						const outOfSync = supported && !!assigned && !!localProfile && isSandboxProfileOutOfSync(assigned, localProfile);
 						const hostNewer = outOfSync && (assigned.updatedAt ?? 0) > (localProfile.updatedAt ?? 0);
-						template.syncProfile = outOfSync ? localProfile : undefined;
-						template.sync.element.hidden = !outOfSync;
-						template.syncTooltip = outOfSync
-							? hostNewer
-								? localize('remotes.syncSandboxProfileHostNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host has a newer version from another device; select to apply this machine's version instead.", localProfile.name, name)
-								: localize('remotes.syncSandboxProfileLocalNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host does not have your latest local changes.", localProfile.name, name)
-							: '';
+						const localNewer = outOfSync && (localProfile.updatedAt ?? 0) > (assigned.updatedAt ?? 0);
+						// Offer Sync only when one copy is known to be newer; with equal or missing timestamps we can't tell which copy is right.
+						const showSync = hostNewer || localNewer;
+						template.syncProfile = showSync ? localProfile : undefined;
+						template.sync.element.hidden = !showSync;
+						template.syncTooltip = hostNewer
+							? localize('remotes.syncSandboxProfileHostNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host has a newer version from another device; select to apply this machine's version instead.", localProfile.name, name)
+							: localNewer
+								? localize('remotes.syncSandboxProfileLocalNewerTooltip', "Sync sandbox profile \"{0}\" to {1}. This host does not have your latest local changes.", localProfile.name, name)
+								: '';
 						template.sync.element.setAttribute('aria-label', template.syncTooltip);
 						this.updateFocus(template);
 						tooltip = supported
