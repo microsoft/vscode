@@ -23674,6 +23674,44 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
+		test('carries the notice label of a queued system-initiated message to the host', async () => {
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
+			const backendSession = AgentSession.uri('copilot', 'queued-notice');
+			agentHostService.sessionStates.set(backendSession.toString(), {
+				...createSessionState({
+					resource: backendSession.toString(), provider: 'copilot', title: 'Test',
+					status: SessionStatus.InProgress, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+				}),
+				lifecycle: SessionLifecycle.Ready,
+				activeTurn: createActiveTurn('active-turn', { text: 'Working', origin: { kind: MessageKind.User } }, '2025-01-01T00:00:00.000Z'),
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/queued-notice' });
+			const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			disposables.add(toDisposable(() => chatSession.dispose()));
+			const pendingRequests: IChatPendingRequest[] = [];
+			const chatModel = createPendingChatModel(sessionResource, pendingRequests);
+			chatService.setSession(sessionResource, chatModel.model);
+			agentHostService.dispatchedActions.length = 0;
+
+			pendingRequests.push({
+				request: upcastPartial<IChatRequestModel>({ id: 'notice', message: { text: 'Linear is now connected. Continue with the previous request.', parts: [] } }),
+				kind: ChatRequestQueueKind.Queued,
+				sendOptions: { isSystemInitiated: true, systemInitiatedLabel: 'Linear is now connected' },
+			});
+			chatModel.firePendingRequestsChanged();
+
+			assert.deepStrictEqual(agentHostService.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.ChatPendingMessageSet).map(dispatch => dispatch.action), [{
+				type: ActionType.ChatPendingMessageSet,
+				kind: PendingMessageKind.Queued,
+				id: 'notice',
+				message: {
+					text: 'Linear is now connected. Continue with the previous request.',
+					origin: { kind: MessageKind.SystemNotification },
+					_meta: { 'vscode.chat.systemInitiatedLabel': 'Linear is now connected' },
+				},
+			}]);
+		});
+
 		test('hydrates queued messages from the protocol instead of clearing them when attaching', async () => {
 			const { sessionHandler, agentHostService, chatService } = createContribution(disposables);
 

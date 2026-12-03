@@ -1429,6 +1429,11 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			// Special case, this fetch will call an internal tool 'vscode_fetchWebPage_internal'
 			return true;
 		}
+		if (toolData.id === CopilotConnectorToolId.Suggest) {
+			// Connecting needs the user's own choice on the card and is never auto-approved, so restricting
+			// auto-approval would only add a generic prompt to the calls that show no card.
+			return true;
+		}
 		if (toolIdsThatCannotBeAutoApproved.has(toolData.id)) {
 			return false;
 		}

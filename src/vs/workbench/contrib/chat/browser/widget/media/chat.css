@@ -4589,6 +4589,10 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	.interactive-item-container.interactive-request .value {
 		display: flex !important;
 		flex-direction: column !important;
+	}
+
+	/* System-initiated requests are notices, which keep the left-hand layout of the agent's own messages. */
+	.interactive-item-container.interactive-request:not(.system-initiated-request) .value {
 		align-items: flex-end !important;
 	}
 

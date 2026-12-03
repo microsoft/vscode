@@ -154,6 +154,7 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 		render: ctx => renderSuggestion(ctx, {
 			title: 'Connect Linear?',
 			connector: {
+				name: 'githubcopilotlinearmcp',
 				displayName: 'Linear',
 				description: 'Search, create and update Linear issues, projects and cycles.',
 				icon,
@@ -167,6 +168,7 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 		render: ctx => renderSuggestion(ctx, {
 			title: 'Connect Notion?',
 			connector: {
+				name: 'githubcopilotnotionmcp',
 				displayName: 'Notion',
 				description: 'Search, read and create pages and databases in your Notion workspace.',
 				reason: 'I can save these meeting notes as a page in your Notion workspace.',
@@ -180,6 +182,7 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 			title: 'Reconnect Linear?',
 			connectLabel: 'Reconnect',
 			connector: {
+				name: 'githubcopilotlinearmcp',
 				displayName: 'Linear',
 				description: 'Search, create and update Linear issues, projects and cycles, add comments, change assignees and labels, and link pull requests to the issues they fix.',
 				icon,
@@ -194,6 +197,7 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 			title: 'Connect Linear?',
 			width: 360,
 			connector: {
+				name: 'githubcopilotlinearmcp',
 				displayName: 'Linear',
 				description: 'Search, create and update Linear issues, projects and cycles.',
 				icon,

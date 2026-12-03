@@ -1451,6 +1451,8 @@ export interface IChatAutomationConfigurationData {
  */
 export interface IChatConnectorSuggestionData {
 	readonly kind: 'connectorSuggestion';
+	/** Catalog name of the offered connector, which the user's choice applies to. */
+	readonly name: string;
 	readonly displayName: string;
 	readonly description: string;
 	readonly icon?: UriComponents;
