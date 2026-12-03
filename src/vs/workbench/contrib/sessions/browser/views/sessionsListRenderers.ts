@@ -3198,6 +3198,7 @@ export class SessionShowMoreRenderer implements ITreeRenderer<SessionListItem, F
 interface ISessionPlaceholderTemplate {
 	readonly container: HTMLElement;
 	readonly label: HTMLElement;
+	readonly actions: ActionBar;
 	readonly hover: MutableDisposable<IDisposable>;
 }
 
@@ -3209,15 +3210,15 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		private readonly hoverService: IHoverService,
 		/** How many groups deep the custom group whose rows include a placeholder row is nested; the row steps in by that many levels. */
 		private readonly getGroupDepth: (element: ISessionPlaceholder) => number = () => 0,
+		/** Runs a placeholder's dismiss command. */
+		private readonly runCommand: (id: string) => void = () => { },
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionPlaceholderTemplate {
 		container.classList.add('session-placeholder');
-		return {
-			container,
-			label: DOM.append(container, $('span.session-placeholder-label')),
-			hover: new MutableDisposable(),
-		};
+		const label = DOM.append(container, $('span.session-placeholder-label'));
+		const actions = new ActionBar(DOM.append(container, $('.session-placeholder-actions')), { hoverDelegate: getDefaultHoverDelegate('element') });
+		return { container, label, actions, hover: new MutableDisposable() };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionPlaceholderTemplate): void {
@@ -3227,13 +3228,25 @@ export class SessionPlaceholderRenderer implements ITreeRenderer<SessionListItem
 		}
 		setSessionGroupDepth(template.container, this.getGroupDepth(element));
 		template.label.textContent = element.label;
+		template.container.classList.toggle('actionable', element.command !== undefined);
 		template.hover.value = element.hover
-			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.container, element.hover)
+			? this.hoverService.setupManagedHover(getDefaultHoverDelegate('element'), template.label, element.hover)
 			: undefined;
+		template.actions.clear();
+		const dismiss = element.dismissCommand;
+		if (dismiss) {
+			template.actions.push(toAction({
+				id: dismiss.id,
+				label: dismiss.label,
+				class: ThemeIcon.asClassName(Codicon.close),
+				run: () => this.runCommand(dismiss.id),
+			}), { icon: true, label: false });
+		}
 	}
 
 	disposeTemplate(template: ISessionPlaceholderTemplate): void {
 		template.hover.dispose();
+		template.actions.dispose();
 	}
 }
 

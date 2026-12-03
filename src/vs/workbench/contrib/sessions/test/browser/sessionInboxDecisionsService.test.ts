@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Emitter } from '../../../../../base/common/event.js';
 import { ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -15,12 +15,12 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { AgentDecisionsUnavailableError, IAgentDecisionsRequest, IAgentDecisionsResult } from '../../../../../platform/agentHost/common/agentDecisions.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, IFileContent, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
-import { IPathService } from '../../../../services/path/common/pathService.js';
+import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel, IResponse } from '../../../chat/common/model/chatModel.js';
@@ -32,23 +32,20 @@ import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionSer
 import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
-const home = URI.file('/home');
-function userHome(options: { preferLocal: true }): URI;
-function userHome(options?: { preferLocal: boolean }): Promise<URI>;
-function userHome(options?: { preferLocal: boolean }): Promise<URI> | URI {
-	return options?.preferLocal ? home : Promise.resolve(home);
-}
-
 suite('SessionInboxDecisionsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	interface ITestSession {
 		readonly session: ISession;
 		readonly updatedAt: ISettableObservable<Date>;
+		readonly lastTurnEnd: ISettableObservable<Date | undefined>;
+		/** Undefined while the session's chat history cannot load. */
+		lastMessage: string | undefined;
 	}
 
-	function createSession(id: string, lastMessage: string, status = SessionStatus.Completed): ITestSession & { readonly lastMessage: string } {
+	function createSession(id: string, lastMessage: string | undefined, status = SessionStatus.Completed): ITestSession {
 		const updatedAt = observableValue('updatedAt', new Date(100));
+		const lastTurnEnd = observableValue<Date | undefined>('lastTurnEnd', undefined);
 		const chat = upcastPartial<IChat>({ resource: URI.parse(`test:///chat/${id}`) });
 		const session = upcastPartial<ISession>({
 			sessionId: id,
@@ -56,14 +53,14 @@ suite('SessionInboxDecisionsService', () => {
 			status: observableValue('status', status),
 			loading: observableValue('loading', false),
 			updatedAt,
-			lastTurnEnd: observableValue<Date | undefined>('lastTurnEnd', undefined),
+			lastTurnEnd,
 			isArchived: observableValue('isArchived', false),
 			mainChat: observableValue('mainChat', chat),
 		});
-		return { session, updatedAt, lastMessage };
+		return { session, updatedAt, lastTurnEnd, lastMessage };
 	}
 
-	function createFixture(sessions: readonly (ITestSession & { readonly lastMessage: string })[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings = { needsYou: true, priorities: true }) {
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -71,38 +68,47 @@ suite('SessionInboxDecisionsService', () => {
 		}, { [SESSIONS_LIST_INBOX_ENABLED_SETTING]: true });
 		const telemetry = new TestExperimentTriggerTelemetryService();
 		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
-		const models = new Map(sessions.map(({ session, lastMessage }) => [
-			session.mainChat.get().resource.toString(),
-			upcastPartial<IChatModel>({
+		const getModel = (resource: URI) => {
+			const session = sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString());
+			const lastMessage = session?.lastMessage;
+			return lastMessage === undefined ? undefined : upcastPartial<IChatModel>({
 				getRequests: () => [upcastPartial<IChatRequestModel>({
 					response: upcastPartial<IChatResponseModel>({ response: upcastPartial<IResponse>({ getFinalResponse: () => lastMessage }) }),
 				})],
-			}),
-		]));
+			});
+		};
+		const file = { text: inboxFile };
+		const fileChanged = store.add(new Emitter<FileChangesEvent>());
 		const requests = observableValue<readonly IAgentDecisionsRequest[]>('requests', []);
 		const service = store.add(new SessionInboxDecisionsService(
 			upcastPartial<IAgentHostService>({ askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); } }),
 			upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event, getSessions: () => sessions.map(({ session }) => session) }),
 			upcastPartial<ISessionAttentionService>({ sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map()) }),
 			upcastPartial<ISessionsListModelService>({ getInboxState: () => undefined }),
-			upcastPartial<IChatService>({ getSession: (resource: URI) => models.get(resource.toString()) }),
+			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: async () => undefined }),
 			upcastPartial<IFileService>({
 				readFile: async () => {
-					if (inboxFile === undefined) {
+					if (file.text === undefined) {
 						throw new Error('not found');
 					}
-					return upcastPartial<IFileContent>({ value: VSBuffer.fromString(inboxFile) });
+					return upcastPartial<IFileContent>({ value: VSBuffer.fromString(file.text) });
 				},
-				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: Event.None, dispose: () => { } }),
+				createWatcher: () => upcastPartial<IFileSystemWatcher>({ onDidChange: fileChanged.event, dispose: () => { } }),
 			}),
-			upcastPartial<IPathService>({ userHome }),
+			upcastPartial<ICopilotHomeService>({ home: URI.file('/home/.copilot') }),
 			store.add(new InMemoryStorageService()),
 			new NullLogService(),
 			telemetry,
 			upcastPartial<IChatEntitlementService>({ sentimentObs: observableValue('sentiment', {}) }),
 			configuration,
 		));
-		return { service, requests, sessionsChanged, telemetry };
+		return {
+			service, requests, sessionsChanged, telemetry,
+			setInboxFile(text: string | undefined) {
+				file.text = text;
+				fileChanged.fire(upcastPartial<FileChangesEvent>({ affects: () => true }));
+			},
+		};
 	}
 
 	test('asks once per finished session and activity, with inbox.md priorities, and raises confident answers', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -204,4 +210,41 @@ suite('SessionInboxDecisionsService', () => {
 			strict: ['matchedInput', 'matchedLater', 'input', 'failingCi'],
 		});
 	});
+
+	test('keeps answers while only last-turn timing hydrates, and drops a match once its priority leaves inbox.md', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const session = createSession('a', 'Home and End now work in trees.');
+		const fixture = createFixture([session], '## Keyboard navigation', async () => ({
+			model: 'm',
+			answers: [{ kind: 'choice', name: 'focusArea', value: '0', tied: false, confidence: 0.9, probabilities: [] }],
+		}), { needsYou: false, priorities: true });
+		await waitForState(fixture.service.decisions, decisions => decisions.get('a')?.focusArea !== undefined);
+
+		session.lastTurnEnd.set(new Date(50), undefined);
+		fixture.sessionsChanged.fire({ added: [], removed: [], changed: [session.session] });
+		await timeout(1_000);
+		const afterHydration = { decision: fixture.service.decisions.get().get('a'), asked: fixture.requests.get().length };
+
+		fixture.setInboxFile('Just notes now');
+		await waitForState(fixture.service.hasPriorities, hasPriorities => hasPriorities === false);
+
+		assert.deepStrictEqual({ afterHydration, afterRemoval: fixture.service.decisions.get().get('a'), asked: fixture.requests.get().length }, {
+			afterHydration: { decision: { needsYou: false, focusArea: 'Keyboard navigation' }, asked: 1 },
+			afterRemoval: { needsYou: false },
+			asked: 1,
+		});
+	}));
+
+	test('skips a session whose history cannot load without holding up the others, and asks about it later', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const broken = createSession('broken', undefined);
+		broken.updatedAt.set(new Date(200), undefined);
+		const fixture = createFixture([broken, createSession('ok', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }));
+		await waitForState(fixture.service.decisions, decisions => decisions.has('ok'));
+		const meanwhile = [...fixture.service.decisions.get().keys()];
+
+		broken.lastMessage = 'Should I continue?';
+		await waitForState(fixture.service.decisions, decisions => decisions.has('broken'));
+
+		assert.deepStrictEqual({ meanwhile, asked: fixture.requests.get().length }, { meanwhile: ['ok'], asked: 2 });
+	}));
 });

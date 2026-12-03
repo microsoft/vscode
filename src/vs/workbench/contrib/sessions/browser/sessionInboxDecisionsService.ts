@@ -8,8 +8,8 @@ import { cancelOnDispose, CancellationToken } from '../../../../base/common/canc
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { hash } from '../../../../base/common/hash.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, IReader, IReaderWithStore, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
-import { dirname, joinPath } from '../../../../base/common/resources.js';
+import { autorun, derived, IObservable, IReader, IReaderWithStore, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { dirname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { agentDecisionErrorData } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
@@ -22,15 +22,15 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
-import { IPathService } from '../../../services/path/common/pathService.js';
+import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
 import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IChatService } from '../../chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../chat/common/constants.js';
 import { IChatModel } from '../../chat/common/model/chatModel.js';
 import { ISessionAttentionService, InboxNotificationPriority } from '../common/sessionAttentionService.js';
 import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../common/sessionConfig.js';
-import { getSessionInboxActivity, getSessionInboxPriority } from '../common/sessionInbox.js';
-import { buildInboxDecisionsRequest, IInboxDecisionQuestions, IInboxFocusArea, ISessionInboxDecision, ISessionInboxDecisionsService, parseInboxFocusAreas, readInboxDecision } from '../common/sessionInboxDecisions.js';
+import { getSessionInboxActivity, getSessionInboxPriority, isSameSessionInboxActivity } from '../common/sessionInbox.js';
+import { buildInboxDecisionsRequest, getInboxPrioritiesFile, IInboxDecisionQuestions, IInboxFocusArea, ISessionInboxDecision, ISessionInboxDecisionsService, parseInboxFocusAreas, readInboxDecision } from '../common/sessionInboxDecisions.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { ISessionsListModelService } from './sessionsListModelService.js';
 
@@ -39,8 +39,10 @@ const MAX_STORED_ANSWERS = 200;
 /** Only the most recently updated sessions are asked about, so a long history doesn't load every chat. */
 const MAX_CANDIDATES = 30;
 const DEFAULT_RETRY_MS = 5 * 60_000;
+/** How long a session whose chat history could not load waits before it is asked about again; others are asked meanwhile. */
+const HISTORY_RETRY_MS = 60_000;
 const MIN_RETRY_MS = 1_000;
-const INBOX_FILE_NAME = 'inbox.md';
+const PRIORITIES_HINT_DISMISSED_STORAGE_KEY = 'sessions.inboxDecisions.prioritiesHintDismissed';
 const INBOX_FILE_MAX_BYTES = 32 * 1024;
 
 interface IStoredAnswer extends ISessionInboxDecision {
@@ -74,6 +76,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	declare readonly _serviceBrand: undefined;
 
 	readonly decisions: IObservable<ReadonlyMap<string, ISessionInboxDecision>>;
+	readonly hasPriorities: IObservable<boolean | undefined>;
+	readonly prioritiesHintDismissed: IObservable<boolean>;
 
 	private readonly _answers = observableValue<ReadonlyMap<string, IStoredAnswer>>(this, new Map());
 	/** Undefined until `inbox.md` has been read, so sessions are not asked about twice at startup. */
@@ -81,6 +85,10 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	private readonly _asking = observableValue<string | undefined>(this, undefined);
 	private readonly _paused = observableValue(this, false);
 	private readonly _resume = this._register(new MutableDisposable());
+	/** When each session whose chat history could not load may be asked about again. */
+	private readonly _historyRetries = observableValue<ReadonlyMap<string, number>>(this, new Map());
+	private readonly _historyRetryTimers = this._register(new DisposableStore());
+	private readonly _historyRetryDue = observableSignal(this);
 	private readonly _token = cancelOnDispose(this._store);
 
 	constructor(
@@ -90,7 +98,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		@ISessionsListModelService private readonly sessionsListModelService: ISessionsListModelService,
 		@IChatService private readonly chatService: IChatService,
 		@IFileService private readonly fileService: IFileService,
-		@IPathService private readonly pathService: IPathService,
+		@ICopilotHomeService private readonly copilotHomeService: ICopilotHomeService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ILogService private readonly logService: ILogService,
 		@ITelemetryService telemetryService: ITelemetryService,
@@ -99,6 +107,19 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	) {
 		super();
 		this._answers.set(this.loadAnswers(), undefined);
+		// Another window of the profile stored answers: take them, so this window doesn't ask about the same sessions again.
+		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, ANSWERS_STORAGE_KEY, this._store)(event => {
+			if (event.external) {
+				this._answers.set(new Map([...this._answers.get(), ...this.loadAnswers()]), undefined);
+			}
+		}));
+		this.hasPriorities = derived(this, reader => {
+			const focus = this._focusAreas.read(reader);
+			return focus && focus.areas.length > 0;
+		});
+		this.prioritiesHintDismissed = observableFromEvent(this,
+			this.storageService.onDidChangeValue(StorageScope.PROFILE, PRIORITIES_HINT_DISMISSED_STORAGE_KEY, this._store),
+			() => this.storageService.getBoolean(PRIORITIES_HINT_DISMISSED_STORAGE_KEY, StorageScope.PROFILE, false));
 		const inboxEnabled = observableConfigValue(SESSIONS_LIST_INBOX_ENABLED_SETTING, false, configurationService);
 		const needsYouEnabled = observableConfigValue(SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING, false, configurationService);
 		const prioritiesEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false, configurationService);
@@ -121,15 +142,16 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this.decisions = derived(this, reader => {
 			const answers = this._answers.read(reader);
 			const needsYou = needsYouEnabled.read(reader);
-			const priorities = prioritiesEnabled.read(reader);
+			// A match counts only while its priority is still listed, so removing one from inbox.md takes effect at once.
+			const listed = prioritiesEnabled.read(reader) ? new Set(this._focusAreas.read(reader)?.areas.map(area => area.name)) : new Set<string>();
 			const result = new Map<string, ISessionInboxDecision>();
 			for (const { session, canNeedYou } of candidates.read(reader)) {
 				// A changed question keeps the previous answer until the new one arrives, so rows don't jump twice.
 				const answer = answers.get(session.sessionId);
-				if (answer && answer.activity === getSessionInboxActivity(session, reader)) {
+				if (answer && isSameSessionInboxActivity(answer.activity, getSessionInboxActivity(session, reader))) {
 					result.set(session.sessionId, {
 						needsYou: needsYou && canNeedYou && answer.needsYou,
-						...(priorities && answer.focusArea !== undefined ? { focusArea: answer.focusArea } : {}),
+						...(answer.focusArea !== undefined && listed.has(answer.focusArea) ? { focusArea: answer.focusArea } : {}),
 					});
 				}
 			}
@@ -152,13 +174,14 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this._paused.set(false, undefined);
 		}));
 
-		// A session that could be asked about is where the arms differ: only the treatment asks.
+		// A session that could be asked about is where the arms differ: only the treatment asks. The priorities trigger doesn't
+		// wait for the user to write priorities, because the treatment invites them to.
 		this._register(autorun(reader => {
 			const current = candidates.read(reader);
 			if (current.some(candidate => candidate.canNeedYou)) {
 				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_INBOX_NEEDS_YOU_SETTING);
 			}
-			if (current.length && this._focusAreas.read(reader)?.areas.length) {
+			if (current.length) {
 				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_INBOX_PRIORITIES_SETTING);
 			}
 		}));
@@ -174,14 +197,17 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			const askNeedsYou = needsYouEnabled.read(reader);
 			const areas = prioritiesEnabled.read(reader) ? focus.areas : [];
 			const answers = this._answers.read(reader);
+			this._historyRetryDue.read(reader);
+			const historyRetries = this._historyRetries.read(reader);
+			const now = Date.now();
 			for (const { session, canNeedYou } of candidates.read(reader)) {
 				const questions: IInboxDecisionQuestions = { needsYou: askNeedsYou && canNeedYou, areas };
-				if (!questions.needsYou && !areas.length) {
+				if ((!questions.needsYou && !areas.length) || (historyRetries.get(session.sessionId) ?? 0) > now) {
 					continue;
 				}
 				const activity = getSessionInboxActivity(session, reader);
 				const answer = answers.get(session.sessionId);
-				if (!answer || answer.activity !== activity || (questions.needsYou && !answer.askedNeedsYou) || (areas.length && answer.areas !== focus.key)) {
+				if (!answer || !isSameSessionInboxActivity(answer.activity, activity) || (questions.needsYou && !answer.askedNeedsYou) || (areas.length && answer.areas !== focus.key)) {
 					void this.ask(session, activity, questions, areas.length ? focus.key : '');
 					return;
 				}
@@ -207,7 +233,16 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		this._asking.set(session.sessionId, undefined);
 		const asked = { activity, askedNeedsYou: questions.needsYou, areas };
 		try {
-			const lastMessage = await this.readLastMessage(session);
+			let lastMessage: string | undefined;
+			try {
+				lastMessage = await this.readLastMessage(session);
+			} catch (error) {
+				if (!this._store.isDisposed && !isCancellationError(error)) {
+					this.retryHistoryLater(session.sessionId, error);
+				}
+				return;
+			}
+			this.clearHistoryRetry(session.sessionId);
 			const request = lastMessage ? buildInboxDecisionsRequest({ title: session.title.get(), lastMessage }, questions) : undefined;
 			if (!request) {
 				this.setAnswer(session.sessionId, { ...asked, needsYou: false });
@@ -243,40 +278,43 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			return getLastMessage(loaded);
 		}
 		const reference = await this.chatService.acquireOrLoadSession(resource, ChatAgentLocation.Chat, this._token, 'SessionInboxDecisionsService');
+		if (!reference) {
+			throw new Error(`No chat history for ${resource.toString()}`);
+		}
 		try {
-			return reference && getLastMessage(reference.object);
+			return getLastMessage(reference.object);
 		} finally {
-			reference?.dispose();
+			reference.dispose();
 		}
 	}
 
-	/** Reads `~/.copilot/inbox.md` now and whenever it changes, until the reader's store is disposed. */
+	/** Skips a session whose chat history could not load for a while, without holding up the others. */
+	private retryHistoryLater(sessionId: string, error: unknown): void {
+		this.logService.trace(`[SessionInboxDecisions] Retrying ${sessionId} in ${HISTORY_RETRY_MS}ms: ${error instanceof Error ? error.message : String(error)}`);
+		this._historyRetries.set(new Map([...this._historyRetries.get(), [sessionId, Date.now() + HISTORY_RETRY_MS]]), undefined);
+		this._historyRetryTimers.add(disposableTimeout(() => this._historyRetryDue.trigger(undefined), HISTORY_RETRY_MS));
+	}
+
+	private clearHistoryRetry(sessionId: string): void {
+		if (this._historyRetries.get().has(sessionId)) {
+			const retries = new Map(this._historyRetries.get());
+			retries.delete(sessionId);
+			this._historyRetries.set(retries, undefined);
+		}
+	}
+
+	/** Reads the user's `inbox.md` now and whenever it changes, until the reader's store is disposed. */
 	private watchInboxFile(reader: IReaderWithStore): void {
 		const store = reader.store.add(new DisposableStore());
 		const token = cancelOnDispose(store);
-		void (async () => {
-			let home: URI | undefined;
-			try {
-				home = await this.pathService.userHome();
-			} catch (error) {
-				this.logService.trace(`[SessionInboxDecisions] Could not resolve the user home: ${error instanceof Error ? error.message : String(error)}`);
+		const file = getInboxPrioritiesFile(this.copilotHomeService.home);
+		const watcher = store.add(this.fileService.createWatcher(dirname(file), { recursive: false, excludes: [] }));
+		store.add(watcher.onDidChange(event => {
+			if (event.affects(file)) {
+				void this.readFocusAreas(file, token);
 			}
-			if (token.isCancellationRequested) {
-				return;
-			}
-			if (!home) {
-				this._focusAreas.set({ areas: [], key: '' }, undefined);
-				return;
-			}
-			const file = joinPath(home, '.copilot', INBOX_FILE_NAME);
-			const watcher = store.add(this.fileService.createWatcher(dirname(file), { recursive: false, excludes: [] }));
-			store.add(watcher.onDidChange(event => {
-				if (event.affects(file)) {
-					void this.readFocusAreas(file, token);
-				}
-			}));
-			await this.readFocusAreas(file, token);
-		})();
+		}));
+		void this.readFocusAreas(file, token);
 	}
 
 	private async readFocusAreas(file: URI, token: CancellationToken): Promise<void> {
@@ -298,8 +336,13 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		}
 	}
 
+	dismissPrioritiesHint(): void {
+		this.storageService.store(PRIORITIES_HINT_DISMISSED_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
+	}
+
 	private setAnswer(sessionId: string, answer: IStoredAnswer): void {
-		const answers = new Map(this._answers.get());
+		// Keeps what other windows of the profile stored since this one last read them.
+		const answers = new Map([...this.loadAnswers(), ...this._answers.get()]);
 		answers.delete(sessionId);
 		answers.set(sessionId, answer);
 		for (const key of answers.keys()) {

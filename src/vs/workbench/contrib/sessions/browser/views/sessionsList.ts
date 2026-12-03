@@ -39,7 +39,7 @@ import { IContextKey, IContextKeyService } from '../../../../../platform/context
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { SessionProviderIdContext, SessionSupportsDeleteContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionHasWebUrlContext, SessionTypeContext, IsPhoneLayoutContext, IsQuickChatSessionContext, SessionIsArchivedContext, SessionIsReadContext, SessionHasPullRequestContext, SessionItemIsHighPriorityContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -53,7 +53,7 @@ import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
+import { logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
@@ -725,6 +725,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	private readonly _mainWindowShown: IObservable<IShownChat | undefined>;
 	private readonly _workspacesEnabled: IObservable<boolean>;
 	private readonly _inboxMode = observableValue(this, false);
+	private readonly _inboxPrioritiesHint: IObservable<boolean>;
 	private readonly _inboxHighPriorityIds: IObservable<ReadonlySet<string> | undefined>;
 
 	constructor(
@@ -865,6 +866,17 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._inboxHighPriorityIds = derived(this, reader => this._inboxMode.read(reader) && highPriorityEnabled.read(reader)
 			? this._sessionsListModelService.highPrioritySessionIds.read(reader) : undefined);
 		this._register(runOnChange(this._inboxHighPriorityIds, () => this.scheduleListUpdate()));
+		const prioritiesEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false, this.configurationService);
+		const prioritiesHintEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, false, this.configurationService);
+		this._inboxPrioritiesHint = derived(this, reader => {
+			if (!this._inboxMode.read(reader) || !prioritiesEnabled.read(reader) || this.sessionInboxDecisionsService.hasPriorities.read(reader) !== false) {
+				return false;
+			}
+			// Where the hint would show, whatever its setting and whether the user hid it, which only the treatment can do.
+			logUnconfiguredSettingExperimentTrigger(this.telemetryService, this.configurationService, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING);
+			return prioritiesHintEnabled.read(reader) && !this.sessionInboxDecisionsService.prioritiesHintDismissed.read(reader);
+		});
+		this._register(runOnChange(this._inboxPrioritiesHint, () => this.scheduleListUpdate()));
 		const rowConfig: ISessionRowConfig = {
 			highPrioritySessionIds: this._inboxHighPriorityIds,
 			grouping: this.options.grouping,
@@ -938,7 +950,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 		const showMoreRenderer = new SessionShowMoreRenderer(element => this.getRowGroupDepth(element));
 		this.showMoreRenderer = showMoreRenderer;
-		const placeholderRenderer = new SessionPlaceholderRenderer(hoverService, element => this.getRowGroupDepth(element));
+		const placeholderRenderer = new SessionPlaceholderRenderer(hoverService, element => this.getRowGroupDepth(element), id => this.commandService.executeCommand(id));
 		const chatRenderer = instantiationService.createInstance(SessionChatItemRenderer, rowConfig, {
 			onDidDoubleClickRename: item => this.preservePendingOpenFocus(item.session, item.chat),
 			onDidFinishRename: () => this.tree.domFocus(),
@@ -1435,6 +1447,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 				return;
 			}
 			if (isSessionPlaceholder(element)) {
+				if (element.command) {
+					await this.commandService.executeCommand(element.command);
+				}
 				return;
 			}
 			if (isSessionChatItem(element)) {
@@ -1946,6 +1961,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			getProviderEnvironmentId: providerId => this._sessionsProvidersService.getProvider(providerId)?.environment.id,
 			inboxAttention: this.sessionAttentionService.sessionAttention.get(),
 			inboxDecisions: this.sessionInboxDecisionsService.decisions.get(),
+			inboxPrioritiesHint: this._inboxPrioritiesHint.get(),
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
 			highPrioritySessionIds: this._inboxHighPriorityIds.get(),

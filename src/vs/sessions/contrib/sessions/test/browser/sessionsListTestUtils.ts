@@ -608,6 +608,8 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 	});
 	instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 		override readonly decisions = constObservable(new Map());
+		override readonly hasPriorities = constObservable(undefined);
+		override readonly prioritiesHintDismissed = constObservable(false);
 	});
 	instantiationService.stub(ISessionsWindowUsageService, new class extends mock<ISessionsWindowUsageService>() {
 		override readonly hadPriorWindowOpen = true;

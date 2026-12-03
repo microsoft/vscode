@@ -863,6 +863,8 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 			}());
 			reg.defineInstance(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 				override readonly decisions = constObservable(new Map());
+				override readonly hasPriorities = constObservable(undefined);
+				override readonly prioritiesHintDismissed = constObservable(false);
 			}());
 		},
 	});

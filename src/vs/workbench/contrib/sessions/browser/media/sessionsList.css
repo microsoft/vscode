@@ -1605,6 +1605,16 @@
 	}
 }
 
+/* A placeholder that invites an action, such as the Inbox priorities hint. */
+.session-placeholder.actionable {
+	cursor: pointer;
+
+	.session-placeholder-label {
+		color: var(--vscode-textLink-foreground);
+		opacity: 1;
+	}
+}
+
 /* Folders show-more/show-less: align with workspace section headers. */
 .session-show-more.session-show-more-folders {
 	justify-content: flex-start;

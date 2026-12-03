@@ -31,6 +31,7 @@ suite('SessionInboxDecisions', () => {
 			].join('\n')),
 			flat: parseInboxFocusAreas('# One\n# Two\ntext'),
 			none: parseInboxFocusAreas('Just some notes\n- a bullet'),
+			commented: parseInboxFocusAreas('<!--\nGuidance\n\n## Example\n-->\n\n## Real\nDetails <!-- hidden --> kept'),
 		}, {
 			titled: [
 				{ name: 'Keyboard navigation', description: 'Ship arrow-key support in the sessions list.\n### Details\nAlso Home and End.' },
@@ -38,6 +39,7 @@ suite('SessionInboxDecisions', () => {
 			],
 			flat: [{ name: 'One', description: '' }, { name: 'Two', description: 'text' }],
 			none: [],
+			commented: [{ name: 'Real', description: 'Details  kept' }],
 		});
 	});
 

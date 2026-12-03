@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IObservable } from '../../../../base/common/observable.js';
+import { joinPath } from '../../../../base/common/resources.js';
+import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../../../../platform/agentHost/common/agentDecisions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -22,6 +24,20 @@ export interface ISessionInboxDecisionsService {
 	readonly _serviceBrand: undefined;
 	/** Answers by session id, only for sessions whose activity has not changed since they were asked about. */
 	readonly decisions: IObservable<ReadonlyMap<string, ISessionInboxDecision>>;
+	/** Whether the user's `inbox.md` lists any priorities; `undefined` until it has been read, or while Inbox is off. */
+	readonly hasPriorities: IObservable<boolean | undefined>;
+	/** Whether the user dismissed the Inbox hint that invites them to write their priorities, or acted on it. */
+	readonly prioritiesHintDismissed: IObservable<boolean>;
+	dismissPrioritiesHint(): void;
+}
+
+/** Opens the user's `inbox.md`, creating it with an example first when it doesn't exist. */
+export const EDIT_INBOX_PRIORITIES_COMMAND_ID = 'sessions.inbox.editPriorities';
+export const HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID = 'sessions.inbox.hidePrioritiesHint';
+
+/** The file whose headings are the user's Inbox priorities, in the local Copilot home (`~/.copilot` or `COPILOT_HOME`). */
+export function getInboxPrioritiesFile(copilotHome: URI): URI {
+	return joinPath(copilotHome, 'inbox.md');
 }
 
 /** Why a decision moved the session up, for its hover and accessible label. */
@@ -53,10 +69,11 @@ const MAX_FOCUS_AREA_DESCRIPTION_LENGTH = 500;
 
 /**
  * Reads the priorities of an `inbox.md` file: each heading is a priority, and the text under it, including deeper
- * headings, describes it. A single top-level heading above deeper ones titles the file rather than naming a priority.
+ * headings, describes it. HTML comments are ignored. A single top-level heading above deeper ones titles the file rather than naming a priority.
  */
 export function parseInboxFocusAreas(text: string): IInboxFocusArea[] {
-	const lines = text.split(/\r?\n/);
+	// HTML comments hold guidance, such as the example of a new file, rather than priorities.
+	const lines = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/);
 	const headings: { readonly line: number; readonly level: number; readonly name: string }[] = [];
 	let fence: string | undefined;
 	for (let i = 0; i < lines.length; i++) {
