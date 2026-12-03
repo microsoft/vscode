@@ -68,10 +68,10 @@ export class WelcomeSignInCard extends Disposable {
 
 /**
  * Leading AI models that GitHub Copilot offers, which the models cards name. They are product names without a version, so
- * that they stay true across releases, and aren't translated. Non-breaking spaces keep each name on one line.
+ * that they stay true across releases, and aren't translated. Non-breaking spaces keep each name on one line. The build
+ * evaluates each `localize` key on its own, so every call repeats its translator comment inline.
  */
 const FEATURED_MODELS = ['GPT\u00a0Astra', 'Claude\u00a0Opus', 'Gemini\u00a0Neon'] as const;
-const FEATURED_MODELS_COMMENT = ['{0}, {1} and {2} are names of AI models, such as GPT Astra, Claude Opus and Gemini Neon, and are not translated.'];
 
 type WelcomeSignInBenefit = readonly [ThemeIcon, string];
 
@@ -101,7 +101,7 @@ function getWelcomeSignInCardText(style: WelcomeSignInCardStyle): WelcomeSignInC
 		case WelcomeSignInStyle.CompactCard:
 			return { summary: localize('welcomeSignIn.compact', "Sign in with GitHub to use GitHub Copilot and work with your pull requests, issues and repositories.") };
 		case WelcomeSignInStyle.CompactModelsCard:
-			return { summary: localize({ key: 'welcomeSignIn.compactModels', comment: FEATURED_MODELS_COMMENT }, "Sign in with GitHub to use GitHub Copilot with {0}, {1}, {2} and more.", ...FEATURED_MODELS) };
+			return { summary: localize({ key: 'welcomeSignIn.compactModels', comment: ['{0}, {1} and {2} are names of AI models, such as GPT Astra, Claude Opus and Gemini Neon, and are not translated.'] }, "Sign in with GitHub to use GitHub Copilot with {0}, {1}, {2} and more.", ...FEATURED_MODELS) };
 		case WelcomeSignInStyle.CopilotCard:
 		case WelcomeSignInStyle.CopilotModelsCard:
 			return {
@@ -109,7 +109,7 @@ function getWelcomeSignInCardText(style: WelcomeSignInCardStyle): WelcomeSignInC
 				benefits: [
 					style === WelcomeSignInStyle.CopilotCard
 						? [Codicon.copilotCompact, localize('welcomeSignIn.copilot.free', "Try the free GitHub Copilot features")]
-						: [Codicon.sparkleCompact, localize({ key: 'welcomeSignIn.copilotModels.models', comment: FEATURED_MODELS_COMMENT }, "Pick from {0}, {1}, {2} and more", ...FEATURED_MODELS)],
+						: [Codicon.sparkleCompact, localize({ key: 'welcomeSignIn.copilotModels.models', comment: ['{0}, {1} and {2} are names of AI models, such as GPT Astra, Claude Opus and Gemini Neon, and are not translated.'] }, "Pick from {0}, {1}, {2} and more", ...FEATURED_MODELS)],
 					getHandOffTasksBenefit(),
 					[Codicon.windowCompact, localize('welcomeSignIn.copilot.agentsWindow', "Run several agents at once in the new Agents window")],
 				],
@@ -143,5 +143,5 @@ function getHandOffTasksBenefit(): WelcomeSignInBenefit {
 }
 
 function getChatWithModelsText(): string {
-	return localize({ key: 'welcomeSignIn.models.chat', comment: FEATURED_MODELS_COMMENT }, "Chat with {0}, {1}, {2} and more", ...FEATURED_MODELS);
+	return localize({ key: 'welcomeSignIn.models.chat', comment: ['{0}, {1} and {2} are names of AI models, such as GPT Astra, Claude Opus and Gemini Neon, and are not translated.'] }, "Chat with {0}, {1}, {2} and more", ...FEATURED_MODELS);
 }
