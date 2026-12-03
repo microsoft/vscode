@@ -14917,7 +14917,6 @@ export class CopilotAgentSession extends Disposable {
 		if (turn) {
 			turn.interactionIds.add(interactionId);
 			this.turnInteractionCorrelation.record(turn.id, interactionId);
-			this._nextActionPrediction?.recordTurn(interactionId, turn.id);
 		}
 	}
 

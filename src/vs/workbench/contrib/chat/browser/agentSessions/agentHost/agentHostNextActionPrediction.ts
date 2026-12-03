@@ -50,7 +50,7 @@ const norm = (s: string) => s.replace(/\s+/g, ' ').trimStart().toLowerCase();
  */
 export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInputSuggestion {
 	if (!s.answers) {
-		return { id: s.id, ...(s.forTurnId ? { validForTurn: s.forTurnId } : {}), text: s.text };
+		return { id: s.id, text: s.text };
 	}
 	const { request, requestId, fields, questionIds } = s.answers;
 	const one = (f: typeof fields[number] | undefined): IChatInputSuggestionQuestionAnswer => ({

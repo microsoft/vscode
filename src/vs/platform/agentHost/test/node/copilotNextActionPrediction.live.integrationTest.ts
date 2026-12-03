@@ -490,7 +490,6 @@ class LiveHost {
 		let model: string;
 		let a: { chat: URI; context: IAgentChatContext; sdkSessionId: string };
 		let reply: IAgentHostNextActionSuggestion;
-		let replyTurn: string;
 		const outside = {
 			resource: 'vscode-chat-session://local/nap-live-outside',
 			provider: 'chatModel', title: 'Rate limiter for the uploads API', status: 'finished',
@@ -548,15 +547,14 @@ class LiveHost {
 		});
 
 		test('a hand-back reply reaches the bridge, and the newer snapshot wins', async () => {
-			replyTurn = await host.send(a.chat, a.context, 'Say hello in one short sentence. Do not use any tools.');
+			await host.send(a.chat, a.context, 'Say hello in one short sentence. Do not use any tools.');
 			const raw = () => host.agent.observer.changes(a.sdkSessionId);
 			// Presence alone may have brought a `catch_up` reply before the turn: the hand-back's is the one to wait for.
 			reply = await until('a reply at the hand-back', () => host.publishedFor(a.chat).at(-1)?.suggestions.find(s => s.kind === 'reply' && !s.applied && s.text && s.trigger === 'handback'), 120_000,
 				() => `raw changes: ${JSON.stringify(raw().map(c => [c.epoch, c.revision, c.suggestions.map(s => s.kind)]))}\n${host.agent.observer.summary()}`);
 			assert.ok(host.bridged.some(c => c.chat === a.chat.toString() && c.suggestions.some(s => s.id === reply.id)), 'The bridge fired the reply');
-			notes.handbackReply = { id: reply.id, text: reply.text, trigger: reply.trigger, forTurnId: reply.forTurnId, hostTurnId: replyTurn };
+			notes.handbackReply = { id: reply.id, text: reply.text, trigger: reply.trigger };
 			assert.strictEqual(reply.trigger, 'handback');
-			assert.strictEqual(reply.forTurnId, replyTurn, 'The reply names the host\'s turn, mapped from the runtime\'s interaction id');
 
 			// Every publish is at least as new as the one before it, and the last is the runtime's newest.
 			const publishes = host.publishedFor(a.chat);

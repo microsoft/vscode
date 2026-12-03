@@ -312,15 +312,6 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.at(-1)?.target, { requestId: 'rt-1', questionId: 'color' });
 	});
 
-	test('maps a reply\'s turn to the host\'s turn id, else passes it through', async () => {
-		const session = new FakeSession();
-		const { bridge, changed, published } = createBridge(session);
-		bridge.start();
-		bridge.recordTurn('interaction-1', 'turn-1');
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestions: [suggestion('a', { forTurnId: 'interaction-1' }), suggestion('b', { kind: 'steer', forTurnId: 'unknown' })] });
-		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.forTurnId), ['turn-1', 'unknown']);
-	});
-
 	test('an answer waits for its used report, and gives up after a second', async () => {
 		const clock = useFakeTimers();
 		try {

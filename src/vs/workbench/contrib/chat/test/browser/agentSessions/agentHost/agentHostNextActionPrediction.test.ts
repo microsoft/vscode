@@ -34,8 +34,8 @@ suite('AgentHostNextActionPrediction', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('snapshot → nap-seams shapes', () => {
-		test('a plain reply is its text, for its turn', () => {
-			assert.deepStrictEqual(toInputSuggestion(suggestion('r', { forTurnId: 't1' })), { id: 'r', validForTurn: 't1', text: 'text r' });
+		test('a plain reply is its text', () => {
+			assert.deepStrictEqual(toInputSuggestion(suggestion('r')), { id: 'r', text: 'text r' });
 		});
 
 		test('a legacy question\'s reply picks its options and adds its words, and an empty text never shows', () => {

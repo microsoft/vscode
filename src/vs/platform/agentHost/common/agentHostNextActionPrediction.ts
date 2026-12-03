@@ -20,7 +20,6 @@ const suggestionValidator = vObj({
 	id: vString(),
 	kind: vEnum('reply', 'steer'),
 	text: vString(),
-	forTurnId: vOptionalProp(vString()),
 	answers: vOptionalProp(vObj({
 		request: vEnum('user_input', 'elicitation', 'exit_plan_mode'),
 		/** The host's AHP input request id. */

@@ -19,7 +19,7 @@ import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPrediction
 
 // Next Action Prediction from the Copilot runtime (CLIENTS.md 6.4): the only place in the agent host that calls
 // `session.rpc.nextActionPrediction.*`. One bridge per SDK session keeps the session's snapshot, maps the runtime's
-// request and turn ids to the host's, and forwards what the host's clients report; the hub routes the clients' calls
+// request ids to the host's, and forwards what the host's clients report; the hub routes the clients' calls
 // to the bridges by chat.
 
 type NextActionPredictionRpc = CopilotSession['rpc']['nextActionPrediction'];
@@ -223,7 +223,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _used = new Map<string, Promise<unknown>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
 	private readonly _ahpToRuntime = new Map<string, string>();
-	private readonly _turnByInteraction = new Map<string, string>();
 
 	private readonly _presence = new Map<string, IPresenceEntry>();
 	private readonly _inputs = new Map<string, ITrackedInput>();
@@ -323,14 +322,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 
 	private _projectSuggestion(s: NextActionSuggestion): IAgentHostNextActionSuggestion {
 		const link = s.answers && this._runtimeToAhp.get(s.answers.requestId);
-		const turn = s.forTurnId && this._turnByInteraction.get(s.forTurnId);
 		return {
 			id: s.id,
 			kind: s.kind,
 			text: s.text,
 			trigger: s.trigger,
 			createdAt: s.createdAt,
-			...(s.forTurnId ? { forTurnId: turn || s.forTurnId } : {}),
 			...(s.answers ? {
 				answers: {
 					request: s.answers.request,
@@ -366,11 +363,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/** The host's id for a runtime request, if the bridge linked it. */
 	ahpRequestId(runtimeRequestId: string): string | undefined {
 		return this._runtimeToAhp.get(runtimeRequestId)?.ahpId;
-	}
-
-	/** The runtime's `interactionId` of a turn the host knows by `turnId`. */
-	recordTurn(interactionId: string, turnId: string): void {
-		this._turnByInteraction.set(interactionId, turnId);
 	}
 
 	report(r: IAgentHostNextActionPredictionReport): void {
