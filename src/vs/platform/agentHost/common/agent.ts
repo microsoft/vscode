@@ -23,7 +23,7 @@ import type { IAgentChatInputResponseMeta } from './meta/agentChatInputResponseM
 import type { AgentPermissionDecisionSource } from './meta/agentPermissionResponseMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
-import type { AgentHostNextActionPredictionCommandRequest, AgentHostNextActionPredictionCommandResult, AgentHostNextActionPredictionEditDecision, AgentHostNextActionPredictionInput, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionEditDecision, AgentHostNextActionPredictionInput, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -2169,8 +2169,6 @@ export interface IAgentNextActionPrediction {
 	/** The user kept, undid or modified the agent's edits of `uris` in the chat. */
 	reportEditDecision(chat: URI, uris: readonly string[], decision: AgentHostNextActionPredictionEditDecision): void;
 	reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult>;
-	/** Runs one of 0.6.7's commands for the chat's session; undefined when the runtime doesn't serve the chat. */
-	command<R extends AgentHostNextActionPredictionCommandRequest>(chat: URI, request: R): Promise<AgentHostNextActionPredictionCommandResult<R> | undefined>;
 	/** Drops a disconnected client's presence and input. */
 	clientDisconnected(clientId: string): void;
 }

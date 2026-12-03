@@ -14,7 +14,6 @@ import { IAgentHostConnectionsService } from '../../../../../../platform/agentHo
 import { sendsNextActionPredictionClientData, type IAgentHostNextActionActivityEvent, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionPredictionState, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
-import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
@@ -22,7 +21,7 @@ import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IUserActivityCaptureService, type IUserActivityEvent } from '../../../../../services/userActivity/common/userActivityCapture.js';
 import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type ActiveChatSessionHost, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidgetService, type IChatWidget } from '../../chat.js';
-import { agentHostNextActionPredictionRegistry, NextActionPredictionServedContext, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
+import { agentHostNextActionPredictionRegistry, type AgentHostNextActionPredictionSendKind } from './agentHostNextActionPredictionRegistry.js';
 
 // The workbench half of Next Action Prediction from the Copilot runtime (CLIENTS.md 6.6, 6.7): the agent host relays
 // the runtime's snapshot of each chat it serves, and this feeder renders it through the chat's suggestion services
@@ -388,15 +387,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IHostService private readonly _hostService: IHostService,
 		@IUserActivityCaptureService private readonly _activityCapture: IUserActivityCaptureService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
-		@IContextKeyService contextKeyService: IContextKeyService,
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
-		const served = NextActionPredictionServedContext.bindTo(contextKeyService);
-		const updateServed = () => served.set(!!registry.anyServed());
-		this._register(registry.onDidChangeServed(updateServed));
-		this._register(registry.onDidBind(updateServed));
 		this._register(registry.registerAttribution((resource, text, kind) => this.attributionFor(resource, text, kind)));
 		this._register(registry.registerEditDecisions((resource, uris, decision) => {
 			const entry = this._entryForResource(resource);

@@ -16,14 +16,13 @@ import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredic
 import type { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostNextActionPredictionCapabilityMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
-import { MockContextKeyService } from '../../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import type { IUserActivityCaptureService, IUserActivityEvent } from '../../../../../../services/userActivity/common/userActivityCapture.js';
 import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, surfaceFor, toActivityEvent, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
-import { checkNextActionPredictionNow, nextActionPredictionCommandTarget } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
+import { checkNextActionPredictionNow } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import type { IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionObservedInfo, type IChatSessionObserverService } from '../../../../common/sessionObserver/chatSessionObserver.js';
@@ -123,24 +122,6 @@ suite('AgentHostNextActionPrediction', () => {
 			agentHostNextActionPredictionRegistry.setServed(resource, false);
 		}
 		assert.deepStrictEqual(asked, [{ chat: 'ahp-chat:/check-now', request: {} }]);
-	});
-
-	test('0.6.7\'s commands run for the session the focused chat shows when the runtime serves it, else any it serves', () => {
-		const shown = URI.parse('agent-host-copilot:/commands-shown');
-		const other = URI.parse('agent-host-copilot:/commands-other');
-		const connection = upcastPartial<IAgentConnection>({ nextActionPrediction: upcastPartial<NonNullable<IAgentConnection['nextActionPrediction']>>({}) });
-		agentHostNextActionPredictionRegistry.bind(shown, 'ahp-chat:/commands-shown', connection);
-		agentHostNextActionPredictionRegistry.bind(other, 'ahp-chat:/commands-other', connection);
-		try {
-			assert.strictEqual(nextActionPredictionCommandTarget(shown), undefined);
-			agentHostNextActionPredictionRegistry.setServed(other, true);
-			assert.strictEqual(nextActionPredictionCommandTarget(shown)?.chat, 'ahp-chat:/commands-other');
-			agentHostNextActionPredictionRegistry.setServed(shown, true);
-			assert.strictEqual(nextActionPredictionCommandTarget(shown)?.chat, 'ahp-chat:/commands-shown');
-		} finally {
-			agentHostNextActionPredictionRegistry.setServed(shown, false);
-			agentHostNextActionPredictionRegistry.setServed(other, false);
-		}
 	});
 
 	suite('sessions the runtime doesn\'t run', () => {
@@ -262,7 +243,6 @@ suite('AgentHostNextActionPrediction', () => {
 					reportActivity: async () => { },
 					reportSessions: async () => { ownData.sessions++; return { wanted: [] }; },
 					reportEditDecision: async () => { ownData.editDecisions++; },
-					command: async () => undefined,
 				},
 			});
 			const connections = { ambientConnection: connection, findSessionResource: () => resource };
@@ -296,7 +276,6 @@ suite('AgentHostNextActionPrediction', () => {
 						return fn({ get: () => connections });
 					}) as never,
 				}),
-				store.add(new MockContextKeyService()),
 				new NullLogService(),
 			));
 			if (!options.unbound) {

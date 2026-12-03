@@ -7,8 +7,6 @@ import { Emitter } from '../../../../../../base/common/event.js';
 import { toDisposable, type IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import type { URI } from '../../../../../../base/common/uri.js';
-import { localize } from '../../../../../../nls.js';
-import { RawContextKey } from '../../../../../../platform/contextkey/common/contextkey.js';
 import type { AgentHostNextActionPredictionEditDecision } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 
@@ -21,9 +19,6 @@ export interface IAgentHostNextActionPredictionBinding {
 }
 
 export type AgentHostNextActionPredictionSendKind = 'send' | 'steer' | 'queue';
-
-/** Whether the runtime serves Next Action Prediction for a session this window knows: its commands show then. */
-export const NextActionPredictionServedContext = new RawContextKey<boolean>('chatNextActionPredictionServed', false, localize('chatNextActionPredictionServed', "Whether the Copilot runtime serves Next Action Prediction for a session in this window."));
 
 /**
  * What the agent host session handler and the Next Action Prediction feeder share, as a registry so neither depends
@@ -64,17 +59,6 @@ class AgentHostNextActionPredictionRegistry {
 	/** Whether the runtime serves Next Action Prediction for the session, active or not (CLIENTS.md 6.10). */
 	isServed(resource: URI): boolean {
 		return this.served.has(resource);
-	}
-
-	/** A session the runtime serves that a chat here shows, if any. */
-	anyServed(): IAgentHostNextActionPredictionBinding | undefined {
-		for (const [resource] of this.served) {
-			const binding = this.byResource.get(resource);
-			if (binding) {
-				return binding;
-			}
-		}
-		return undefined;
 	}
 
 	setServed(resource: URI, served: boolean): void {

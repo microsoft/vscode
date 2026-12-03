@@ -7,7 +7,7 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction } from '../common/agent.js';
-import type { AgentHostNextActionPredictionCommandRequest, AgentHostNextActionPredictionCommandResult, AgentHostNextActionPredictionEditDecision, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionEditDecision, IAgentHostNextActionActivityEvent, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionPredictionSuggestRequest, IAgentHostNextActionPredictionSuggestResult } from '../common/agentHostNextActionPrediction.js';
 import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
@@ -100,10 +100,6 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 
 	async reportSessions(chat: URI, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
 		return this._forChat(chat)?.nap.reportSessions(chat, request) ?? { wanted: [] };
-	}
-
-	async command<R extends AgentHostNextActionPredictionCommandRequest>(chat: URI, request: R): Promise<AgentHostNextActionPredictionCommandResult<R> | undefined> {
-		return this._forChat(chat)?.nap.command(chat, request);
 	}
 
 	clientDisconnected(clientId: string): void {
