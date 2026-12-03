@@ -58,7 +58,6 @@ import { MOVE_CHAT_TO_SESSION_ACTION_ID, MOVE_SESSION_INTO_SESSION_ACTION_ID, PR
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { NEW_SESSION_GROUP_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import '../../../chatWindow/browser/openChatInWindow.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import { testGridPanes, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import '../../browser/views/sessionsViewActions.js';
 
@@ -540,7 +539,6 @@ suite('Sessions list context menus', () => {
 		const harness = createListHarness(disposables, [session]);
 		const { instantiationService, store } = harness;
 		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
-		await configurationService.setUserConfiguration(CHAT_WINDOWS_ENABLED_SETTING, true);
 		const contextKeyService = store.add(new ContextKeyService(configurationService));
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 		IsSessionsWindowContext.bindTo(contextKeyService).set(true);

@@ -90,6 +90,23 @@ suite('SessionsListModelService', () => {
 		service = disposables.add(instantiationService.createInstance(SessionsListModelService));
 	});
 
+	test('high priority survives triage, identity changes and reload until explicitly removed or deleted', () => {
+		const first = createSession('first');
+		const second = createSession('second');
+		const replacement = createSession('replacement');
+		service.setHighPriority([first, second], true);
+		service.setInboxState([second], 'hold');
+		sessionReplacedEmitter.fire({ from: first, to: replacement });
+		const reloaded = disposables.add(instantiationService.createInstance(SessionsListModelService));
+		const afterReload = [...reloaded.highPrioritySessionIds.get()].sort();
+		reloaded.setHighPriority([second], false);
+		const afterRemoval = [...service.highPrioritySessionIds.get()];
+		sessionDeletedEmitter.fire(replacement);
+		assert.deepStrictEqual([afterReload, afterRemoval, [...service.highPrioritySessionIds.get()]], [
+			['replacement', 'second'], ['replacement'], [],
+		]);
+	});
+
 	test('pin and manual order follow a session replaced by one with another ID, and back', () => {
 		const local = createSession('local');
 		const relay = createSession('relay');

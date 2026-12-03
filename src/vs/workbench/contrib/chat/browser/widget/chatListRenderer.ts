@@ -113,6 +113,7 @@ import { ChatExtensionsContentPart } from './chatContentParts/chatExtensionsCont
 import { ChatMarkdownContentPart, codeblockHasClosingBackticks } from './chatContentParts/chatMarkdownContentPart.js';
 import { ChatMcpServersInteractionContentPart } from './chatContentParts/chatMcpServersInteractionContentPart.js';
 import { getChatNativeComponentsRenderer, IChatNativeComponentsRenderer } from './chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer, IChatWorkPresentationRenderer } from './chatContentParts/chatWorkPresentation.js';
 import { ChatMcpAuthenticationContentPart } from './chatContentParts/chatMcpAuthenticationContentPart.js';
 import { ChatMcpServersStartingContentPart } from './chatContentParts/chatMcpServersStartingContentPart.js';
 import { ChatDisabledClaudeHooksContentPart } from './chatContentParts/chatDisabledClaudeHooksContentPart.js';
@@ -168,6 +169,8 @@ export interface IChatListItemTemplate {
 	renderedHtmlPreviews?: boolean;
 	/** The native components renderer the template was rendered with, if native components were on. */
 	renderedNativeComponents?: IChatNativeComponentsRenderer;
+	/** The work presentation renderer the template was rendered with, if presentations were on. */
+	renderedWorkPresentations?: IChatWorkPresentationRenderer;
 	renderedPersistentProgress?: boolean;
 	renderedStickyProgress?: boolean;
 	/** The persistent progress verbosity the template was rendered with, if persistent progress was on. */
@@ -2030,6 +2033,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.renderedInputRequests = undefined;
 		templateData.renderedHtmlPreviews = undefined;
 		templateData.renderedNativeComponents = undefined;
+		templateData.renderedWorkPresentations = undefined;
 		templateData.renderedPersistentProgress = undefined;
 		templateData.renderedStickyProgress = undefined;
 		templateData.renderedProgressVerbosity = undefined;
@@ -2053,10 +2057,11 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		const renderInputRequests = this.rendererOptions.renderInputRequests !== false;
 		const renderHtmlPreviews = !!this.rendererOptions.renderHtmlPreviews && this.configService.getValue<boolean>(ChatConfiguration.HtmlPreviewEnabled) === true;
 		const nativeComponents = this.rendererOptions.renderNativeComponents ? getChatNativeComponentsRenderer(this.configService) : undefined;
+		const workPresentations = this.rendererOptions.renderNativeComponents ? getChatWorkPresentationRenderer(this.configService) : undefined;
 		const persistentProgress = this.rendererOptions.renderStyle !== 'minimal' && this.isPersistentProgressEnabled();
 		const stickyProgress = this.isStickyProgressEnabled();
 		const progressVerbosity = persistentProgress ? this.getPersistentProgressVerbosity() : undefined;
-		if (templateData.currentElement && (templateData.currentElement.id !== element.id || templateData.renderedReadOnly !== readOnly || templateData.renderedInputRequests !== renderInputRequests || templateData.renderedHtmlPreviews !== renderHtmlPreviews || templateData.renderedNativeComponents !== nativeComponents || templateData.renderedPersistentProgress !== persistentProgress || templateData.renderedStickyProgress !== stickyProgress || templateData.renderedProgressVerbosity !== progressVerbosity)) {
+		if (templateData.currentElement && (templateData.currentElement.id !== element.id || templateData.renderedReadOnly !== readOnly || templateData.renderedInputRequests !== renderInputRequests || templateData.renderedHtmlPreviews !== renderHtmlPreviews || templateData.renderedNativeComponents !== nativeComponents || templateData.renderedWorkPresentations !== workPresentations || templateData.renderedPersistentProgress !== persistentProgress || templateData.renderedStickyProgress !== stickyProgress || templateData.renderedProgressVerbosity !== progressVerbosity)) {
 			this.traceLayout('renderChatTreeItem', () => `Rendering a different element or presentation state into the template, index=${index}`, index);
 			const mappedTemplateData = this.templateDataByRequestId.get(templateData.currentElement.id);
 			if (mappedTemplateData && (mappedTemplateData.currentElement?.id !== templateData.currentElement.id)) {
@@ -2071,6 +2076,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.renderedInputRequests = renderInputRequests;
 		templateData.renderedHtmlPreviews = renderHtmlPreviews;
 		templateData.renderedNativeComponents = nativeComponents;
+		templateData.renderedWorkPresentations = workPresentations;
 		templateData.renderedPersistentProgress = persistentProgress;
 		templateData.renderedStickyProgress = stickyProgress;
 		templateData.renderedProgressVerbosity = progressVerbosity;
@@ -6592,6 +6598,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			codeBlockRenderOptions: this.rendererOptions.codeBlockRenderOptions,
 			renderHtmlPreviews: templateData.renderedHtmlPreviews,
 			nativeComponents: templateData.renderedNativeComponents,
+			workPresentations: templateData.renderedWorkPresentations,
 			renderInlineAttachment: isRequestVM(element) ? this.createInlineRequestAttachmentRenderer(element) : undefined,
 		});
 		markdownPart.addDisposable(markdownPart.onDidChangeHeight(() => this.fireItemHeightChange(templateData)));

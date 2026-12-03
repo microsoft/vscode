@@ -180,6 +180,7 @@ import { ChatSessionReviewPreferencesService, IChatSessionReviewPreferencesServi
 import { IAgentSubscription, RootStateSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ITerminalChatService, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
+import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
 import { IAgentHostSessionCreation, IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostSessionWorkingDirectorySynchronizer } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectorySynchronizer.js';
 import { IAgentHostShellInitSynchronizer } from '../../../browser/agentSessions/agentHost/agentHostShellInitSynchronizer.js';
@@ -1281,6 +1282,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 		registerEntry: () => ({ setName() { }, dispose() { } }),
 		...agentHostTerminalServiceOverride,
 	});
+	instantiationService.stub(IAgentHostSandboxRepairService, { createCommandRunner: () => undefined });
 	instantiationService.stub(IAgentHostSessionWorkingDirectoryResolver, {
 		registerResolver: () => toDisposable(() => { }),
 		resolve: sessionResource => workingDirectoryResolver?.resolve(sessionResource),
@@ -9144,24 +9146,49 @@ suite('AgentHostChatContribution', () => {
 			assert.deepStrictEqual(agentHostService.createSessionCalls[0].model, { id: 'gpt-4o' });
 		}));
 
-		test('drops foreign vendor model id (issue #319583)', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			// When a user picks a model in another mode (e.g. the in-extension
-			// `copilotcli` participant), then switches to the agent-host mode,
-			// the stale `${vendor}/${id}` identifier can leak in as
-			// `userSelectedModelId`. The handler must drop it and fall back
-			// to the agent's default model, not forward an unknown id to
-			// `session.create`.
-			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+		test('runs a foreign vendor model only as the host publishes that same model, and never sends a turn without it (issues #319583, #346823)', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			// A stale `${vendor}/${id}` identifier, e.g. one regular chat remembered, can leak in as
+			// `userSelectedModelId`. Falling back to the host's default, or to a model that only shares a
+			// family or name, could run and bill another model.
+			const metadata = (vendor: string, id: string, extra?: Partial<ILanguageModelChatMetadata>) => upcastPartial<ILanguageModelChatMetadata>({ id, name: id, family: id, vendor, ...extra });
+			const languageModels = new Map([
+				['copilot/claude-sonnet-4.6', metadata('copilot', 'claude-sonnet-4.6')],
+				['copilot/gpt-6.1-sol', metadata('copilot', 'gpt-6.1-sol', { family: 'gpt-6.1' })],
+				['copilot/claude-opus-5', metadata('copilot', 'claude-opus-5', { name: 'Claude Opus' })],
+				['openai/claude-sonnet-4.6', metadata('openai', 'claude-sonnet-4.6', { isBYOK: true })],
+				['openrouter/nova-micro', metadata('openrouter', 'nova-micro', { isBYOK: true })],
+				['agent-host-copilot:claude-fable-5', metadata('agent-host-copilot', 'claude-fable-5', { name: 'Claude Opus' })],
+				['agent-host-copilot:claude-sonnet-4.6', metadata('agent-host-copilot', 'claude-sonnet-4.6')],
+				['agent-host-copilot:gpt-6.1', metadata('agent-host-copilot', 'gpt-6.1')],
+				['agent-host-copilot:openrouter/nova-micro', metadata('agent-host-copilot', 'openrouter/nova-micro', { byokModelIdentifier: 'openrouter/nova-micro' })],
+			]);
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables, { languageModels });
+			const outcomes: Record<string, unknown> = {};
+			for (const [index, userSelectedModelId] of ['copilot/claude-sonnet-4.6', 'openrouter/nova-micro', 'copilot/gpt-6.1-sol', 'copilot/claude-opus-5', 'openai/claude-sonnet-4.6'].entries()) {
+				const created = agentHostService.createSessionCalls.length;
+				const turn = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					message: 'Hi',
+					sessionResource: URI.from({ scheme: 'agent-host-copilot', path: `/new-model-${index}` }),
+					userSelectedModelId,
+				});
+				if (turn.turnId) {
+					turn.fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session: turn.session, turnId: turn.turnId } as ChatAction);
+				}
+				const result = await turn.turnPromise;
+				outcomes[userSelectedModelId] = { createdWith: agentHostService.createSessionCalls.slice(created).map(call => call.model), error: result.errorDetails?.message };
+			}
 
-			const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
-				message: 'Hi',
-				userSelectedModelId: 'copilotcli/claude-sonnet-4.6',
+			const unavailable = { createdWith: [], error: 'The selected model is not available in this session. Choose another model and try again.' };
+			assert.deepStrictEqual(outcomes, {
+				'copilot/claude-sonnet-4.6': { createdWith: [{ id: 'claude-sonnet-4.6' }], error: undefined },
+				'openrouter/nova-micro': { createdWith: [{ id: 'openrouter/nova-micro' }], error: undefined },
+				// Only the family matches a host model.
+				'copilot/gpt-6.1-sol': unavailable,
+				// Only the name matches a host model.
+				'copilot/claude-opus-5': unavailable,
+				// The id matches, but the host model is billed to another account.
+				'openai/claude-sonnet-4.6': unavailable,
 			});
-			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
-			await turnPromise;
-
-			assert.strictEqual(agentHostService.createSessionCalls.length, 1);
-			assert.strictEqual(agentHostService.createSessionCalls[0].model, undefined);
 		}));
 
 		test('does not create backend session eagerly for untitled sessions', async () => {
@@ -21153,10 +21180,10 @@ suite('AgentHostChatContribution', () => {
 			{ name: 'continues a failed BYOK turn', previous: 'my-source/model', state: TurnState.Error, expected: 'my-source/model', prompts: 0 },
 			{ name: 'requires authentication after a hosted turn', previous: 'model', prompts: 1 },
 			{ name: 'does not inherit a BYOK model belonging to another agent', previous: 'my-source/model', peerProvider: 'other', prompts: 1 },
-			{ name: 'does not inherit a BYOK model from a discarded turn', previous: 'my-source/model', rewind: true, prompts: 1 },
+			{ name: 'does not inherit a BYOK model from a discarded turn', previous: 'my-source/model', rewind: true, unsent: /Authentication is required/, prompts: 1 },
 			{ name: 'honors a switch to a hosted model', previous: 'my-source/model', requested: 'agent-host-copilot:model', expected: 'model', prompts: 1 },
 			{ name: 'requires authentication for a removed model', previous: 'removed/model', requested: undefined, expected: undefined, prompts: 1 },
-			{ name: 'requires authentication for an unrecognized explicit selection', previous: 'my-source/model', requested: 'foreign/model', expected: undefined, prompts: 1 },
+			{ name: 'does not replace an unavailable selected model', previous: 'my-source/model', restored: true, requested: 'foreign/model', unsent: /selected model is not available/, prompts: 0 },
 		]) {
 			test(`a follow-up ${scenario.name}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				let prompts = 0;
@@ -21193,10 +21220,11 @@ suite('AgentHostChatContribution', () => {
 						getRequests: () => [...retained, 'req-1'].map(id => upcastPartial<ChatRequestModel>({ id })),
 					}));
 				}
-				if (scenario.rewind) {
+				if (scenario.unsent) {
 					const agent = chatAgentService.registeredAgents.get('agent-host-copilot')!;
-					await assert.rejects(agent.impl.invoke(makeRequest(request), () => { }, [], CancellationToken.None), /Authentication is required/);
-					assert.deepStrictEqual({ prompts, turns: agentHostService.turnActions.length }, { prompts: 1, turns: 0 });
+					const error = await agent.impl.invoke(makeRequest(request), () => { }, [], CancellationToken.None).then(result => result.errorDetails?.message, (error: Error) => error.message);
+					assert.match(error ?? '', scenario.unsent);
+					assert.deepStrictEqual({ prompts, turns: agentHostService.turnActions.length }, { prompts: scenario.prompts, turns: 0 });
 					return;
 				}
 				const { turnPromise, turnId, fire } = scenario.restored

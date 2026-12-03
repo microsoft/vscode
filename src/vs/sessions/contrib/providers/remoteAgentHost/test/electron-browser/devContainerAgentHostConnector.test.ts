@@ -127,7 +127,7 @@ suite('Dev Container Agent Host Connector', () => {
 			const reconnected = store.add(target.transportFactory());
 			assert.ok(isClientTransport(reconnected));
 			await reconnected.connect();
-			const connected = { success: true, cancelled: false, sandboxed: sandboxEnabled, sample: true, remote: false, engine: 'docker', failureStage: undefined, failureCause: undefined };
+			const connected = { success: true, cancelled: false, sandboxed: sandboxEnabled, sample: true, remote: false, engine: 'docker', failureStage: undefined, failureCause: undefined, engineErrorCode: undefined };
 			assert.deepStrictEqual({
 				configs: configs.map(config => ({ resume: config.resume, sandboxEnabled: config.sandboxEnabled, persistUserState: config.persistUserState })),
 				events,
@@ -947,7 +947,7 @@ suite('Dev Container Agent Host Connector', () => {
 					{ eventName: 'vscodeAgents.devContainer/stateVolume', data: { ...unset, stage: 'mount', outcome: 'added', target: 'workspaces' } },
 					{ eventName: 'vscodeAgents.devContainer/stateVolume', data: { ...unset, stage: 'up', outcome: 'failed', reason: 'exitCode', exitCode: 1, errorCause: 'duplicateMount', lifecycleInUp: false } },
 					{ eventName: 'vscodeAgents.devContainer/stateVolume', data: { ...unset, stage: 'link', outcome: 'failed', reason: 'script', step: 'folders', exitCode: 1, target: 'workspaces', movedFolders: 1, skippedFolders: 2, skipReasons: 'mounted,symlink', scriptUser: 'root', capChown: true, capDacReadSearch: false, stateOwner: 'user', capDropChown: false, runtime: 'runc', errorMessage: 'Cannot link user state (exit 1):' } },
-					{ eventName: 'vscodeAgents.devContainer/connect', data: { success: false, cancelled: false, reconnect: false, stateVolume: true, credentialForwarding: true, sandboxed: false, sample: false, remote: false, engine: 'docker', failureStage: 'link', failureCause: 'containerCommand' } },
+					{ eventName: 'vscodeAgents.devContainer/connect', data: { success: false, cancelled: false, reconnect: false, stateVolume: true, credentialForwarding: true, sandboxed: false, sample: false, remote: false, engine: 'docker', failureStage: 'link', failureCause: 'containerCommand', engineErrorCode: undefined } },
 				],
 			});
 		});

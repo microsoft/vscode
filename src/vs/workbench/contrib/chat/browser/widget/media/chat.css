@@ -2831,6 +2831,17 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	-webkit-mask-position: center;
 }
 
+.interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label > .monaco-file-icon {
+	width: var(--vscode-codiconFontSize-compact);
+	height: var(--vscode-codiconFontSize-compact);
+	margin-right: 0;
+	align-self: center;
+	background-size: contain;
+	background-position: center;
+	--file-icon-mask-size: contain;
+	--file-icon-mask-position: center;
+}
+
 .interactive-session .chat-attached-context .chat-attached-context-attachment .monaco-icon-label.predefined-file-icon::before {
 	padding: 0 0 0 2px;
 	align-content: center;

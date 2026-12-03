@@ -359,6 +359,8 @@ export class WorkspacePicker extends Disposable {
 	private _noWorkspaceSelected = false;
 	/** Whether No Workspace is selected without remembering it in the recent workspaces, such as an environment's only choice. */
 	private _noWorkspaceUnpersisted = false;
+	/** Whether No Workspace was picked as an automatic fallback (e.g. instead of pre-selecting an untrusted workspace). */
+	private _noWorkspaceAutomaticFallback = false;
 	private _selectedResolved: IResolvedFolderWorkspace | undefined;
 	private _selectedDevContainerFolderUri: URI | undefined;
 	private _preselectionSource = NewSessionWorkspacePreselectionSource.None;
@@ -1696,6 +1698,7 @@ export class WorkspacePicker extends Disposable {
 		this._pendingRestoredSessionWorkspaceUri = undefined;
 		this._noWorkspaceSelected = false;
 		this._noWorkspaceUnpersisted = false;
+		this._noWorkspaceAutomaticFallback = false;
 		this._preselectionSource = NewSessionWorkspacePreselectionSource.None;
 		this._selectionOrigin = WorkspaceSelectionOrigin.None;
 		if (this._shouldPersistSelection()) {
@@ -1712,12 +1715,21 @@ export class WorkspacePicker extends Disposable {
 			: this.recentWorkspacesService.isNoWorkspaceChecked());
 	}
 
+	isNoWorkspaceUnpersisted(): boolean {
+		return this._noWorkspaceSelected && this._noWorkspaceUnpersisted;
+	}
+
+	isNoWorkspaceAutomaticFallback(): boolean {
+		return this._noWorkspaceSelected && this._noWorkspaceAutomaticFallback;
+	}
+
 	/**
 	 * Selects No Workspace.
 	 * @param persist Whether to remember it as the selection of the recent workspaces, which the main window's composer
 	 *        starts from. Defaults to true.
+	 * @param automaticFallback Whether this selection is an automatic fallback (e.g. skipping an untrusted pre-selected workspace).
 	 */
-	selectNoWorkspace(userSelection = true, persist = true): void {
+	selectNoWorkspace(userSelection = true, persist = true, automaticFallback = false): void {
 		if (userSelection) {
 			this.options.onUserSelection?.();
 		}
@@ -1729,6 +1741,7 @@ export class WorkspacePicker extends Disposable {
 		this._applySelection(undefined);
 		this._noWorkspaceSelected = true;
 		this._noWorkspaceUnpersisted = !persist;
+		this._noWorkspaceAutomaticFallback = automaticFallback && !userSelection;
 		if (persist) {
 			this.recentWorkspacesService.checkNoWorkspace();
 		}
@@ -1794,6 +1807,7 @@ export class WorkspacePicker extends Disposable {
 		this._selectedResolved = resolved;
 		this._noWorkspaceSelected = false;
 		this._noWorkspaceUnpersisted = false;
+		this._noWorkspaceAutomaticFallback = false;
 		this._watchSelectedGitHubInfo();
 		this._preselectionSource = source;
 		this._selectionOrigin = origin;
@@ -1842,6 +1856,7 @@ export class WorkspacePicker extends Disposable {
 		if (resolved) {
 			this._noWorkspaceSelected = false;
 			this._noWorkspaceUnpersisted = false;
+			this._noWorkspaceAutomaticFallback = false;
 		}
 		this._watchSelectedGitHubInfo();
 		this._preselectionSource = resolved ? source : NewSessionWorkspacePreselectionSource.None;

@@ -186,6 +186,7 @@ type DevContainerConnectEvent = {
 	engine: DevContainerEngine;
 	failureStage: DevContainerConnectStage | 'other' | undefined;
 	failureCause: DevContainerConnectFailureCause | undefined;
+	engineErrorCode: string | undefined;
 	durationMs: number;
 };
 
@@ -202,7 +203,8 @@ type DevContainerConnectClassification = {
 	remote: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container runs on a remote Docker host through SSH, Tunnel or WSL.' };
 	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers). The requested engine when it is not available.' };
 	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout, host (connecting to the SSH, Tunnel or WSL host) or other.' };
-	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon, config, lifecycle or feature (recognized in the Dev Container CLI or container engine output), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection, hostNotRunning, hostAuthentication or hostUnsupported (the SSH, Tunnel or WSL host) or other.' };
+	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon (Docker not running, recognized in the Dev Container CLI or container engine output, or WSLc not working, see engineErrorCode), config, lifecycle or feature (recognized in the Dev Container CLI or container engine output), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection, hostNotRunning, hostAuthentication or hostUnsupported (the SSH, Tunnel or WSL host) or other.' };
+	engineErrorCode: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'For a WSLc attempt that failed for an otherwise unknown reason and whose check afterwards found WSLc not working (failureCause daemon): the fixed error code that WSLc printed, e.g., WSLC_E_SESSION_NOT_FOUND, E_UNEXPECTED, a code with its context such as Wsl/Service/ERROR_TIMEOUT or an HRESULT such as 0x80070005; unknown if it printed none, or timeout if it did not answer.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Duration of the attempt in milliseconds. For the initial connection, reaching the host and selecting the container engine only count when they failed.' };
 };
 
@@ -805,6 +807,7 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 				// Hosts without the failure event, e.g., older remote hosts, and failures before the attempt starts report other.
 				failureStage: success || cancelled ? undefined : failures.get(config.connectionId)?.stage ?? 'other',
 				failureCause: success || cancelled ? undefined : failures.get(config.connectionId)?.cause ?? 'other',
+				engineErrorCode: success || cancelled ? undefined : failures.get(config.connectionId)?.engineErrorCode,
 				durationMs: stopWatch.elapsed(),
 			});
 			try {
