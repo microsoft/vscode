@@ -44,14 +44,16 @@ export class ContinueOnPhoneDialog extends Disposable {
 		const slots: { body?: HTMLElement } = {};
 		this._dialog = this._register(new Dialog(
 			layoutService.activeContainer,
-			localize('continueOnPhone.title', "Open on Mobile"),
-			[localize('continueOnPhone.close', "Close")],
+			localize('continueOnPhone.title', "Continue on Mobile"),
+			[],
 			createWorkbenchDialogOptions({
 				type: 'none',
-				cancelId: 0,
 				alignment: DialogContentsAlignment.Vertical,
 				renderBody: container => { slots.body = container; },
 				extraClasses: ['continue-on-phone-dialog'],
+				// Closes with its title bar's close action, Escape or a click outside.
+				disableDefaultAction: true,
+				closeOnClickOutside: true,
 			}, keybindingService, layoutService, hostService),
 		));
 		if (slots.body) {
