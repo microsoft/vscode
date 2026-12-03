@@ -823,7 +823,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 *   the theme explicitly defines a border. `renderLineHighlightOnlyWhenFocus`
 	 *   suppresses both when unfocused.
 	 */
-	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightContent' | 'highlightMargin'> {
+	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightWrappedLines' | 'highlightContent' | 'highlightMargin'> {
 		const theme = this._context.theme;
 		const options = this._context.configuration.options;
 		const selection = this._focused
@@ -857,6 +857,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				options.get(EditorOption.layoutInfo).contentWidth,
 			),
 			highlightLines: this._cursorLines,
+			// `currentLineHighlight.ts` fills a wrapped line's other rows only
+			// when the editor wraps at the viewport.
+			highlightWrappedLines: options.get(EditorOption.layoutInfo).isViewportWrapping,
 			highlightContent,
 			highlightMargin,
 		};
