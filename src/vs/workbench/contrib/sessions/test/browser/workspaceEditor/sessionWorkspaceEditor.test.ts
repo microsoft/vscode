@@ -117,15 +117,16 @@ suite('SessionWorkspaceEditor', () => {
 	function createWidget(target: SessionWorkspaceEditorTarget, pickedFolders: URI[] = [], whenCreated?: Promise<void>, updateError?: Error, whenUpdated?: Promise<void>) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
-		// The hovers the editor sets up, by their target
-		const hovers = new Map<HTMLElement, () => IDelayedHoverOptions>();
+		// The hovers the editor sets up, by their target, with their group: moving within a group skips the hover delay
+		const hovers = new Map<HTMLElement, { readonly options: () => IDelayedHoverOptions; readonly groupId: string | undefined }>();
 		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({
-			setupDelayedHover: (target, options) => {
-				hovers.set(target, typeof options === 'function' ? options : () => options);
+			setupDelayedHover: (target, options, lifecycleOptions) => {
+				hovers.set(target, { options: typeof options === 'function' ? options : () => options, groupId: lifecycleOptions?.groupId });
 				return Disposable.None;
 			},
 		}));
-		const hover = (target: HTMLElement) => hovers.get(target)?.().content;
+		const hover = (target: HTMLElement) => hovers.get(target)?.options().content;
+		const hoverGroup = (target: HTMLElement) => hovers.get(target)?.groupId;
 		const dialogs: IOpenDialogOptions[] = [];
 		instantiationService.stub(IFileDialogService, upcastPartial<IFileDialogService>({ showOpenDialog: async options => { dialogs.push(options); return pickedFolders; } }));
 		const calls: string[] = [];
@@ -202,7 +203,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService, hover };
+		return { container, widget, calls, errors, notices, state, typeName, button, setWorkspace, dialogs, instantiationService, hover, hoverGroup };
 	}
 
 	test('the draft names a new workspace after its default folder until the user names it, and diffs what changed', () => {
@@ -667,7 +668,7 @@ suite('SessionWorkspaceEditor', () => {
 	test('the icon and color buttons are at the start of the Name field, before the name, and Enter or Space on the icon opens the icon picker, for a group as for a workspace', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'flame', color: 'terminal.ansiMagenta' };
 		const run = async (target: SessionWorkspaceEditorTarget) => {
-			const { container, hover } = createWidget(target);
+			const { container, hover, hoverGroup } = createWidget(target);
 			const iconButton = container.querySelector<HTMLElement>('.session-workspace-editor-icon')!;
 			const colorButton = container.querySelector<HTMLElement>('.session-workspace-editor-color-button')!;
 			const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
@@ -698,6 +699,8 @@ suite('SessionWorkspaceEditor', () => {
 				field: Array.from(nameInput.closest('.monaco-inputbox')!.querySelectorAll<HTMLElement>('[tabindex="0"], input'), element => element === iconButton ? 'icon' : element === colorButton ? 'color' : element === nameInput ? 'name' : element.className),
 				icon: describe(iconButton),
 				color: describe(colorButton),
+				// Moving from one button to the other shows its hover at once, as for any adjacent actions
+				hoversShareGroup: hoverGroup(iconButton) !== undefined && hoverGroup(iconButton) === hoverGroup(colorButton),
 				rows: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row'))
 					.filter(row => !row.hidden)
 					.map(row => [row.querySelector('.session-workspace-editor-label')?.textContent, ...Array.from(row.querySelectorAll('.session-workspace-editor-description'), description => description.textContent)]),
@@ -714,6 +717,7 @@ suite('SessionWorkspaceEditor', () => {
 				field: ['icon', 'color', 'name'],
 				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Workspace Icon: folder', hover: 'Change Icon' },
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Workspace Color: Green', hover: 'Change Color' },
+				hoversShareGroup: true,
 				rows: [['Name'], ['Folders', 'Sessions of this workspace work in its folders, starting in its default folder.']],
 				enterOpensPicker: true,
 				spaceOpensPicker: true,
@@ -722,6 +726,7 @@ suite('SessionWorkspaceEditor', () => {
 				field: ['icon', 'color', 'name'],
 				icon: { role: 'button', tabindex: '0', hasPopup: 'listbox', label: 'Group Icon: flame', hover: 'Change Icon' },
 				color: { role: 'button', tabindex: '0', hasPopup: 'dialog', label: 'Group Color: Magenta', hover: 'Change Color' },
+				hoversShareGroup: true,
 				// A group has no folders
 				rows: [['Name']],
 				enterOpensPicker: true,
