@@ -56,8 +56,8 @@ export const RemoteConnectionsCompactMenuSettingId = 'chat.remoteConnections.com
 /** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
 export type GitHubEnvironmentsAvailability = 'enabled' | 'policyDisabled' | 'unavailable';
 
-/** Where the connection method is chosen: the Agents window title bar, the chat input, or the Remote Environments editor. */
-export type RemoteConnectionsSource = 'titleBar' | 'chatInput' | 'remotesEditor';
+/** Where the connection method is chosen: the Agents window title bar, the chat input, the Remote Environments editor, or to continue a session on the web or in GitHub Mobile. */
+export type RemoteConnectionsSource = 'titleBar' | 'chatInput' | 'remotesEditor' | 'continueOn';
 
 /**
  * Why a choice did not change sharing as requested: `canceled` when sign-in was canceled, the failed step
@@ -141,7 +141,7 @@ type RemoteConnectionsSelectMethodEvent = IConnectionTelemetryError & {
 };
 
 type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClassification & {
-	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the method was chosen: titleBar (Agents window), chatInput, or remotesEditor (This Computer section).' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the method was chosen: titleBar (Agents window), chatInput, remotesEditor (This Computer section), or continueOn (to continue a local session on the web or in GitHub Mobile).' };
 	method: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chosen connection method: off, devTunnel, or githubEnvironment.' };
 	previousMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer before the choice, or off.' };
 	activeMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer after the choice was applied, or off, e.g. when sign-in was canceled or failed.' };

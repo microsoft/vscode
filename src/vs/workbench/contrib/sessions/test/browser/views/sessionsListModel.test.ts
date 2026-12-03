@@ -16,7 +16,7 @@ import { InMemoryStorageService } from '../../../../../../platform/storage/commo
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatInteractivity, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsService.js';
-import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
+import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
 import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
@@ -115,7 +115,7 @@ suite('Sessions - SessionsListModel', () => {
 			sorting: SessionsSorting.Updated,
 			separateGroupsAndWorkspaces: false,
 			listWorkspaces: undefined,
-			listedWorkspaceLabels: [],
+			listedWorkspaces: [],
 			labelWorkspaces: undefined,
 			scoped: false,
 			hasSessionScope: false,
@@ -603,26 +603,61 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('lists empty listedWorkspaceLabels with placeholder without capping them behind "+N more"', () => {
+	test('marked sessions rise only within their Inbox section, preserving the order within each tier', () => {
+		const sections = ['pinned', 'inbox', 'working', 'held', 'acknowledged', 'archived'];
+		const sessions = sections.flatMap(section => ['new', 'old', 'oldest'].map((age, index) => createSession(`${section}-${age}`, {
+			updatedAt: NOW - index * 86_400_000,
+			status: section === 'working' ? SessionStatus.InProgress : section === 'inbox' && index === 0 ? SessionStatus.NeedsInput : SessionStatus.Completed,
+			archived: section === 'archived',
+		})));
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox, sessions, excludeArchived: false,
+			highPrioritySessionIds: new Set(sessions.filter(s => !s.sessionId.endsWith('-new')).map(s => s.sessionId)),
+			isSessionPinned: s => s.sessionId.startsWith('pinned-'),
+			getInboxState: s => s.sessionId.startsWith('held-') ? { kind: 'hold' } : s.sessionId.startsWith('acknowledged-') ? { kind: 'done', activity: '' } : undefined,
+		}));
+		assert.deepStrictEqual(describeNodes(result.children), [
+			'pinned', SessionInboxSection.ReadyForYou, SessionInboxSection.Working, SessionInboxSection.OnHold, SessionInboxSection.Acknowledged, 'archived',
+		].map((section, index) => ({ section, children: ['old', 'oldest', 'new'].map(age => ({ session: `${sections[index]}-${age}` })) })));
+	});
+
+	test('lists empty listedWorkspaces with placeholder without capping them behind "+N more"', () => {
 		const oldA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 20_000 });
 
 		const result = buildSessionsListModel(createInput({
 			grouping: SessionsGrouping.Workspace,
 			sessions: [oldA, oldB],
-			listedWorkspaceLabels: ['FreshEmpty'],
+			// Two workspaces of the same name list in one row, which keeps both to start a session in
+			listedWorkspaces: [
+				{ label: 'FreshEmpty', uri: URI.file('/FreshEmpty.code-workspace') },
+				{ label: 'Product', uri: URI.file('/a/Product.code-workspace') },
+				{ label: 'Product', uri: URI.file('/b/Product.code-workspace') },
+				// A workspace named like the row of sessions without a workspace, which lists last
+				{ label: 'Unknown', uri: URI.file('/Unknown.code-workspace') },
+			],
 		}));
 
 		assert.deepStrictEqual({
 			tree: describeNodes(result.children),
 			moreFolders: [...result.snapshot.moreFolderSectionIds],
+			listed: result.children.map(node => node.element).filter(isSessionSection).map(section => [section.id, section.listedWorkspaces?.map(uri => uri.path)]),
 		}, {
 			tree: [
 				{ section: 'workspace:Alpha', children: [{ session: 'a1' }] },
 				{ section: 'workspace:Beta', children: [{ session: 'b1' }] },
 				{ section: 'workspace:FreshEmpty', children: [{ placeholder: 'workspace:FreshEmpty' }] },
+				{ section: 'workspace:Product', children: [{ placeholder: 'workspace:Product' }] },
+				{ section: 'workspace:Unknown', children: [{ placeholder: 'workspace:Unknown' }] },
 			],
 			moreFolders: [],
+			listed: [
+				['workspace:Alpha', undefined],
+				['workspace:Beta', undefined],
+				['workspace:FreshEmpty', ['/FreshEmpty.code-workspace']],
+				['workspace:Product', ['/a/Product.code-workspace', '/b/Product.code-workspace']],
+				['workspace:Unknown', ['/Unknown.code-workspace']],
+			],
 		});
 	});
 
@@ -650,7 +685,10 @@ suite('Sessions - SessionsListModel', () => {
 				createSession('personal', { workspaceLabel: 'Personal' }),
 				createSession('folder', { workspaceLabel: 'vscode' }),
 			],
-			listedWorkspaceLabels: ['Fresh', 'Repo'],
+			listedWorkspaces: [
+				{ label: 'Fresh', uri: URI.file('/workspaces/Fresh') },
+				{ label: 'Repo', uri: URI.file('/workspaces/Repo') },
+			],
 			groups: createGroups([comparisonGroup]),
 			comparisons: [comparison],
 			labelWorkspaces: {
@@ -709,28 +747,6 @@ suite('Sessions - SessionsListModel', () => {
 			populatedTree: [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] }],
 			hiddenEmptyLabel: 'Your inbox is clear',
 			shownEmptyLabel: 'No Inbox activity matches this scope.',
-		});
-	});
-
-	test('appends the otherWorkspaces toggle row outside Inbox when other workspaces exist or all are shown', () => {
-		const session = createSession('s1', { workspaceLabel: 'Repo', updatedAt: NOW - 1_000 });
-		const showMoreState = (result: ReturnType<typeof buildSessionsListModel>) => {
-			const tail = result.children.at(-1)?.element;
-			return tail && isSessionShowMore(tail)
-				? { stateId: tail.stateId, mode: tail.mode, label: tail.sectionLabel, count: tail.remainingCount }
-				: undefined;
-		};
-
-		assert.deepStrictEqual({
-			more: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: false, count: 2, label: 'Repo' } }))),
-			less: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: true, count: 0, label: 'Repo' } }))),
-			empty: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: false, count: 0, label: 'Repo' } }))),
-			inbox: showMoreState(buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [session], otherWorkspaces: { showingAll: false, count: 2, label: 'Repo' } }))),
-		}, {
-			more: { stateId: OTHER_WORKSPACES_SHOW_MORE_ID, mode: 'more', label: 'Repo', count: 2 },
-			less: { stateId: OTHER_WORKSPACES_SHOW_MORE_ID, mode: 'less', label: 'Repo', count: 0 },
-			empty: undefined,
-			inbox: undefined,
 		});
 	});
 

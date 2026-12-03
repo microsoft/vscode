@@ -53,6 +53,24 @@ pub(crate) fn native_prompt() -> io::Result<PromptResponse> {
 	prompt_with_io(&mut io::stdin().lock(), &mut io::stderr().lock())
 }
 
+/// Shows `message` and waits until the user presses Enter.
+pub(crate) fn wait_for_enter_with_io<R: BufRead, W: Write>(
+	input: &mut R,
+	output: &mut W,
+	message: &str,
+) -> io::Result<()> {
+	write!(output, "{message} ")?;
+	output.flush()?;
+	// Returns after Enter in a line-mode terminal, or after any key if the Copilot CLI left the terminal in raw mode.
+	input.fill_buf()?;
+	Ok(())
+}
+
+/// Shows `message` on stderr, like the install prompt. Callers check [`native_can_prompt`] first.
+pub(crate) fn native_wait_for_enter(message: &str) -> io::Result<()> {
+	wait_for_enter_with_io(&mut io::stdin().lock(), &mut io::stderr().lock(), message)
+}
+
 #[cfg(any(unix, test))]
 pub(crate) fn clear_terminal_with<W: Write>(output: &mut W, is_terminal: bool) -> io::Result<()> {
 	if !is_terminal {

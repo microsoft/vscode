@@ -183,7 +183,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		}
 		this._didHandleInitialWindowOpen = true;
 		const hasPreviouslyStartedSession = new AgentsWindowUsage(this.storageService).createdSessionCount !== 0;
-		new SessionsWindowSessionStartTelemetry(source, hasPreviouslyStartedSession, this.telemetryService);
+		new SessionsWindowSessionStartTelemetry(source, hasPreviouslyStartedSession, context.hasSessionArgument, this.telemetryService);
 		if (hasPreviouslyStartedSession) {
 			return;
 		}
@@ -301,7 +301,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		const backendSession = parseOpenSessionLinkUri(sessionResource);
 		// The chat window that has focus as the link arrives is the one it was activated in, such as from its canvas:
 		// read it before waiting, as focus can move meanwhile. No chat window has focus while another app has it.
-		const linkSource = backendSession && getChatWindowLinkSource(this.chatWindowService.activeWindow, this.configurationService);
+		const linkSource = backendSession && getChatWindowLinkSource(this.chatWindowService.activeWindow);
 
 		// Wait until initial restore has started so opening the target can cancel it,
 		// without delaying the handoff until the intentionally deferred Eventually phase.

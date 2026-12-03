@@ -34,7 +34,7 @@ import { buildClientMcpServers, buildOptions, toClaudeMcpServers, type ClaudeDen
 import { claudeTransportForProvider, parseClaudeModelSelection, toClaudeSdkModelId } from './claudeModelSelection.js';
 import { buildServerToolMcpServer, CLAUDE_SERVER_TOOL_MCP_SERVER_NAME, serverToolAllowList } from './claudeServerToolMcpServer.js';
 import { convertToolCallResult } from './clientTools/claudeClientToolResult.js';
-import { readClaudePermissionMode } from './claudeSessionPermissionMode.js';
+import { readClaudePermissionMode, restrictClaudePermissionMode } from './claudeSessionPermissionMode.js';
 import { SessionClientToolsDiff } from './clientTools/claudeSessionClientToolsModel.js';
 import { SessionClientCustomizationsDiff } from './customizations/claudeSessionClientCustomizationsModel.js';
 import { ClaudeCustomizationWatcher, buildDiscoveredCustomizations, createClaudeInternalMcpServerCustomization, resolveClaudeAgentName } from './customizations/claudeSessionCustomizationDiscovery.js';
@@ -55,7 +55,7 @@ import { ClaudeSdkPipeline, IRematerializer, type ISdkResolvedCustomizations } f
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
 import { getSdkMcpServerEnablement, isCustomizationSdkEligible, resolveCustomizationEnablement } from '../shared/customizationEnablementGate.js';
 import { McpServerType, type IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
-import { AgentHostGitHubMcpServerEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { GITHUB_MCP_SERVER_NAME, resolveGitHubMcpServerConfiguration } from '../shared/githubMcpServer.js';
 import { ICopilotApiService } from '../shared/copilotApiService.js';
 import { IAgentHostAuthenticationService } from '../agentHostAuthenticationService.js';
@@ -123,7 +123,7 @@ function resolveCurrentPermissionMode(
 	inheritedPermissionMode: ClaudePermissionMode | undefined,
 	permissionModeFallback: ClaudePermissionMode,
 ): ClaudePermissionMode {
-	return readClaudePermissionMode(configurationService, resource, chat) ?? inheritedPermissionMode ?? permissionModeFallback;
+	return restrictClaudePermissionMode(configurationService, readClaudePermissionMode(configurationService, resource, chat) ?? inheritedPermissionMode ?? permissionModeFallback);
 }
 
 function isGitHubMcpServerDefinition(definition: IMcpServerDefinition, gitHubMcpServerConfiguration: IMcpServerConfiguration): boolean {
@@ -648,6 +648,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		this._materializedTransport = ctx.transport;
 
 		const permissionMode = resolveCurrentPermissionMode(this._configurationService, launchOwner, this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
+		const launchPolicyRestricted = this._isAutoApprovePolicyRestricted();
 		const plugins = this._desiredClientPluginConfigs(launchOwner);
 		this.clientCustomizationsDiff.consume(plugins.map(plugin => plugin.uri));
 		const mcpLaunchEnablementRevision = this._mcpLaunchEnablementRevision;
@@ -737,6 +738,27 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			toRuntimeEffortLevel(resolveClaudeEffort(this._provisionalModel)),
 			permissionMode,
 		);
+		// A managed restriction applies to the running SDK immediately, not just
+		// from the next turn. The baseline is the policy the launch mode was
+		// resolved under, so a change during startup is applied too.
+		let autoApprovePolicyRestricted = launchPolicyRestricted;
+		const applyPolicyChange = () => {
+			const restricted = this._isAutoApprovePolicyRestricted();
+			if (restricted === autoApprovePolicyRestricted) {
+				return;
+			}
+			autoApprovePolicyRestricted = restricted;
+			const mode = resolveCurrentPermissionMode(this._configurationService, ctx.owner.get(), this._chatChannelUri, this._inheritedPermissionMode, this._permissionModeFallback);
+			pipeline.setPermissionMode(mode).catch(err => {
+				this._logService.warn(`[Claude:${this.sessionId}] policy setPermissionMode(${mode}) failed`, err);
+				// Interrupt rather than continue in a mode the policy forbids.
+				if (restricted) {
+					this.abort().catch(abortError => this._logService.warn(`[Claude:${this.sessionId}] interrupt after a failed policy downgrade failed`, abortError));
+				}
+			});
+		};
+		this._register(this._configurationService.onDidRootConfigChange(applyPolicyChange));
+		applyPolicyChange();
 
 		// Final pre-commit abort gate. The first gate above caught aborts
 		// that landed while `sdk.startup()` was in flight; this one catches
@@ -887,6 +909,10 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	private _isGitHubMcpServerEnabled(): boolean {
 		return this._configurationService.getRootValue(platformRootSchema, AgentHostGitHubMcpServerEnabledConfigKey) !== false;
+	}
+
+	private _isAutoApprovePolicyRestricted(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true;
 	}
 
 	private async _getGitHubMcpServerConfiguration(): Promise<IMcpServerConfiguration | undefined> {
@@ -1322,7 +1348,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/** Live permission-mode change. Forwards to the pipeline; the pipeline remembers it for re-application after a rebind. */
 	setPermissionMode(mode: PermissionMode): Promise<void> {
-		return this._requirePipeline().setPermissionMode(mode);
+		return this._requirePipeline().setPermissionMode(restrictClaudePermissionMode(this._configurationService, mode));
 	}
 
 	setInheritedPermissionMode(mode: ClaudePermissionMode | undefined): Promise<void> {
@@ -1330,7 +1356,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		if (!this._pipeline) {
 			return Promise.resolve();
 		}
-		return this._pipeline.setPermissionMode(mode ?? this._permissionModeFallback);
+		return this._pipeline.setPermissionMode(restrictClaudePermissionMode(this._configurationService, mode ?? this._permissionModeFallback));
 	}
 
 	// #region Phase 7 / S3.2 — pending state

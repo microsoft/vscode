@@ -132,6 +132,11 @@ export interface ISessionSection {
 	readonly workspaceFile?: URI;
 	/** The workspace that a section of Group by Workspace lists: a row under the separate Workspaces header, or a section whose sessions are all in it. */
 	readonly workspace?: ISessionSectionWorkspace;
+	/**
+	 * The user's workspaces that a workspace row without sessions lists under its label while Group by Workspace keeps
+	 * groups and workspaces together: several when their names are the same. New sessions of the row start in one of them.
+	 */
+	readonly listedWorkspaces?: readonly URI[];
 }
 
 /** A workspace that a section lists: its `.code-workspace` file, or the folder a standalone workspace is. */
@@ -186,19 +191,6 @@ export interface ISessionShowMore {
 	readonly stateId: string;
 	readonly sectionLabel: string;
 	readonly remainingCount: number;
-}
-
-/**
- * The {@link ISessionShowMore.stateId} of the row at the end of the list that switches an Agents-mode window between its
- * own workspace, whose name is its {@link ISessionShowMore.sectionLabel}, and all workspaces.
- */
-export const OTHER_WORKSPACES_SHOW_MORE_ID = 'sessions.otherWorkspaces';
-
-/** The label of the row that switches an Agents-mode window between its own workspace and all workspaces. */
-export function getOtherWorkspacesShowMoreLabel(element: ISessionShowMore): string {
-	return element.mode === 'less'
-		? localize('showOnlyWorkspace', "Show Only {0}", element.sectionLabel)
-		: localize('showAllWorkspaces', "Show All Workspaces");
 }
 
 /** Synthetic muted row shown when a section is empty. */
