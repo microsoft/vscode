@@ -205,7 +205,6 @@ import '../workbench/contrib/webview/electron-browser/webview.contribution.js';
 
 // Browser
 import '../workbench/contrib/browserView/electron-browser/browserView.contribution.js';
-import '../workbench/contrib/userActivity/electron-browser/userActivity.contribution.js';
 import './contrib/editor/electron-browser/browserEmptyState.contribution.js';
 
 // Splash

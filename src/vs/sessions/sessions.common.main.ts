@@ -139,7 +139,6 @@ import '../workbench/services/textMate/browser/textMateTokenizationFeature.contr
 import '../workbench/services/treeSitter/browser/treeSitter.contribution.js';
 import '../workbench/services/userActivity/common/userActivityService.js';
 import '../workbench/services/userActivity/browser/userActivityBrowser.js';
-import '../workbench/services/userActivity/browser/userActivityCaptureService.js';
 import '../workbench/services/lifecycle/common/unattendedRestart.js';
 import '../workbench/services/userAttention/browser/userAttentionBrowser.js';
 import '../workbench/services/editor/browser/editorPaneService.js';
@@ -350,9 +349,6 @@ import '../workbench/contrib/output/browser/outputView.js';
 
 // Terminal
 import '../workbench/contrib/terminal/terminal.all.js';
-
-// User activity, for Next Action Prediction
-import '../workbench/contrib/userActivity/browser/userActivity.contribution.js';
 
 // External terminal
 import '../workbench/contrib/externalTerminal/browser/externalTerminal.contribution.js';
