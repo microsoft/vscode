@@ -102,6 +102,36 @@ suite('ListWidget', function () {
 		assert.strictEqual(document.activeElement, unchecked);
 	});
 
+	test('Tab honors positive tab order within the focused row', () => {
+		const ordinary = $('button', {}, 'Ordinary');
+		const later = $('button', { tabindex: 3 }, 'Later');
+		const first = $('button', { tabindex: 1 }, 'First');
+		const samePriority = $('button', { tabindex: 1 }, 'Same priority');
+		const list = createListWithRowControls(ordinary, later, first, samePriority);
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, first);
+		first.setAttribute('disabled', '');
+		tabFromList(list);
+		assert.strictEqual(document.activeElement, samePriority);
+	});
+
+	test('Enter on native row controls is left to the browser', () => {
+		const button = $('button', {}, $('span', {}, 'Row action'));
+		const link = $('a', { href: '#' }, 'Documentation');
+		const list = createListWithRowControls(button, link);
+		const pressEnter = (target: HTMLElement) => {
+			target.focus();
+			const event = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true });
+			target.dispatchEvent(event);
+			return event.defaultPrevented;
+		};
+		assert.strictEqual(pressEnter(button), false);
+		assert.strictEqual(pressEnter(link), false);
+		assert.deepStrictEqual(list.getSelection(), []);
+		assert.strictEqual(pressEnter(list.getHTMLElement()), true);
+		assert.deepStrictEqual(list.getSelection(), [0]);
+	});
+
 	test('Page up and down', async function () {
 		const element = document.createElement('div');
 		element.style.height = '200px';

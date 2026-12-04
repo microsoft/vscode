@@ -355,6 +355,9 @@ class KeyboardController<T> implements IDisposable {
 	}
 
 	private onEnter(e: StandardKeyboardEvent): void {
+		if (e.target.closest('a[href], area[href], button, select, summary')) {
+			return; // Leave activation of native row controls to the browser.
+		}
 		e.preventDefault();
 		e.stopPropagation();
 		this.list.setSelection(this.list.getFocus(), e.browserEvent);
@@ -641,14 +644,14 @@ class DOMFocusController<T> implements IDisposable {
 			return;
 		}
 
-		// eslint-disable-next-line no-restricted-syntax -- inspect focus candidates in the focused row in DOM order
-		const focusCandidates = focusedDomElement.querySelectorAll('[tabindex], a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [contenteditable]');
+		// eslint-disable-next-line no-restricted-syntax -- inspect focus candidates in the focused row
+		const focusCandidates = Array.from(focusedDomElement.querySelectorAll('[tabindex], a[href], area[href], button, input, select, textarea, iframe, summary, audio[controls], video[controls], [contenteditable]'))
+			.filter(candidate => isHTMLElement(candidate) || isSVGElement(candidate));
+		const tabOrder = (element: HTMLElement | SVGElement) => element.tabIndex > 0 ? element.tabIndex : Number.MAX_SAFE_INTEGER;
+		// Positive tabindex comes first; equal priorities keep DOM order.
+		focusCandidates.sort((a, b) => tabOrder(a) - tabOrder(b));
 		const activeElement = getActiveElement();
 		for (const candidate of focusCandidates) {
-			if (!isHTMLElement(candidate) && !isSVGElement(candidate)) {
-				continue;
-			}
-
 			if (candidate.hasAttribute('tabindex') && candidate.tabIndex < 0) {
 				continue;
 			}
