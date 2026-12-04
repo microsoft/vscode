@@ -75,6 +75,9 @@ suite('Chat window contribution', () => {
 		const events: unknown[] = [];
 		const window = upcastPartial<IChatWindow>({ windowId: 2, mainPart, showEditor: () => events.push('show editor') });
 		instantiationService.stub(IChatWindowService, upcastPartial<IChatWindowService>({ activeWindow: window }));
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+			executeCommand: async () => assert.fail('No URL input should be focused when no editor pane opens'),
+		}));
 		const fresh = upcastPartial<EditorInput>({});
 		instantiationService.stub(IBrowserViewWorkbenchService, upcastPartial<IBrowserViewWorkbenchService>({ getOrCreateLazy: () => fresh as never }));
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({

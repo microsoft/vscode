@@ -473,6 +473,8 @@ export interface IBuildRemoteHostOptionItemsOptions {
 	readonly canRemove?: boolean;
 	readonly disconnectLabel?: string;
 	readonly upgradeMethod?: string;
+	/** The host only serves its remote editor's agent host (see {@link IRemoteAgentHostLocationPreferenceService.isEditorBound}), so its run behavior is not offered. */
+	readonly editorBound?: boolean;
 	/** Defaults to the ambient {@link isWeb} constant; overridable for tests. See {@link supportsRemoteAgentHostLocationPreference}. */
 	readonly isWebPlatform?: boolean;
 }
@@ -496,7 +498,7 @@ export function buildRemoteHostOptionItems(options: IBuildRemoteHostOptionItemsO
 	items.push(usesSSHConfigFile(options.preferenceKey ?? options.address, options.isWebPlatform ?? isWeb)
 		? { label: '$(settings-gear) ' + localize('workspacePicker.openSSHConfig', "Open SSH Configuration"), id: 'sshConfig' }
 		: { label: '$(settings-gear) ' + localize('workspacePicker.openSettings', "Open Settings"), id: 'settings' });
-	if (supportsRemoteAgentHostLocationPreference(options.preferenceKey ?? options.address, options.isWebPlatform ?? isWeb)) {
+	if (!options.editorBound && supportsRemoteAgentHostLocationPreference(options.preferenceKey ?? options.address, options.isWebPlatform ?? isWeb)) {
 		items.push({ label: '$(server-process) ' + localize('workspacePicker.changeLocationPreference', "Configure Agent Run Behavior..."), id: 'locationPreference' });
 	}
 	if (options.upgradeMethod) {
@@ -540,7 +542,8 @@ export interface IChangeRemoteAgentHostLocationPreferenceOptions {
  * item and the F1 "Change Preferred Remote Agent Location" command so
  * they present identical prompt/persist/reconnect/notification behavior.
  *
- * Does nothing if the user cancels the modal. Otherwise persists the
+ * Does nothing if the user cancels the modal or keeps the saved preference.
+ * Otherwise persists the
  * preference first, then reconnects the matching host via
  * {@link reconnectRemoteHost} (respecting provider-specific SSH/tunnel
  * connect callbacks) under a progress notification, reporting success or
@@ -551,7 +554,8 @@ export interface IChangeRemoteAgentHostLocationPreferenceOptions {
 export async function changeRemoteAgentHostLocationPreference(options: IChangeRemoteAgentHostLocationPreferenceOptions): Promise<void> {
 	const currentPreference = options.locationPreferenceService.getPreference(options.preferenceKey);
 	const preference = await promptRemoteAgentHostLocationPreference(options.dialogService, options.hostLabel, options.productName, currentPreference);
-	if (!preference) {
+	// Another window may have changed the preference while the dialog was open.
+	if (!preference || preference === options.locationPreferenceService.getPreference(options.preferenceKey)) {
 		return;
 	}
 	if (!options.provider) {
@@ -576,15 +580,24 @@ export async function changeRemoteAgentHostLocationPreference(options: IChangeRe
 	);
 }
 
-/** Applies an explicitly chosen preference without opening a second dialog. */
+/**
+ * Applies an explicitly chosen preference without opening a second dialog.
+ * A connected host is reconnected so the choice takes effect immediately;
+ * choosing the saved preference again changes nothing.
+ */
 export async function applyRemoteAgentHostLocationPreference(
 	options: Pick<IChangeRemoteAgentHostLocationPreferenceOptions, 'preferenceKey' | 'provider' | 'locationPreferenceService' | 'remoteAgentHostService' | 'hostLabel'>,
 	preference: RemoteAgentHostLocationPreference,
 ): Promise<'saved' | 'reconnected'> {
+	if (options.locationPreferenceService.getPreference(options.preferenceKey) === preference) {
+		return 'saved';
+	}
 	options.locationPreferenceService.setPreference(options.preferenceKey, preference);
 	if (!options.provider) {
 		return 'saved';
 	}
+	// In the Agents window, saving already started this reconnect; joining it
+	// lets the caller report progress and the outcome.
 	await reconnectRemoteHost(options.provider, options.remoteAgentHostService);
 	if (!options.provider.remoteAddress) {
 		throw new Error(localize('workspacePicker.remoteUnavailable', "This remote is no longer available."));
@@ -633,7 +646,7 @@ export async function showRemoteHostOptions(accessor: ServicesAccessor, provider
 	const copyableAddress = getCopyableRemoteAddress(remoteAgentHostService.getEntryByAddress(preferenceKey) ?? remoteAgentHostService.getEntryByAddress(address))
 		?? (preferenceKey.startsWith(SSH_ADDRESS_PREFIX) ? preferenceKey.slice(SSH_ADDRESS_PREFIX.length) : undefined);
 
-	const items = buildRemoteHostOptionItems({ address, copyableAddress, preferenceKey, isConnected, upgradeMethod, canRemove: provider.canRemove, removeLabel: provider.removeLabel, disconnectLabel: provider.disconnectLabel });
+	const items = buildRemoteHostOptionItems({ address, copyableAddress, preferenceKey, isConnected, upgradeMethod, canRemove: provider.canRemove, removeLabel: provider.removeLabel, disconnectLabel: provider.disconnectLabel, editorBound: locationPreferenceService?.isEditorBound(preferenceKey) });
 
 	const result = await new Promise<RemoteOptionPickItem | undefined>((resolve) => {
 		const store = new DisposableStore();

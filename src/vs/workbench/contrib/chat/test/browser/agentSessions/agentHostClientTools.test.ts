@@ -58,6 +58,7 @@ import { IConfigurationResolverService } from '../../../../../services/configura
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostSessionHandler, toolDataToDefinition, toolResultToProtocol, UNOBSERVED_CLIENT_TOOL_GRACE_MS } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
+import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
 import { AgentHostActiveClientService, IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { AgentHostMcpAppToolsService, IAgentHostMcpAppToolsService } from '../../../browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
@@ -552,6 +553,27 @@ suite('AgentHostClientTools', () => {
 			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
 			other: await publishedTools(tools, 'agent-host-claude'),
 		}, { local: expected, remote: expected, other: expected });
+	});
+
+	test('publishes Copilot-only tools to Copilot sessions only', async () => {
+		const copilotOnlyTool: IToolData = {
+			id: 'vscode_suggestConnector',
+			toolReferenceName: 'suggestConnector',
+			displayName: 'Suggest Connector',
+			modelDescription: 'Suggests a connector',
+			source: ToolDataSource.Internal,
+			tags: [COPILOT_AGENT_HOST_ONLY_TOOL_TAG],
+		};
+		const tools = [copilotOnlyTool, readFileTool];
+		assert.deepStrictEqual({
+			local: await publishedTools(tools, AGENT_HOST_COPILOT_CLI_SESSION_TYPE),
+			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
+			other: await publishedTools(tools, 'agent-host-claude'),
+		}, {
+			local: [['suggestConnector', 'Suggest Connector'], ['readFile', 'Read File']],
+			remote: [['suggestConnector', 'Suggest Connector'], ['readFile', 'Read File']],
+			other: [['readFile', 'Read File']],
+		});
 	});
 
 	test('computes full reference names once per client tool update rather than once per tool', async () => {

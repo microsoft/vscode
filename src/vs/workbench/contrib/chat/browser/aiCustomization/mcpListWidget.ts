@@ -64,6 +64,7 @@ import { CustomizationOrganizationPolicyNotice } from './customizationOrganizati
 import { AgentPluginItemKind, IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
 import { CustomizationMcpServerCompatibilityKind, getCustomizationDisabledLabel, ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
+import { findAgentHostMcpServerInstallation } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { ChatConfiguration } from '../../common/constants.js';
@@ -1555,21 +1556,22 @@ function getProviderMcpInstallation(entry: IMcpInstalledEntry, inventory: ICusto
 	if (!inventory.installations.length || entry.type === 'connector-item' || (entry.type === 'builtin-item' && (entry.extensionId || entry.collectionId?.startsWith(PLUGIN_COLLECTION_PREFIX)))) {
 		return undefined;
 	}
+	if (entry.type === 'provider-item') {
+		const matches = inventory.installations.filter(installation =>
+			installation.installationId === entry.id && installation.state.kind === 'installed' && installation.state.target.kind === 'mcp');
+		return matches.length === 1 ? matches[0] : undefined;
+	}
 	const host = getActiveSessionServer(entry);
-	const localSource = !host || entry.type === 'session-server-item' || entry.type === 'provider-item'
-		? undefined
-		: getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
-	const hostMatchesRow = host && !host.isClientBundled && !host.isPluginProvided && !host.connectorName && !host.hostConfiguration
-		&& (!host.source || host.source === 'user')
-		&& (entry.type === 'session-server-item' || (localSource && isEqual(localSource, host.sourceUri)));
-	const matches = inventory.installations.filter(installation => {
-		const target = installation.state.target;
-		return installation.installationId && installation.state.kind === 'installed' && target.kind === 'mcp' && (
-			entry.type === 'provider-item' ? installation.installationId === entry.id :
-				hostMatchesRow && target.id === host.id && (target.name === undefined || target.name === host.name)
-		);
-	});
-	return matches.length === 1 ? matches[0] : undefined;
+	if (!host) {
+		return undefined;
+	}
+	if (entry.type !== 'session-server-item') {
+		const localSource = getMcpEntrySourceUri({ ...entry, activeSessionServer: undefined });
+		if (!localSource || !isEqual(localSource, host.sourceUri)) {
+			return undefined;
+		}
+	}
+	return findAgentHostMcpServerInstallation(host, inventory.installations);
 }
 
 export function createProviderMcpEntries(

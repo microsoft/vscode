@@ -456,7 +456,7 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 		remote.copyableAddress ? [item({ id: 'remotes.copyAddress', kind: 'copyAddress', label: localize('remotes.copyAddress', "Copy Address"), icon: Codicon.copy, enabled: true })] : [],
 		[
 			...(!remote.devContainerFolder ? [item({ id: 'remotes.rename', kind: 'rename', label: localize('remotes.rename', "Rename..."), icon: Codicon.edit, enabled: ready })] : []),
-			...(remote.kind === 'tunnel' || remote.kind === 'ssh' ? [item({
+			...((remote.kind === 'tunnel' && !remote.editorBound) || remote.kind === 'ssh' ? [item({
 				id: 'remotes.locationPreference', kind: 'locationPreference', label: localize('remotes.locationPreference', "Configure Agent Run Behavior..."),
 				tooltip: remoteAgentRunBehaviorDescription, icon: Codicon.serverProcess, enabled: ready && !changingConnection,
 			})] : []),

@@ -155,6 +155,12 @@ export class EditorWindowCodeReviewService implements ICodeReviewService {
 		return [];
 	}
 
+	peekPRReviewCommentTargets(): readonly [] {
+		return [];
+	}
+
+	prefetchPRReviewCommentTargets(): void { }
+
 	createPRReviewComment(): Promise<void> {
 		return Promise.reject(new Error('Pull request reviews are not available in this window'));
 	}

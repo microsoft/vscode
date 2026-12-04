@@ -21,7 +21,7 @@ import { getGitHubRepositoryId, parseGitHubIssueUrl } from '../../../../../../pl
 import { getAgentSessionPullRequestUri, IAgentSession } from '../../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { getRepositoryName } from '../../../../chat/browser/agentSessions/agentSessionsViewer.js';
 import { IAgentSessionsService } from '../../../../chat/browser/agentSessions/agentSessionsService.js';
-import { AgentSessionProviders, AgentSessionTarget } from '../../../../chat/browser/agentSessions/agentSessions.js';
+import { AgentSessionProviders, AgentSessionTarget, markCloudTaskOpen } from '../../../../chat/browser/agentSessions/agentSessions.js';
 import { IChatService, IChatSendRequestOptions } from '../../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatResponseModel } from '../../../../chat/common/model/chatModel.js';
 import { ChatSessionStatus, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, SessionType } from '../../../../chat/common/chatSessionsService.js';
@@ -60,7 +60,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { arrayEquals, structuralEquals } from '../../../../../../base/common/equals.js';
 import { createChangesets } from './copilotChatSessionsChangesets.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { CloudSandboxEnabledSettingId, ICloudSandboxDraftPreparationService, isCloudSandboxEnabled } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { ICloudSandboxDraftPreparationService, isCloudSandboxEnabled } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { getWorkbenchContribution } from '../../../../../common/contributions.js';
 import { CloudSandboxAgentHostContribution, type ICloudSandboxProvisionedSession } from '../../remoteAgentHost/browser/cloudSandboxAgentHostContribution.js';
@@ -76,6 +76,7 @@ import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost
 import { validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { createCloudSandboxSessionConfig } from '../../../../chat/browser/remoteAgentHost/cloudSandboxSessionConfig.js';
 import { CloudAutomationTaskRegistration } from './cloudAutomationTaskRegistration.js';
+import { cloudAutomationTaskId } from './cloudAutomationTaskConversations.js';
 import { CloudAutomationStore } from './cloudAutomationStore.js';
 
 /** Copilot Cloud session type - cloud-hosted agent. */
@@ -754,7 +755,7 @@ class AgentSessionAdapter implements ICopilotChatSession {
 		this.isArchived = this._isArchived;
 		this._isRead = observableValue(this, session.isRead());
 		this.isRead = this._isRead;
-		this.isAutomation.set(session.providerType === AgentSessionProviders.Cloud && session.metadata?.isAutomation === true, undefined);
+		this.isAutomation.set(session.metadata?.isAutomation === true, undefined);
 		this._isExternal = observableValue(this, this._extractIsExternal(session));
 		this.isExternal = this._isExternal;
 		this._description = observableValue(this, this._extractDescription(session));
@@ -791,7 +792,7 @@ class AgentSessionAdapter implements ICopilotChatSession {
 			changed = setIfChanged(this._checkpoints, this._extractCheckpoints(session), tx, structuralEquals) || changed;
 			changed = setIfChanged(this._isArchived, session.isArchived(), tx) || changed;
 			changed = setIfChanged(this._isRead, session.isRead(), tx) || changed;
-			changed = setIfChanged(this.isAutomation, session.providerType === AgentSessionProviders.Cloud && session.metadata?.isAutomation === true, tx) || changed;
+			changed = setIfChanged(this.isAutomation, session.metadata?.isAutomation === true, tx) || changed;
 			changed = setIfChanged(this._isExternal, this._extractIsExternal(session), tx) || changed;
 			const application = this._extractApplication(session);
 			if (application) {
@@ -1232,7 +1233,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		}
 
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
-			const sandboxChanged = event.affectsConfiguration(CloudSandboxEnabledSettingId) || event.affectsConfiguration(RemoteAgentHostsEnabledSettingId);
+			const sandboxChanged = event.affectsConfiguration(RemoteAgentHostsEnabledSettingId);
 			if (sandboxChanged || event.affectsConfiguration(ChatAIDisabledSettingId)) {
 				this._onDidChangeSessionTypes.fire();
 				this._onDidChangeCapabilities.fire();
@@ -1268,7 +1269,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		this._ensureSessionCache();
 		if (providerMode === 'default') {
 			this._register(autorun(reader => {
-				const models = new Set([...this.chatService.chatModels.read(reader)].filter(model => model.sessionResource.scheme === AgentSessionProviders.Cloud));
+				const models = new Set([...this.chatService.chatModels.read(reader)].filter(model => model.sessionResource.scheme === AgentSessionProviders.Cloud || model.sessionResource.scheme === SessionType.CloudAutomationRun));
 				for (const model of this._cloudChatObservers.keys()) {
 					if (!models.has(model)) {
 						this._cloudChatObservers.deleteAndDispose(model);
@@ -1416,16 +1417,29 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 
 	// -- Session Lifecycle --
 
+	async resolveAutomationHistoryResource(resource: URI): Promise<URI | undefined> {
+		if (this.providerMode !== 'default' || resource.scheme !== SessionType.CopilotCloud || !cloudAutomationTaskId(resource) || !this.taskConversations) {
+			return undefined;
+		}
+		const target = await this.taskConversations.resourceForHistory(resource, !!this.chatService.getSession(resource));
+		const resolved = await this.resolveSessionResource(target);
+		if (!resolved) {
+			throw new Error(localize('cloudAutomationTask.historyUnavailable', "The automation run is no longer available. Open it on GitHub to check its status."));
+		}
+		await markCloudTaskOpen(this.commandService, resolved, 'automationHistory').catch(error => this.logService.trace('[CloudAutomations] Could not mark history open', error));
+		return resolved;
+	}
+
 	async resolveSessionResource(resource: URI): Promise<URI | undefined> {
-		if (this.providerMode !== 'default' || resource.scheme !== AgentSessionProviders.Cloud
-			|| resource.authority || resource.query || resource.fragment || !/^\/task\/[^/]+$/.test(resource.path)
-			|| !this.automations?.enabled.get()) {
+		if (this.providerMode !== 'default' || !cloudAutomationTaskId(resource) || !this.automations?.enabled.get()) {
 			return undefined;
 		}
 		if (this.agentSessionsService.getSession(resource) === undefined) {
-			await this.chatSessionsService.activateChatSessionItemProvider(resource.scheme);
+			if (resource.scheme === SessionType.CopilotCloud) {
+				await this.chatSessionsService.activateChatSessionItemProvider(resource.scheme);
+			}
 			const resolved = await this.taskConversations?.resolve(resource);
-			if (resolved === false) {
+			if (resolved === false || (resource.scheme === SessionType.CloudAutomationRun && resolved !== true)) {
 				return undefined;
 			}
 			if (resolved === undefined) {
@@ -2938,7 +2952,7 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 		const model = this.agentSessionsService.model;
 		for (const session of model.sessionsIncludingAutomationRuns ?? model.sessions) {
 			// Only Copilot Cloud sessions surface in the Agents window through this provider.
-			if (session.providerType !== AgentSessionProviders.Cloud) {
+			if (session.providerType !== AgentSessionProviders.Cloud && session.providerType !== SessionType.CloudAutomationRun) {
 				continue;
 			}
 

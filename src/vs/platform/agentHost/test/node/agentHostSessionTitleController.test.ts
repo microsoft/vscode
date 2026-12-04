@@ -3,8 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type Anthropic from '@anthropic-ai/sdk';
-import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -31,7 +29,7 @@ import { AgentHostPeerChatStore } from '../../node/agentHostPeerChatStore.js';
 import { AgentHostSessionTitleController, type AutomaticTitleGenerationStrategy } from '../../node/agentHostSessionTitleController.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { AgentHostUtilityModelUnavailableError, AgentHostUtilityModelUnavailableReason, type IAgentHostUtilityModelContext, type IAgentHostUtilityModelService } from '../../node/agentHostUtilityModelService.js';
-import { type ICopilotApiService, type ICopilotApiServiceRequestOptions, type ICopilotUtilityChatCompletionRequest } from '../../node/shared/copilotApiService.js';
+import { type ICopilotUtilityChatCompletionRequest, type ICopilotUtilityModelService } from '../../node/shared/copilotUtilityModelService.js';
 import { AGENT_HOST_TITLE_SOURCE_AGENT, AGENT_HOST_TITLE_SOURCE_AUTO, AGENT_HOST_TITLE_SOURCE_USER, SESSION_CUSTOM_TITLE_SOURCE_KEY, customChatTitleMetadataKey, customChatTitleSourceMetadataKey } from '../../node/shared/persistSessionMetadata.js';
 import { sessionServerToolDefinitions } from '../../node/shared/sessionServerTools.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
@@ -41,10 +39,10 @@ import { createLiveChatOwnership, createTestChatOwnershipService, noOlderBuildCo
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createTestGitHubIssue } from './testGitHubService.js';
 
-class TestCopilotApiService implements ICopilotApiService {
+class TestCopilotUtilityModelService implements ICopilotUtilityModelService {
 	declare readonly _serviceBrand: undefined;
 
-	readonly utilityCalls: { token: string; request: ICopilotUtilityChatCompletionRequest; options?: ICopilotApiServiceRequestOptions }[] = [];
+	readonly utilityCalls: { token: string; request: ICopilotUtilityChatCompletionRequest; cancellationToken?: CancellationToken }[] = [];
 	response = 'Generated title';
 	responsePromise: Promise<string> | undefined;
 	error: Error | undefined;
@@ -53,18 +51,8 @@ class TestCopilotApiService implements ICopilotApiService {
 	/** Fires after each recorded {@link utilityCalls} entry. */
 	readonly onDidRequestUtility = this._onDidRequestUtility.event;
 
-	messages(_githubToken: string, _request: Anthropic.MessageCreateParamsStreaming, _options?: ICopilotApiServiceRequestOptions): AsyncGenerator<Anthropic.MessageStreamEvent>;
-	messages(_githubToken: string, _request: Anthropic.MessageCreateParamsNonStreaming, _options?: ICopilotApiServiceRequestOptions): Promise<Anthropic.Message>;
-	messages(): AsyncGenerator<Anthropic.MessageStreamEvent> | Promise<Anthropic.Message> {
-		throw new Error('not used');
-	}
-	async countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used'); }
-	async models(): Promise<CCAModel[]> { return []; }
-	async responses(): Promise<Response> { throw new Error('not used'); }
-	async resolveRestrictedTelemetryContext() { return { restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }; }
-	async resolveApiEndpoint() { return undefined; }
-	async utilityChatCompletion(githubToken: string, request: ICopilotUtilityChatCompletionRequest, options?: ICopilotApiServiceRequestOptions): Promise<string> {
-		this.utilityCalls.push({ token: githubToken, request, options });
+	async chatCompletion(githubToken: string, request: ICopilotUtilityChatCompletionRequest, cancellationToken?: CancellationToken): Promise<string> {
+		this.utilityCalls.push({ token: githubToken, request, cancellationToken });
 		this._onDidRequestUtility.fire();
 		if (this.error) {
 			throw this.error;
@@ -76,7 +64,7 @@ class TestCopilotApiService implements ICopilotApiService {
 	}
 }
 
-function createUtilityModelService(copilotApiService: TestCopilotApiService, getGitHubCopilotToken: () => string | undefined): IAgentHostUtilityModelService {
+function createUtilityModelService(copilotUtilityModelService: TestCopilotUtilityModelService, getGitHubCopilotToken: () => string | undefined): IAgentHostUtilityModelService {
 	return {
 		_serviceBrand: undefined,
 		chatCompletion: async (_context, request, options) => {
@@ -84,16 +72,7 @@ function createUtilityModelService(copilotApiService: TestCopilotApiService, get
 			if (!token) {
 				throw new AgentHostUtilityModelUnavailableError(AgentHostUtilityModelUnavailableReason.CopilotSignInRequired);
 			}
-			const lifetime = new DisposableStore();
-			try {
-				const { cancellationToken, ...requestOptions } = options ?? {};
-				return await copilotApiService.utilityChatCompletion(token, request, {
-					...requestOptions,
-					signal: cancellationToken && CancellationToken.toAbortSignal(cancellationToken, lifetime),
-				});
-			} finally {
-				lifetime.dispose();
-			}
+			return copilotUtilityModelService.chatCompletion(token, request, options?.cancellationToken);
 		},
 	};
 }
@@ -185,7 +164,7 @@ suite('AgentHostSessionTitleController', () => {
 	}
 
 	function setup(
-		copilotApiService = new TestCopilotApiService(),
+		copilotUtilityModelService = new TestCopilotUtilityModelService(),
 		title = '',
 		getGitHubCopilotToken = () => 'gh-token',
 		query = new TestGitHubQuery(),
@@ -201,7 +180,7 @@ suite('AgentHostSessionTitleController', () => {
 		db: TestSessionDatabase;
 		titleActions: string[];
 		catalogSyncs: { session: string; metadataOverrides: Readonly<Record<string, string>> }[];
-		copilotApiService: TestCopilotApiService;
+		copilotUtilityModelService: TestCopilotUtilityModelService;
 		query: TestGitHubQuery;
 		clientDisposals: () => number;
 		logService: NullLogService;
@@ -217,7 +196,7 @@ suite('AgentHostSessionTitleController', () => {
 				titleActions.push(e.action.title);
 			}
 		}));
-		observe(stateManager.onDidEmitEnvelope, db.onDidChangeMetadata, copilotApiService.onDidRequestUtility);
+		observe(stateManager.onDidEmitEnvelope, db.onDidChangeMetadata, copilotUtilityModelService.onDidRequestUtility);
 		let clientDisposals = 0;
 		const logService = disposables.add(new NullLogService());
 		const controller = disposables.add(new AgentHostSessionTitleController(stateManager, {
@@ -235,10 +214,10 @@ suite('AgentHostSessionTitleController', () => {
 					}();
 				}
 			}(),
-			utilityModelService: createUtilityModelService(copilotApiService, getGitHubCopilotToken),
+			utilityModelService: createUtilityModelService(copilotUtilityModelService, getGitHubCopilotToken),
 			getInitialTitleGenerationStrategy: () => initialTitleGenerationStrategy,
 		}, logService, createTestChatOwnershipService(stateManager)));
-		return { controller, stateManager, session, db, titleActions, catalogSyncs, copilotApiService, query, clientDisposals: () => clientDisposals, logService };
+		return { controller, stateManager, session, db, titleActions, catalogSyncs, copilotUtilityModelService, query, clientDisposals: () => clientDisposals, logService };
 	}
 
 	test('queues matching parent catalog overrides for automatic and manual peer titles', () => {
@@ -269,7 +248,7 @@ suite('AgentHostSessionTitleController', () => {
 	}
 
 	test('deferred mode persists its seed without utility requests or foreground naming instructions', async () => {
-		const { controller, session, db, titleActions, copilotApiService, query } = setupDeferred();
+		const { controller, session, db, titleActions, copilotUtilityModelService, query } = setupDeferred();
 		controller.seedTitleFromFirstMessage(session.toString(), 'Fix https://github.com/microsoft/vscode/issues/123');
 
 		assert.deepStrictEqual({
@@ -278,7 +257,7 @@ suite('AgentHostSessionTitleController', () => {
 			source: await db.getMetadata(SESSION_CUSTOM_TITLE_SOURCE_KEY),
 			strategy: await db.getMetadata('titleGenerationStrategy'),
 			instruction: await controller.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session)),
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 			githubCalls: query.calls.length,
 		}, {
 			titleActions: ['Fix https://github.com/microsoft/vscode/issues/123'],
@@ -292,31 +271,31 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('deferred refinement is nonblocking and starts only once', async () => {
-		const { controller, stateManager, session, copilotApiService, db } = setupDeferred();
+		const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred();
 		const pendingTitle = new DeferredPromise<string>();
-		copilotApiService.responsePromise = pendingTitle.p;
+		copilotUtilityModelService.responsePromise = pendingTitle.p;
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Implemented dark mode.')])]);
 
 		const result = controller.refineTitleFromFirstTurn(session.toString());
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 		assert.deepStrictEqual({
 			result,
 			pending: !pendingTitle.isSettled,
 			title: stateManager.getSessionState(session.toString())?.title,
 			turnState: stateManager.getSessionState(session.toString())?.turns[0].state,
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 		}, { result: undefined, pending: true, title: 'Add dark mode', turnState: TurnState.Complete, calls: 1 });
 
 		await pendingTitle.complete('Dark mode setting');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Dark mode setting', 'refinement should persist');
 		controller.refineTitleFromFirstTurn(session.toString());
-		assert.strictEqual(copilotApiService.utilityCalls.length, 1);
+		assert.strictEqual(copilotUtilityModelService.utilityCalls.length, 1);
 	});
 
 	test('agent review mode refines like deferred and offers a soft rename reminder only after first-response refinement', async () => {
-		const { controller, stateManager, session, db, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
+		const { controller, stateManager, session, db, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
 		const defaultChat = buildDefaultChatUri(session);
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		const firstTurnInstruction = await controller.prepareInstructionForAgent(session.toString(), defaultChat);
@@ -330,7 +309,7 @@ suite('AgentHostSessionTitleController', () => {
 
 		assert.deepStrictEqual({
 			strategy: await db.getMetadata('titleGenerationStrategy'),
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 			firstTurnInstruction,
 			laterTurnInstruction,
 			afterRenameInstruction,
@@ -344,13 +323,13 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('restored agent review session keeps its strategy and withholds the reminder until its seed is refined', async () => {
-		const { controller, stateManager, session, db, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
+		const { controller, stateManager, session, db, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		const restored = disposables.add(new AgentHostSessionTitleController(stateManager, {
 			sessionDataService: createSessionDataService(db),
 			readSessionValues: readDatabaseValues(db),
 			getInitialTitleGenerationStrategy: () => 'utility',
-			utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+			utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 		}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 		await restored.restoreTitleGenerationStrategy(session.toString(), buildDefaultChatUri(session));
 		const beforeRefinement = await restored.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session));
@@ -363,19 +342,19 @@ suite('AgentHostSessionTitleController', () => {
 			strategy: restored.getAutomaticTitleGenerationStrategy(session.toString()),
 			beforeRefinement,
 			afterRefinement: (await restored.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session)))?.includes('"Generated title"'),
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 		}, { strategy: 'agentReview', beforeRefinement: undefined, afterRefinement: true, calls: 1 });
 	});
 
 	test('agent review withholds the reminder while first-response refinement is in flight', async () => {
-		const { controller, stateManager, session, db, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
+		const { controller, stateManager, session, db, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
 		const defaultChat = buildDefaultChatUri(session);
 		const pendingTitle = new DeferredPromise<string>();
-		copilotApiService.responsePromise = pendingTitle.p;
+		copilotUtilityModelService.responsePromise = pendingTitle.p;
 		controller.seedTitleFromFirstMessage(session.toString(), 'can you help me figure out why the thing keeps failing');
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('can you help me figure out why the thing keeps failing', [textPart('Found it.')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 		const whilePending = await controller.prepareInstructionForAgent(session.toString(), defaultChat);
 		await pendingTitle.complete('Debug failing build');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Debug failing build', 'refinement should persist');
@@ -388,14 +367,14 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('agent review withholds the reminder while a session-keyed refinement is in flight after a peer is added', async () => {
-		const { controller, stateManager, session, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
+		const { controller, stateManager, session, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
 		const defaultChat = buildDefaultChatUri(session);
 		const pendingTitle = new DeferredPromise<string>();
-		copilotApiService.responsePromise = pendingTitle.p;
+		copilotUtilityModelService.responsePromise = pendingTitle.p;
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 		stateManager.addChat(session.toString(), buildChatUri(session.toString(), 'peer'), creationTimeChatStorageResource(session.toString(), buildChatUri(session.toString(), 'peer'), buildDefaultChatUri(session.toString())), {});
 		controller.markTitleAuto(session.toString(), defaultChat, 'Add dark mode');
 		const whilePending = await controller.prepareInstructionForAgent(session.toString(), defaultChat);
@@ -406,7 +385,7 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('agent review offers the reminder when first-response refinement never starts', async () => {
-		const { controller, stateManager, session, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
+		const { controller, stateManager, session, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		stateManager.seedDefaultChatTurns(session.toString(), [
 			firstTurn('Add dark mode', [textPart('Done')]),
@@ -415,7 +394,7 @@ suite('AgentHostSessionTitleController', () => {
 		controller.refineTitleFromFirstTurn(session.toString());
 
 		assert.deepStrictEqual({
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			instruction: (await controller.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session)))?.includes('"Add dark mode"'),
 		}, { calls: 0, instruction: true });
 	});
@@ -479,7 +458,7 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('agent review offers the reminder after a cancelled first response, which settles refinement without refining', async () => {
-		const { controller, stateManager, session, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
+		const { controller, stateManager, session, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'agentReview');
 		const defaultChat = buildDefaultChatUri(session);
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		const beforeResponse = await controller.prepareInstructionForAgent(session.toString(), defaultChat);
@@ -488,7 +467,7 @@ suite('AgentHostSessionTitleController', () => {
 
 		assert.deepStrictEqual({
 			beforeResponse,
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			afterCancelled: (await controller.prepareInstructionForAgent(session.toString(), defaultChat))?.includes('"Add dark mode"'),
 		}, { beforeResponse: undefined, calls: 0, afterCancelled: true });
 	});
@@ -500,7 +479,7 @@ suite('AgentHostSessionTitleController', () => {
 		{ rename: 'Add dark mode', generated: 'Dark mode setting' },
 	]) {
 		test(`pending deferred refinement follows the default chat when a peer is added (rename: ${rename}, generated: ${generated})`, async () => {
-			const { stateManager, session, copilotApiService, db } = setupDeferred();
+			const { stateManager, session, copilotUtilityModelService, db } = setupDeferred();
 			const sessionData = createSessionDataService(db);
 			const chatDb = new TestSessionDatabase();
 			const chatData = createSessionDataService(chatDb);
@@ -511,15 +490,15 @@ suite('AgentHostSessionTitleController', () => {
 					tryOpenDatabase: resource => (resource.toString() === session.toString() ? sessionData : chatData).tryOpenDatabase(resource),
 				},
 				getInitialTitleGenerationStrategy: () => 'deferred',
-				utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+				utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 			}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 			const defaultChat = buildDefaultChatUri(session);
 			const pendingTitle = new DeferredPromise<string>();
-			copilotApiService.responsePromise = pendingTitle.p;
+			copilotUtilityModelService.responsePromise = pendingTitle.p;
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 			controller.refineTitleFromFirstTurn(session.toString());
-			await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+			await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 
 			stateManager.addChat(session.toString(), buildChatUri(session.toString(), 'peer'), creationTimeChatStorageResource(session.toString(), buildChatUri(session.toString(), 'peer'), buildDefaultChatUri(session.toString())), {});
 			if (rename !== undefined) {
@@ -536,7 +515,7 @@ suite('AgentHostSessionTitleController', () => {
 				persistedSessionTitle: await db.getMetadata('customTitle'),
 				persistedChatTitle: await db.getMetadata(customChatTitleMetadataKey(defaultChat)),
 				chatDatabaseTitle: await chatDb.getMetadata('customTitle'),
-				calls: copilotApiService.utilityCalls.length,
+				calls: copilotUtilityModelService.utilityCalls.length,
 			}, {
 				sessionTitle: 'Add dark mode',
 				chatTitle: rename ?? generated,
@@ -596,40 +575,40 @@ suite('AgentHostSessionTitleController', () => {
 
 	for (const state of [TurnState.Cancelled, TurnState.Error]) {
 		test(`deferred mode keeps its seed after ${state}`, async () => {
-			const { controller, stateManager, session, copilotApiService, db } = setupDeferred();
+			const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred();
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			stateManager.seedDefaultChatTurns(session.toString(), [{ ...firstTurn('Add dark mode', [textPart('Partial response')]), state }]);
 			controller.refineTitleFromFirstTurn(session.toString());
-			assert.deepStrictEqual({ calls: copilotApiService.utilityCalls.length, title: await db.getMetadata('customTitle') }, { calls: 0, title: 'Add dark mode' });
+			assert.deepStrictEqual({ calls: copilotUtilityModelService.utilityCalls.length, title: await db.getMetadata('customTitle') }, { calls: 0, title: 'Add dark mode' });
 		});
 	}
 
 	test('deferred mode retains the fallback with no response text or credentials', async () => {
 		for (const hasText of [false, true]) {
-			const { controller, stateManager, session, copilotApiService, db } = setupDeferred(() => hasText ? '' : 'gh-token');
+			const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred(() => hasText ? '' : 'gh-token');
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart(hasText ? 'Done' : '  \n')])]);
 			controller.refineTitleFromFirstTurn(session.toString());
-			assert.deepStrictEqual({ calls: copilotApiService.utilityCalls.length, title: await db.getMetadata('customTitle') }, { calls: 0, title: 'Add dark mode' });
+			assert.deepStrictEqual({ calls: copilotUtilityModelService.utilityCalls.length, title: await db.getMetadata('customTitle') }, { calls: 0, title: 'Add dark mode' });
 		}
 	});
 
 	test('deferred utility failure keeps the persisted fallback and is not retried', async () => {
-		const { controller, stateManager, session, copilotApiService, db } = setupDeferred();
-		copilotApiService.error = new Error('Utility unavailable');
+		const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred();
+		copilotUtilityModelService.error = new Error('Utility unavailable');
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should be attempted');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should be attempted');
 		controller.refineTitleFromFirstTurn(session.toString());
-		assert.deepStrictEqual({ calls: copilotApiService.utilityCalls.length, title: await db.getMetadata('customTitle') }, { calls: 1, title: 'Add dark mode' });
+		assert.deepStrictEqual({ calls: copilotUtilityModelService.utilityCalls.length, title: await db.getMetadata('customTitle') }, { calls: 1, title: 'Add dark mode' });
 	});
 
 	for (const phase of ['before', 'during', 'after'] as const) {
 		test(`manual rename wins ${phase} deferred refinement even when it matches the seed`, async () => {
-			const { controller, stateManager, session, copilotApiService } = setupDeferred();
+			const { controller, stateManager, session, copilotUtilityModelService } = setupDeferred();
 			const pendingTitle = new DeferredPromise<string>();
-			copilotApiService.responsePromise = pendingTitle.p;
+			copilotUtilityModelService.responsePromise = pendingTitle.p;
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 			if (phase === 'before') {
@@ -637,7 +616,7 @@ suite('AgentHostSessionTitleController', () => {
 			}
 			controller.refineTitleFromFirstTurn(session.toString());
 			if (phase === 'during') {
-				await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+				await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 				controller.markTitleRenamed(session.toString());
 			}
 			await pendingTitle.complete('Generated title');
@@ -649,15 +628,15 @@ suite('AgentHostSessionTitleController', () => {
 			controller.refineTitleFromFirstTurn(session.toString());
 			assert.deepStrictEqual({
 				title: stateManager.getSessionState(session.toString())?.title,
-				calls: copilotApiService.utilityCalls.length,
-				abortedDuring: phase === 'during' ? copilotApiService.utilityCalls[0]?.options?.signal?.aborted : undefined,
+				calls: copilotUtilityModelService.utilityCalls.length,
+				abortedDuring: phase === 'during' ? copilotUtilityModelService.utilityCalls[0]?.cancellationToken?.isCancellationRequested : undefined,
 			}, { title: 'Add dark mode', calls: phase === 'before' ? 0 : 1, abortedDuring: phase === 'during' ? true : undefined });
 		});
 	}
 
 	for (const target of ['peer', 'default', 'defaultBeforePeer'] as const) {
 		test(`deferred refinement targets the seeded ${target} title in multi-chat sessions`, async () => {
-			const { controller, stateManager, session, copilotApiService, db } = setupDeferred();
+			const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred();
 			const defaultChat = buildDefaultChatUri(session);
 			const peer = buildChatUri(session.toString(), 'peer');
 			const chat = target === 'peer' ? peer : defaultChat;
@@ -672,7 +651,7 @@ suite('AgentHostSessionTitleController', () => {
 			stateManager.dispatchServerAction(chat, { type: ActionType.ChatResponsePart, turnId: 'turn-1', part: textPart('Done') });
 			stateManager.dispatchServerAction(chat, chatTurnComplete('turn-1', 1));
 			controller.refineTitleFromFirstTurn(session.toString(), chat);
-			await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+			await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 			const key = customChatTitleMetadataKey(chat);
 			await waitForCondition(async () => await db.getMetadata(key) === 'Generated title', 'correct title should persist');
 			assert.deepStrictEqual({
@@ -683,13 +662,13 @@ suite('AgentHostSessionTitleController', () => {
 	}
 
 	test('deferred forks wait for their first new successful response', async () => {
-		const { controller, stateManager, session, copilotApiService, db } = setupDeferred();
+		const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred();
 		const inherited = firstTurn('Original request', [textPart('Original answer')]);
 		stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionTitleChanged, title: 'Forked: Original' });
 		stateManager.seedDefaultChatTurns(session.toString(), [inherited]);
 		controller.generateForkedTitle(session.toString(), undefined, [inherited], 'Forked: Original', 'Original');
 		controller.refineTitleFromFirstTurn(session.toString());
-		assert.strictEqual(copilotApiService.utilityCalls.length, 0);
+		assert.strictEqual(copilotUtilityModelService.utilityCalls.length, 0);
 		stateManager.seedDefaultChatTurns(session.toString(), [inherited, { ...firstTurn('Fix dark mode', [textPart('Fixed')]), id: 'turn-2' }]);
 		controller.refineTitleFromFirstTurn(session.toString());
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'fork should refine after its own response');
@@ -707,31 +686,31 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('restored deferred auto seed refines only after its first successful response', async () => {
-		const { controller, stateManager, session, db, copilotApiService } = setupDeferred();
+		const { controller, stateManager, session, db, copilotUtilityModelService } = setupDeferred();
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		const restored = disposables.add(new AgentHostSessionTitleController(stateManager, {
 			sessionDataService: createSessionDataService(db),
 			readSessionValues: readDatabaseValues(db),
 			getInitialTitleGenerationStrategy: () => 'utility',
-			utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+			utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 		}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 		await restored.restoreTitleGenerationStrategy(session.toString(), buildDefaultChatUri(session));
 		assert.deepStrictEqual({
 			strategy: restored.getAutomaticTitleGenerationStrategy(session.toString()),
 			instruction: await restored.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session)),
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 		}, { strategy: 'deferred', instruction: undefined, calls: 0 });
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 		restored.refineTitleFromFirstTurn(session.toString());
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'restored seed should refine');
 		assert.deepStrictEqual({
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			pendingSeed: await db.getMetadata('deferredTitleSeed'),
 		}, { calls: 1, pendingSeed: '' });
 	});
 
 	test('normalized deferred peer fork restores its inherited-turn boundary without importing legacy titles', async () => {
-		const { stateManager, session, db, copilotApiService } = setupDeferred();
+		const { stateManager, session, db, copilotUtilityModelService } = setupDeferred();
 		const chat = buildChatUri(session, 'deferred-peer');
 		const inherited = firstTurn('Inherited request', [textPart('Inherited answer')]);
 		stateManager.addChat(session.toString(), chat, creationTimeChatStorageResource(session.toString(), chat, buildDefaultChatUri(session.toString())), { title: 'Fork seed', turns: [inherited] });
@@ -748,7 +727,7 @@ suite('AgentHostSessionTitleController', () => {
 		const options = {
 			sessionDataService: createSessionDataService(db),
 			getInitialTitleGenerationStrategy: () => 'deferred' as const,
-			utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+			utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 			persistMetadata: async (resource: string, values: Readonly<Record<string, string>>) => {
 				await store.persistMetadata(session, URI.parse(resource), values);
 				persisted.fire();
@@ -767,7 +746,7 @@ suite('AgentHostSessionTitleController', () => {
 		const restored = disposables.add(new AgentHostSessionTitleController(freshState, options, new NullLogService(), createTestChatOwnershipService(freshState)));
 		await restored.restoreTitleGenerationStrategy(session.toString(), chat);
 		restored.refineTitleFromFirstTurn(session.toString(), chat);
-		assert.strictEqual(copilotApiService.utilityCalls.length, 0);
+		assert.strictEqual(copilotUtilityModelService.utilityCalls.length, 0);
 		freshState.dispatchServerAction(chat, chatTurnStarted('new-turn', 'Continue the fork', '2026-01-01T00:00:00Z'));
 		freshState.dispatchServerAction(chat, {
 			type: ActionType.ChatResponsePart, turnId: 'new-turn', part: textPart('New answer'),
@@ -777,7 +756,7 @@ suite('AgentHostSessionTitleController', () => {
 		await waitForCondition(async () => (await store.readNormalizedChat(session, URI.parse(chat))).chat?.metadata?.summary === 'Generated title', 'restored normalized fork should refine');
 		// The stale legacy key is never imported and, as on main, a normalized chat's title is not rendered into it.
 		assert.deepStrictEqual({
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			title: freshState.getChatState(chat)?.title,
 			seed: await db.getMetadata(`deferredTitleSeed:${chat}`),
 			legacyTitle: await db.getMetadata(customChatTitleMetadataKey(chat)),
@@ -786,26 +765,26 @@ suite('AgentHostSessionTitleController', () => {
 
 	for (const rawSeed of ['', 'null', 'true', '42', '"seed"', '[]', '{}', '{"title":42,"turnIndex":0}', '{"title":"Add dark mode","turnIndex":"0"}', '{"title":"Add dark mode","turnIndex":-1}', '{"title":"Add dark mode","turnIndex":0.5}', '{"title":"Add dark mode","turnIndex":0,"sourceTitle":null}', '{"title":"Add dark mode","turnIndex":0,"initialPrompt":{}}']) {
 		test(`ignores invalid persisted deferred title seed ${JSON.stringify(rawSeed)}`, async () => {
-			const { controller, stateManager, session, db, copilotApiService } = setupDeferred();
+			const { controller, stateManager, session, db, copilotUtilityModelService } = setupDeferred();
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			await db.setMetadata('deferredTitleSeed', rawSeed);
 			const restored = disposables.add(new AgentHostSessionTitleController(stateManager, {
 				sessionDataService: createSessionDataService(db),
 				readSessionValues: readDatabaseValues(db),
-				utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+				utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 			}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 			await restored.restoreTitleGenerationStrategy(session.toString(), buildDefaultChatUri(session));
 			stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 			restored.refineTitleFromFirstTurn(session.toString());
 			assert.deepStrictEqual({
-				calls: copilotApiService.utilityCalls.length,
+				calls: copilotUtilityModelService.utilityCalls.length,
 				title: stateManager.getSessionState(session.toString())?.title,
 			}, { calls: 0, title: 'Add dark mode' });
 		});
 	}
 
 	test('restores deferred fork title context when optional seed fields are valid strings', async () => {
-		const { controller, stateManager, session, db, copilotApiService } = setupDeferred();
+		const { controller, stateManager, session, db, copilotUtilityModelService } = setupDeferred();
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		await db.setMetadata('deferredTitleSeed', JSON.stringify({
 			title: 'Add dark mode',
@@ -816,34 +795,34 @@ suite('AgentHostSessionTitleController', () => {
 		const restored = disposables.add(new AgentHostSessionTitleController(stateManager, {
 			sessionDataService: createSessionDataService(db),
 			readSessionValues: readDatabaseValues(db),
-			utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+			utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 		}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 
 		await restored.restoreTitleGenerationStrategy(session.toString(), buildDefaultChatUri(session));
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Continue with the requested change', [textPart('Done')])]);
 		restored.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'restored deferred fork should refine');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'restored deferred fork should refine');
 
-		const prompt = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const prompt = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.ok(prompt.includes('Source title'));
 		assert.ok(prompt.includes('Continue with the requested change'));
 	});
 
 	for (const source of [AGENT_HOST_TITLE_SOURCE_USER, AGENT_HOST_TITLE_SOURCE_AGENT]) {
 		test(`restored deferred seed never overrides ${source} rename provenance`, async () => {
-			const { controller, stateManager, session, db, copilotApiService } = setupDeferred();
+			const { controller, stateManager, session, db, copilotUtilityModelService } = setupDeferred();
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			await db.setMetadata(SESSION_CUSTOM_TITLE_SOURCE_KEY, source);
 			const restored = disposables.add(new AgentHostSessionTitleController(stateManager, {
 				sessionDataService: createSessionDataService(db),
 				readSessionValues: readDatabaseValues(db),
-				utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+				utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 			}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 			await restored.restoreTitleGenerationStrategy(session.toString(), buildDefaultChatUri(session));
 			stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 			restored.refineTitleFromFirstTurn(session.toString());
 			assert.deepStrictEqual({
-				calls: copilotApiService.utilityCalls.length,
+				calls: copilotUtilityModelService.utilityCalls.length,
 				title: stateManager.getSessionState(session.toString())?.title,
 				source: await db.getMetadata(SESSION_CUSTOM_TITLE_SOURCE_KEY),
 			}, { calls: 0, title: 'Add dark mode', source });
@@ -852,8 +831,8 @@ suite('AgentHostSessionTitleController', () => {
 
 	for (const outcome of ['failed', 'empty', 'refined'] as const) {
 		test(`restored deferred seed does not retry a ${outcome} first turn`, async () => {
-			const { controller, stateManager, session, db, copilotApiService } = setupDeferred();
-			copilotApiService.response = 'Add dark mode';
+			const { controller, stateManager, session, db, copilotUtilityModelService } = setupDeferred();
+			copilotUtilityModelService.response = 'Add dark mode';
 			controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 			stateManager.seedDefaultChatTurns(session.toString(), [{
 				...firstTurn('Add dark mode', outcome === 'empty' ? [] : [textPart('Done')]),
@@ -862,19 +841,19 @@ suite('AgentHostSessionTitleController', () => {
 			controller.refineTitleFromFirstTurn(session.toString(), undefined, outcome !== 'failed');
 			await waitForCondition(async () => await db.getMetadata('deferredTitleSeed') === '', 'terminal outcome should consume eligibility');
 			if (outcome === 'refined') {
-				await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'first refinement should run');
+				await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'first refinement should run');
 			}
-			const callsBeforeRestore = copilotApiService.utilityCalls.length;
+			const callsBeforeRestore = copilotUtilityModelService.utilityCalls.length;
 			const restored = disposables.add(new AgentHostSessionTitleController(stateManager, {
 				sessionDataService: createSessionDataService(db),
 				readSessionValues: readDatabaseValues(db),
-				utilityModelService: createUtilityModelService(copilotApiService, () => 'gh-token'),
+				utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'gh-token'),
 			}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 			await restored.restoreTitleGenerationStrategy(session.toString(), buildDefaultChatUri(session));
 			stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 			restored.refineTitleFromFirstTurn(session.toString());
 			assert.deepStrictEqual({
-				calls: copilotApiService.utilityCalls.length,
+				calls: copilotUtilityModelService.utilityCalls.length,
 				title: stateManager.getSessionState(session.toString())?.title,
 			}, { calls: callsBeforeRestore, title: 'Add dark mode' });
 		});
@@ -891,30 +870,30 @@ suite('AgentHostSessionTitleController', () => {
 		ephemeral.controller.seedTitleFromFirstMessage(ephemeral.session.toString(), 'Throwaway');
 		assert.deepStrictEqual(ephemeral.titleActions, []);
 
-		const { controller, stateManager, session, copilotApiService, db } = setupDeferred();
+		const { controller, stateManager, session, copilotUtilityModelService, db } = setupDeferred();
 		const pendingTitle = new DeferredPromise<string>();
-		copilotApiService.responsePromise = pendingTitle.p;
+		copilotUtilityModelService.responsePromise = pendingTitle.p;
 		controller.seedTitleFromFirstMessage(session.toString(), 'Add dark mode');
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode', [textPart('Done')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'refinement should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'refinement should start');
 		controller.dispose();
 		await pendingTitle.complete('Stale title');
 		assert.deepStrictEqual({
-			aborted: copilotApiService.utilityCalls[0].options?.signal?.aborted,
+			aborted: copilotUtilityModelService.utilityCalls[0].cancellationToken?.isCancellationRequested,
 			title: await db.getMetadata('customTitle'),
 		}, { aborted: true, title: 'Add dark mode' });
 	});
 
 	test('active-agent mode completes the word crossing the 40-character fallback target without utility generation', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, session, db, titleActions } = setup(copilotApiService, '', undefined, undefined, undefined, undefined, undefined, 'activeAgent');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, session, db, titleActions } = setup(copilotUtilityModelService, '', undefined, undefined, undefined, undefined, undefined, 'activeAgent');
 
 		controller.seedTitleFromFirstMessage(session.toString(), 'Investigate why restored Agent Host sessions sometimes lose titles');
 		const instruction = await controller.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session));
 
 		assert.deepStrictEqual(titleActions, ['Investigate why restored Agent Host sessions...']);
-		assert.strictEqual(copilotApiService.utilityCalls.length, 0);
+		assert.strictEqual(copilotUtilityModelService.utilityCalls.length, 0);
 		assert.strictEqual(instruction, 'Reminder: This chat currently has an auto-generated or placeholder title. If the user references an issue or PR, fetch it first. Please give the chat a short, descriptive title based on the user\'s intent by calling `rename_chat` with `automatic: true`, silently and without a preamble. Do not spend a separate step on renaming: make the `rename_chat` call in the same message as your reply or your other tool calls, never before them. The user must not know that you are renaming. Do not skip it.');
 		await waitForCondition(async () => await db.getMetadata(SESSION_CUSTOM_TITLE_SOURCE_KEY) === AGENT_HOST_TITLE_SOURCE_AUTO, 'auto provenance should be persisted');
 	});
@@ -952,7 +931,7 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('does not generate or instruct titles for ephemeral sessions', async () => {
-		const { controller, session, titleActions, copilotApiService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'activeAgent', true);
+		const { controller, session, titleActions, copilotUtilityModelService } = setup(undefined, '', undefined, undefined, undefined, undefined, undefined, 'activeAgent', true);
 
 		controller.seedTitleFromFirstMessage(session.toString(), 'Optimize an inline edit');
 		controller.seedProvisionalTitle(session.toString(), 'Provisional inline edit');
@@ -961,7 +940,7 @@ suite('AgentHostSessionTitleController', () => {
 
 		assert.deepStrictEqual({
 			titleActions,
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 			instruction: await controller.prepareInstructionForAgent(session.toString(), buildDefaultChatUri(session)),
 		}, {
 			titleActions: [],
@@ -987,12 +966,12 @@ suite('AgentHostSessionTitleController', () => {
 
 		assert.ok((await enabled.controller.prepareInstructionForAgent(enabled.session.toString(), buildDefaultChatUri(enabled.session)))?.includes('`rename_chat`'));
 		assert.strictEqual(await disabled.controller.prepareInstructionForAgent(disabled.session.toString(), buildDefaultChatUri(disabled.session)), undefined);
-		assert.strictEqual(disabled.copilotApiService.utilityCalls.length, 1);
+		assert.strictEqual(disabled.copilotUtilityModelService.utilityCalls.length, 1);
 	});
 
 	test('active-agent mode reminds peer chats and keeps deterministic fork provenance without utility calls', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService, 'Session title', undefined, undefined, undefined, undefined, undefined, 'activeAgent');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService, 'Session title', undefined, undefined, undefined, undefined, undefined, 'activeAgent');
 		const chat = buildChatUri(session.toString(), 'peer-1');
 		stateManager.addChat(session.toString(), chat, creationTimeChatStorageResource(session.toString(), chat, buildDefaultChatUri(session.toString())), {});
 		controller.seedTitleFromFirstMessage(session.toString(), 'Investigate peer chat', chat);
@@ -1001,7 +980,7 @@ suite('AgentHostSessionTitleController', () => {
 		assert.strictEqual(instruction, 'Reminder: This chat currently has an auto-generated or placeholder title. If the user references an issue or PR, fetch it first. Please give the chat a short, descriptive title based on the user\'s intent by calling `rename_chat` with `automatic: true`, silently and without a preamble. Do not spend a separate step on renaming: make the `rename_chat` call in the same message as your reply or your other tool calls, never before them. The user must not know that you are renaming. Do not skip it.');
 
 		controller.generateForkedTitle(session.toString(), undefined, [], 'Forked: Session title', 'Session title');
-		assert.strictEqual(copilotApiService.utilityCalls.length, 0);
+		assert.strictEqual(copilotUtilityModelService.utilityCalls.length, 0);
 		await waitForCondition(async () => await db.getMetadata(SESSION_CUSTOM_TITLE_SOURCE_KEY) === AGENT_HOST_TITLE_SOURCE_AUTO, 'fork auto provenance should be persisted');
 		await waitForCondition(async () => await db.getMetadata(customChatTitleSourceMetadataKey(chat)) === AGENT_HOST_TITLE_SOURCE_AUTO, 'peer auto provenance should be persisted');
 	});
@@ -1053,9 +1032,9 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('clearSession cancels generation and clears every title-state collection', () => {
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.responsePromise = new Promise(() => { });
-		const { controller, stateManager, session } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.responsePromise = new Promise(() => { });
+		const { controller, stateManager, session } = setup(copilotUtilityModelService);
 		const provisionalChat = buildChatUri(session.toString(), 'peer-provisional');
 		const renamedChat = buildChatUri(session.toString(), 'peer-renamed');
 		stateManager.addChat(session.toString(), provisionalChat, creationTimeChatStorageResource(session.toString(), provisionalChat, buildDefaultChatUri(session.toString())), {});
@@ -1094,18 +1073,18 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage applies fallback and persists generated title', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.response = '"Generated title."';
-		const { controller, session, db, titleActions } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.response = '"Generated title."';
+		const { controller, session, db, titleActions } = setup(copilotUtilityModelService);
 
 		controller.seedTitleFromFirstMessage(session.toString(), '  Please   explain title generation  ');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
 		assert.deepStrictEqual({
 			titles: titleActions,
-			token: copilotApiService.utilityCalls[0]?.token,
-			maxTokens: copilotApiService.utilityCalls[0]?.request.maxTokens,
-			promptIncludesUserText: copilotApiService.utilityCalls[0]?.request.messages.some(message => message.content.includes('Please   explain title generation')),
+			token: copilotUtilityModelService.utilityCalls[0]?.token,
+			maxTokens: copilotUtilityModelService.utilityCalls[0]?.request.maxTokens,
+			promptIncludesUserText: copilotUtilityModelService.utilityCalls[0]?.request.messages.some(message => message.content.includes('Please   explain title generation')),
 			persistedTitle: await db.getMetadata('customTitle'),
 		}, {
 			titles: ['Please explain title generation', 'Generated title'],
@@ -1117,17 +1096,17 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage appends every unique GitHub issue and pull request', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: 'Issue title', body: 'Issue body' });
 		query.responses.set('microsoft/vscode#456', { title: 'Pull request title', body: 'Pull request body' });
-		const { controller, session, db, clientDisposals } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, session, db, clientDisposals } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const prompt = 'Fix https://github.com/microsoft/vscode/issues/123 and review https://github.com/microsoft/vscode/pull/456. Duplicate: https://www.github.com/microsoft/vscode/issues/123#issuecomment-1';
 
 		controller.seedTitleFromFirstMessage(session.toString(), prompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content;
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content;
 		assert.deepStrictEqual({
 			calls: query.calls.map(({ cancellationToken, ...call }) => call),
 			clientDisposals: clientDisposals(),
@@ -1162,11 +1141,11 @@ suite('AgentHostSessionTitleController', () => {
 		test(`seedTitleFromFirstMessage ${body === null ? 'normalizes a null issue body' : 'omits a representation without its issue body'}`, async () => {
 			const query = new TestGitHubQuery();
 			query.responses.set('microsoft/vscode#123', { title: 'Issue title', body });
-			const { controller, session, db, copilotApiService, clientDisposals, logService } = setup(undefined, '', undefined, query);
+			const { controller, session, db, copilotUtilityModelService, clientDisposals, logService } = setup(undefined, '', undefined, query);
 			const warnings = sinon.spy(logService, 'warn');
 			controller.seedTitleFromFirstMessage(session.toString(), 'Fix https://github.com/microsoft/vscode/issues/123');
 			await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
-			const content = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+			const content = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 			assert.deepStrictEqual({
 				hasContext: content.includes('The title of the issue is: Issue title'),
 				hasMissingBodyText: content.includes('undefined') || content.includes('null'),
@@ -1177,16 +1156,16 @@ suite('AgentHostSessionTitleController', () => {
 	}
 
 	test('seedTitleFromFirstMessage only fetches links from the configured GitHub host', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#456', { title: 'Enterprise issue', body: 'Enterprise body' });
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query, () => 'github-token', undefined, () => 'github.enterprise.test');
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query, () => 'github-token', undefined, () => 'github.enterprise.test');
 		const prompt = 'Compare https://github.com/microsoft/vscode/issues/123 with https://github.enterprise.test/microsoft/vscode/issues/456';
 
 		controller.seedTitleFromFirstMessage(session.toString(), prompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			calls: query.calls.map(call => call.number),
 			hasGitHubIssue: userMessage.includes('microsoft/vscode#123'),
@@ -1199,19 +1178,19 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage fetches at most ten GitHub references', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		const links: string[] = [];
 		for (let number = 1; number <= 11; number++) {
 			query.responses.set(`microsoft/vscode#${number}`, { title: `Issue ${number}`, body: `Body ${number}` });
 			links.push(`https://github.com/microsoft/vscode/issues/${number}`);
 		}
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 
 		controller.seedTitleFromFirstMessage(session.toString(), links.join(' '));
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			calls: query.calls.map(call => call.number),
 			hasTenthContext: userMessage.includes('The title of the issue is: Issue 10'),
@@ -1275,13 +1254,13 @@ suite('AgentHostSessionTitleController', () => {
 				},
 			}, authentication, createTestGitHubEndpointService(), new NullLogService(), NullTelemetryService));
 			const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
-			const copilotApiService = new TestCopilotApiService();
+			const copilotUtilityModelService = new TestCopilotUtilityModelService();
 			const persistedTitles: string[] = [];
 			const controller = disposables.add(new AgentHostSessionTitleController(stateManager, {
 				sessionDataService: createSessionDataService(new TestSessionDatabase()),
 				getGitHubToken: () => 'test-token',
 				gitHubService,
-				utilityModelService: createUtilityModelService(copilotApiService, () => 'copilot-token'),
+				utilityModelService: createUtilityModelService(copilotUtilityModelService, () => 'copilot-token'),
 				persistSurfacedSessionTitle: async session => { persistedTitles.push(session); },
 			}, new NullLogService(), createTestChatOwnershipService(stateManager)));
 			const sessions = [URI.parse('agenthost-session://copilot/first'), URI.parse('agenthost-session://copilot/second')];
@@ -1310,7 +1289,7 @@ suite('AgentHostSessionTitleController', () => {
 					maximumActiveRequests,
 					wireAborted: wireSignal.isCancellationRequested,
 					persistedTitles,
-					contexts: copilotApiService.utilityCalls.map(call => {
+					contexts: copilotUtilityModelService.utilityCalls.map(call => {
 						const message = call.request.messages.find(message => message.role === 'user')?.content ?? '';
 						return [...message.matchAll(/The title of the issue is: Issue (?<number>\d+)/g)].map(match => Number(match.groups?.number));
 					}),
@@ -1330,31 +1309,31 @@ suite('AgentHostSessionTitleController', () => {
 	}
 
 	test('seedTitleFromFirstMessage omits GitHub context when the request fails', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', new Error('Not found'));
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const prompt = 'Fix https://github.com/microsoft/vscode/issues/123';
 
 		controller.seedTitleFromFirstMessage(session.toString(), prompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content;
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content;
 		assert.strictEqual(userMessage, `Please write a brief title for the following request:\n\n${prompt}`);
 	});
 
 	test('seedTitleFromFirstMessage keeps successful GitHub context when another request fails', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: 'Issue title', body: 'Issue body' });
 		query.responses.set('microsoft/vscode#456', new Error('Not found'));
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const prompt = 'Fix https://github.com/microsoft/vscode/issues/123 and https://github.com/microsoft/vscode/pull/456';
 
 		controller.seedTitleFromFirstMessage(session.toString(), prompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			hasIssue: userMessage.includes('The title of the issue is: Issue title'),
 			hasPullRequest: userMessage.includes('GitHub pull request microsoft/vscode#456'),
@@ -1365,16 +1344,16 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage times out GitHub context requests', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.pendingResponses.add('microsoft/vscode#123');
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query, () => 'github-token', 1);
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query, () => 'github-token', 1);
 		const prompt = 'Fix https://github.com/microsoft/vscode/issues/123';
 
 		controller.seedTitleFromFirstMessage(session.toString(), prompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted after the GitHub request times out');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content;
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content;
 		assert.deepStrictEqual({
 			requestAborted: query.calls[0].cancellationToken.isCancellationRequested,
 			userMessage,
@@ -1385,15 +1364,15 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage caps each appended GitHub body at 4000 characters', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: 'Issue title', body: `start\n${'x'.repeat(30_000)}\nend` });
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 
 		controller.seedTitleFromFirstMessage(session.toString(), 'Fix https://github.com/microsoft/vscode/issues/123');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		const context = userMessage.slice(userMessage.indexOf('GitHub issue and pull request context:'));
 		const bodyMarker = 'The body of the issue is:\n';
 		const body = context.slice(context.indexOf(bodyMarker) + bodyMarker.length);
@@ -1411,16 +1390,16 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage caps the combined prompt and GitHub context', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: `start${'x'.repeat(30_000)}end`, body: '' });
-		const { controller, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const prompt = 'Fix https://github.com/microsoft/vscode/issues/123';
 
 		controller.seedTitleFromFirstMessage(session.toString(), prompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Generated title', 'generated title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const userMessage = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		const promptContent = userMessage.slice(userMessage.indexOf(prompt));
 		const context = userMessage.slice(userMessage.indexOf('GitHub issue and pull request context:'));
 		assert.deepStrictEqual({
@@ -1448,9 +1427,9 @@ suite('AgentHostSessionTitleController', () => {
 		const titles: { title: string; persistedTitle: string | undefined }[] = [];
 
 		for (const testCase of cases) {
-			const copilotApiService = new TestCopilotApiService();
-			copilotApiService.response = testCase.response;
-			const { controller, stateManager, session, db } = setup(copilotApiService);
+			const copilotUtilityModelService = new TestCopilotUtilityModelService();
+			copilotUtilityModelService.response = testCase.response;
+			const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 
 			controller.seedTitleFromFirstMessage(session.toString(), 'Fix chat title generation');
 			await waitForCondition(async () => {
@@ -1477,9 +1456,9 @@ suite('AgentHostSessionTitleController', () => {
 		const titles: { title: string; persistedTitle: string | undefined }[] = [];
 
 		for (const testCase of cases) {
-			const copilotApiService = new TestCopilotApiService();
-			copilotApiService.response = testCase.response;
-			const { controller, stateManager, session, db } = setup(copilotApiService);
+			const copilotUtilityModelService = new TestCopilotUtilityModelService();
+			copilotUtilityModelService.response = testCase.response;
+			const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 
 			controller.seedTitleFromFirstMessage(session.toString(), testCase.prompt);
 			await waitForCondition(async () => {
@@ -1496,13 +1475,13 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage does not clobber a changed title', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		let resolveTitle!: (title: string) => void;
-		copilotApiService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
-		const { controller, stateManager, session, db } = setup(copilotApiService);
+		copilotUtilityModelService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 
 		controller.seedTitleFromFirstMessage(session.toString(), 'Create title tests');
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'title generation should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'title generation should start');
 		stateManager.dispatchServerAction(session.toString(), {
 			type: ActionType.SessionTitleChanged,
 			title: 'Manual title',
@@ -1520,19 +1499,19 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('cancelTitleGeneration cancels delayed generated title application', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		let resolveTitle!: (title: string) => void;
-		copilotApiService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
-		const { controller, stateManager, session, db } = setup(copilotApiService);
+		copilotUtilityModelService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 
 		controller.seedTitleFromFirstMessage(session.toString(), 'Investigate title cancellation');
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'title generation should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'title generation should start');
 		controller.cancelTitleGeneration(session.toString());
 		resolveTitle('Generated title');
 		await Promise.resolve();
 
 		assert.deepStrictEqual({
-			aborted: copilotApiService.utilityCalls[0].options?.signal?.aborted,
+			aborted: copilotUtilityModelService.utilityCalls[0].cancellationToken?.isCancellationRequested,
 			title: stateManager.getSessionState(session.toString())?.title,
 			persistedTitle: await db.getMetadata('customTitle'),
 		}, {
@@ -1543,14 +1522,14 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage skips sessions with an existing title', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db, titleActions } = setup(copilotApiService, 'Forked: Source title');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db, titleActions } = setup(copilotUtilityModelService, 'Forked: Source title');
 
 		controller.seedTitleFromFirstMessage(session.toString(), 'Continue forked session');
 		await Promise.resolve();
 
 		assert.deepStrictEqual({
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			title: stateManager.getSessionState(session.toString())?.title,
 			titles: titleActions,
 			persistedTitle: await db.getMetadata('customTitle'),
@@ -1563,8 +1542,8 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedProvisionalTitle titles the session from the suggestion without generating', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db, titleActions } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db, titleActions } = setup(copilotUtilityModelService);
 
 		controller.seedProvisionalTitle(session.toString(), 'ls -la');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'ls -la', 'provisional title should be persisted');
@@ -1573,7 +1552,7 @@ suite('AgentHostSessionTitleController', () => {
 			title: stateManager.getSessionState(session.toString())?.title,
 			titles: titleActions,
 			persistedTitle: await db.getMetadata('customTitle'),
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 		}, {
 			title: 'ls -la',
 			titles: ['ls -la'],
@@ -1583,8 +1562,8 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedProvisionalTitle refreshes a provisional title with a later suggestion', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 
 		controller.seedProvisionalTitle(session.toString(), 'ls -la');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'ls -la', 'first provisional title should be persisted');
@@ -1593,7 +1572,7 @@ suite('AgentHostSessionTitleController', () => {
 
 		assert.deepStrictEqual({
 			title: stateManager.getSessionState(session.toString())?.title,
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 		}, {
 			title: 'git status',
 			utilityCalls: 0,
@@ -1601,8 +1580,8 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedProvisionalTitle does not clobber a changed title', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db, titleActions } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db, titleActions } = setup(copilotUtilityModelService);
 
 		controller.seedProvisionalTitle(session.toString(), 'ls -la');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'ls -la', 'provisional title should be persisted');
@@ -1620,9 +1599,9 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage replaces a provisional title with a generated title', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.response = 'Explain the build';
-		const { controller, stateManager, session, db, titleActions } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.response = 'Explain the build';
+		const { controller, stateManager, session, db, titleActions } = setup(copilotUtilityModelService);
 
 		// A `!command` seeds a provisional title and records a (local) turn.
 		controller.seedProvisionalTitle(session.toString(), 'ls -la');
@@ -1645,9 +1624,9 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('seedTitleFromFirstMessage persists its fallback when replacing a provisional title', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.error = new Error('Title generation unavailable');
-		const { controller, stateManager, session, db } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.error = new Error('Title generation unavailable');
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 
 		controller.seedProvisionalTitle(session.toString(), 'ls -la');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'ls -la', 'provisional title should be persisted');
@@ -1720,23 +1699,23 @@ suite('AgentHostSessionTitleController', () => {
 		};
 	}
 
-	async function seedFirstTitle(controller: AgentHostSessionTitleController, copilotApiService: TestCopilotApiService, db: TestSessionDatabase, session: URI, userPrompt: string, title: string): Promise<void> {
-		copilotApiService.response = title;
+	async function seedFirstTitle(controller: AgentHostSessionTitleController, copilotUtilityModelService: TestCopilotUtilityModelService, db: TestSessionDatabase, session: URI, userPrompt: string, title: string): Promise<void> {
+		copilotUtilityModelService.response = title;
 		controller.seedTitleFromFirstMessage(session.toString(), userPrompt);
 		await waitForCondition(async () => await db.getMetadata('customTitle') === title, 'first title should be persisted');
 	}
 
 	test('refineTitleFromFirstTurn regenerates the title from the first-turn context', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService);
-		await seedFirstTitle(controller, copilotApiService, db, session, 'Add dark mode toggle', 'First title');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, 'Add dark mode toggle', 'First title');
 
-		copilotApiService.response = 'Dark mode setting';
+		copilotUtilityModelService.response = 'Dark mode setting';
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode toggle', [textPart('Implemented the toggle in the settings editor.')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Dark mode setting', 'refined title should be persisted');
 
-		const lastCall = copilotApiService.utilityCalls[copilotApiService.utilityCalls.length - 1];
+		const lastCall = copilotUtilityModelService.utilityCalls[copilotUtilityModelService.utilityCalls.length - 1];
 		const userMessage = lastCall.request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			title: stateManager.getSessionState(session.toString())?.title,
@@ -1754,10 +1733,10 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('refineTitleFromFirstTurn does not clobber a title changed in the meantime', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService);
-		await seedFirstTitle(controller, copilotApiService, db, session, 'Add dark mode toggle', 'First title');
-		const callsAfterSeed = copilotApiService.utilityCalls.length;
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, 'Add dark mode toggle', 'First title');
+		const callsAfterSeed = copilotUtilityModelService.utilityCalls.length;
 
 		stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionTitleChanged, title: 'Manual title' });
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode toggle', [textPart('Implemented the toggle.')])]);
@@ -1765,7 +1744,7 @@ suite('AgentHostSessionTitleController', () => {
 		await Promise.resolve();
 
 		assert.deepStrictEqual({
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			title: stateManager.getSessionState(session.toString())?.title,
 		}, {
 			calls: callsAfterSeed,
@@ -1774,20 +1753,20 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('refineTitleFromFirstTurn ignores tool calls and reasoning, keeping only text parts', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService);
-		await seedFirstTitle(controller, copilotApiService, db, session, 'Add dark mode toggle', 'First title');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, 'Add dark mode toggle', 'First title');
 
-		copilotApiService.response = 'Refined title';
+		copilotUtilityModelService.response = 'Refined title';
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode toggle', [
 			reasoningPart('Thinking about THINKING_MARKER the approach'),
 			toolCallPart('SearchTool', 'searched the workspace TOOL_MARKER'),
 			textPart('Added the toggle TEXT_MARKER to settings.'),
 		])]);
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length >= 2, 'refine should issue a utility call');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length >= 2, 'refine should issue a utility call');
 
-		const lastCall = copilotApiService.utilityCalls[copilotApiService.utilityCalls.length - 1];
+		const lastCall = copilotUtilityModelService.utilityCalls[copilotUtilityModelService.utilityCalls.length - 1];
 		const userMessage = lastCall.request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			includesText: userMessage.includes('TEXT_MARKER'),
@@ -1801,17 +1780,17 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('refineTitleFromFirstTurn truncates the middle of an oversized text response', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService);
-		await seedFirstTitle(controller, copilotApiService, db, session, 'Add dark mode toggle', 'First title');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, 'Add dark mode toggle', 'First title');
 
-		copilotApiService.response = 'Refined title';
+		copilotUtilityModelService.response = 'Refined title';
 		const hugeResponse = 'A'.repeat(15000) + ' MIDDLE_MARKER ' + 'B'.repeat(15000);
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn('Add dark mode toggle', [textPart(hugeResponse)])]);
 		controller.refineTitleFromFirstTurn(session.toString());
-		await waitForCondition(() => copilotApiService.utilityCalls.length >= 2, 'refine should issue a utility call');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length >= 2, 'refine should issue a utility call');
 
-		const lastCall = copilotApiService.utilityCalls[copilotApiService.utilityCalls.length - 1];
+		const lastCall = copilotUtilityModelService.utilityCalls[copilotUtilityModelService.utilityCalls.length - 1];
 		const userMessage = lastCall.request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			withinBudget: userMessage.length <= 20200,
@@ -1827,19 +1806,19 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('refineTitleFromFirstTurn appends GitHub context from the request and offers the current title', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: 'Agent Host logs an error when a local commit is not on GitHub', body: 'Issue body' });
-		const { controller, stateManager, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const request = 'Tackle this issue: https://github.com/microsoft/vscode/issues/123';
-		await seedFirstTitle(controller, copilotApiService, db, session, request, 'First title');
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, request, 'First title');
 
-		copilotApiService.response = 'Missing commit lookup error';
+		copilotUtilityModelService.response = 'Missing commit lookup error';
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn(request, [textPart('Fixed the pull request lookup.')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Missing commit lookup error', 'refined title should be persisted');
 
-		const lastCall = copilotApiService.utilityCalls[copilotApiService.utilityCalls.length - 1];
+		const lastCall = copilotUtilityModelService.utilityCalls[copilotUtilityModelService.utilityCalls.length - 1];
 		const userMessage = lastCall.request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			fetched: query.calls.map(call => call.number),
@@ -1855,20 +1834,20 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('refineTitleFromFirstTurn ignores GitHub links the agent only mentioned in its response', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: 'Requested issue', body: 'Issue body' });
 		query.responses.set('microsoft/vscode#456', { title: 'Mentioned issue', body: 'Other body' });
-		const { controller, stateManager, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const request = 'Tackle this issue: https://github.com/microsoft/vscode/issues/123';
-		await seedFirstTitle(controller, copilotApiService, db, session, request, 'First title');
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, request, 'First title');
 
-		copilotApiService.response = 'Refined title';
+		copilotUtilityModelService.response = 'Refined title';
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn(request, [textPart('This also affects https://github.com/microsoft/vscode/issues/456')])]);
 		controller.refineTitleFromFirstTurn(session.toString());
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Refined title', 'refined title should be persisted');
 
-		const lastCall = copilotApiService.utilityCalls[copilotApiService.utilityCalls.length - 1];
+		const lastCall = copilotUtilityModelService.utilityCalls[copilotUtilityModelService.utilityCalls.length - 1];
 		const userMessage = lastCall.request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			fetched: query.calls.map(call => call.number),
@@ -1880,20 +1859,20 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('refineTitleFromFirstTurn keeps the issue title within budget despite an oversized response', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		const query = new TestGitHubQuery();
 		query.responses.set('microsoft/vscode#123', { title: 'Local commit lookup fails', body: 'C'.repeat(30_000) });
-		const { controller, stateManager, session, db } = setup(copilotApiService, '', () => 'gh-token', query);
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService, '', () => 'gh-token', query);
 		const request = 'Tackle this issue: https://github.com/microsoft/vscode/issues/123';
-		await seedFirstTitle(controller, copilotApiService, db, session, request, 'First title');
+		await seedFirstTitle(controller, copilotUtilityModelService, db, session, request, 'First title');
 
-		copilotApiService.response = 'Refined title';
+		copilotUtilityModelService.response = 'Refined title';
 		const hugeResponse = 'A'.repeat(15_000) + ' MIDDLE_MARKER ' + 'B'.repeat(15_000);
 		stateManager.seedDefaultChatTurns(session.toString(), [firstTurn(request, [textPart(hugeResponse)])]);
 		controller.refineTitleFromFirstTurn(session.toString());
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Refined title', 'refined title should be persisted');
 
-		const lastCall = copilotApiService.utilityCalls[copilotApiService.utilityCalls.length - 1];
+		const lastCall = copilotUtilityModelService.utilityCalls[copilotUtilityModelService.utilityCalls.length - 1];
 		const userMessage = lastCall.request.messages.find(message => message.role === 'user')?.content ?? '';
 		const promptContent = userMessage.slice(userMessage.indexOf('User request:'), userMessage.indexOf('\n\nIts current title is:'));
 		assert.deepStrictEqual({
@@ -1922,9 +1901,9 @@ suite('AgentHostSessionTitleController', () => {
 	}
 
 	test('generateForkedTitle replaces the inherited title using the whole forked conversation', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.response = 'Compaction strategy';
-		const { controller, stateManager, session, db, titleActions } = setup(copilotApiService, 'Forked: Source title');
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.response = 'Compaction strategy';
+		const { controller, stateManager, session, db, titleActions } = setup(copilotUtilityModelService, 'Forked: Source title');
 
 		stateManager.seedDefaultChatTurns(session.toString(), [
 			turn('turn-1', 'Add dark mode toggle', [textPart('Implemented the toggle in settings.')]),
@@ -1934,7 +1913,7 @@ suite('AgentHostSessionTitleController', () => {
 		controller.generateForkedTitle(session.toString(), undefined, turns, 'Forked: Source title', 'Source title');
 		await waitForCondition(async () => await db.getMetadata('customTitle') === 'Compaction strategy', 'forked title should be persisted');
 
-		const userMessage = copilotApiService.utilityCalls[0]?.request.messages.find(message => message.role === 'user')?.content ?? '';
+		const userMessage = copilotUtilityModelService.utilityCalls[0]?.request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
 			titles: titleActions,
 			persistedTitle: await db.getMetadata('customTitle'),
@@ -1953,14 +1932,14 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('generateForkedTitle does not clobber a title changed during generation', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		let resolveTitle!: (title: string) => void;
-		copilotApiService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
-		const { controller, stateManager, session, db } = setup(copilotApiService, 'Forked: Source title');
+		copilotUtilityModelService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService, 'Forked: Source title');
 
 		stateManager.seedDefaultChatTurns(session.toString(), [turn('turn-1', 'Add dark mode toggle', [textPart('Done.')])]);
 		controller.generateForkedTitle(session.toString(), undefined, stateManager.getSessionState(session.toString())!.turns, 'Forked: Source title');
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'forked title generation should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'forked title generation should start');
 		stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionTitleChanged, title: 'Manual title' });
 		resolveTitle('Generated title');
 		await Promise.resolve();
@@ -1975,17 +1954,17 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('fork utility title includes the source title and initial request exactly once', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session } = setup(copilotUtilityModelService);
 		const inherited = firstTurn('Original request', [textPart('Original answer')]);
 
 		stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionTitleChanged, title: 'Forked: Source title' });
 		controller.generateForkedTitle(session.toString(), undefined, [inherited], 'Forked: Source title', 'Source title', 'Implement the follow-up request');
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'fork title generation should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'fork title generation should start');
 
-		const prompt = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const prompt = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.deepStrictEqual({
-			calls: copilotApiService.utilityCalls.length,
+			calls: copilotUtilityModelService.utilityCalls.length,
 			hasSourceTitle: prompt.includes('Source title'),
 			hasInitialRequest: prompt.includes('Implement the follow-up request'),
 		}, {
@@ -1996,8 +1975,8 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('prompt-aware fork naming does not overwrite a target renamed before generation starts', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session, db } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session, db } = setup(copilotUtilityModelService);
 		const chat = buildChatUri(session.toString(), 'renamed-fork');
 		const inherited = firstTurn('Original request', [textPart('Original answer')]);
 		stateManager.addChat(session.toString(), chat, creationTimeChatStorageResource(session.toString(), chat, buildDefaultChatUri(session.toString())), { title: 'Manual title', turns: [inherited] });
@@ -2006,7 +1985,7 @@ suite('AgentHostSessionTitleController', () => {
 		controller.generateForkedTitle(session.toString(), chat, [inherited], 'Forked: Source title', 'Source title', 'Continue the work');
 
 		assert.deepStrictEqual({
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 			title: stateManager.getChatState(chat)?.title,
 			autoSource: await db.getMetadata(customChatTitleSourceMetadataKey(chat)),
 		}, {
@@ -2017,26 +1996,26 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('prompt-aware fork context preserves new request intent within the title context budget', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, session } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, session } = setup(copilotUtilityModelService);
 		const inherited = firstTurn('Original request', [textPart('Original answer')]);
 		const sourceTitle = `source-start-${'s'.repeat(30_000)}-source-end`;
 		const initialPrompt = `prompt-start-${'p'.repeat(30_000)}-prompt-end`;
 
 		stateManager.dispatchServerAction(session.toString(), { type: ActionType.SessionTitleChanged, title: 'Forked: Source title' });
 		controller.generateForkedTitle(session.toString(), undefined, [inherited], 'Forked: Source title', sourceTitle, initialPrompt);
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'prompt-aware title generation should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'prompt-aware title generation should start');
 
-		const prompt = copilotApiService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
+		const prompt = copilotUtilityModelService.utilityCalls[0].request.messages.find(message => message.role === 'user')?.content ?? '';
 		assert.ok(prompt.includes('prompt-start-'));
 		assert.ok(prompt.includes('-prompt-end'));
 		assert.ok(prompt.length <= 20_000 + 'Please write a brief title for the following conversation:\n\n'.length);
 	});
 
 	test('generateExternalSessionTitle titles a surfaced external session from its first prompt', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		copilotApiService.response = 'Flaky renderer test';
-		const { controller, stateManager, db } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		copilotUtilityModelService.response = 'Flaky renderer test';
+		const { controller, stateManager, db } = setup(copilotUtilityModelService);
 		const external = URI.parse('agenthost-session://claude/external-session');
 		const summaryTitles: (string | undefined)[] = [];
 		disposables.add(stateManager.onDidEmitNotification(n => {
@@ -2063,22 +2042,22 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('generateExternalSessionTitle does not clobber a rename during generation', async () => {
-		const copilotApiService = new TestCopilotApiService();
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
 		let resolveTitle!: (title: string) => void;
-		copilotApiService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
-		const { controller, stateManager, db } = setup(copilotApiService);
+		copilotUtilityModelService.responsePromise = new Promise(resolve => { resolveTitle = resolve; });
+		const { controller, stateManager, db } = setup(copilotUtilityModelService);
 		const external = URI.parse('agenthost-session://claude/external-session');
 
 		stateManager.announceSurfacedSession(createSummary(external));
 		const generation = controller.generateExternalSessionTitle(external.toString(), 'Fix the flaky renderer test');
-		await waitForCondition(() => copilotApiService.utilityCalls.length === 1, 'title generation should start');
+		await waitForCondition(() => copilotUtilityModelService.utilityCalls.length === 1, 'title generation should start');
 		controller.markTitleRenamed(external.toString());
 		resolveTitle('Flaky renderer test');
 		// Also proves a cancelled generation settles rather than hanging its caller.
 		await generation;
 
 		assert.deepStrictEqual({
-			aborted: copilotApiService.utilityCalls[0].options?.signal?.aborted,
+			aborted: copilotUtilityModelService.utilityCalls[0].cancellationToken?.isCancellationRequested,
 			persistedTitle: await db.getMetadata('customTitle'),
 		}, {
 			aborted: true,
@@ -2087,8 +2066,8 @@ suite('AgentHostSessionTitleController', () => {
 	});
 
 	test('generateExternalSessionTitle keeps an already persisted title', async () => {
-		const copilotApiService = new TestCopilotApiService();
-		const { controller, stateManager, db } = setup(copilotApiService);
+		const copilotUtilityModelService = new TestCopilotUtilityModelService();
+		const { controller, stateManager, db } = setup(copilotUtilityModelService);
 		const external = URI.parse('agenthost-session://claude/external-session');
 		await db.setMetadata('customTitle', 'Renamed by the user');
 
@@ -2096,7 +2075,7 @@ suite('AgentHostSessionTitleController', () => {
 		await controller.generateExternalSessionTitle(external.toString(), 'Fix the flaky renderer test');
 
 		assert.deepStrictEqual({
-			utilityCalls: copilotApiService.utilityCalls.length,
+			utilityCalls: copilotUtilityModelService.utilityCalls.length,
 			persistedTitle: await db.getMetadata('customTitle'),
 		}, {
 			utilityCalls: 0,

@@ -41,6 +41,7 @@ import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactI
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
 import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCustomizationManagement.js';
+import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
 import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
@@ -119,6 +120,7 @@ export const devContainerConnectFailureValidator = vObj({
 	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout', 'host'),
 	// Unknown causes from newer hosts are reported as `other` rather than dropping the stage.
 	cause: vOptionalProp(vString()),
+	configCause: vOptionalProp(vString()),
 	engineErrorCode: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
@@ -141,6 +143,12 @@ export const ReadAgentHostDebugLogsChunkExtensionMethod = 'vscode/readAgentHostD
 export const SetAgentHostDetachedWorktreeArchivedExtensionMethod = 'vscode/setAgentHostDetachedWorktreeArchived';
 export const RequestAgentHostWorkspaceTrustExtensionMethod = 'vscode/requestWorkspaceTrust';
 export const RequestAgentHostMcpAuthenticationExtensionMethod = 'vscode/requestMcpAuthentication';
+/**
+ * Host → client: the folders on this host the client recently used, most recent first, as absolute `file:` URIs in
+ * host space. Sent only to clients advertising `vscode.recentFolders`.
+ */
+export const ListClientRecentFoldersExtensionMethod = 'vscode/listRecentFolders';
+export const listClientRecentFoldersResultValidator = vObj({ folders: vArray(vString()) });
 export const RemoveSessionArtifactExtensionMethod = 'vscode/removeSessionArtifact';
 export const StopBackgroundWorkExtensionMethod = 'vscode/stopBackgroundWork';
 export const DetachSessionsFromWorkspaceExtensionMethod = 'vscode/detachSessionsFromWorkspace';
@@ -416,7 +424,7 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 	readonly name: string;
 }
 
-export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap {
+export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];
@@ -610,6 +618,7 @@ export interface IAgentHostExtensionServerCommandMap {
 		params: IAgentHostMcpAuthenticationRequest;
 		result: { authenticated: boolean };
 	};
+	[ListClientRecentFoldersExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof listClientRecentFoldersResultValidator> };
 	[DescribeClientForwardingExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof describeClientForwardingResultValidator> };
 	[OpenClientForwardingExtensionMethod]: { params: ValidatorType<typeof openClientForwardingParamsValidator>; result: Record<string, never> };
 	[ClientGitCredentialExtensionMethod]: { params: ValidatorType<typeof clientGitCredentialParamsValidator>; result: ValidatorType<typeof clientGitCredentialResultValidator> };
