@@ -63,7 +63,7 @@ import { DevContainerAgentHostSessionsProvider } from '../../agentHost/browser/d
 import type { AgentHostSessionAdapter } from '../../agentHost/browser/baseAgentHostSessionsProvider.js';
 import { mapProtocolStatus } from '../../agentHost/browser/agentHostDiffs.js';
 import { ReconnectableAgentHostAutomationStore } from '../../agentHost/browser/reconnectableAgentHostAutomationStore.js';
-import type { INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
+import type { INestedChatFolderInfo, INestedChatWorkspace, ISendRequestOptions, ISessionDeletion, ISessionsProviderAutomations, SessionResourceResolveReason, ICreateNewChatOptions } from '../../../common/sessionsProvider.js';
 import { remoteAgentHostSessionTypeAuthorityPrefix, remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { readAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { INewSessionComposerService } from '../../../browser/newSessionComposerService.js';
@@ -753,7 +753,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		}
 	}
 
-	override async deleteSessions(sessionIds: readonly string[]): Promise<void> {
+	override async deleteSessions(sessionIds: readonly string[]): Promise<readonly ISessionDeletion[] | void> {
 		const ownerSessions: URI[] = [];
 		const hostSessionIds: string[] = [];
 		for (const sessionId of sessionIds) {
@@ -774,11 +774,12 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			handle: this._getDetachedWorktreeHandle(sessionId),
 		})).filter((entry): entry is { sessionId: string; handle: string } => !!entry.handle);
 		let deleteError: unknown;
+		let deletions: readonly ISessionDeletion[] | void = undefined;
 		try {
 			if (hadSessions && this._devContainerLifecycle) {
 				await this._ensureDevContainerConnection();
 			}
-			await super.deleteSessions(hostSessionIds);
+			deletions = await super.deleteSessions(hostSessionIds);
 		} catch (error) {
 			deleteError = error;
 		}
@@ -823,6 +824,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 			// Owner deletion can disconnect the host, so finish its AHP deletions first.
 			await this._deleteSessionsOnDemand?.deleteSessions(ownerSessions);
 		}
+		return deletions;
 	}
 
 	protected override _onNewSessionAbandoned(sessionId: string, reason: 'discarded' | 'sendFailed' | 'providerDisposed'): void {

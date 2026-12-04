@@ -25,7 +25,7 @@ import { dedupeMigratedCopilotCliSessions } from '../../chat/browser/copilotCliE
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ICanvasSessionDraft, IChatDeletedEvent, ISessionCanvasClosedEvent, ISessionChatMoveTarget, ICreateNewChatInSessionOptions, ICreateNewSessionOptions, ICreateNewSessionSlotOptions, IDeferredNewSessionRequestOptions, INewSessionDraftSlot, INewSessionRequestAcceptedEvent, INewSessionRequestDispatchedEvent, INewSessionRequestEndedEvent, IManagedSessionWorktree, IMarkSessionReadOptions, IProviderSessionType, ISendRequestOptions, ISendRequestSentEvent, ISessionChange, ISessionsChangeEvent, ISessionsManagementService, NewSessionRequestOptions, WorkspaceNotTrustedError, getSessionChatOfResource } from '../common/sessionsManagement.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from './sessionsProvidersService.js';
-import { IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, IPreparedNewSession, NestedChatWorkspaceError, SessionMoveRefusedError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionCreationTarget, type ISessionReplacedEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions, type SessionResourceResolveReason } from '../common/sessionsProvider.js';
+import { IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, IPreparedNewSession, NestedChatWorkspaceError, SessionDeletionError, SessionMoveRefusedError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionCreationTarget, type ISessionDeletion, type ISessionReplacedEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions, type SessionResourceResolveReason } from '../common/sessionsProvider.js';
 import { ChatModelSource, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, ISideChatSelection, isActiveSessionStatus, SESSION_WORKSPACE_GROUP_REMOTE, SessionStatus, ISessionType, type SessionCanvasDefinitionSnapshot, getChatHarness } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions, ICanvasReference } from '../../../common/canvasReference.js';
 import { getCanvasDefinitionInstanceId } from '../../canvases/common/canvas.js';
@@ -287,6 +287,28 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		return added;
 	}
 
+	/** Removes the saved metadata of confirmed deleted sessions' chats. */
+	private _forgetDeletedSessions(deletions: readonly ISessionDeletion[] | void): void {
+		for (const deletion of deletions ?? []) {
+			for (const resource of deletion.chatResources) {
+				this.chatService.removeExternalSessionMetadata(resource).catch(error => this.logService.error(error));
+			}
+		}
+	}
+
+	/** Waits for a provider deletion and forgets the confirmed deletions, also those of a deletion that failed partway. */
+	private async _deleteAndForget(deletion: Promise<readonly ISessionDeletion[] | void> | undefined): Promise<void> {
+		try {
+			this._forgetDeletedSessions(await deletion);
+		} catch (error) {
+			if (error instanceof SessionDeletionError) {
+				this._forgetDeletedSessions(error.deleted);
+				throw error.error;
+			}
+			throw error;
+		}
+	}
+
 	private _handleDidReplaceSession(event: ISessionReplacedEvent): void {
 		const { from, to } = event;
 		this._moveOwnership(from, to);
@@ -305,6 +327,9 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	}
 
 	private onDidChangeSessionsFromSessionsProviders(e: ISessionChangeEvent): void {
+		// Mark deleted models before view teardown can save their metadata again.
+		this._forgetDeletedSessions(e.deleted);
+
 		// Clear stale new session if the provider removed it. The provider
 		// already disposed it, so just drop the pointer (do not dispose again).
 		if (e.removed.length) {
@@ -1922,7 +1947,8 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 	}
 
 	async deleteSession(session: ISession): Promise<void> {
-		await this._getProvider(session)?.deleteSession(session.sessionId);
+		// The provider's events may be gone by now if it was withdrawn while deleting.
+		await this._deleteAndForget(this._getProvider(session)?.deleteSession(session.sessionId));
 		this._explicitlyMarkedUnreadChats.delete(session.resource);
 		this._onDidDeleteSession.fire(session);
 	}
@@ -1945,7 +1971,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		let firstError: unknown;
 		for (const [provider, providerSessions] of byProvider) {
 			try {
-				await provider.deleteSessions(providerSessions.map(session => session.sessionId));
+				await this._deleteAndForget(provider.deleteSessions(providerSessions.map(session => session.sessionId)));
 				for (const session of providerSessions) {
 					this._explicitlyMarkedUnreadChats.delete(session.resource);
 					this._onDidDeleteSession.fire(session);
@@ -1970,6 +1996,7 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		const deleted = await this._getProvider(session)?.deleteChat(session.sessionId, chatUri, options) ?? false;
 		if (deleted) {
 			this._clearChatUnreadMarker(session, chatUri);
+			this.chatService.removeExternalSessionMetadata(chatUri).catch(error => this.logService.error(error));
 			this._onDidDeleteChat.fire(deletedChat);
 		}
 		return deleted;
