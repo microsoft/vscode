@@ -7,7 +7,7 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import type { IAgent, IAgentNextActionPrediction } from '../common/agent.js';
-import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
+import type { IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSnapshot } from '../common/agentHostNextActionPrediction.js';
 import type { IAgentServiceNextActionPrediction } from '../common/agentService.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
@@ -88,8 +88,8 @@ export class AgentServiceNextActionPrediction extends Disposable implements IAge
 		this._forChat(chat)?.nap.updateInput(chat, clientId, input);
 	}
 
-	async reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<IAgentHostNextActionPredictionSessionsResult> {
-		return this._forChat(chat)?.nap.reportSessions(chat, clientId, request) ?? { wanted: [] };
+	async reportSessions(chat: URI, clientId: string, request: IAgentHostNextActionPredictionSessionsRequest): Promise<void> {
+		await this._forChat(chat)?.nap.reportSessions(chat, clientId, request);
 	}
 
 	clientDisconnected(clientId: string): void {

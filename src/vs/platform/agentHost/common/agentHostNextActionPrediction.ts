@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { vArray, vBoolean, vEnum, vNumber, vObj, vOptionalProp, vString, vUnknown, type ValidatorType } from '../../../base/common/validation.js';
+import { vArray, vBoolean, vEnum, vNumber, vObj, vOptionalProp, vString, type ValidatorType } from '../../../base/common/validation.js';
 
 // Next Action Prediction between VS Code's agent host and its workbench windows (VS Code's extension protocol). The
 // runtime decides the suggestions; the host relays its snapshots with the runtime's request ids mapped to the host's
@@ -99,14 +99,26 @@ export const agentHostNextActionPredictionPresenceValidator = vObj({
 /** Where one window shows a chat: the host picks the window that notifies from it, and reads its inputs' focus. */
 export type IAgentHostNextActionPredictionPresence = ValidatorType<typeof agentHostNextActionPredictionPresenceValidator>;
 
-const transcriptValidator = vObj({
-	resource: vString(),
-	lastActivityAt: vNumber(),
-	from: vNumber(),
-	events: vArray(vUnknown()),
+/** A turn of a session the runtime doesn't run: when the user sent it, what they sent, and the agent's final reply. */
+const reportedTurnValidator = vObj({
+	at: vNumber(),
+	userMessage: vString(),
+	assistantResponse: vOptionalProp(vString()),
 });
 
-export type IAgentHostNextActionOutsideTranscript = ValidatorType<typeof transcriptValidator>;
+/** A session the runtime doesn't run, as `reportSessions` takes it: its first turn and its latest ones, oldest first. */
+const reportedSessionValidator = vObj({
+	id: vString(),
+	title: vString(),
+	updatedAt: vNumber(),
+	/** As `owner/name`. */
+	repository: vOptionalProp(vString()),
+	branch: vOptionalProp(vString()),
+	turns: vArray(reportedTurnValidator),
+});
+
+export type IAgentHostNextActionReportedSession = ValidatorType<typeof reportedSessionValidator>;
+export type IAgentHostNextActionReportedTurn = ValidatorType<typeof reportedTurnValidator>;
 
 export const agentHostNextActionPredictionChatParamsValidator = vObj({ chat: vString() });
 export const agentHostNextActionPredictionReportParamsValidator = vObj({ chat: vString(), report: agentHostNextActionPredictionReportValidator });
@@ -115,16 +127,11 @@ export const agentHostNextActionPredictionPresenceParamsValidator = vObj({ prese
 export const agentHostNextActionPredictionListParamsValidator = vObj({});
 export const agentHostNextActionPredictionSessionsParamsValidator = vObj({
 	chat: vString(),
-	/** N1's `ChatSessionInfo`s, as the runtime takes them. */
-	sessions: vOptionalProp(vArray(vUnknown())),
-	transcripts: vOptionalProp(vArray(transcriptValidator)),
+	/** Every such session active in the last 7 days, replacing the last list. */
+	sessions: vArray(reportedSessionValidator),
 });
 
 export type IAgentHostNextActionPredictionSessionsRequest = Omit<ValidatorType<typeof agentHostNextActionPredictionSessionsParamsValidator>, 'chat'>;
-
-export interface IAgentHostNextActionPredictionSessionsResult {
-	readonly wanted: readonly { readonly resource: string; readonly from: number }[];
-}
 
 /** An input box's unsent text, as a window's AHP actions carry it to the host. */
 export type AgentHostNextActionPredictionInput =

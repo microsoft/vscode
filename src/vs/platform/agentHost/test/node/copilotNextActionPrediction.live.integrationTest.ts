@@ -504,11 +504,10 @@ class LiveHost {
 		let a: { chat: URI; context: IAgentChatContext; sdkSessionId: string };
 		let reply: IAgentHostNextActionSuggestion;
 		const outside = {
-			resource: 'vscode-chat-session://local/nap-live-outside',
-			provider: 'chatModel', title: 'Rate limiter for the uploads API', status: 'finished',
-			createdAt: Date.now() - 2 * 3_600_000, lastActivityAt: Date.now() - 30 * 60_000, readState: { isRead: true }, archived: false,
-			capabilities: { steering: false, queueing: true, inputSuggestions: true, questions: true, planReview: false },
-			fidelity: { reasoning: 'full', toolOutput: 'full', diffs: 'perEdit', timestamps: 'perEvent', modelCalls: true, liveWithoutWidget: true, liveLatencyMs: 0 },
+			id: 'vscode-chat-session://local/nap-live-outside',
+			title: 'Rate limiter for the uploads API',
+			updatedAt: Date.now() - 30 * 60_000,
+			turns: [{ at: Date.now() - 31 * 60_000, userMessage: 'Add a token-bucket rate limiter to the uploads API.', assistantResponse: 'Added a token-bucket limiter of 10 requests per second.' }],
 		};
 
 		suiteSetup(async () => {
@@ -532,28 +531,12 @@ class LiveHost {
 		test('other sessions reach the runtime', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.updatePresence(WINDOW, [{ chat: a.chat.toString(), ...WINDOW_PRESENCE }]);
-			const listed = await until('the runtime to want the listed session', async () => {
-				const result = await host.service.reportSessions(a.chat, WINDOW, { sessions: [outside] });
-				return result.wanted.length ? result.wanted : undefined;
-			}, 60_000, () => host.agent.observer.summary());
-			assert.deepStrictEqual(listed, [{ resource: outside.resource, from: 0 }]);
-			const after = await host.service.reportSessions(a.chat, WINDOW, {
-				transcripts: [{
-					resource: outside.resource, lastActivityAt: outside.lastActivityAt, from: 0, events: [
-						{ seq: 1, id: 'o1', at: outside.lastActivityAt - 60_000, kind: 'turnStarted', trigger: 'user', turnId: 't1' },
-						{ seq: 2, id: 'o2', at: outside.lastActivityAt - 60_000, kind: 'userMessage', text: 'Add a token-bucket rate limiter to the uploads API.', origin: 'user', attachments: [], turnId: 't1' },
-						{ seq: 3, id: 'o3', at: outside.lastActivityAt, kind: 'agentText', text: 'Added a token-bucket limiter of 10 requests per second.', final: true, turnId: 't1' },
-					],
-				}],
-			});
-			assert.deepStrictEqual(after.wanted, [], 'The runtime keeps the transcript it was sent');
+			await host.service.reportSessions(a.chat, WINDOW, { sessions: [outside] });
 
 			await until('the calls to settle', () => host.agent.observer.calls.slice(since).every(c => c.outcome), 30_000);
 			const calls = host.agent.observer.calls.slice(since).filter(c => c.sessionId === a.sdkSessionId);
+			assert.deepStrictEqual(calls.filter(c => c.method === 'nextActionPrediction.reportSessions').map(c => c.params.sessions), [[outside]], 'The list reaches the runtime as sent');
 			assert.deepStrictEqual(calls.filter(c => c.outcome !== 'ok').map(c => `${c.method}: ${c.error}`), [], 'The runtime accepts every call');
-
-			// The runtime holds the transcript: listed again, it wants nothing.
-			assert.deepStrictEqual((await host.service.reportSessions(a.chat, WINDOW, { sessions: [outside] })).wanted, []);
 		});
 
 		test('a hand-back reply reaches the bridge, and the newer snapshot wins', async () => {

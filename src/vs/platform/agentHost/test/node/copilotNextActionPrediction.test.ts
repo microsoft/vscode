@@ -42,7 +42,7 @@ class FakeSession implements ICopilotNextActionPredictionSession {
 		nextActionPrediction: {
 			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
 			updateInput: async r => { this.inputs.push(r); },
-			reportSessions: async r => { this.sessions.push(r); return { wanted: [] }; },
+			reportSessions: async r => { this.sessions.push(r); },
 		},
 		options: { update: async params => { this.optionUpdates.push(params); return this.updateResult; } },
 	};
@@ -158,13 +158,14 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(published.at(-1)?.suggestions.map(s => s.id), ['r']);
 		bridge.report({ suggestionId: 'r', action: 'shown' });
 		hub.updatePresence('w', [sharingPresence]);
-		await hub.reportSessions(CHAT, 'w', { sessions: ['before'] });
+		const listed = (title: string) => ({ sessions: [{ id: `vscode-chat-session://local/${title}`, title, updatedAt: 1, turns: [{ at: 1, userMessage: title }] }] });
+		await hub.reportSessions(CHAT, 'w', listed('before'));
 		bridge.setShareClientData(true);
-		await hub.reportSessions(CHAT, 'other', { sessions: ['other window'] });
-		await hub.reportSessions(CHAT, 'w', { sessions: ['allowed'] });
+		await hub.reportSessions(CHAT, 'other', listed('other window'));
+		await hub.reportSessions(CHAT, 'w', listed('allowed'));
 		bridge.setShareClientData(false);
-		await hub.reportSessions(CHAT, 'w', { sessions: ['after'] });
-		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [{ sessions: ['allowed'] }] });
+		await hub.reportSessions(CHAT, 'w', listed('after'));
+		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [listed('allowed')] });
 	});
 
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {

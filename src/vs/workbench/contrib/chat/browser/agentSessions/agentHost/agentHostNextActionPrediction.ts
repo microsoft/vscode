@@ -13,7 +13,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { isNextActionInteractionReason, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { isNextActionInteractionReason, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -38,9 +38,10 @@ import { agentHostNextActionPredictionRegistry, nextActionChatKey, type AgentHos
 /** The owner of the runtime's suggestions and drafts in the nap-seams services. */
 export const NAP_OWNER = 'runtime.nextActionPrediction';
 
-const DAY = 86_400_000;
-/** Each `reportSessions` call stays under this many bytes (CLIENTS.md 3.19). */
-export const REPORT_SESSIONS_MAX_BYTES = 4 * 1024 * 1024;
+/** The sessions the runtime doesn't run that `reportSessions` lists: those active this recently (CLIENTS.md 3.19). */
+const REPORTED_SESSIONS_MS = 7 * 86_400_000;
+/** A reported session's latest turns besides its first, as the runtime reads the sessions it runs itself. */
+const LATEST_TURNS = 3;
 const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
@@ -138,145 +139,33 @@ export function isRuntimeSession(info: Pick<IChatSessionObservedInfo, 'provider'
 	return info.provider === 'copilotCli' || (info.provider === 'agentHost' && info.harness === 'copilot');
 }
 
-/** A copy of everything, every URI as its string, without `undefined` fields (the extension's `convert.ts`). */
-function plain(value: unknown): unknown {
-	if (URI.isUri(value)) {
-		return value.toString();
-	}
-	if (Array.isArray(value)) {
-		return value.map(plain);
-	}
-	if (value && typeof value === 'object') {
-		const out: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(value)) {
-			if (v !== undefined) {
-				out[k] = plain(v);
-			}
-		}
-		return out;
-	}
-	return value;
-}
-
-/** N1's info as the runtime's `ChatSessionInfo` takes it. */
-export function toOutsideSessionInfo(info: IChatSessionObservedInfo): Record<string, unknown> {
-	return plain(info) as Record<string, unknown>;
-}
-
-/** Converts an observed transcript event to the runtime's session contract. */
-export function toOutsideSessionEvent(event: IChatSessionEvent): Record<string, unknown> {
-	const out = plain(event) as Record<string, unknown>;
-	if (out.kind === 'userMessage' && Array.isArray(out.attachments)) {
-		out.attachments = (out.attachments as Record<string, unknown>[]).map(a => {
-			const { range, ...rest } = a;
-			const r = range as { startLineNumber?: number; endLineNumber?: number } | undefined;
-			return r?.startLineNumber !== undefined && r.endLineNumber !== undefined ? { ...rest, range: { startLine: r.startLineNumber, endLine: r.endLineNumber } } : rest;
-		});
-	}
-	return out;
-}
-
-const encoder = new TextEncoder();
-
-/** The bytes a transcript adds to a `reportSessions` call. */
-export function transcriptBytes(transcript: IAgentHostNextActionOutsideTranscript): number {
-	return encoder.encode(JSON.stringify(transcript)).byteLength + 1;
-}
-
-/** Room for the rest of a `reportSessions` call: `{"chat":"…","transcripts":[…]}`. */
-const REPORT_SESSIONS_ENVELOPE_BYTES = 1024;
-
 /**
- * A session's events from `from` on, as much of them as fits in a call of `maxBytes`. All of them bring the
- * transcript to the info's `lastActivityAt`; a part brings it to its last event's time, so the runtime still wants
- * the rest and asks for it from where the part ends. Undefined when not even one event fits.
+ * A session's turns as `reportSessions` takes them (CLIENTS.md 3.19): each message the user sent, with the agent's final
+ * reply to it. The first and the latest ones, oldest first, as the runtime reads the sessions it runs itself.
  */
-export function fitTranscript(resource: string, lastActivityAt: number, from: number, events: readonly Record<string, unknown>[], maxBytes = REPORT_SESSIONS_MAX_BYTES): IAgentHostNextActionOutsideTranscript | undefined {
-	const budget = maxBytes - REPORT_SESSIONS_ENVELOPE_BYTES;
-	const whole = { resource, lastActivityAt, from, events: [...events] };
-	if (transcriptBytes(whole) <= budget) {
-		return whole;
-	}
-	const header = transcriptBytes({ resource, lastActivityAt, from, events: [] });
-	let size = header;
-	let count = 0;
-	while (count < events.length) {
-		const bytes = encoder.encode(JSON.stringify(events[count])).byteLength + 1;
-		if (size + bytes > budget) {
-			break;
+export function turnsOf(events: readonly IChatSessionEvent[]): IAgentHostNextActionReportedTurn[] {
+	const turns: IAgentHostNextActionReportedTurn[] = [];
+	for (const e of events) {
+		if (e.kind === 'userMessage' && e.origin === 'user' && !e.hiddenFromTranscript) {
+			turns.push({ at: e.at, userMessage: e.text });
+		} else if (e.kind === 'agentText' && e.final && turns.length) {
+			turns[turns.length - 1].assistantResponse = e.text;
 		}
-		size += bytes;
-		count++;
 	}
-	if (!count) {
-		return undefined;
-	}
-	// Strictly before the info's time, so the runtime, which asks while it holds older than that, asks for the rest.
-	const at = events[count - 1].at;
-	return { resource, lastActivityAt: Math.min(typeof at === 'number' ? at : lastActivityAt, lastActivityAt - 1), from, events: events.slice(0, count) };
+	return turns.length > LATEST_TURNS + 1 ? [turns[0], ...turns.slice(-LATEST_TURNS)] : turns;
 }
 
-/**
- * One `reportSessions` run (CLIENTS.md 3.19): the list, then the transcripts the runtime asks for, read one at a time
- * and sent in calls under the size cap, until it asks for nothing new. Each (resource, from) is tried once per run:
- * asking for it again means the runtime dropped what was sent (a log now shorter than what it holds, say), and sending
- * the same again would never end.
- */
-export async function reportOutsideSessions(
-	report: (request: IAgentHostNextActionPredictionSessionsRequest) => Promise<IAgentHostNextActionPredictionSessionsResult>,
-	infos: readonly IChatSessionObservedInfo[],
-	read: (info: IChatSessionObservedInfo, from: number) => Promise<IAgentHostNextActionOutsideTranscript | undefined>,
-	unreadable: Map<string, number>,
-	canReport: () => boolean = () => true,
-): Promise<void> {
-	if (!canReport()) {
-		return;
-	}
-	const byResource = new Map(infos.map(i => [i.resource.toString(), i]));
-	let { wanted } = await report({ sessions: infos.map(toOutsideSessionInfo) });
-	const tried = new Set<string>();
-	const key = (w: { readonly resource: string; readonly from: number }) => `${w.resource}\u0000${w.from}`;
-	while (wanted.length) {
-		let next = wanted;
-		let batch: IAgentHostNextActionOutsideTranscript[] = [];
-		let size = 0;
-		const flush = async () => {
-			if (batch.length && canReport()) {
-				next = (await report({ transcripts: batch })).wanted;
-				batch = [];
-				size = 0;
-			}
-		};
-		for (const w of wanted) {
-			if (!canReport()) {
-				return;
-			}
-			if (tried.has(key(w))) {
-				continue;
-			}
-			tried.add(key(w));
-			const info = byResource.get(w.resource);
-			if (!info || unreadable.get(w.resource) === info.lastActivityAt) {
-				continue;
-			}
-			const transcript = await read(info, w.from);
-			if (!canReport()) {
-				return;
-			}
-			if (!transcript) {
-				unreadable.set(w.resource, info.lastActivityAt);
-				continue;
-			}
-			const bytes = transcriptBytes(transcript);
-			if (size + bytes + REPORT_SESSIONS_ENVELOPE_BYTES > REPORT_SESSIONS_MAX_BYTES) {
-				await flush();
-			}
-			batch.push(transcript);
-			size += bytes;
-		}
-		await flush();
-		wanted = next.filter(w => !tried.has(key(w)));
-	}
+/** A session the runtime doesn't run, as `reportSessions` takes it. */
+export function toReportedSession(info: IChatSessionObservedInfo, events: readonly IChatSessionEvent[]): IAgentHostNextActionReportedSession {
+	const { owner, name, branch } = info.repository ?? {};
+	return {
+		id: info.resource.toString(),
+		title: info.title,
+		updatedAt: info.lastActivityAt,
+		...(owner && name ? { repository: `${owner}/${name}` } : {}),
+		...(branch ? { branch } : {}),
+		turns: turnsOf(events),
+	};
 }
 
 // ---- the feeder ---------------------------------------------------------------------------------
@@ -299,7 +188,6 @@ class ChatEntry {
 	steerId: string | undefined;
 	takenReply: INextActionSuggestionTake | undefined;
 	readonly key: string;
-	readonly unreadable = new Map<string, number>();
 
 	constructor(readonly chat: string, readonly session: string, readonly connection: IAgentConnection) {
 		this.key = nextActionChatKey(connection, chat);
@@ -361,6 +249,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _generations = new Map<IAgentConnection, number>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._reportSessionsForAll(), REPORT_SESSIONS_DEBOUNCE_MS));
+	/** Each reported session as last read, until it is active again: its transcript is read again only then. */
+	private readonly _reportedSessions = new Map<string, IAgentHostNextActionReportedSession>();
 
 	constructor(
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
@@ -924,28 +814,44 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!await this._lastPresence.get(entry.connection)?.sent || !canReport()) {
 			return;
 		}
-		const nap = entry.connection.nextActionPrediction!;
-		const chat = URI.parse(entry.chat);
-		const infos = (await this._observer.getSessions(Date.now() - 30 * DAY)).filter(i => !isRuntimeSession(i));
-		await reportOutsideSessions(params => nap.reportSessions(chat, params), infos, (info, from) => this._readTranscript(info, from, canReport), entry.unreadable, canReport);
+		const infos = (await this._observer.getSessions(Date.now() - REPORTED_SESSIONS_MS)).filter(i => !isRuntimeSession(i));
+		const sessions: IAgentHostNextActionReportedSession[] = [];
+		for (const info of infos) {
+			const session = await this._reportedSession(info, canReport);
+			if (!canReport()) {
+				return;
+			}
+			sessions.push(session);
+		}
+		for (const id of [...this._reportedSessions.keys()]) {
+			if (!sessions.some(s => s.id === id)) {
+				this._reportedSessions.delete(id);
+			}
+		}
+		await entry.connection.nextActionPrediction!.reportSessions(URI.parse(entry.chat), { sessions });
 	}
 
-	/** The part of a session's log the runtime wants, as much as fits in one call; a log too short for the tail is sent whole. */
-	private async _readTranscript(info: IChatSessionObservedInfo, wantedFrom: number, canReport: () => boolean): Promise<IAgentHostNextActionOutsideTranscript | undefined> {
+	/** A session as `reportSessions` takes it, its transcript read again only when it was active since; without turns if unreadable. */
+	private async _reportedSession(info: IChatSessionObservedInfo, canReport: () => boolean): Promise<IAgentHostNextActionReportedSession> {
+		const id = info.resource.toString();
+		const known = this._reportedSessions.get(id);
+		if (known?.updatedAt === info.lastActivityAt) {
+			return known;
+		}
 		try {
 			const transcript = await this._observer.observe(info.resource);
 			try {
 				if (!canReport()) {
-					return undefined;
+					return toReportedSession(info, []);
 				}
-				const events = transcript.events;
-				const from = wantedFrom > 0 && events.length >= wantedFrom ? wantedFrom : 0;
-				return fitTranscript(info.resource.toString(), info.lastActivityAt, from, events.slice(from).map(e => toOutsideSessionEvent(e)));
+				const session = toReportedSession(info, transcript.events);
+				this._reportedSessions.set(id, session);
+				return session;
 			} finally {
 				transcript.dispose();
 			}
 		} catch {
-			return undefined;
+			return toReportedSession(info, []);
 		}
 	}
 
