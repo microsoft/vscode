@@ -58,7 +58,7 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -87,6 +87,7 @@ import { ProtocolServerHandler, type IProtocolServerConfig, type IProtocolServer
 import { NullAgentHostClientForwardingService, type IAgentHostClientForwardingService, type IAgentHostForwardingClient } from '../../node/agentHostClientForwarding.js';
 import { ClientForwardingCloseNotification, ClientForwardingDataNotification, OpenClientForwardingExtensionMethod } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { MissionControlEnvironment } from '../../node/missionControl/missionControlEnvironment.js';
 import { MissionControlAuthentication, MissionControlSealing, sealMissionControlCredential } from '../../node/missionControl/missionControlAuthentication.js';
@@ -1196,6 +1197,46 @@ suite('ProtocolServerHandler', () => {
 				params: { workspace: 'file:///workspace/project' },
 			},
 			trusted: true,
+		});
+	});
+
+	test('lists the recent folders of a client only when it advertises them and is no relay client, keeping only absolute file folders', async () => {
+		const withoutCapability = connectClient('client-without');
+		const withCapability = connectClient('client-with', undefined, undefined, { [AgentHostClientRecentFoldersCapabilityMetaKey]: true });
+		const relayed = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'client-relay', false));
+		server.simulateConnection(relayed);
+		relayed.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'client-relay', _meta: { [AgentHostClientRecentFoldersCapabilityMetaKey]: true } }));
+		while (!findResponse(withoutCapability.sent, 1) || !findResponse(withCapability.sent, 1) || !findResponse(relayed.sent, 1)) {
+			await Promise.resolve();
+		}
+
+		const withoutFolders = await clientConnections.listRecentFolders('client-without');
+		const relayedFolders = await clientConnections.listRecentFolders('client-relay');
+		const listing = clientConnections.listRecentFolders('client-with');
+		const reverseRequest = findRequest(withCapability.sent, ListClientRecentFoldersExtensionMethod);
+		if (!reverseRequest) {
+			assert.fail('Expected a reverse recent folders request.');
+		}
+		withCapability.simulateMessage({
+			jsonrpc: '2.0',
+			id: reverseRequest.id,
+			result: { folders: ['file:///work/vscode', 'https://github.com/microsoft/vscode', 'vscode-remote://ssh-remote+test/work/other', 'work/relative', 'file:///work/query?x=1', 'file:///work/fragment#x'] },
+		});
+
+		assert.deepStrictEqual({
+			withoutFolders,
+			askedWithoutCapability: findRequest(withoutCapability.sent, ListClientRecentFoldersExtensionMethod),
+			relayedFolders,
+			askedRelayed: findRequest(relayed.sent, ListClientRecentFoldersExtensionMethod),
+			folders: (await listing).map(folder => folder.toString()),
+			unknownClient: await clientConnections.listRecentFolders('client-unknown'),
+		}, {
+			withoutFolders: [],
+			askedWithoutCapability: undefined,
+			relayedFolders: [],
+			askedRelayed: undefined,
+			folders: ['file:///work/vscode'],
+			unknownClient: [],
 		});
 	});
 

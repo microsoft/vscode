@@ -1579,6 +1579,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	reportUserInteraction?(timing: IChatUserInteractionTiming): Promise<void>;
 	/** Registers a connection-scoped handler that supplies MCP authentication without prompting. */
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
+	/** Registers a source of the folders this client recently used on this connection's host, in client space. */
+	registerRecentFoldersProvider?(provider: () => readonly URI[]): IDisposable;
 	authenticate(params: AuthenticateParams, options?: IAgentHostAuthenticateOptions): Promise<AuthenticateResult>;
 	/**
 	 * Whether {@link authenticate} can deliver a model source's credential: over a direct connection, or through a relay
