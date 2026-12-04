@@ -2,38 +2,10 @@
 title: "Colors"
 kind: "foundation"
 isDraft: true
-order: 6
 references:
   - title: "WCAG 2.2: Contrast (Minimum)"
     url: "https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html"
     description: "Explains text-contrast thresholds and exceptions for large text and inactive controls, helping evaluate rendered foreground/background pairs rather than swatches."
-presentation: "foundations"
-specimens:
-  previews:
-    surfaces:
-      - "icon-label"
-      - "Names, icons, and supporting descriptions in light and dark themes."
-    accent:
-      - "button"
-      - "Primary, secondary, and disabled buttons. Use Tab to compare keyboard focus states."
-    feedback:
-      - "input"
-      - "Information, warning, and error validation. Edit a field to see validation change."
-    states:
-      - "radio"
-      - "Use Tab to focus a group and the arrow keys to change its selected option."
-tokenDomain: true
-sectionCopy:
-  usage:
-    label: "Color roles"
-  surfaces:
-    label: "Neutral hierarchy"
-  accent:
-    label: "Accent and actions"
-  feedback:
-    label: "Semantic feedback"
-  states:
-    label: "Interaction states"
 ---
 
 # Colors
@@ -46,7 +18,6 @@ Sources: [baseColors.ts](../../../../src/vs/platform/theme/common/colors/baseCol
 
 Use neutral surfaces to establish hierarchy, accent to guide action, and semantic colors to explain state. Keep foreground and background pairs theme-aware.
 
-<a id="colors-usage"></a>
 ## Choose color by purpose
 
 Start with what a color needs to communicate. Then choose the property, the emphasis, and the interaction state—not a feature name or a matching hex value.
@@ -67,19 +38,16 @@ Neutral structure, editable areas, and restrained accent.
 
 Focus, separation, and messages that need attention.
 
-<a id="colors-surfaces"></a>
 ## Let neutrals establish hierarchy
 
 Keep the main task readable and the surrounding UI quieter. Use surface and foreground colors together, and distinguish supporting descriptions from unavailable actions.
 
-<a id="colors-accent"></a>
 ## Reserve accent for the leading action
 
 Give the next step the primary treatment and keep alternatives secondary. Accent is interactive emphasis, not a success signal or a permanent decorative fill.
 
 In product UI, use defaultButtonStyles so the button-specific colors and theme overrides remain intact.
 
-<a id="colors-feedback"></a>
 ## Use semantic color only when it has meaning
 
 Error means a failure needs attention. Warning means caution or risk. Information provides context. Success confirms a favorable outcome.
@@ -88,27 +56,22 @@ Validation messages use the inputValidation colors for their background, foregro
 
 Don’t use semantic colors for decoration or categories. Existing editor, Git, terminal, and testing colors remain tied to their component context.
 
-<a id="error-feedback"></a>
 ### Error
 
 Explain what went wrong and how to recover
 
-<a id="warning-feedback"></a>
 ### Warning
 
 Explain the risk before someone makes a mistake
 
-<a id="information-feedback"></a>
 ### Information
 
 Give useful context without implying a problem
 
-<a id="success-feedback"></a>
 ### Success
 
 Confirm what completed; don’t use green for an ordinary action
 
-<a id="colors-states"></a>
 ## Keep selection separate from focus
 
 Hover identifies a target. Selection marks chosen content. Focus shows where keyboard input goes. These states can coexist and should remain distinguishable.
@@ -117,7 +80,6 @@ Use focusBorder and the component’s selection colors. Do not use the focus col
 
 Check the rendered foreground/background pair, including transparency. Aim for WCAG AA: 4.5:1 for normal text, 3:1 for large text, and 3:1 for required UI boundaries and indicators. Color alone must never carry the meaning.
 
-<a id="colors-palette"></a>
 ## Color reference
 
 The list compares four themes without switching or reloading the article.

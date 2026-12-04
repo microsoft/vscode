@@ -2,72 +2,6 @@
 title: "Spacing"
 kind: "foundation"
 isDraft: true
-order: 9
-presentation: "foundations"
-specimens:
-  preview:
-    control: "button"
-    summary: "Related actions in light and dark themes."
-  spacing:
-    patternsFile: "src/vs/sessions/contrib/automations/browser/media/automationDialog.css"
-    responsiveFile: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-    patterns:
-      - id: "association"
-        rules:
-          - selector: ".automation-owner-label"
-            properties:
-              - "gap"
-      - id: "field"
-        rules:
-          - selector: ".automation-prompt-section"
-            properties:
-              - "gap"
-      - id: "siblings"
-        rules:
-          - selector: ".automation-provider-tools"
-            properties:
-              - "gap"
-      - id: "inset"
-        rules:
-          - selector: ".agent-global-configuration-settings-row"
-            file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-            properties:
-              - "padding"
-              - "gap"
-      - id: "sections"
-        rules:
-          - selector: ".agent-global-configuration-settings-section"
-            file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-            properties:
-              - "margin-top"
-          - selector: ".agent-global-configuration-settings-section h2"
-            file: "src/vs/workbench/contrib/chat/browser/aiCustomization/media/agentGlobalConfigurationSettings.css"
-            properties:
-              - "margin"
-    responsive:
-      - selector: ".agent-global-configuration-settings-content"
-        properties:
-          - "padding"
-      - selector: ".agent-global-configuration-settings.narrow .agent-global-configuration-settings-content"
-        properties:
-          - "padding"
-      - selector: ".agent-global-configuration-settings.narrow .agent-global-configuration-settings-row"
-        properties:
-          - "flex-wrap"
-tokenDomain: true
-sectionCopy:
-  grouping:
-    label: "Relationships"
-  ownership:
-    label: "Padding, gap, and margin"
-  patterns:
-    label: "Usage patterns"
-  product:
-    label: "Live example"
-  responsive:
-    label: "Narrow layouts"
-  ramp:
-    label: "Spacing tokens"
 ---
 
 # Spacing
@@ -76,7 +10,6 @@ sectionCopy:
 
 Help people scan related content by keeping groups close and separating changes of task. Use spacing for relationships, not to redefine control geometry or hit targets.
 
-<a id="spacing-grouping"></a>
 ## Make relationships visible
 
 Apply [Room to breathe](principles.design.md#2-room-to-breathe) through grouping: use less space within a group than between groups. Repeat intervals for equivalent relationships before adding borders.
@@ -93,80 +26,64 @@ Use a larger break when the task or subject changes. Equal spacing at every leve
 
 Use one consistent inset to align content and keep it clear of the boundary.
 
-<a id="spacing-ownership"></a>
-<a id="spacing-guidance"></a>
 ## Give each interval one owner
 
 Choose padding, gap, or margin according to who owns the relationship. Account for the parent gap before adding child margins; both contribute to the visible distance.
 
 Keep control size, text line-height, tree indentation, and overlay offsets with their owning components.
 
-<a id="padding-ownership"></a>
 ### Padding inside a surface
 
 The container owns the content inset. Align repeated rows to the same edge; keep the outer gutter separate from each control’s internal padding.
 
-<a id="gap-ownership"></a>
 ### Gap between siblings
 
 The layout owns the interval between children. Use row and column gaps for wrapping groups; let the component keep its own hit target.
 
-<a id="margin-ownership"></a>
 ### Margin outside an element
 
 Use it for a contextual separation such as the start of a new section. Account for adjacent margins and the parent layout before adding more.
 
-<a id="spacing-patterns"></a>
 ## Choose a spacing pattern
 
 Reuse the component's layout first. For a new composition, choose the relationship below before selecting a step from the ramp.
 
-<a id="spacing-pattern-association"></a>
 ### Keep a label and its icon together
 
 A small gap makes the icon read as part of the label, not a separate action group. If interactive, preserve its usable target.
 
-<a id="spacing-pattern-field"></a>
 ### Keep a field close to its label
 
 Use a smaller interval inside a field than between independent groups. Read the label and its content as one unit.
 
-<a id="spacing-pattern-siblings"></a>
 ### Give sibling controls a steady rhythm
 
 Equivalent controls use equal spacing. When the row wraps, choose row and column gaps deliberately rather than adding margins to each child.
 
-<a id="spacing-pattern-inset"></a>
 ### Let the surface own its inset
 
 Give repeated rows the same content edge. Separate the label block from the trailing control without adding space between every line of text.
 
-<a id="spacing-pattern-sections"></a>
 ### Use a larger break for a new section
 
 Keep a heading close to its description and give the next section more room. Space communicates grouping before another divider is needed.
 
-<a id="spacing-product"></a>
 ## Spacing between controls
 
 The example uses a smaller gap between sibling actions than between action groups. Its measured intervals illustrate this relationship, not universal button spacing.
 
-<a id="spacing-responsive"></a>
 ## When space gets tight
 
 Adapt the composition before squeezing every interval. Preserve label associations, allow controls to wrap, and reduce outer gutters before sacrificing usable content.
 
 Keep spacing within a field smaller than spacing between fields after wrapping. Check long labels, keyboard focus, and the smallest supported pane before choosing a denser layout.
 
-<a id="spacing-ramp"></a>
-<a id="layout-spacing"></a>
 ## Spacing ramp
 
 Select padding, margin, and gap values from [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes.ts). The same ramp supports horizontal and vertical relationships.
 
 Follow [CSS spacing guidance](../../../instructions/design-tokens.instructions.md#spacing) for token application and existing on-scale literals.
 
-<a id="spacing-review"></a>
 ## Build and review
 
 - Related content reads as a group without extra separators.

@@ -2,7 +2,6 @@
 title: "Content"
 kind: "foundation"
 isDraft: true
-order: 3
 ---
 
 # Content
