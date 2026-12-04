@@ -27,7 +27,7 @@ const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
 
 function suggestion(id: string, overrides: Partial<NextActionSuggestion> = {}): NextActionSuggestion {
-	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', model: 'm', promptVersion: 'p', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
+	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
 }
 
 class FakeSession implements ICopilotNextActionPredictionSession {
@@ -330,22 +330,6 @@ suite('CopilotNextActionPrediction', () => {
 		hub.updatePresence('a', [{ chat: CHAT.toString(), clientFocused: true, sessionVisible: false, inputFocused: false }]);
 		changed.fire({ epoch: 1, revision: 2, cause: 'suggested', suggestionId: 's2', suggestions: [suggestion('s2', { kind: 'steer' })] });
 		assert.strictEqual(published.at(-1)?.notifier, 'a');
-	});
-
-	test('passes on the runtime\'s call to notify with the change that offers its steer, and the steer\'s mark', () => {
-		const { bridge, changed, published } = createBridge(new FakeSession());
-		bridge.start();
-		const steer = suggestion('s', { kind: 'steer', reason: 'Tests were skipped', mark: 'NAP drafted a steer: Tests were skipped' });
-		changed.fire({ epoch: 1, revision: 1, cause: 'suggested', suggestionId: 's', suggestions: [steer], notify: true });
-		assert.deepStrictEqual({ notify: published.at(-1)?.notify, suggestionId: published.at(-1)?.suggestionId }, { notify: true, suggestionId: 's' });
-		assert.strictEqual(published.at(-1)?.suggestions[0].mark, 'NAP drafted a steer: Tests were skipped');
-		// Never again: not with a later change, and not in a get.
-		changed.fire({ epoch: 1, revision: 2, cause: 'interaction', suggestions: [steer] });
-		assert.strictEqual(published.at(-1)?.notify, undefined);
-		assert.strictEqual(bridge.snapshot().notify, undefined);
-		// Only of a steer the change offers.
-		changed.fire({ epoch: 1, revision: 3, cause: 'suggested', suggestionId: 'r', suggestions: [steer, suggestion('r')], notify: true });
-		assert.strictEqual(published.at(-1)?.notify, undefined);
 	});
 
 	test('maps runtime request ids to the host\'s both ways', async () => {

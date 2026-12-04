@@ -32,8 +32,6 @@ const suggestionValidator = vObj({
 	applied: vOptionalProp(vBoolean()),
 	reason: vOptionalProp(vString()),
 	externalInstruction: vOptionalProp(vBoolean()),
-	/** For a steer on offer: the tooltip of the mark the runtime puts on the session while it waits. */
-	mark: vOptionalProp(vString()),
 	trigger: vString(),
 	createdAt: vString(),
 });
@@ -49,15 +47,10 @@ export const agentHostNextActionPredictionSnapshotValidator = vObj({
 	suggestions: vArray(suggestionValidator),
 	/** The host accepts client drafts and outside-session data. Suggestions can be offered independently. */
 	served: vBoolean(),
-	/** On a pushed change: the suggestion it is about. A window notifies of a steer only when a change is about it. */
+	/** On a change the runtime pushed: the suggestion it is about. */
 	suggestionId: vOptionalProp(vString()),
 	/** The client that notifies of a new steer, where several show the chat: the one that last had focus with it. */
 	notifier: vOptionalProp(vString()),
-	/**
-	 * On the change that offers a steer the runtime didn't apply, only (`suggestionId`): the notifier's window raises one
-	 * notification of it. Never in a `get` or a list, so a window that reloads doesn't notify twice.
-	 */
-	notify: vOptionalProp(vBoolean()),
 	/**
 	 * Orders the host's publishes: a window takes a snapshot of the same `(epoch, revision)` with a higher `seq`, a
 	 * republish with the host's request ids linked, a released session's, or a change of `served`.

@@ -19972,7 +19972,7 @@ Use the attached image as context.
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const published: IAgentNextActionPredictionChange[] = [];
 			disposables.add(hub.onDidChange(change => published.push(change)));
-			const reply = { id: 'restored', kind: 'reply' as const, text: 'Commit it', trigger: 'handback' as const, model: 'm', promptVersion: 'p', createdAt: new Date(0).toISOString() };
+			const reply = { id: 'restored', kind: 'reply' as const, text: 'Commit it', trigger: 'handback' as const, createdAt: new Date(0).toISOString() };
 			await createAgentSession(disposables, {
 				nextActionPrediction: hub,
 				duringLaunch: runtime => runtime.onSessionEvent?.({
@@ -19980,7 +19980,7 @@ Use the attached image as context.
 					data: { epoch: 2, revision: 1, cause: 'suggested', suggestionId: 'restored', suggestions: [reply] },
 				}),
 			});
-			assert.deepStrictEqual(published.map(change => ({ ids: change.suggestions.map(s => s.id), notify: change.notify })), [{ ids: ['restored'], notify: undefined }]);
+			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
 		});
 
 		test('a message sent from a suggestion the user took reaches the runtime right after its take, and carries no id', async () => {

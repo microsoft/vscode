@@ -245,7 +245,7 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._register(onChanged(data => {
 			if (this._snapshot.accept(data)) {
 				this._lastSuggestionId = data.suggestionId;
-				this._publish(data.suggestionId, data.notify);
+				this._publish(data.suggestionId);
 			}
 		}));
 	}
@@ -303,12 +303,9 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		this._focusedAt = focusedAt;
 	}
 
-	private _publish(suggestionId: string | undefined, notify?: boolean): void {
+	private _publish(suggestionId: string | undefined): void {
 		this._seq = ++publishSeq;
-		const change = this._project(suggestionId);
-		// The runtime's one call to notify of a steer it offers, passed on only with that change (CLIENTS.md 3.7).
-		const notifies = notify && change.suggestions.some(s => s.id === suggestionId && s.kind === 'steer');
-		this._onDidChange.fire(notifies ? { ...change, notify: true } : change);
+		this._onDidChange.fire(this._project(suggestionId));
 	}
 
 	private _project(suggestionId: string | undefined): IAgentNextActionPredictionChange {
@@ -349,7 +346,6 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			...(s.applied ? { applied: true } : {}),
 			...(s.reason ? { reason: s.reason } : {}),
 			...(s.externalInstruction ? { externalInstruction: true } : {}),
-			...(s.mark ? { mark: s.mark } : {}),
 		};
 	}
 

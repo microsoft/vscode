@@ -18,6 +18,7 @@ import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type I
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { chatSessionAttentionRegistry, IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, type IActiveChatSession, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, type IChatSessionEvent, type IChatSessionObservedInfo } from '../../../common/sessionObserver/chatSessionObserver.js';
@@ -38,6 +39,8 @@ const DAY = 86_400_000;
 export const REPORT_SESSIONS_MAX_BYTES = 4 * 1024 * 1024;
 const REPORT_SESSIONS_DEBOUNCE_MS = 2_000;
 const PRESENCE_DEBOUNCE_MS = 50;
+/** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
+const NOTIFIED_STEERS_KEY = 'chat.nextActionPrediction.notifiedSteers';
 /** How long a submission's suggestion waits for the message the session handler builds from it. */
 const SUBMISSION_ATTRIBUTION_MS = 10_000;
 
@@ -348,7 +351,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _connections = this._register(new DisposableMap<IAgentConnection>());
 	/** Reported once per suggestion id for the window's lifetime, so a resume's re-offer isn't counted twice (CLIENTS.md 3.2). */
 	private readonly _reported = new Set<string>();
-	private readonly _notified = new Set<string>();
 	private readonly _submissions: ISubmission[] = [];
 	private readonly _lastPresence = new Map<IAgentConnection, { readonly key: string; readonly sent: Promise<boolean> }>();
 	/** Counts each connection's (re)connects: a read's reply from before the latest one is stale. */
@@ -366,6 +368,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
+		@IStorageService private readonly _storage: IStorageService,
 	) {
 		super();
 		const registry = agentHostNextActionPredictionRegistry;
@@ -629,11 +632,15 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const changed = entry.accept(snapshot);
 		const resource = this._resourceFor(entry);
 		this._updateServed(entry, resource);
+		if (resource && source === 'push' && snapshot.suggestionId !== undefined && !entry.steer) {
+			// The runtime's snapshot no longer offers a steer, so the one notified of never comes back.
+			this._setNotifiedSteer(resource, undefined);
+		}
 		// Opening a chat can make an unchanged, previously unbound suggestion visible.
 		if (!resource || (!changed && source !== 'bind')) {
 			return;
 		}
-		this._render(entry, resource, source === 'push' && snapshot.notify ? snapshot.suggestionId : undefined);
+		this._render(entry, resource);
 		const takesClientData = this._takesClientData(entry);
 		if (!takesClientData && tookClientData) {
 			entry.dataGeneration++;
@@ -651,8 +658,8 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		return !entry.notifier || entry.notifier === entry.connection.clientId;
 	}
 
-	/** Renders what the chat has on offer; `notifyOf` names the steer the runtime asked this change to notify of. */
-	private _render(entry: ChatEntry, resource: URI, notifyOf?: string): void {
+	/** Renders what the chat has on offer. */
+	private _render(entry: ChatEntry, resource: URI): void {
 		const bound = !!agentHostNextActionPredictionRegistry.forChat(entry.connection, entry.chat);
 		const reply = bound ? entry.reply : undefined;
 		const steer = bound ? entry.steer : undefined;
@@ -692,28 +699,51 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		this._updateMark(resource);
 
-		// N6, the notification the runtime asked for, raised from one window (CLIENTS.md 3.7, 3.17).
-		if (steer && notifyOf === steer.id && this._speaksFor(entry) && !this._notified.has(entry.localId(steer.id))) {
-			this._notified.add(entry.localId(steer.id));
+		// N6: one notification of a steer the runtime didn't apply, the first time this client sees it, from the window that
+		// speaks for the chat (CLIENTS.md 3.7, 3.17).
+		if (steer && this._speaksFor(entry) && this._notifiedSteers()[resource.toString()] !== steer.id) {
+			this._setNotifiedSteer(resource, steer.id);
 			void this._notify(entry, resource, steer);
 		}
 	}
 
-	/** The runtime's mark on the session while its steer waits here, not taken to edit (CLIENTS.md 3.7). */
+	private _notifiedSteers(): Record<string, string> {
+		try {
+			return JSON.parse(this._storage.get(NOTIFIED_STEERS_KEY, StorageScope.APPLICATION, '{}'));
+		} catch {
+			return {};
+		}
+	}
+
+	private _setNotifiedSteer(resource: URI, id: string | undefined): void {
+		const notified = this._notifiedSteers();
+		const key = resource.toString();
+		if (notified[key] === id) {
+			return;
+		}
+		if (id) {
+			notified[key] = id;
+		} else {
+			delete notified[key];
+		}
+		this._storage.store(NOTIFIED_STEERS_KEY, JSON.stringify(notified), StorageScope.APPLICATION, StorageTarget.MACHINE);
+	}
+
+	/** The session's mark while a steer waits here, not taken to edit (CLIENTS.md 3.7): the steer's text. */
 	private _updateMark(resource: URI): void {
 		const entry = this._entryForResource(resource);
 		const steer = entry?.steer;
-		const waiting = entry && steer?.mark && this._drafts.getDraft(entry.localId(steer.id)) ? steer.mark : undefined;
+		const waiting = entry && steer && this._drafts.getDraft(entry.localId(steer.id)) ? steer.text : undefined;
 		chatSessionAttentionRegistry.set(NAP_OWNER, resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 
 	/**
-	 * Raises one notification of a steer, its mark as the body under the session's own title, unless NAP's notifications
+	 * Raises one notification of a steer, its text as the body under the session's own title, unless NAP's notifications
 	 * are off, and reports what happened: skipped while the session is on screen in a focused window, else what the OS
 	 * did (shown or skipped, then clicked or dismissed).
 	 */
 	private async _notify(entry: ChatEntry, resource: URI, steer: IAgentHostNextActionSuggestion): Promise<void> {
-		if (!steer.mark || this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
+		if (this._configurationService.getValue<boolean>(NextActionPredictionNotificationsSettingId) === false) {
 			return;
 		}
 		const report = (action: IAgentHostNextActionPredictionReport['action'], details?: Pick<IAgentHostNextActionPredictionReport, 'reason' | 'afterMs'>) => this._report(entry, { suggestionId: steer.id, action, ...details }, true);
@@ -722,7 +752,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			return;
 		}
 		try {
-			const result = await this._attention.notify(NAP_OWNER, resource, { body: steer.mark });
+			const result = await this._attention.notify(NAP_OWNER, resource, { body: steer.text });
 			if (!result.shown) {
 				report('notificationSkipped', result.reason ? { reason: result.reason } : undefined);
 				return;

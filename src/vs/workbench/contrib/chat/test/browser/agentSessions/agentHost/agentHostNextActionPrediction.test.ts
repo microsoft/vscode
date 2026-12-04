@@ -25,6 +25,7 @@ import type { IConfigurationChangeEvent, IConfigurationService, IConfigurationVa
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { AgentHostNextActionPredictionContribution, fitTranscript, isRuntimeSession, NAP_OWNER, presenceFor, reportForDraftResolution, reportForDraftState, reportForSuggestionState, reportOutsideSessions, toDraft, toInputSuggestion, toOutsideSessionEvent, toOutsideSessionInfo } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
@@ -216,6 +217,10 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly getSessions?: IChatSessionObserverService['getSessions'];
 			readonly observe?: IChatSessionObserverService['observe'];
 			readonly reportSessions?: (request: IAgentHostNextActionPredictionSessionsRequest) => Promise<{ wanted: { resource: string; from: number }[] }>;
+			/** The application storage, kept across a window's reloads. */
+			readonly storage?: IStorageService;
+			/** The chat session resource, as a reloaded window shows it again. */
+			readonly resource?: URI;
 		}
 
 		function createHost(store: DisposableStore, chat: string, options: ISetupOptions) {
@@ -243,10 +248,9 @@ suite('AgentHostNextActionPrediction', () => {
 				},
 			});
 			let revision = 0;
-			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string, notify?: boolean) => changes.fire({
+			const push = (suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => changes.fire({
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
 				...(suggestionId ? { suggestionId } : {}),
-				...(notify ? { notify } : {}),
 			});
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
 			return { connection, reports, presence, ownData, push, pushSnapshot: (snapshot: IAgentHostNextActionPredictionSnapshot) => changes.fire(snapshot), reinitialize };
@@ -254,7 +258,8 @@ suite('AgentHostNextActionPrediction', () => {
 
 		function setup(options: ISetupOptions = {}) {
 			const store = disposables.add(new DisposableStore());
-			const resource = URI.parse(`agent-host-copilot:/session-${++resourceSeq}`);
+			const resource = options.resource ?? URI.parse(`agent-host-copilot:/session-${resourceSeq + 1}`);
+			resourceSeq++;
 			const chat = `ahp-chat:/chat-${resourceSeq}`;
 			const host = createHost(store, chat, options);
 			const owners = [{ connection: host.connection, authority: 'local', resource }];
@@ -297,6 +302,7 @@ suite('AgentHostNextActionPrediction', () => {
 					}) as never,
 				}),
 				new NullLogService(),
+				options.storage ?? store.add(new InMemoryStorageService()),
 			));
 			if (!options.unbound) {
 				agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection);
@@ -373,16 +379,15 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), undefined);
 		});
 
-		test('renders the steer with the runtime\'s mark, notifies of it when the runtime says so, and reports each N3 outcome', async () => {
+		test('renders the steer and marks the session with its text, notifies of it, and reports each N3 outcome', async () => {
 			const { resource, connection, reports, drafts, notifications, push } = setup();
-			const mark = 'NAP drafted a steer: Tests were skipped';
-			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped', mark })], 's1', true);
+			push([suggestion('s1', { kind: 'steer', reason: 'Tests were skipped' })], 's1');
 			const [draft] = drafts.getDrafts(resource);
 			assert.deepStrictEqual([draft.text, draft.owner, draft.detail], ['text s1', NAP_OWNER, 'Tests were skipped']);
-			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, mark);
+			assert.strictEqual(chatSessionAttentionRegistry.get(resource)?.tooltip, 'text s1');
 			await timeout(0);
-			// The body is the steer's mark; the title is the session's own, which the notifier adds.
-			assert.deepStrictEqual(notifications, [{ body: mark }]);
+			// The body is the steer's text; the title is the session's own, which the notifier adds.
+			assert.deepStrictEqual(notifications, [{ body: 'text s1' }]);
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's1', action: 'notificationSkipped', reason: 'windowFocused' });
 
 			drafts.reportDraftState(draft.id, 'shown', 'chatView');
@@ -394,22 +399,44 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Unrelated send during editing', 'steer'), undefined);
 			assert.strictEqual(chatSessionAttentionRegistry.get(resource), undefined);
 
-			// A steer the runtime didn't notify of raises nothing; one that's withdrawn before anyone took it expires.
+			// One that's withdrawn before anyone took it expires; an applied one is no offer, and never notifies.
 			push([suggestion('s2', { kind: 'steer' })], 's2');
 			push([]);
 			assert.deepStrictEqual(drafts.getDrafts(resource), []);
-			push([suggestion('s3', { kind: 'steer' })]);
+			push([suggestion('s3', { kind: 'steer', applied: true })], 's3');
+			push([suggestion('s4', { kind: 'steer' })]);
 			drafts.resolveDraft(drafts.getDrafts(resource)[0].id, 'discarded', { reason: 'not_now' });
-			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's3', action: 'dismissed', reason: 'not_now' });
-			assert.strictEqual(notifications.length, 1);
+			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's4', action: 'dismissed', reason: 'not_now' });
+			await timeout(0);
+			assert.deepStrictEqual(notifications.map(n => n.body), ['text s1', 'text s2', 'text s4']);
+		});
+
+		test('never notifies of a steer twice, across a reload or a resume, until the runtime moves on from it', async () => {
+			const storage = disposables.add(new InMemoryStorageService());
+			const first = setup({ storage });
+			first.push([suggestion('s1', { kind: 'steer' })], 's1');
+			await timeout(0);
+			first.feeder.dispose();
+			// The window reloads, and the resumed session offers the same steer again, in a new epoch.
+			const reloaded = setup({ storage, resource: first.resource });
+			const offer = (epoch: number, revision: number, suggestions: IAgentHostNextActionSuggestion[], suggestionId?: string) => reloaded.pushSnapshot({ session: 'ahp-session:/s', chat: reloaded.chat, epoch, revision, served: true, suggestions, ...(suggestionId ? { suggestionId } : {}) });
+			offer(1, 1, [suggestion('s1', { kind: 'steer' })]);
+			offer(2, 1, [suggestion('s1', { kind: 'steer' })], 's1');
+			await timeout(0);
+			assert.deepStrictEqual([first.notifications.length, reloaded.notifications.length], [1, 0]);
+			// The runtime withdrew it: a later steer notifies.
+			offer(2, 2, [], 's1');
+			offer(2, 3, [suggestion('s2', { kind: 'steer' })], 's2');
+			await timeout(0);
+			assert.deepStrictEqual(reloaded.notifications.map(n => n.body), ['text s2']);
 		});
 
 		test('a steer\'s notification reports what the OS did with it, once, and none while NAP\'s notifications are off', async () => {
 			const clicked = new DeferredPromise<boolean>();
 			const { reports, notifications, configuration, activeSessions, resource, push } = setup({ notify: { shown: true, clicked: clicked.p } });
-			const steer = (id: string) => suggestion(id, { kind: 'steer', mark: `NAP drafted a steer: ${id}` });
-			push([steer('s1')], 's1', true);
-			push([steer('s1')], 's1', true);
+			const steer = (id: string) => suggestion(id, { kind: 'steer' });
+			push([steer('s1')], 's1');
+			push([steer('s1')], 's1');
 			await timeout(0);
 			assert.deepStrictEqual(reports, [{ suggestionId: 's1', action: 'notificationShown' }]);
 			clicked.complete(true);
@@ -417,12 +444,12 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports.map(r => [r.action, typeof r.afterMs]), [['notificationShown', 'undefined'], ['notificationClicked', 'number']]);
 			// The session is on screen in a focused window.
 			activeSessions.push({ resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: false });
-			push([steer('s2')], 's2', true);
+			push([steer('s2')], 's2');
 			await timeout(0);
 			assert.deepStrictEqual(reports.at(-1), { suggestionId: 's2', action: 'notificationSkipped', reason: 'sessionShown' });
 			activeSessions.length = 0;
 			await configuration.setUserConfiguration('chat.nextActionPrediction.notifications.enabled', false);
-			push([steer('s3')], 's3', true);
+			push([steer('s3')], 's3');
 			await timeout(0);
 			assert.strictEqual(notifications.length, 1);
 			assert.strictEqual(reports.length, 3);
@@ -444,7 +471,7 @@ suite('AgentHostNextActionPrediction', () => {
 			const hosts = [local, remote];
 			for (const [i, host] of hosts.entries()) {
 				local.setComposer(host.resource, `composer ${i}`);
-				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}`, mark: `mark ${i}` })], 'steer', true);
+				host.push([suggestion('reply', { text: `reply ${i}` }), suggestion('steer', { kind: 'steer', text: `steer ${i}` })], 'steer');
 			}
 			local.activeSessions.push({ resource: local.resource, host: 'chatView', windowKind: 'editor', windowFocused: true, inputFocused: true });
 			await timeout(80);
@@ -457,7 +484,7 @@ suite('AgentHostNextActionPrediction', () => {
 				reply: `reply ${i}`, drafts: [`steer ${i}`],
 				presence: [{ chat: local.chat, sessionVisible: i === 0, inputFocused: i === 0, clientFocused: true, shareClientData: true, draft: `composer ${i}` }],
 			})));
-			assert.deepStrictEqual(local.notifications.map(n => n.body), ['mark 0', 'mark 1']);
+			assert.deepStrictEqual(local.notifications.map(n => n.body), ['steer 0', 'steer 1']);
 
 			for (const host of hosts) {
 				local.fire({ state: 'shown', session: host.resource });
@@ -580,23 +607,25 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual([agentHostNextActionPredictionRegistry.isServed(resource, connection), presence.at(-1)], [false, []]);
 		});
 
-		test('opening a chat shows its already published suggestions without replaying the notification', async () => {
+		test('opening a chat shows its already published suggestions, and decides once on its steer\'s notification', async () => {
 			const { resource, chat, connection, suggestions, drafts, notifications, pushSnapshot } = setup({ ambient: true, unbound: true });
-			pushSnapshot({
-				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, seq: 1, served: true,
-				suggestions: [suggestion('reply'), suggestion('steer', { kind: 'steer', mark: 'Review this' })],
-				suggestionId: 'steer', notify: true,
+			const snapshot = (seq: number) => pushSnapshot({
+				session: 'ahp-session:/s', chat, epoch: 1, revision: 1, seq, served: true,
+				suggestions: [suggestion('reply'), suggestion('steer', { kind: 'steer' })],
+				suggestionId: 'steer',
 			});
+			snapshot(1);
 			await timeout(0);
-			assert.deepStrictEqual([suggestions.set, drafts.getDrafts(resource)], [[], []]);
+			assert.deepStrictEqual([suggestions.set, drafts.getDrafts(resource), notifications], [[], [], []]);
 
 			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			snapshot(2);
 			await timeout(0);
 			assert.deepStrictEqual({
 				replies: suggestions.set.map(s => s?.text),
 				drafts: drafts.getDrafts(resource).map(d => d.text),
 				notifications,
-			}, { replies: ['text reply'], drafts: ['text steer'], notifications: [] });
+			}, { replies: ['text reply'], drafts: ['text steer'], notifications: [{ body: 'text steer' }] });
 		});
 
 		test('a get that finds no bridge clears what the window holds and the served flag (B)', async () => {
