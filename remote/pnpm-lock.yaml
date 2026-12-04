@@ -174,8 +174,8 @@ importers:
   .:
     dependencies:
       '@devcontainers/cli':
-        specifier: 0.88.0
-        version: 0.88.0
+        specifier: 0.91.0
+        version: 0.91.0
       '@hpke/core':
         specifier: ^1.9.0
         version: 1.9.0
@@ -389,8 +389,8 @@ importers:
 
 packages:
 
-  '@devcontainers/cli@0.88.0':
-    resolution: {integrity: sha512-sMkruPy/icfov20mdQh2EjFYZogxvMEZptDEvg5/eMBIUOr2xr+8wlsI7nvDR6EJxoBjqoasXqgRGbiMqbaJ1w==}
+  '@devcontainers/cli@0.91.0':
+    resolution: {integrity: sha512-KrrvqwpODvEakJhoXweaAkoMG3+NZilboT4e4SQTf6dxVXLeiyLDKupnEtUMaVe1FJXHO4Yme7TTjqxskSOucg==}
     engines: {node: '>=20.0.0'}
     hasBin: true
 
@@ -1017,7 +1017,7 @@ ignoredOptionalDependencies:
 
 snapshots:
 
-  '@devcontainers/cli@0.88.0': {}
+  '@devcontainers/cli@0.91.0': {}
 
   '@hpke/common@1.10.1': {}
 

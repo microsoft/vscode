@@ -188,8 +188,8 @@ importers:
   .:
     dependencies:
       '@devcontainers/cli':
-        specifier: 0.88.0
-        version: 0.88.0
+        specifier: 0.91.0
+        version: 0.91.0
       '@hpke/core':
         specifier: ^1.9.0
         version: 1.9.0
@@ -2682,8 +2682,8 @@ packages:
     resolution: {integrity: sha512-SITSV6aIXsuVNV3f3O0f2n/cgyEDWoSqtZMYiAmcsYHydcKrOz3gUxB/iXd/Qf08+IZX4KpgNbvUdMBmWz+kcA==}
     engines: {node: '>=10'}
 
-  '@devcontainers/cli@0.88.0':
-    resolution: {integrity: sha512-sMkruPy/icfov20mdQh2EjFYZogxvMEZptDEvg5/eMBIUOr2xr+8wlsI7nvDR6EJxoBjqoasXqgRGbiMqbaJ1w==}
+  '@devcontainers/cli@0.91.0':
+    resolution: {integrity: sha512-KrrvqwpODvEakJhoXweaAkoMG3+NZilboT4e4SQTf6dxVXLeiyLDKupnEtUMaVe1FJXHO4Yme7TTjqxskSOucg==}
     engines: {node: '>=20.0.0'}
     hasBin: true
 
@@ -12709,7 +12709,7 @@ snapshots:
 
   '@ctrl/tinycolor@3.6.1': {}
 
-  '@devcontainers/cli@0.88.0': {}
+  '@devcontainers/cli@0.91.0': {}
 
   '@discoveryjs/json-ext@0.5.7': {}
 
