@@ -87,6 +87,12 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 	private readonly _inFlight = new Set<string>();
 	/** Removals this window dispatched whose echo hasn't arrived. */
 	private readonly _removing = new Set<string>();
+	/**
+	 * The name this window had for each source when it last agreed with the host on one: when the host confirmed a
+	 * registration of the source, or had this window's name for it. A name that differs since then is the user's
+	 * rename, also after a registration that carried it failed.
+	 */
+	private readonly _settledNames = new Map<string, string>();
 	/** Root state replaces a source's objects when it changes, so a host definition's key is computed once. */
 	private readonly _hostDefinitionKeys = new WeakMap<object, string | undefined>();
 	private _sources: readonly TSource[] | undefined;
@@ -233,27 +239,37 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 			const existing = current.get(id);
 			const known = this._known.get(id);
 			const changedLocally = known !== undefined && (known.request.provider !== entry.request.provider || known.definitionKey !== definitionKey);
+			// A new name is the user's change too, but not one that replaces another client's definition.
+			const settledName = this._settledNames.get(id);
+			const renamedLocally = settledName !== undefined && settledName !== entry.request.displayName;
 			if (!existing) {
 				// Another client removed it: add it back only after a reconnect, or when the user changes it here.
-				if (this._removedElsewhere.has(id) && !changedLocally) {
+				if (this._removedElsewhere.has(id) && !changedLocally && !renamedLocally) {
 					continue;
 				}
 				this._dispatchModelSource(entry);
 				continue;
 			}
+			// The host has the name the user chose here, whoever gave it: nothing of a rename is left to send.
+			if (existing.displayName === entry.request.displayName) {
+				this._settledNames.set(id, existing.displayName);
+			}
+			// The name the host has stays, unless the user renamed the source here. A name that merely differs is
+			// another client's: replacing it would make the two rename each other's source indefinitely.
+			const displayName = renamedLocally ? entry.request.displayName : existing.displayName;
 			if (!this._isSameModelSource(existing, entry)) {
 				// Another client has a different definition. Replacing it here, unless the user changed the source here,
 				// would make the two replace each other's indefinitely.
 				if (changedLocally) {
-					this._dispatchModelSource(entry);
+					this._dispatchModelSource(entry, displayName);
 				} else if (!known) {
 					this._known.set(id, entry);
 				}
 				continue;
 			}
 			// Registering the unchanged source again keeps its status and key, and counts this window as a contributor.
-			if (this._contributed.get(id) !== definitionKey) {
-				this._dispatchModelSource(entry);
+			if (this._contributed.get(id) !== definitionKey || existing.displayName !== displayName) {
+				this._dispatchModelSource(entry, displayName);
 				continue;
 			}
 			this._known.set(id, entry);
@@ -268,6 +284,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		this._removedElsewhere.delete(id);
 		this._rejected.delete(id);
 		this._inFlight.delete(id);
+		this._settledNames.delete(id);
 		this._onDidForget(id);
 	}
 
@@ -299,8 +316,10 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		return desired;
 	}
 
-	private _dispatchModelSource(entry: IDesiredModelSource<TSource>): void {
-		const { request, definitionKey } = entry;
+	/** Registers a source, under the name the host has for it unless the user renamed the source here. */
+	private _dispatchModelSource(entry: IDesiredModelSource<TSource>, displayName = entry.request.displayName): void {
+		const { definitionKey } = entry;
+		const request = displayName === entry.request.displayName ? entry.request : { ...entry.request, displayName };
 		const id = request.modelSourceId;
 		this._known.set(id, entry);
 		this._removedElsewhere.delete(id);
@@ -319,6 +338,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 			} else {
 				// The request stays in flight until the host publishes the source, if it hasn't yet.
 				this._contributed.set(id, definitionKey);
+				this._settledNames.set(id, entry.request.displayName);
 			}
 			this._sync();
 		}, error => {

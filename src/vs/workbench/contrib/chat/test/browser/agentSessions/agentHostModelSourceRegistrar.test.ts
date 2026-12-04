@@ -95,6 +95,8 @@ class FakeConnection extends mock<IAgentConnection>() {
 	readonly keys: { readonly token: string; readonly expiresIn?: number; readonly accountId: string | undefined }[] = [];
 	override readonly clientId = 'window-1';
 	private readonly _pending: RootModelSourceRegisterRequestedAction[] = [];
+	/** When set, the next request fails before it reaches the host, as when the connection drops. */
+	failNextRequest = false;
 
 	constructor(override readonly rootState: FakeRootSubscription, override readonly clientConnectionKind: AgentHostClientConnectionKind, private readonly _publishAfterConfirming = false) {
 		super();
@@ -112,6 +114,10 @@ class FakeConnection extends mock<IAgentConnection>() {
 	}
 
 	override async dispatchConfirmed<T>(channel: string, _subscription: IAgentSubscription<T>, action: ClientModelSourceAction): Promise<ActionEnvelope> {
+		if (this.failNextRequest) {
+			this.failNextRequest = false;
+			throw new Error('The connection was lost');
+		}
 		this.dispatch(channel, action);
 		return { channel, action, serverSeq: this.actions.length, origin: { clientId: this.clientId, clientSeq: this.actions.length } };
 	}
@@ -648,18 +654,21 @@ suite('ConnectionModelSourceRegistrar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('registers, replaces and removes the sources of its own format, and leaves a source of another format alone', async () => {
-		interface INote { readonly name: string; readonly text: string }
-		const NOTES_FORMAT = 'example.test/notes@1';
-		const noteFormat: IModelSourceFormat<INote> = {
-			format: NOTES_FORMAT,
-			getId: (provider, note) => `notes/${provider}/${note.name}`,
-			ownsId: id => id.startsWith('notes/'),
-			getDisplayName: note => note.name,
-			getDefinition: note => ({ text: note.text }),
-			getDefinitionKey: note => note.text,
-			getHostDefinitionKey: definition => typeof definition.text === 'string' ? definition.text : undefined,
-		};
+	/** A source of a second format, whose ID has its name and not its title. */
+	interface INote { readonly name: string; readonly text: string; readonly title?: string }
+	const NOTES_FORMAT = 'example.test/notes@1';
+	const noteFormat: IModelSourceFormat<INote> = {
+		format: NOTES_FORMAT,
+		getId: (provider, note) => `notes/${provider}/${note.name}`,
+		ownsId: id => id.startsWith('notes/'),
+		getDisplayName: note => note.title ?? note.name,
+		getDefinition: note => ({ text: note.text }),
+		getDefinitionKey: note => note.text,
+		getHostDefinitionKey: definition => typeof definition.text === 'string' ? definition.text : undefined,
+	};
+
+	/** A remote host with a BYOK source, and a registrar of notes on its connection. */
+	function createNoteRegistrar(existing: readonly ModelSource[] = []) {
 		const other: ModelSource = { id: SOURCE_ID, provider: 'copilotcli', displayName: 'Example', registration: { format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: { models: [] } }, state: { kind: ModelSourceStatus.Ready } };
 		const root = store.add(new FakeRootSubscription({
 			agents: [
@@ -668,10 +677,15 @@ suite('ConnectionModelSourceRegistrar', () => {
 				{ provider: 'other', displayName: 'Other', description: '', models: [], capabilities: { modelSourceRegistration: { formats: [{ format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT }] } } },
 			],
 			activeSessions: 0,
-			modelSources: [other],
+			modelSources: [other, ...existing],
 		}));
 		const connection = new FakeConnection(root, AgentHostClientConnectionKind.SSH);
 		const registrar = store.add(new ConnectionModelSourceRegistrar(connection, noteFormat, new NullLogService()));
+		return { root, connection, registrar };
+	}
+
+	test('registers, replaces and removes the sources of its own format, and leaves a source of another format alone', async () => {
+		const { root, connection, registrar } = createNoteRegistrar();
 		const ids = () => (root.value.modelSources ?? []).map(modelSource => modelSource.id);
 
 		registrar.update({ sources: [{ name: 'a', text: 'one' }, { name: 'b', text: 'one' }], removeAll: false });
@@ -698,6 +712,46 @@ suite('ConnectionModelSourceRegistrar', () => {
 				[ActionType.RootModelSourceRegisterRequested, 'notes/copilotcli/a'],
 				[ActionType.RootModelSourceRemoved, 'notes/copilotcli/a'],
 			],
+		});
+	});
+
+	test('keeps the name another client gave a source, and registers the source again when the user renames it', async () => {
+		const { root, connection, registrar } = createNoteRegistrar([{ id: 'notes/copilotcli/a', provider: 'copilotcli', displayName: 'Theirs', registration: { format: NOTES_FORMAT, definition: { text: 'one' } }, state: { kind: ModelSourceStatus.Ready } }]);
+		const names: (string | undefined)[] = [];
+		const update = async (title: string, text: string) => {
+			registrar.update({ sources: [{ name: 'a', text, title }], removeAll: false });
+			await timeout(0);
+			names.push(root.value.modelSources?.find(modelSource => modelSource.id === 'notes/copilotcli/a')?.displayName);
+		};
+		// This window registers the source another client has, to be counted as its contributor, and then changes its definition.
+		await update('Mine', 'one');
+		await update('Mine', 'two');
+		// The user renames the source, and the request is lost. It is sent again after a reconnect, with the new name.
+		connection.failNextRequest = true;
+		await update('Renamed', 'two');
+		root.snapshot();
+		await update('Renamed', 'two');
+		// Another client removes the source: this window does not add it back, until the user renames it again.
+		root.apply({ type: ActionType.RootModelSourceRemoved, modelSourceId: 'notes/copilotcli/a' });
+		await update('Renamed', 'two');
+		await update('Renamed again', 'two');
+		// Another client renames the source, the user picks the same name here, and the other client renames it once more.
+		const renameElsewhere = (displayName: string, text = 'two') => root.apply({ type: ActionType.RootModelSourceSet, modelSource: { ...root.value.modelSources!.find(modelSource => modelSource.id === 'notes/copilotcli/a')!, displayName, registration: { format: NOTES_FORMAT, definition: { text } } } });
+		renameElsewhere('Agreed');
+		await update('Agreed', 'two');
+		renameElsewhere('Theirs again');
+		await update('Agreed', 'two');
+		// The same, while the other client has a different definition, until it takes this window's again.
+		renameElsewhere('Agreed again', 'three');
+		await update('Agreed again', 'two');
+		renameElsewhere('Theirs at last');
+		await update('Agreed again', 'two');
+
+		assert.deepStrictEqual({ names, requested: connection.actions.map(action => action.type === ActionType.RootModelSourceRegisterRequested ? action.displayName : action.type) }, {
+			names: ['Theirs', 'Theirs', 'Theirs', 'Renamed', undefined, 'Renamed again', 'Agreed', 'Theirs again', 'Agreed again', 'Theirs at last'],
+			// Putting this window's name over another client's would make the two rename each other's source indefinitely.
+			// The last request counts this window as a contributor again, under the other client's name.
+			requested: ['Theirs', 'Theirs', 'Renamed', 'Renamed again', 'Theirs at last'],
 		});
 	});
 });
