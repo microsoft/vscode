@@ -108,8 +108,6 @@ export interface WebviewOptions {
 
 	readonly tryRestoreScrollPosition?: boolean;
 	readonly retainContextWhenHidden?: boolean;
-	/** The host can restore the document independently of the retained webview context. */
-	readonly canRestoreOnRestart?: boolean;
 	/** Enable the Fullscreen API for host-owned content. Defaults to false. */
 	readonly allowFullscreen?: boolean;
 	transformCssVariables?(styles: WebviewStyles): WebviewStyles;

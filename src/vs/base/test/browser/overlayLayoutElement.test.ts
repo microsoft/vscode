@@ -108,7 +108,7 @@ suite('Overlay anchors', () => {
 		const overlay = store.add(new OverlayLayoutElement());
 		append(container, overlay.root);
 		overlay.setAnchorElement(anchor);
-		const iframe = $<HTMLIFrameElement>('iframe', { srcdoc: '<!DOCTYPE html><style>html,body { margin: 0; height: 100%; } #editor { height: 100%; overflow: auto; } p { margin: 0; }</style><div id="editor">' + '<p>A long paragraph of Markdown content that wraps differently when the viewport gets narrower. '.repeat(500) + '</div>' });
+		const iframe = $<HTMLIFrameElement>('iframe', { srcdoc: '<!DOCTYPE html><style>html,body { margin: 0; height: 100%; } #editor { height: 100%; overflow: auto; } p { margin: 0; }</style><div id="editor">' + '<p>A long paragraph of Markdown content that wraps differently when the viewport gets narrower. '.repeat(120) + '</div>' });
 		iframe.style.cssText = 'width: 100%; height: 100%; border: 0;';
 		const loaded = new Promise<void>(resolve => store.add(addDisposableListener(iframe, EventType.LOAD, () => resolve())));
 		append(overlay.content, iframe);

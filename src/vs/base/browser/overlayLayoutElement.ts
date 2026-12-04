@@ -248,11 +248,9 @@ export class OverlayLayoutElement implements IDisposable {
 	 * Anchored sizing resumes when {@link setAnchorElement} is called again.
 	 */
 	public preserveSize(): void {
-		const style = getComputedStyle(this.content);
-		const width = style.width;
-		const height = style.height;
-		this.content.style.width = width;
-		this.content.style.height = height;
+		const { width, height } = this.content.getBoundingClientRect();
+		this.content.style.width = `${width}px`;
+		this.content.style.height = `${height}px`;
 	}
 
 	/**
