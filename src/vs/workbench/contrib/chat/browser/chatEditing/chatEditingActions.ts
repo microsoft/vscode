@@ -35,6 +35,7 @@ import { isChatViewTitleActionContext } from '../../common/actions/chatActions.j
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME, chatEditingResourceContextKey, chatEditingWidgetFileStateContextKey, decidedChatEditingResourceContextKey, hasAppliedChatEditsContextKey, hasUndecidedChatEditingResourceContextKey, IChatEditingService, IChatEditingSession, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
+import { isAgentHostSessionResource } from '../../common/chatSessionsService.js';
 import { IChatRequestModel } from '../../common/model/chatModel.js';
 import { isChatTreeItem, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../common/constants.js';
@@ -661,11 +662,6 @@ registerAction2(class StartOverAction extends Action2 {
 });
 
 registerAction2(class RestoreLastCheckpoint extends Action2 {
-	private static readonly widgetPrecondition = ContextKeyExpr.and(
-		ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
-		ChatContextKeys.readOnly.negate()
-	);
-
 	constructor() {
 		super({
 			id: 'workbench.action.chat.restoreLastCheckpoint',
@@ -673,11 +669,14 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			f1: true,
 			category: CHAT_CATEGORY,
 			icon: Codicon.discard,
-			// The Command Palette evaluates preconditions in the active editor's context rather than the
-			// focused Chat view, so widget-scoped conditions are checked against the target widget in `run`.
+			// Omit `inChat` because the Command Palette evaluates preconditions in the active editor's
+			// context rather than a focused Chat view. The read-only/locked guards below still apply in
+			// chat editors, and `run` checks the target widget directly for sidebar chats.
 			precondition: ContextKeyExpr.and(
 				ChatContextKeys.enabled,
-				ContextKeyExpr.equals(`config.${ChatConfiguration.CheckpointsEnabled}`, true)
+				ContextKeyExpr.equals(`config.${ChatConfiguration.CheckpointsEnabled}`, true),
+				ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
+				ChatContextKeys.readOnly.negate()
 			)
 		});
 	}
@@ -693,7 +692,7 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			alert(localize('chat.restoreLastCheckpoint.noSession', 'There is no chat session to restore.'));
 			return;
 		}
-		if (!widget.scopedContextKeyService.contextMatchesRules(RestoreLastCheckpoint.widgetPrecondition)) {
+		if (widget.isReadOnly || (widget.isLockedToCodingAgent && !isAgentHostSessionResource(sessionResource))) {
 			alert(localize('chat.restoreLastCheckpoint.unavailable', 'Checkpoints cannot be restored in this chat session.'));
 			return;
 		}

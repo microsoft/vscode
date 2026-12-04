@@ -16,7 +16,7 @@ import { EditorContextKeys } from '../../../../../../editor/common/editorContext
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { ContextKeyExpression, ContextKeyValue, IContext, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyValue, IContext } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { InputFocusedContext } from '../../../../../../platform/contextkey/common/contextkeys.js';
 import { IDialogService, IConfirmationResult } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -347,13 +347,8 @@ suite('Chat editing actions', () => {
 			};
 			override readonly inputPart = mainInput;
 			override readonly visible = !options.hidden;
-			override readonly scopedContextKeyService = new class extends mock<IContextKeyService>() {
-				override contextMatchesRules(rules: ContextKeyExpression | undefined): boolean {
-					return !rules || rules.evaluate({
-						getValue: <T extends ContextKeyValue>(key: string) => ({ [ChatContextKeys.readOnly.key]: options.readOnly ?? false })[key] as T | undefined
-					});
-				}
-			};
+			override readonly isReadOnly = options.readOnly ?? false;
+			override readonly isLockedToCodingAgent = false;
 		};
 
 		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
