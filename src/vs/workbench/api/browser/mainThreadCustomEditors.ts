@@ -319,7 +319,11 @@ export class MainThreadCustomEditors extends Disposable implements extHostProtoc
 						await this.resolveCustomEditorSideBySideDiff(modelType, webviewInput, handle, viewType, initData, position, cancellation);
 					} else {
 						const actualResource = modelType === CustomEditorModelType.Text ? this._uriIdentityService.asCanonicalUri(resource) : resource;
-						await this._proxyCustomEditors.$resolveCustomEditor(actualResource, handle, viewType, initData, position, cancellation);
+						const customEditorInitData = {
+							...initData,
+							initialMode: webviewInput.initialMode,
+						};
+						await this._proxyCustomEditors.$resolveCustomEditor(actualResource, handle, viewType, customEditorInitData, position, cancellation);
 						if (modelType === CustomEditorModelType.Text && capabilities.supportsNavigation && !cancellation.isCancellationRequested && !webviewInput.isDisposed()) {
 							await this.resolveCustomTextEditorNavigation(webviewInput, handle, viewType, actualResource, resolvedModelRef.object, cancellation, disposables);
 						}

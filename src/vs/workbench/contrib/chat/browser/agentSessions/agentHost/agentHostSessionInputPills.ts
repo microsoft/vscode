@@ -1077,7 +1077,7 @@ export class AgentHostSessionInputPills extends Disposable {
 				} : {}),
 				...(imageMimeType?.startsWith('image/') ? { imagePreview: { resource, mimeType: imageMimeType } } : {}),
 				...getChatPillResourceLocation(resource, label),
-				open: () => this._openRecorded(resolution, artifact, () => this._openResource(resource)),
+				open: () => this._openRecorded(resolution, artifact, () => this._openResource(resource, artifact.isArtifact)),
 			};
 		}
 
@@ -1271,13 +1271,19 @@ export class AgentHostSessionInputPills extends Disposable {
 		}
 	}
 
-	private _openResource(resource: URI): void {
+	private _openResource(resource: URI, created = false): void {
 		const kind = previewKind(resource);
 		if (kind) {
-			void openChatTurnFile({ uri: resource, kind, created: false }, this._openerService, this._configurationService);
+			void openChatTurnFile({ uri: resource, kind, created }, this._openerService, this._configurationService);
 			return;
 		}
-		void this._openerService.open(resource, { fromUserGesture: true });
+		void this._openerService.open(resource, {
+			fromUserGesture: true,
+			editorOptions: {
+				pinned: true,
+				...(created ? { initialMode: 'edit' } : undefined),
+			},
+		});
 	}
 
 	private _refreshBrowserListeners(): void {

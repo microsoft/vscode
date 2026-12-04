@@ -320,12 +320,13 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		document: vscode.TextDocument,
 		webviewPanel: vscode.WebviewPanel,
 		token: vscode.CancellationToken,
+		openContext?: vscode.CustomTextEditorOpenContext,
 	): Promise<void> {
 		// Opening a new plain text file in the Markdown editor turns it into a Markdown scratchpad
 		if (document.uri.scheme === 'untitled' && document.languageId === 'plaintext') {
 			document = await vscode.languages.setTextDocumentLanguage(document, 'markdown');
 		}
-		await this.#resolveEditor(document, webviewPanel, token);
+		await this.#resolveEditor(document, webviewPanel, token, undefined, openContext?.initialMode);
 	}
 
 	public async resolveCustomTextEditorInlineDiff(
@@ -348,7 +349,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		return navigation;
 	}
 
-	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument): Promise<void> {
+	async #resolveEditor(document: vscode.TextDocument, webviewPanel: vscode.WebviewPanel, token: vscode.CancellationToken, originalDocument?: vscode.TextDocument, initialMode?: vscode.CustomTextEditorInitialMode): Promise<void> {
 		if (!vscode.workspace.isTrusted) {
 			const cancel = { title: vscode.l10n.t("Cancel"), isCloseAffordance: true };
 			const openAnyway = { title: vscode.l10n.t("Open Anyway") };
@@ -474,19 +475,23 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		const webview = new AuthenticatedWebview(webviewPanel.webview, this.#logger, connection => sync.connect(connection));
 		this.#webviewPanels.set(webviewPanel, webview);
 		const codeBlockEditorProviders = this.#loadCodeBlockEditorProviders(webviewPanel.webview);
-		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit);
+		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit, initialMode);
 	}
 
 	/**
 	 * New untitled and empty documents open in edit mode: there is nothing to read yet, so the
-	 * user wants to write. Other documents open in the last chosen mode.
+	 * user wants to write. Other documents open in the last chosen mode, unless the opener
+	 * requested a specific {@link initialMode}.
 	 */
-	#getInitialReadonly(document: vscode.TextDocument): boolean {
+	#getInitialReadonly(document: vscode.TextDocument, initialMode?: vscode.CustomTextEditorInitialMode): boolean {
+		if (initialMode !== undefined) {
+			return initialMode === vscode.CustomTextEditorInitialMode.Read;
+		}
 		if (document.uri.scheme === 'untitled' || document.getText().length === 0) {
 			return false;
 		}
-		const initialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
-		return this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, initialMode !== 'edit');
+		const configuredInitialMode = vscode.workspace.getConfiguration('markdown.editor').get<'read' | 'edit'>('initialMode', 'read');
+		return this.#globalState.get(MarkdownEditorProvider.#readonlyStateKey, configuredInitialMode !== 'edit');
 	}
 
 	#configureWebview(document: vscode.TextDocument, editorWebview: AuthenticatedWebview, text: string, readonly: boolean, documentReadonly: boolean): void {
@@ -513,10 +518,11 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		editorWrites: vscode.Event<void>,
 		undoGrouper: MarkdownEditorUndoGrouper,
 		isApplyingEditorEdit: () => boolean,
+		initialMode?: vscode.CustomTextEditorInitialMode,
 	): void {
 		let webviewReady = false;
 		let documentReadonly = document.isReadonly;
-		let userReadonly = this.#getInitialReadonly(document);
+		let userReadonly = this.#getInitialReadonly(document, initialMode);
 		const isEffectiveReadonly = (): boolean => documentReadonly || userReadonly;
 		// Inline diff editors are not usage sessions of the Markdown editor itself
 		const telemetry = originalDocument ? undefined : this.#startTelemetrySession(document, webviewPanel, isEffectiveReadonly());

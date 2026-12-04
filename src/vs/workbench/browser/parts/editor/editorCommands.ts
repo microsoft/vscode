@@ -969,6 +969,13 @@ function registerCloseEditorCommands() {
 		const editorPicker = accessor.get(IInstantiationService).createInstance(OpenWithEditorPicker);
 
 		const resolvedContext = resolveCommandsContext(args, editorService, accessor.get(IEditorGroupsService), accessor.get(IListService));
+		const reopenInitialMode = args.find((arg): arg is { readonly initialMode: 'read' | 'edit' } => {
+			if (!isObject(arg) || URI.isUri(arg)) {
+				return false;
+			}
+			const candidate = arg as { readonly initialMode?: unknown };
+			return candidate.initialMode === 'read' || candidate.initialMode === 'edit';
+		})?.initialMode;
 		const editorReplacements = new Map<IEditorGroup, IEditorReplacement[]>();
 
 		for (const { group, editors } of resolvedContext.groupedEditors) {
@@ -983,6 +990,7 @@ function registerCloseEditorCommands() {
 				const options = fillActiveEditorSelection(group, editor, {
 					...untypedEditor.options,
 					...(group.activeEditor === editor ? group.activeEditorPane?.options : undefined),
+					...(reopenInitialMode ? { initialMode: reopenInitialMode } : undefined),
 					override: editorOverride
 				});
 				const resolvedOptions = editorOverride === undefined ? await editorPicker.pick({ ...untypedEditor, options }) : options;

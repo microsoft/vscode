@@ -679,6 +679,11 @@ export enum TextDocumentSaveReason {
 	FocusOut = 3
 }
 
+export enum CustomTextEditorInitialMode {
+	Read = 1,
+	Edit = 2,
+}
+
 export enum TextEditorRevealType {
 	Default = 0,
 	InCenter = 1,

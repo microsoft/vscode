@@ -248,7 +248,7 @@ export class ChatArtifactsWidget extends Disposable {
 				const editorOverride = getEditorOverrideForChatResource(uri, this._configurationService);
 				this._openerService.open(uri, {
 					fromUserGesture: true,
-					editorOptions: { override: editorOverride },
+					editorOptions: { pinned: true, initialMode: 'edit', override: editorOverride },
 				});
 			}
 		}
@@ -272,7 +272,7 @@ export class ChatArtifactsWidget extends Disposable {
 			const editorOverride = getEditorOverrideForChatResource(resolvedUri, this._configurationService);
 			this._openerService.open(resolvedUri, {
 				fromUserGesture: true,
-				editorOptions: { override: editorOverride },
+				editorOptions: { pinned: true, initialMode: 'edit', override: editorOverride },
 			});
 		}
 	}

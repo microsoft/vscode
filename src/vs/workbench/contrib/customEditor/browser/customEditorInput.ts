@@ -20,7 +20,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { IResourceEditorInput, ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { EditorInitialMode, IResourceEditorInput, ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
@@ -82,7 +82,7 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 		instantiationService: IInstantiationService,
 		init: CustomEditorInputInitInfo,
 		group: GroupIdentifier | undefined,
-		options?: { readonly customClasses?: string; readonly oldResource?: URI },
+		options?: { readonly customClasses?: string; readonly oldResource?: URI; readonly initialMode?: EditorInitialMode },
 	): EditorInput {
 		return instantiationService.invokeFunction(accessor => {
 			// If it's an untitled file we must populate the untitledDocumentData
@@ -98,7 +98,7 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 				contentOptions: {},
 				extension: undefined,
 			});
-			const input = instantiationService.createInstance(CustomEditorInput, init, webview, { untitledDocumentData: untitledDocumentData, oldResource: options?.oldResource });
+			const input = instantiationService.createInstance(CustomEditorInput, init, webview, { untitledDocumentData: untitledDocumentData, oldResource: options?.oldResource, initialMode: options?.initialMode });
 			if (typeof group !== 'undefined') {
 				input.updateGroup(group);
 			}
@@ -110,6 +110,7 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 
 	private readonly _editorResource: URI;
 	public readonly oldResource?: URI;
+	public readonly initialMode?: EditorInitialMode;
 	private _defaultDirtyState: boolean | undefined;
 
 	private _editorName: string | undefined = undefined;
@@ -125,7 +126,7 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 	constructor(
 		init: CustomEditorInputInitInfo,
 		webview: IOverlayWebview,
-		options: { startsDirty?: boolean; backupId?: string; untitledDocumentData?: VSBuffer; readonly oldResource?: URI },
+		options: { startsDirty?: boolean; backupId?: string; untitledDocumentData?: VSBuffer; readonly oldResource?: URI; readonly initialMode?: EditorInitialMode },
 		@IThemeService themeService: IThemeService,
 		@IWebviewWorkbenchService webviewWorkbenchService: IWebviewWorkbenchService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -142,6 +143,7 @@ export class CustomEditorInput extends LazilyResolvedWebviewEditorInput {
 		super({ providedId: init.viewType, viewType: init.viewType, name: init.preferredName ?? '', iconPath: init.iconPath }, webview, themeService, webviewWorkbenchService);
 		this._editorResource = init.resource;
 		this.oldResource = options.oldResource;
+		this.initialMode = options.initialMode;
 		this._defaultDirtyState = options.startsDirty;
 		this._backupId = options.backupId;
 		this._untitledDocumentData = options.untitledDocumentData;
