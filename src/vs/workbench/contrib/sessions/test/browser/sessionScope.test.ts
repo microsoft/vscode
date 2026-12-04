@@ -66,6 +66,41 @@ suite('SessionsListingScopeFilter', () => {
 		});
 	});
 
+	test('reports a confirmed deletion after an out-of-scope session was removed', () => {
+		const here = createSession('here', 'repo');
+		const elsewhere = createSession('elsewhere', 'other');
+		const sessions = [here, elsewhere];
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const folders = constObservable([URI.file('/home/user/projects/repo')]);
+		const filter = disposables.add(new SessionsListingScopeFilter({ folders }, () => sessions, changes.event));
+		const events: ISessionChangeEvent[] = [];
+		disposables.add(filter.onDidChangeSessions(event => events.push(event)));
+
+		sessions.pop();
+		changes.fire({ added: [], removed: [elsewhere], changed: [] });
+		const deleted = [{ sessionId: elsewhere.sessionId }];
+		changes.fire({ added: [], removed: [], changed: [here], deleted });
+
+		assert.deepStrictEqual(events, [
+			{ added: [], removed: [elsewhere], changed: [] },
+			{ added: [], removed: [], changed: [here], deleted },
+		]);
+	});
+
+	test('forwards a deletion-only event', () => {
+		const here = createSession('here', 'repo');
+		const changes = disposables.add(new Emitter<ISessionChangeEvent>());
+		const folders = constObservable([URI.file('/home/user/projects/repo')]);
+		const filter = disposables.add(new SessionsListingScopeFilter({ folders }, () => [here], changes.event));
+		const events: ISessionChangeEvent[] = [];
+		disposables.add(filter.onDidChangeSessions(event => events.push(event)));
+
+		const deleted = [{ sessionId: 'gone' }];
+		changes.fire({ added: [], removed: [], changed: [], deleted });
+
+		assert.deepStrictEqual(events, [{ added: [], removed: [], changed: [], deleted }]);
+	});
+
 	test('lists the replacement of a session, as a change of its sessions only reports it, and matches it to the scope again', () => {
 		const here = createSession('here', 'repo');
 		const other = createSession('other', 'repo');
