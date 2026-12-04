@@ -76,7 +76,7 @@ steps:
   - script: node build/npm/electronTypes.ts
     displayName: Prepare Electron types
 
-  - ${{ if and(ne(parameters.VSCODE_ARCH, 'armhf'), eq(parameters.VSCODE_BUILD_PRODUCT_ASSETS, true)) }}:
+  - ${{ if eq(parameters.VSCODE_BUILD_PRODUCT_ASSETS, true) }}:
     - template: ../../common/agent-sdk-produce.yml@self
       parameters:
         vscodePlatform: linux
@@ -144,7 +144,7 @@ steps:
         AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
       displayName: Build client
 
-  - ${{ if and(ne(parameters.VSCODE_ARCH, 'armhf'), eq(parameters.VSCODE_BUILD_SERVER, true)) }}:
+  - ${{ if eq(parameters.VSCODE_BUILD_SERVER, true) }}:
     - script: |
         set -e
         pnpm run gulp vscode-reh-linux-$(VSCODE_ARCH)-min-ci
@@ -160,7 +160,7 @@ steps:
       - script: node build/azure-pipelines/common/smokeTestAgentHost.ts "$(Agent.BuildDirectory)/vscode-server-linux-$(VSCODE_ARCH)"
         displayName: 🧪 Smoke test packaged Agent Host
 
-  - ${{ if and(ne(parameters.VSCODE_ARCH, 'armhf'), eq(parameters.VSCODE_BUILD_SERVER_WEB, true)) }}:
+  - ${{ if eq(parameters.VSCODE_BUILD_SERVER_WEB, true) }}:
     - script: |
         set -e
         pnpm run gulp vscode-reh-web-linux-$(VSCODE_ARCH)-min-ci
