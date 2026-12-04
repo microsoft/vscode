@@ -326,7 +326,7 @@ export interface IServerLibraryError {
 
 const serverLibraryErrorPatterns: readonly (readonly [RegExp, IServerLibraryError['kind']])[] = [
 	// glibc: `node: error while loading shared libraries: libstdc++.so.6: cannot open shared object file: No such file or directory`
-	[/error while loading shared libraries: (?<detail>[^\s:]+): cannot open shared object file/, 'missing'],
+	[/error while loading shared libraries: (?<detail>[^\s:]+): cannot open shared object file: No such file or directory/, 'missing'],
 	// musl: `Error loading shared library libstdc++.so.6: No such file or directory (needed by node)`
 	[/Error loading shared library (?<detail>[^\s:]+): No such file or directory/, 'missing'],
 	// glibc: `node: /lib/x86_64-linux-gnu/libstdc++.so.6: version `GLIBCXX_3.4.30' not found (required by node)`
