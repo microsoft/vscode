@@ -724,7 +724,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	private hasStoredLayout(id: string): boolean {
-		return id !== DEFAULT_NAMED_LAYOUT_ID && !!this.storageService.get(layoutStorageKey(id, 'name'), StorageScope.APPLICATION)?.trim();
+		return hasStoredLayout(this.storageService, id);
 	}
 
 	private readLayoutState(id: string): INamedLayoutState {
@@ -763,6 +763,27 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 function layoutStorageKey(id: string, key: NamedLayoutStateKey | 'name'): string {
 	return `${LAYOUT_STORAGE_KEY_PREFIX}${id}.${key}`;
+}
+
+function hasStoredLayout(storageService: IStorageService, id: string): boolean {
+	return id !== DEFAULT_NAMED_LAYOUT_ID && !!storageService.get(layoutStorageKey(id, 'name'), StorageScope.APPLICATION)?.trim();
+}
+
+/**
+ * While no named layout is active in a window, as named layouts are disabled or the active one was deleted in another window, the bars
+ * of its parts share the pinned view containers of the profile. A window that still has its own, from a named layout that was active,
+ * gives them up as it starts, before the bars read them as the workbench renders, so that the bars do not show them until the named
+ * layouts service is created.
+ */
+export function shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService: IStorageService, configurationService: IConfigurationService, paneCompositePartService: IPaneCompositePartService): void {
+	const activeLayoutId = storageService.get(ACTIVE_LAYOUT_STORAGE_KEY, StorageScope.WORKSPACE);
+	if (configurationService.getValue(NAMED_LAYOUTS_ENABLED_SETTING) === true && activeLayoutId && hasStoredLayout(storageService, activeLayoutId)) {
+		return;
+	}
+
+	for (const [, location] of PINNED_VIEW_CONTAINERS) {
+		paneCompositePartService.setWindowPinnedViewContainers(location, undefined);
+	}
 }
 
 function toLayoutName(name: string): string {

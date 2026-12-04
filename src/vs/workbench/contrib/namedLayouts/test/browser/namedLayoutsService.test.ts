@@ -21,7 +21,7 @@ import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../.
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../../services/panecomposite/browser/panecomposite.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { NAMED_LAYOUTS_ENABLED_SETTING } from '../../browser/namedLayouts.js';
-import { NamedLayoutsService } from '../../browser/namedLayoutsService.js';
+import { NamedLayoutsService, shareProfilePinnedViewContainersUnlessNamedLayoutActive } from '../../browser/namedLayoutsService.js';
 
 suite('NamedLayoutsService', () => {
 
@@ -595,6 +595,35 @@ suite('NamedLayoutsService', () => {
 			unpinned: [gitlens, { ...explorer, pinned: false }, { ...search, pinned: false }],
 			moved: [{ ...search, pinned: false }, { ...explorer, pinned: false }, gitlens],
 		});
+	});
+
+	test('a window that starts without a named layout active, as named layouts are disabled or the active one was deleted, gives up its own pinned view containers before the bars read them', () => {
+		const givesUpOwnPinnedViewContainers = (enabled: boolean, activeLayoutId: string | undefined, storedLayoutId: string | undefined) => {
+			const storageService = store.add(new TestStorageService());
+			if (activeLayoutId) {
+				storageService.store('workbench.namedLayouts.activeLayout', activeLayoutId, StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			}
+			if (storedLayoutId) {
+				storageService.store(`${LAYOUT_STORAGE_KEY_PREFIX}${storedLayoutId}.name`, 'Review', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			}
+			const givenUp: ViewContainerLocation[] = [];
+			shareProfilePinnedViewContainersUnlessNamedLayoutActive(storageService, new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: enabled }), upcastPartial<IPaneCompositePartService>({
+				setWindowPinnedViewContainers: (location: ViewContainerLocation, pinned: readonly IPinnedViewContainerState[] | undefined) => {
+					if (!pinned) {
+						givenUp.push(location);
+					}
+				},
+			}));
+			return givenUp.sort();
+		};
+		const all = [ViewContainerLocation.Sidebar, ViewContainerLocation.Panel, ViewContainerLocation.AuxiliaryBar].sort();
+
+		assert.deepStrictEqual({
+			disabled: givesUpOwnPinnedViewContainers(false, 'review', 'review'),
+			defaultLayout: givesUpOwnPinnedViewContainers(true, undefined, 'review'),
+			deletedLayout: givesUpOwnPinnedViewContainers(true, 'review', 'other'),
+			namedLayout: givesUpOwnPinnedViewContainers(true, 'review', 'review'),
+		}, { disabled: all, defaultLayout: all, deletedLayout: all, namedLayout: [] });
 	});
 
 	test('while named layouts are disabled, the window shares the pinned view containers of the profile, also when it starts with a named layout active, and pinning does not change the layout, until they are enabled again', async () => {
