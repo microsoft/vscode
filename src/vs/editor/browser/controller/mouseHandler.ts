@@ -38,6 +38,7 @@ export interface IPointerHandlerHelper {
 	viewLineHitTestProvider: IViewLineHitTestProvider | undefined;
 
 	focusTextArea(tapTravel?: number): boolean;
+	onTouchScroll(maxTravel: number): void;
 	dispatchTextAreaEvent(event: CustomEvent): void;
 
 	/**

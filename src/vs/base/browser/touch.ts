@@ -37,7 +37,7 @@ export interface GestureEvent extends MouseEvent {
 	pageX: number;
 	pageY: number;
 	tapCount: number;
-	/** Greatest distance from the start of a tap, in CSS pixels. */
+	/** Greatest distance from the start of the touch, in CSS pixels. */
 	maxTravel?: number;
 }
 
@@ -361,6 +361,7 @@ export class Gesture extends Disposable {
 
 			data.maxTravel = Math.max(data.maxTravel, Math.hypot(touch.pageX - data.initialPageX, touch.pageY - data.initialPageY));
 			const evt = this.newGestureEvent(EventType.Change, data.initialTarget);
+			evt.maxTravel = data.maxTravel;
 			evt.translationX = touch.pageX - data.rollingPageX.at(-1)!;
 			evt.translationY = touch.pageY - data.rollingPageY.at(-1)!;
 			evt.pageX = touch.pageX;

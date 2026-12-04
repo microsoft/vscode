@@ -8,73 +8,82 @@ import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 
 /** Keep the software keyboard dismissed while a phone user browses a code editor. */
 export class TouchKeyboard extends Disposable {
-	private tapHeight = 0;
-	private tapWidth = 0;
-	private sawKeyboard = false;
+	private static readonly dragThreshold = 8;
+	private static readonly keyboardResizeThreshold = 110;
+	private minimumEditingHeight: number | undefined;
+	private fullHeight: number;
+	private readOnly = false;
 
 	constructor(private readonly inputs: readonly HTMLElement[], private readonly viewport: VisualViewport) {
 		super();
-		const document = inputs[0].ownerDocument;
-		this.browse();
+		this.fullHeight = viewport.height;
+		let width = viewport.width;
+		let scale = viewport.scale;
 		this._register(addDisposableListener(viewport, 'resize', () => {
-			if (!this.tapHeight) {
+			if (viewport.width !== width || viewport.scale !== scale) {
+				// A rotation or zoom invalidates the keyboard height measurements.
+				width = viewport.width;
+				scale = viewport.scale;
+				this.fullHeight = viewport.height;
+				this.minimumEditingHeight = undefined;
 				return;
 			}
-			// Browser chrome can resize the viewport too. Wait for a keyboard-sized
-			// contraction followed by recovery before returning to browse mode.
-			const loss = this.tapHeight - viewport.height;
-			if (Math.abs(viewport.width - this.tapWidth) > 50 || (this.sawKeyboard && loss < 65)) {
-				this.browse();
-			} else if (loss > 110) {
-				this.sawKeyboard = true;
+			this.fullHeight = Math.max(this.fullHeight, viewport.height);
+			if (this.minimumEditingHeight === undefined) {
+				return;
+			}
+			this.minimumEditingHeight = Math.min(this.minimumEditingHeight, viewport.height);
+			// The first tap may already be at keyboard height if focus came from Find.
+			if (viewport.height - this.minimumEditingHeight > TouchKeyboard.keyboardResizeThreshold && this.fullHeight - viewport.height < 65) {
+				this.blurInputs();
 			}
 		}));
-		this._register(addDisposableListener(document, 'visibilitychange', () => {
-			if (document.hidden) {
-				this.browse();
-			}
-		}));
-		// Restore native tab navigation and pointer focus for physical input devices.
-		this._register(addDisposableListener(document, 'keydown', e => {
-			if (e.key === 'Tab') {
-				this.enableInput();
-			}
-		}, true));
-		this._register(addDisposableListener(document, 'pointerdown', e => {
-			if (e.pointerType !== 'touch') {
-				this.enableInput();
-			} else if (!this.tapHeight) {
-				this.browse();
-			}
-		}, true));
-		this._register(toDisposable(() => this.enableInput()));
+		for (const input of inputs) {
+			this._register(addDisposableListener(input, 'blur', e => {
+				if (!inputs.some(node => node === e.relatedTarget)) {
+					this.minimumEditingHeight = undefined;
+				}
+			}));
+		}
+		this._register(toDisposable(() => this.setReadOnly(false)));
 	}
 
-	private browse(): void {
-		this.tapHeight = 0;
-		this.sawKeyboard = false;
+	public setReadOnly(readOnly: boolean): void {
+		if (this.readOnly === readOnly) {
+			return;
+		}
+		this.readOnly = readOnly;
+		this.minimumEditingHeight = undefined;
 		for (const input of this.inputs) {
-			input.inert = true;
+			if (readOnly) {
+				input.inputMode = 'none';
+			} else {
+				input.removeAttribute('inputmode');
+			}
+		}
+	}
+
+	public onScroll(maxTravel: number): void {
+		if (!this.readOnly && this.minimumEditingHeight === undefined && maxTravel >= TouchKeyboard.dragThreshold &&
+			this.fullHeight - this.viewport.height < TouchKeyboard.keyboardResizeThreshold) {
+			this.blurInputs();
+		}
+	}
+
+	private blurInputs(): void {
+		this.minimumEditingHeight = undefined;
+		for (const input of this.inputs) {
 			input.blur();
 		}
 	}
 
-	private enableInput(): void {
-		for (const input of this.inputs) {
-			input.inert = false;
-		}
-	}
-
-	public allowTap(maxTravel: number, readOnly: boolean): boolean {
-		if (maxTravel >= 8) {
+	public allowTap(maxTravel: number): boolean {
+		if (maxTravel >= TouchKeyboard.dragThreshold) {
+			this.onScroll(maxTravel);
 			return false;
 		}
-		if (readOnly) {
-			this.browse();
-		} else if (!this.tapHeight) {
-			this.tapHeight = this.viewport.height;
-			this.tapWidth = this.viewport.width;
-			this.enableInput();
+		if (!this.readOnly) {
+			this.minimumEditingHeight ??= this.viewport.height;
 		}
 		return true;
 	}

@@ -482,6 +482,7 @@ export class View extends ViewEventHandler {
 		const viewport = dom.getWindow(this._overflowGuardContainer.domNode).visualViewport;
 		if ((isIOS || (isAndroid && isMobile)) && viewport && !this._context.configuration.isSimpleWidget && this._accessibilitySupport !== AccessibilitySupport.Enabled) {
 			this._touchKeyboard.value = new TouchKeyboard(editContext.inputNodes, viewport);
+			this._touchKeyboard.value.setReadOnly(this._context.configuration.options.get(EditorOption.readOnly));
 		} else {
 			this._touchKeyboard.clear();
 		}
@@ -565,12 +566,14 @@ export class View extends ViewEventHandler {
 
 			focusTextArea: tapTravel => {
 				const keyboard = this._touchKeyboard.value;
-				if (tapTravel !== undefined && keyboard && !keyboard.allowTap(tapTravel, this._context.configuration.options.get(EditorOption.readOnly))) {
+				if (tapTravel !== undefined && keyboard && !keyboard.allowTap(tapTravel)) {
 					return false;
 				}
 				this.focus();
 				return true;
 			},
+
+			onTouchScroll: travel => this._touchKeyboard.value?.onScroll(travel),
 
 			dispatchTextAreaEvent: (event: CustomEvent) => {
 				this._editContext.domNode.domNode.dispatchEvent(event);
@@ -656,6 +659,9 @@ export class View extends ViewEventHandler {
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
 		this.domNode.setClassName(this._getEditorClassName());
 		this._updateEditContext();
+		if (e.hasChanged(EditorOption.readOnly)) {
+			this._touchKeyboard.value?.setReadOnly(this._context.configuration.options.get(EditorOption.readOnly));
+		}
 		this._applyLayout();
 		if (e.hasChanged(EditorOption.experimentalGpuAcceleration)) {
 			this._rendererChanged = true;

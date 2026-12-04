@@ -67,6 +67,7 @@ export class PointerEventHandler extends MouseHandler {
 
 	private onChange(event: GestureEvent): void {
 		if (this._lastPointerType === 'touch') {
+			this.viewHelper.onTouchScroll(event.maxTravel ?? 0);
 			this._context.viewModel.viewLayout.deltaScrollNow(-event.translationX, -event.translationY);
 		}
 		if (this._lastPointerType === 'pen') {
@@ -135,6 +136,7 @@ class TouchHandler extends MouseHandler {
 	}
 
 	private onChange(e: GestureEvent): void {
+		this.viewHelper.onTouchScroll(e.maxTravel ?? 0);
 		this._context.viewModel.viewLayout.deltaScrollNow(-e.translationX, -e.translationY);
 	}
 }
