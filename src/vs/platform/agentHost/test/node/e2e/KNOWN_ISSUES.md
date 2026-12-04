@@ -675,7 +675,7 @@ A user can fork a peer chat that uses one folder of a multi-root session. The fo
 - Scope: observed on macOS with Copilot and Codex; gated for Copilot and Codex on all platforms pending a fix. Claude passed a live recording on Windows and runs the test.
 - Expected: the fork retains the source peer's folder, ignores the requested override as specified by `createChat`, and executes relative file operations in that folder.
 - Observed: Codex executes in the source folder but returns no `workingDirectories` in the fork's chat state; Copilot does not create the expected file in the source folder.
-- Gate: the test runs for Claude and otherwise requires `context.runKnownIssueTests`, in addition to the existing `supportsChatForkE2E` capability.
+- Gate: `supportsChatForkSourceWorkingDirectoriesE2E`, declared `true` in the Claude E2E configuration and `false` in the Copilot and Codex ones. A provider without the capability requires `context.runKnownIssueTests`. The existing `supportsChatForkE2E` capability is required as well.
 - Reproduce: `AGENT_HOST_RUN_KNOWN_ISSUES=1 AGENT_HOST_REPLAY_RECORD=1 ./scripts/test-integration.sh --runGlob '**/e2e/providers/{copilot,codex}AgentHostE2E.integrationTest.js' --grep 'workspace lifecycle: a fork retains'`.
 
 ### Restored Copilot peer tools run in the session's primary folder

@@ -377,7 +377,7 @@ export function defineWorkingDirectoriesTests(context: IAgentHostE2ETestContext)
 	}, context.runKnownIssueTests);
 
 	if (config.supportsChatForkE2E) {
-		// Known issue for Copilot and Codex, whose forks do not retain the source chat's folder. Claude's do.
+		// Known issue for a provider whose configuration does not declare that its forks keep the source chat's folder.
 		parityTest('workspace lifecycle: a fork retains the source chat folder instead of the requested override', async function () {
 			await withSession('fork-folder', async session => {
 				const peer = await createPeer(session.session, 'source', [session.secondary]);
@@ -397,6 +397,6 @@ export function defineWorkingDirectoriesTests(context: IAgentHostE2ETestContext)
 					wroteToPrimary: existsSync(join(session.primary.fsPath, 'forked.txt')),
 				}, { directories: [session.secondary.toString()], contents: 'secondary', wroteToPrimary: false });
 			});
-		}, config.provider === 'claude' || context.runKnownIssueTests);
+		}, config.supportsChatForkSourceWorkingDirectoriesE2E || context.runKnownIssueTests);
 	}
 }
