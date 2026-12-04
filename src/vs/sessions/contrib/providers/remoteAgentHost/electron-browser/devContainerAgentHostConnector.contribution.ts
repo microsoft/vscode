@@ -290,7 +290,11 @@ export type DevContainerStateVolumeSource = 'setting' | 'configuration' | 'assig
 export function requestDevContainerStateVolumeTreatment(assignmentService: IWorkbenchAssignmentService): Promise<boolean | undefined> {
 	const schema = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[DevContainerStateVolumeEnabledSettingId];
 	return assignmentService.getTreatmentWithAssignment<boolean>(getConfigurationExperimentName(DevContainerStateVolumeEnabledSettingId, schema?.experiment))
-		.then(({ value }) => value, () => undefined);
+		.then(({ value, hasAssignment }) => {
+			// Unused, and with an experiment override, it settles after the value and can still fail.
+			hasAssignment.catch(() => { });
+			return value;
+		}, () => undefined);
 }
 
 /**

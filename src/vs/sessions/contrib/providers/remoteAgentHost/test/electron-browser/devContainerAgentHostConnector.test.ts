@@ -44,7 +44,7 @@ import { WorkspaceHistoryLoadState } from '../../../../../../workbench/services/
 import { ISessionFolder, ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
-import { DevContainerAgentHostConnector, DevContainerStateVolumeAssignmentTimeoutMs, ensureDevContainerAgentHostsEnabled, getDevContainerEnvironment, isDevContainerWorkspaceAvailable, RemoteDevContainerService, reportDevContainerEnvironment, resolveDevContainerEngine, resolveDevContainerStateVolume } from '../../electron-browser/devContainerAgentHostConnector.contribution.js';
+import { DevContainerAgentHostConnector, DevContainerStateVolumeAssignmentTimeoutMs, ensureDevContainerAgentHostsEnabled, getDevContainerEnvironment, isDevContainerWorkspaceAvailable, RemoteDevContainerService, reportDevContainerEnvironment, requestDevContainerStateVolumeTreatment, resolveDevContainerEngine, resolveDevContainerStateVolume } from '../../electron-browser/devContainerAgentHostConnector.contribution.js';
 
 suite('Dev Container Agent Host Connector', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -179,6 +179,19 @@ suite('Dev Container Agent Host Connector', () => {
 			hung: { enabled: false, source: 'timeout', waitedMs: DevContainerStateVolumeAssignmentTimeoutMs },
 		});
 	}));
+
+	test('requests the state volume treatment without failing on its assignment lookup', async () => {
+		const request = (result: () => Promise<ITreatmentWithAssignment<boolean>>) => requestDevContainerStateVolumeTreatment(new class extends mock<IWorkbenchAssignmentService>() {
+			override getTreatmentWithAssignment<T extends string | number | boolean>(): Promise<ITreatmentWithAssignment<T>> {
+				return result() as Promise<ITreatmentWithAssignment<T>>;
+			}
+		}());
+		assert.deepStrictEqual({
+			// An experiment override resolves before its assignment lookup, which can still fail.
+			override: await request(async () => ({ value: true, hasAssignment: Promise.reject(new Error('lookup failed')) })),
+			failed: await request(() => Promise.reject(new Error('request failed'))),
+		}, { override: true, failed: undefined });
+	});
 
 	test('keeps user state on a volume when the state volume treatment has not reached the configuration yet', async () => {
 		const configs: IDevContainerAgentHostConfig[] = [];
