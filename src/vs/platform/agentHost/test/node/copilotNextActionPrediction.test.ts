@@ -9,6 +9,7 @@ import { useFakeTimers } from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { observableValue, type ISettableObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -19,6 +20,7 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, MessageKind, PendingMessageKind } from '../../common/state/sessionState.js';
 import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
+import type { IAgentHostChatContributionContext } from '../../common/agentHostChatContributionsService.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../common/agentHostSchema.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
@@ -29,6 +31,26 @@ import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, next
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
+
+/** A contribution context whose mementos live in a map the test can count. */
+function createMementoContext(): { context: IAgentHostChatContributionContext; entries: Map<string, ISettableObservable<unknown>> } {
+	const entries = new Map<string, ISettableObservable<unknown>>();
+	const keyOf = (key: { readonly debugName: string }, resource: string, extra: readonly unknown[]) => JSON.stringify([key.debugName, resource, extra]);
+	const context: IAgentHostChatContributionContext = {
+		contributionId: 'nextActionPrediction',
+		memento: (key, resource, ...extra) => {
+			const id = keyOf(key, resource, extra);
+			let entry = entries.get(id);
+			if (!entry) {
+				entry = observableValue<unknown>(id, key.create());
+				entries.set(id, entry);
+			}
+			return entry as ISettableObservable<never>;
+		},
+		deleteMemento: (key, resource, ...extra) => { entries.delete(keyOf(key, resource, extra)); },
+	};
+	return { context, entries };
+}
 
 function suggestion(id: string, overrides: Partial<NextActionSuggestion> = {}): NextActionSuggestion {
 	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
@@ -485,7 +507,7 @@ suite('CopilotNextActionPrediction', () => {
 				return { nextActionPrediction: { report: (_chat: URI, r: Parameters<typeof bridge.report>[0]) => bridge.report(r) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
 			}
 		};
-		const contribution = disposables.add(new NextActionPredictionContribution(undefined as never, providers));
+		const contribution = disposables.add(new NextActionPredictionContribution(createMementoContext().context, providers));
 		const set = (id: string, kind: PendingMessageKind, meta: Record<string, unknown> | undefined) => contribution.onDidApplyClientAction({
 			channel: 'ahp-chat:/chat-1', session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),
 			action: { type: ActionType.ChatPendingMessageSet, kind, id, message: { text: 'Use one tool call per turn.', origin: { kind: MessageKind.User }, ...(meta ? { _meta: meta } : {}) } },
@@ -497,6 +519,30 @@ suite('CopilotNextActionPrediction', () => {
 		set('q3', PendingMessageKind.Queued, undefined);
 		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'taken']]);
 		assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
+	});
+
+	test('a queued take is forgotten once its message leaves the queue, and a message queued again under its id reports again', () => {
+		const reports: string[] = [];
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProviderForChat() {
+				return { nextActionPrediction: { report: (_chat: URI, r: { suggestionId: string }) => reports.push(r.suggestionId) } } as unknown as ReturnType<IAgentHostProviderService['getProviderForChat']>;
+			}
+		};
+		const { context, entries } = createMementoContext();
+		const contribution = disposables.add(new NextActionPredictionContribution(context, providers));
+		const channel = 'ahp-chat:/chat-1';
+		const queue = (id: string, suggestionId: string) => contribution.onDidApplyClientAction({
+			channel, session: 'ahp-session:/s', clientId: 'w', clientContext: createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown),
+			action: { type: ActionType.ChatPendingMessageSet, kind: PendingMessageKind.Queued, id, message: { text: 'Run the tests', origin: { kind: MessageKind.User }, _meta: withNextActionSuggestion(undefined, { id: suggestionId }) } },
+		});
+		queue('q1', 'a');
+		queue('q2', 'b');
+		const queued = entries.size;
+		contribution.onDidDispatchAction({ channel, session: 'ahp-session:/s', action: { type: ActionType.ChatPendingMessageRemoved, kind: PendingMessageKind.Queued, id: 'q1' } });
+		contribution.onDidDispatchAction({ channel, session: 'ahp-session:/s', action: { type: ActionType.ChatTurnStarted, turnId: 't', startedAt: '2026-12-04T00:00:00.000Z', message: { text: 'Run the tests', origin: { kind: MessageKind.User } }, queuedMessageId: 'q2' } });
+		const left = entries.size;
+		queue('q1', 'c');
+		assert.deepStrictEqual({ queued, left, reports }, { queued: 2, left: 0, reports: ['a', 'b', 'c'] });
 	});
 
 	test('a message sent while a steer is being edited, not from it, ends the edit first: the runtime would count it as the steer\'s', async () => {

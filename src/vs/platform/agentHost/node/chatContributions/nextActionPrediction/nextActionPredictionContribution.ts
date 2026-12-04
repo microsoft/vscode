@@ -6,11 +6,14 @@
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import type { AgentHostNextActionPredictionInput } from '../../../common/agentHostNextActionPrediction.js';
-import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IAppliedClientAction } from '../../../common/agentHostChatContributionsService.js';
+import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IAppliedClientAction, type IDispatchedAction } from '../../../common/agentHostChatContributionsService.js';
 import { readNextActionSuggestion } from '../../../common/meta/agentNextActionPredictionMeta.js';
-import { ActionType } from '../../../common/state/sessionActions.js';
+import { ActionType, isChatAction } from '../../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, isAhpChatChannel, PendingMessageKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { IAgentHostProviderService } from '../../agentHostProviderService.js';
+
+/** A queued message whose take was reported, until it leaves the queue or its chat is evicted. */
+const QueuedTake = createChatMementoKey<boolean, [messageId: string]>('nextActionPrediction.queuedTake', () => false);
 
 /**
  * The words a client typed into an answer box, as 0.6.7 read an answer's text (nap-seams `agentHostTranscriptSource.ts`
@@ -47,9 +50,6 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 	static readonly id = 'nextActionPrediction';
 	readonly order = 610;
 
-	/** Queued messages whose take was reported, by chat and message id. */
-	private readonly _queuedTakes = new Set<string>();
-
 	constructor(
 		protected readonly _context: IAgentHostChatContributionContext,
 		@IAgentHostProviderService private readonly _providerService: IAgentHostProviderService,
@@ -74,10 +74,12 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 				// The host sends a queued message once the turn ends, and the runtime withdraws what it offered for the turn
 				// by then: the take is reported as the message is queued, once, and its send later doesn't report it again.
 				const take = action.kind === PendingMessageKind.Queued ? readNextActionSuggestion(action.message._meta) : undefined;
-				const key = `${observed.channel}#${action.id}`;
-				if (take && !this._queuedTakes.has(key)) {
-					this._queuedTakes.add(key);
-					this._nextActionPrediction(observed)?.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) });
+				if (take) {
+					const reported = this._context.memento(QueuedTake, observed.channel, action.id);
+					if (!reported.get()) {
+						reported.set(true, undefined);
+						this._nextActionPrediction(observed)?.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) });
+					}
 				}
 				return;
 			}
@@ -86,6 +88,18 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 		}
 		if (observed.clientId !== undefined) {
 			this._nextActionPrediction(observed)?.updateInput(URI.parse(observed.channel), observed.clientId, input);
+		}
+	}
+
+	onDidDispatchAction(dispatched: IDispatchedAction): void {
+		if (dispatched.rejectionReason || !isAhpChatChannel(dispatched.channel) || !isChatAction(dispatched.action)) {
+			return;
+		}
+		const action = dispatched.action;
+		const left = action.type === ActionType.ChatPendingMessageRemoved && action.kind === PendingMessageKind.Queued ? action.id
+			: action.type === ActionType.ChatTurnStarted ? action.queuedMessageId : undefined;
+		if (left !== undefined) {
+			this._context.deleteMemento(QueuedTake, dispatched.channel, left);
 		}
 	}
 
