@@ -1449,6 +1449,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
+	/** Each session resource's Next Action Prediction binding, released with its chat. */
+	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
 	private readonly _remotePendingMessageProjections = new ResourceSet();
@@ -2194,6 +2196,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					this._surfacedMcpAuthServers.delete(sessionResource);
 					const chatURI = this._chatURIsBySessionResource.get(sessionResource);
 					this._chatURIsBySessionResource.delete(sessionResource);
+					this._nextActionPredictionBindings.deleteAndDispose(sessionResource);
 					this._releaseChatSessionSubscriptions(resolvedSession.toString(), chatURI);
 				},
 				() => {
@@ -2965,7 +2968,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private _setChatURI(sessionResource: URI, chatURI: string): void {
 		this._chatURIsBySessionResource.set(sessionResource, chatURI);
-		agentHostNextActionPredictionRegistry.bind(sessionResource, chatURI, this._config.connection);
+		const bound = agentHostNextActionPredictionRegistry.forResource(sessionResource);
+		if (!this._nextActionPredictionBindings.has(sessionResource) || bound?.chat !== chatURI || bound.connection !== this._config.connection) {
+			this._nextActionPredictionBindings.set(sessionResource, agentHostNextActionPredictionRegistry.bind(sessionResource, chatURI, this._config.connection));
+		}
 	}
 
 	private _getChatURI(sessionResource: URI): string {

@@ -47,10 +47,11 @@ class AgentHostNextActionPredictionRegistry {
 	private readonly _onDidChangeServed = new Emitter<URI>();
 	readonly onDidChangeServed = this._onDidChangeServed.event;
 
-	bind(resource: URI, chat: string, connection: IAgentConnection): void {
+	/** Shows `chat` in `resource`; disposing the result releases the binding unless another has replaced it since. */
+	bind(resource: URI, chat: string, connection: IAgentConnection): IDisposable {
 		const current = this.byResource.get(resource);
 		if (current?.chat === chat && current.connection === connection) {
-			return;
+			return this.release(current);
 		}
 		if (current) {
 			this.unbind(current);
@@ -67,6 +68,15 @@ class AgentHostNextActionPredictionRegistry {
 		this.byResource.set(resource, binding);
 		this.byChat.set(key, binding);
 		this._onDidBind.fire(binding);
+		return this.release(binding);
+	}
+
+	private release(binding: IAgentHostNextActionPredictionBinding): IDisposable {
+		return toDisposable(() => {
+			if (this.byResource.get(binding.resource) === binding) {
+				this.unbind(binding);
+			}
+		});
 	}
 
 	private unbind(binding: IAgentHostNextActionPredictionBinding): void {

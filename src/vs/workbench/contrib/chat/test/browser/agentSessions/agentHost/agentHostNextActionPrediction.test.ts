@@ -294,13 +294,13 @@ suite('AgentHostNextActionPrediction', () => {
 				}),
 			));
 			if (!options.unbound) {
-				agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection);
+				disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, host.connection));
 			}
 			const addHost = (authority: string, options: ISetupOptions = {}) => {
 				const peer = createHost(store, chat, options);
 				const peerResource = resource.with({ scheme: `remote-${authority}-copilot` });
 				owners.push({ connection: peer.connection, authority, resource: peerResource });
-				agentHostNextActionPredictionRegistry.bind(peerResource, chat, peer.connection);
+				disposables.add(agentHostNextActionPredictionRegistry.bind(peerResource, chat, peer.connection));
 				return { ...peer, resource: peerResource };
 			};
 			const setComposer = (resource: URI, text: string) => widgets.push(upcastPartial<IChatWidget>({
@@ -651,7 +651,7 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(0);
 			assert.deepStrictEqual([suggestions.set, drafts.getDrafts(resource), notifications], [[], [], []]);
 
-			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, connection));
 			snapshot(2);
 			await timeout(0);
 			assert.deepStrictEqual({
@@ -672,7 +672,7 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 			// The session ended in the host; the window then opens the chat and reads it.
 			served = false;
-			agentHostNextActionPredictionRegistry.bind(resource, chat, connection);
+			disposables.add(agentHostNextActionPredictionRegistry.bind(resource, chat, connection));
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), false);
 		});
@@ -696,5 +696,20 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(drafts.getDrafts(resource), []);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 		});
+	});
+
+	test('a chat\'s binding is released with its session, and a stale release leaves the binding that replaced it', () => {
+		const registry = agentHostNextActionPredictionRegistry;
+		const connection = upcastPartial<IAgentConnection>({});
+		const first = URI.parse('agent-host-copilot:/released');
+		const second = URI.parse('agent-host-copilot:/replaced');
+		const released = registry.bind(first, 'ahp-chat:/released', connection);
+		released.dispose();
+		const stale = registry.bind(second, 'ahp-chat:/old', connection);
+		const current = registry.bind(second, 'ahp-chat:/new', connection);
+		stale.dispose();
+		const kept = registry.forResource(second)?.chat;
+		current.dispose();
+		assert.deepStrictEqual({ released: registry.forResource(first), releasedChat: registry.forChat(connection, 'ahp-chat:/released'), kept, afterRelease: registry.forResource(second) }, { released: undefined, releasedChat: undefined, kept: 'ahp-chat:/new', afterRelease: undefined });
 	});
 });
