@@ -14,7 +14,7 @@ import { readAgentModelNoticesMeta } from '../../common/agentModelNotices.js';
 import { isAgentModelExperimental, readAgentModelPricingMeta } from '../../common/meta/agentModelMeta.js';
 import { isRoutableModel, modelContextSizes, modelRouterNameFromFileName, parseModelRouter, resolveModelRouter, supportedModelEfforts, type IModelRouterDiagnostic } from '../../common/modelRouter.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
-import type { IModelRouterFile } from './copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 
 export const CheckModelRouterToolName = 'check_model_router';
 
