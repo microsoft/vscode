@@ -31,7 +31,7 @@ import { Schemas } from '../../../../base/common/network.js';
 import { DiskFileSystemProvider } from '../../../files/node/diskFileSystemProvider.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
-import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, GitRefType, type IAddWorktreeResult } from '../../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, GitRefType, type IAddWorktreeResult } from '../../common/agentHostGitService.js';
 import type { ISessionGitState } from '../../common/state/sessionState.js';
 import { AgentHostGitService } from '../../node/agentHostGitService.js';
 import { parseGitBlobUri } from '../../node/gitDiffContent.js';
@@ -1319,7 +1319,7 @@ suite('AgentHostGitService - computeSessionFileDiffs (real git)', () => {
 			unbornTree,
 			cleanTree: await svc!.captureWorkingTreeAsTree(URI.file(dir)),
 		}, {
-			unbornTree: EMPTY_TREE_OBJECT,
+			unbornTree: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
 			cleanTree: run('rev-parse', 'HEAD^{tree}').toString().trim(),
 		});
 	});

@@ -87,12 +87,6 @@ export async function resolveDefaultBaseBranchRef(gitService: IAgentHostGitServi
 	return branch?.ref ?? fallbackBranch;
 }
 
-/**
- * The well-known SHA-1 of git's empty tree, used as a fallback when a
- * repository has no commits (no `HEAD` to read into the temp index).
- */
-export const EMPTY_TREE_OBJECT = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-
 /** Options for {@link IAgentHostGitService.computeSessionFileDiffs}. */
 export interface IComputeSessionFileDiffsOptions {
 	/**
@@ -533,8 +527,9 @@ export interface IAgentHostGitService {
 	 * Resolves the commit-ish the **Branch Changes** baseline is measured from:
 	 * the merge-base of `HEAD` and `baseBranch` (used exactly as given, e.g.
 	 * `refs/remotes/origin/main`), falling back to
-	 * `HEAD`, then to the empty-tree object for a repo with no commits. Returns
-	 * `undefined` only when {@link workingDirectory} is not a git work tree.
+	 * `HEAD`, then to the repository's empty tree for a repo with no commits.
+	 * Returns `undefined` when {@link workingDirectory} is not a git work tree
+	 * or git fails.
 	 *
 	 * Shared by {@link computeSessionFileDiffs} (which anchors the Branch Changes
 	 * diff here) and the review service, so both agree on the exact baseline.
@@ -596,6 +591,13 @@ export interface IAgentHostGitService {
 	 * ref does not exist.
 	 */
 	revParse(repositoryRoot: URI, expression: string): Promise<string | undefined>;
+
+	/**
+	 * Returns the ID of the empty tree in the object format of the repository,
+	 * which differs between SHA-1 and SHA-256 repositories. Returns `undefined`
+	 * on git failure.
+	 */
+	getEmptyTree(repositoryRoot: URI): Promise<string | undefined>;
 
 	/**
 	 * Lists refs matching `pattern` (a `git for-each-ref` glob such as
