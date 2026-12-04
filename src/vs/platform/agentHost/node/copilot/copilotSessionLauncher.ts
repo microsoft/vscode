@@ -1463,7 +1463,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		})));
 		if (plan.accountContext) {
 			try {
-				await this._signIn(raw, plan.client, plan.accountContext, runtime, autoTier);
+				await this._signIn(raw, plan.client, plan.accountContext, runtime, plan.model?.id, autoTier);
 			} catch (error) {
 				// A new conversation has no history to keep, so one that cannot be signed in is removed.
 				await raw.disconnect().catch(cleanupError => this._logService.error(`[Copilot:${plan.sessionId}] Failed to disconnect unauthenticated session`, cleanupError));
@@ -1479,7 +1479,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		try {
 			if (plan.kind === 'resume' && plan.accountContext) {
 				// TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998. The runtime keeps the sign-in only with the open session, so a reopened one has none. Its history is kept if this fails.
-				await this._signIn(raw, plan.client, plan.accountContext, runtime, resumeAutoTier);
+				await this._signIn(raw, plan.client, plan.accountContext, runtime, modelId, resumeAutoTier);
 			}
 			// Avoid unpublished lazy-discovery events blocking native OTel: github/copilot-agent-runtime#27963.
 			await raw.rpc.agent.list();
@@ -1546,11 +1546,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 
 	/**
 	 * Signs a session in to its Microsoft account, then sets its Auto tier: the runtime checks a tier against the account's models, so the open call cannot carry it.
+	 * An open session takes a tier only while its model is Auto, so a launch that names no model sets none; the tier arrives with the model.
 	 * TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998.
 	 */
-	private async _signIn(session: CopilotSessionWrapper['session'], client: CopilotSessionLaunchPlan['client'], accountContext: NonNullable<CopilotSessionLaunchPlan['accountContext']>, runtime: ICopilotSessionRuntime, autoTier: string | null | undefined): Promise<void> {
+	private async _signIn(session: CopilotSessionWrapper['session'], client: CopilotSessionLaunchPlan['client'], accountContext: NonNullable<CopilotSessionLaunchPlan['accountContext']>, runtime: ICopilotSessionRuntime, modelId: string | undefined, autoTier: string | null | undefined): Promise<void> {
 		await this._accountService.authenticateSession(session, client, accountContext, runtime.cancellationToken ?? CancellationToken.None);
-		if (autoTier) {
+		if (autoTier && isAutoModel(modelId)) {
 			const result = await session.setAutoTier(autoTier);
 			this._logService.info(`[Copilot:${session.sessionId}] Set Auto "Optimize for" preference '${autoTier}' after sign-in: status=${result.status}`);
 		}

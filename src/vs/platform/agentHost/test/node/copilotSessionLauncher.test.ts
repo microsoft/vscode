@@ -644,7 +644,8 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 	const auto: ModelSelection = { id: 'auto', config: { tier: 'balance' } };
 
 	test('a session that is signed in after it opens gets its Auto tier after the sign-in, and any other session when it opens', async () => {
-		const launch = async (kind: 'create' | 'resume', microsoft: boolean, autoTierOverride?: string, resolvedAgentName?: string) => {
+		const launch = async (kind: 'create' | 'resume', microsoft: boolean, autoTierOverride?: string, options: { readonly resolvedAgentName?: string; readonly namesNoModel?: boolean } = {}) => {
+			const { resolvedAgentName } = options;
 			const f = setup(testWorkingDirectory, autoTierOverride);
 			const { resumeSession } = f.client;
 			let agentFound = !resolvedAgentName;
@@ -656,15 +657,19 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 				}
 				return session;
 			};
-			store.add(await f.launcher.launch({ ...f.plan(kind, microsoft, auto), resolvedAgentName }, testRuntime));
+			store.add(await f.launcher.launch({ ...f.plan(kind, microsoft, options.namesNoModel ? undefined : auto), resolvedAgentName }, testRuntime));
 			return { calls: f.calls, capi: f.capi };
 		};
 		const launched = {
 			microsoftCreate: await launch('create', true),
 			microsoftReopen: await launch('resume', true, 'intelligence'),
-			microsoftReopenWithoutItsAgent: await launch('resume', true, 'intelligence', 'removed'),
+			microsoftReopenWithoutItsAgent: await launch('resume', true, 'intelligence', { resolvedAgentName: 'removed' }),
+			microsoftCreateNamingNoModel: await launch('create', true, 'intelligence', { namesNoModel: true }),
+			microsoftReopenNamingNoModel: await launch('resume', true, 'intelligence', { namesNoModel: true }),
 			otherCreate: await launch('create', false),
 			otherReopen: await launch('resume', false, 'intelligence'),
+			otherCreateNamingNoModel: await launch('create', false, 'intelligence', { namesNoModel: true }),
+			otherReopenNamingNoModel: await launch('resume', false, 'intelligence', { namesNoModel: true }),
 		};
 		// Fusion without its default tier leaves an Efficiency override to the runtime, which a reopen asks for once the session is open.
 		setAdvertisedAutoModeTiers(['efficiency', 'hydrafusion'], true);
@@ -677,8 +682,12 @@ suite('CopilotSessionLauncher Microsoft account', () => {
 				microsoftCreate: { calls: ['policy', 'create', 'authenticate', 'tier:balance', 'agents'], capi: [undefined] },
 				microsoftReopen: { calls: ['policy', 'resume', 'authenticate', 'tier:intelligence', 'agents'], capi: [undefined] },
 				microsoftReopenWithoutItsAgent: { calls: ['policy', 'resume', 'resume', 'authenticate', 'tier:intelligence', 'agents'], capi: [undefined, undefined] },
+				microsoftCreateNamingNoModel: { calls: ['policy', 'create', 'authenticate', 'agents'], capi: [undefined] },
+				microsoftReopenNamingNoModel: { calls: ['policy', 'resume', 'authenticate', 'agents'], capi: [undefined] },
 				otherCreate: { calls: ['policy', 'create', 'agents'], capi: [{ autoTier: 'balance' }] },
 				otherReopen: { calls: ['policy', 'resume', 'agents'], capi: [{ autoTier: 'intelligence' }] },
+				otherCreateNamingNoModel: { calls: ['policy', 'create', 'agents'], capi: [{ autoTier: 'intelligence' }] },
+				otherReopenNamingNoModel: { calls: ['policy', 'resume', 'agents'], capi: [{ autoTier: 'intelligence' }] },
 				microsoftReopenLeftToRuntime: { calls: ['policy', 'resume', 'authenticate', 'agents', 'tier:null'], capi: [undefined] },
 				otherReopenLeftToRuntime: { calls: ['policy', 'resume', 'agents', 'tier:null'], capi: [undefined] },
 			});
