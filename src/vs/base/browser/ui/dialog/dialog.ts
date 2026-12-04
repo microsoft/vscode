@@ -121,7 +121,7 @@ interface IButtonMnemonic {
 const BUTTON_MNEMONIC_REGEX = /\(&&(?<parenthesized>[a-z0-9])\)|&&(?<inline>[a-z0-9])/i;
 
 /**
- * Removes the `&&` markers from a button label and finds its access key, either inline (`&&Yes`) or in parentheses (`はい(&&Y)`).
+ * Removes the `&&` markers from a button label and finds its access key, either inline (`&&Yes`) or in parentheses, as in translated labels (`Label(&&Y)`).
  */
 function parseButtonMnemonic(label: string): IButtonMnemonic {
 	const match = isMacintosh ? null : BUTTON_MNEMONIC_REGEX.exec(label);
