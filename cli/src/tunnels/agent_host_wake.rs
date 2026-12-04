@@ -29,11 +29,13 @@
 //! wake the backend, and it doesn't while any of their backends runs, which
 //! each marks with a locked `agent-host-backend-*.lock` there. A supervisor
 //! with `--idle-timeout` stays up past its timeout only while the file holds
-//! a deadline it hasn't yet woken the backend for.
+//! a pending deadline whose startup retries are not exhausted.
+//! Failed startups allow five retries after 5, 10, 20, 40 and
+//! 60 seconds; exhaustion releases only the scheduled-work idle hold.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::watch;
 
@@ -51,6 +53,14 @@ const WAKE_LEAD: Duration = Duration::from_secs(60);
 
 /// Normal polling interval; startup and filesystem work can delay the next read.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+const START_RETRY_DELAYS: [Duration; 5] = [
+	Duration::from_secs(5),
+	Duration::from_secs(10),
+	Duration::from_secs(20),
+	Duration::from_secs(40),
+	Duration::from_secs(60),
+];
 
 /// Returns the next-wake file for a backend whose server data directory is
 /// `server_data_dir`, matching the backend's
@@ -117,12 +127,20 @@ enum WakeDecision {
 	Wake(u64),
 }
 
+#[derive(Debug)]
+struct StartupFailures {
+	deadline: u64,
+	count: usize,
+	retry_at: Option<Instant>,
+}
+
 /// State that survives between reads of the file.
 #[derive(Debug, Default)]
 struct WakeState {
 	/// The deadline the backend was last started for, so an overdue deadline
 	/// that the backend didn't replace starts it only once.
 	woken_for: Option<u64>,
+	startup_failures: Option<StartupFailures>,
 	/// The last invalid contents, so they are reported only once.
 	invalid: Option<String>,
 }
@@ -134,15 +152,55 @@ impl WakeState {
 		started_at: u64,
 		start: impl std::future::Future<Output = Result<T, E>>,
 	) -> Result<T, E> {
-		let result = start.await?;
-		self.mark_woken(deadline, started_at);
-		Ok(result)
+		let result = start.await;
+		if result.is_ok() {
+			self.mark_woken(deadline, started_at);
+		} else {
+			self.mark_start_failed(deadline, Instant::now());
+		}
+		result
+	}
+
+	fn mark_start_failed(&mut self, deadline: u64, failed_at: Instant) {
+		if self
+			.startup_failures
+			.as_ref()
+			.is_some_and(|failures| failures.deadline != deadline)
+		{
+			self.startup_failures = None;
+		}
+		let failures = self.startup_failures.get_or_insert(StartupFailures {
+			deadline,
+			count: 0,
+			retry_at: None,
+		});
+		failures.retry_at = START_RETRY_DELAYS
+			.get(failures.count)
+			.map(|delay| failed_at + *delay);
+		failures.count += 1;
+	}
+
+	fn retries_exhausted(&self, deadline: u64) -> bool {
+		self.startup_failures.as_ref().is_some_and(|failures| {
+			failures.deadline == deadline && failures.count > START_RETRY_DELAYS.len()
+		})
+	}
+
+	fn clear_intent(&mut self) {
+		// Missing or disabled intent must not replenish the same deadline's retry budget.
+		self.woken_for = None;
+		self.invalid = None;
 	}
 
 	/// Records a successful start using its attempt time, not its completion
 	/// time. An early attempt may finish after the deadline and still need an
 	/// overdue retry if the backend stops without replacing its intent.
 	fn mark_woken(&mut self, deadline: u64, now_ms: u64) {
+		if let Some(failures) = &mut self.startup_failures {
+			if failures.deadline == deadline {
+				failures.retry_at = None;
+			}
+		}
 		if now_ms >= deadline {
 			self.woken_for = Some(deadline);
 		}
@@ -151,11 +209,31 @@ impl WakeState {
 	/// Whether the file holds a valid deadline the backend hasn't yet been
 	/// started for at or after it. An idle-timeout supervisor stays up only
 	/// while this is true, so a missing, invalid or already-served overdue
-	/// deadline never keeps it alive.
+	/// deadline, or one with exhausted startup retries, never keeps it alive.
 	fn has_pending_work(&self, contents: Option<&str>) -> bool {
-		contents
-			.and_then(parse_next_wake)
-			.is_some_and(|deadline| self.woken_for != Some(deadline))
+		contents.and_then(parse_next_wake).is_some_and(|deadline| {
+			self.woken_for != Some(deadline) && !self.retries_exhausted(deadline)
+		})
+	}
+
+	fn update_pending_work(
+		&self,
+		contents: Option<&str>,
+		pending: Option<&watch::Sender<bool>>,
+		log: Option<&log::Logger>,
+	) {
+		if let Some(pending) = pending {
+			let held = self.has_pending_work(contents);
+			if pending.send_replace(held) != held {
+				if let Some(log) = log {
+					info!(
+						log,
+						"Agent host scheduled wake {} an idle timeout",
+						if held { "holds" } else { "no longer holds" }
+					);
+				}
+			}
+		}
 	}
 }
 
@@ -295,11 +373,11 @@ fn decide(
 	contents: Option<&str>,
 	server_running: bool,
 	now_ms: u64,
+	now: Instant,
 	log: Option<&log::Logger>,
 ) -> WakeDecision {
 	let Some(contents) = contents else {
-		state.woken_for = None;
-		state.invalid = None;
+		state.clear_intent();
 		return WakeDecision::Wait(POLL_INTERVAL);
 	};
 	let Some(deadline) = parse_next_wake(contents) else {
@@ -315,11 +393,27 @@ fn decide(
 	if state.woken_for != Some(deadline) {
 		state.woken_for = None;
 	}
+	if state
+		.startup_failures
+		.as_ref()
+		.is_some_and(|failures| failures.deadline != deadline)
+	{
+		state.startup_failures = None;
+	}
 	if server_running {
 		return WakeDecision::Wait(POLL_INTERVAL);
 	}
-	if state.woken_for == Some(deadline) {
+	if state.woken_for == Some(deadline) || state.retries_exhausted(deadline) {
 		return WakeDecision::Wait(POLL_INTERVAL);
+	}
+	if let Some(retry_at) = state
+		.startup_failures
+		.as_ref()
+		.and_then(|failures| failures.retry_at)
+	{
+		if retry_at > now {
+			return WakeDecision::Wait((retry_at - now).min(POLL_INTERVAL));
+		}
 	}
 	let wake_at = deadline.saturating_sub(WAKE_LEAD.as_millis() as u64);
 	if wake_at <= now_ms {
@@ -373,15 +467,8 @@ pub async fn run_wake_loop(
 		if contents.is_none() {
 			observer = None;
 			reported_unclaimed = false;
-			state = WakeState::default();
-			if let Some(pending) = &pending {
-				if pending.send_replace(false) {
-					info!(
-						log,
-						"Agent host scheduled wake no longer holds an idle timeout"
-					);
-				}
-			}
+			state.clear_intent();
+			state.update_pending_work(None, pending.as_ref(), Some(&log));
 			sleeper.sleep(POLL_INTERVAL).await;
 			continue;
 		}
@@ -418,16 +505,7 @@ pub async fn run_wake_loop(
 			}
 			info!(log, "Agent host scheduled wake watching {}", file.display());
 		}
-		if let Some(pending) = &pending {
-			let held = state.has_pending_work(contents.as_deref());
-			if pending.send_replace(held) != held {
-				info!(
-					log,
-					"Agent host scheduled wake {} an idle timeout",
-					if held { "holds" } else { "no longer holds" }
-				);
-			}
-		}
+		state.update_pending_work(contents.as_deref(), pending.as_ref(), Some(&log));
 		let running =
 			match any_backend_running(file.parent().expect("next-wake file has a parent")).await {
 				Ok(running) => running || manager.is_server_running().await,
@@ -442,7 +520,14 @@ pub async fn run_wake_loop(
 				}
 			};
 		let now = now_ms();
-		match decide(&mut state, contents.as_deref(), running, now, Some(&log)) {
+		match decide(
+			&mut state,
+			contents.as_deref(),
+			running,
+			now,
+			Instant::now(),
+			Some(&log),
+		) {
 			WakeDecision::Wait(duration) => sleeper.sleep(duration).await,
 			WakeDecision::Wake(deadline) => {
 				info!(
@@ -459,8 +544,16 @@ pub async fn run_wake_loop(
 							"Agent host started for scheduled work due at {} (epoch ms)", deadline
 						);
 					}
-					Err(e) => warning!(log, "Failed to start agent host for scheduled work: {}", e),
+					Err(e) if state.retries_exhausted(deadline) => error!(
+						log,
+						"Agent host scheduled startup exhausted after {} failed attempts for deadline {} (epoch ms); stopping automatic attempts for this deadline and releasing its scheduled-work idle hold: {}",
+						START_RETRY_DELAYS.len() + 1,
+						deadline,
+						e
+					),
+					Err(e) => warning!(log, "Failed to start agent host for scheduled work; will retry: {}", e),
 				}
+				state.update_pending_work(contents.as_deref(), pending.as_ref(), Some(&log));
 				sleeper.sleep(POLL_INTERVAL).await;
 			}
 		}
@@ -531,7 +624,14 @@ mod tests {
 				results.push((
 					state.has_pending_work(intent.as_deref()),
 					matches!(
-						decide(&mut state, intent.as_deref(), false, 9 * MINUTE, None),
+						decide(
+							&mut state,
+							intent.as_deref(),
+							false,
+							9 * MINUTE,
+							Instant::now(),
+							None
+						),
 						WakeDecision::Wake(_)
 					),
 				));
@@ -570,7 +670,14 @@ mod tests {
 			let intent = read_next_wake(&file).await.unwrap();
 			results.push((
 				state.has_pending_work(intent.as_deref()),
-				decide(&mut state, intent.as_deref(), false, 2 * MINUTE, None),
+				decide(
+					&mut state,
+					intent.as_deref(),
+					false,
+					2 * MINUTE,
+					Instant::now(),
+					None,
+				),
 			));
 			if enabled == Some(true) {
 				state.mark_woken(MINUTE, 2 * MINUTE);
@@ -615,11 +722,18 @@ mod tests {
 	fn waits_without_work_or_while_the_backend_runs() {
 		let mut state = WakeState::default();
 		assert_eq!(
-			decide(&mut state, None, false, 0, None),
+			decide(&mut state, None, false, 0, Instant::now(), None),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 		assert_eq!(
-			decide(&mut state, Some(&contents(0)), true, MINUTE, None),
+			decide(
+				&mut state,
+				Some(&contents(0)),
+				true,
+				MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 	}
@@ -630,20 +744,41 @@ mod tests {
 		let deadline = 10 * MINUTE;
 		let contents = contents(deadline);
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, deadline - 60_001, None),
+			decide(
+				&mut state,
+				Some(&contents),
+				false,
+				deadline - 60_001,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wait(Duration::from_millis(1))
 		);
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, 0, None),
+			decide(&mut state, Some(&contents), false, 0, Instant::now(), None),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, deadline - MINUTE, None),
+			decide(
+				&mut state,
+				Some(&contents),
+				false,
+				deadline - MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(deadline)
 		);
 		state.mark_woken(deadline, deadline);
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, deadline + MINUTE, None),
+			decide(
+				&mut state,
+				Some(&contents),
+				false,
+				deadline + MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 	}
@@ -653,17 +788,38 @@ mod tests {
 		let mut state = WakeState::default();
 		let overdue = contents(MINUTE);
 		assert_eq!(
-			decide(&mut state, Some(&overdue), false, 100 * MINUTE, None),
+			decide(
+				&mut state,
+				Some(&overdue),
+				false,
+				100 * MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(MINUTE)
 		);
 		state.mark_woken(MINUTE, 100 * MINUTE);
 		assert_eq!(
-			decide(&mut state, Some(&overdue), false, 101 * MINUTE, None),
+			decide(
+				&mut state,
+				Some(&overdue),
+				false,
+				101 * MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 		let replacement = contents(200 * MINUTE);
 		assert_eq!(
-			decide(&mut state, Some(&replacement), false, 199 * MINUTE, None),
+			decide(
+				&mut state,
+				Some(&replacement),
+				false,
+				199 * MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(200 * MINUTE)
 		);
 	}
@@ -675,28 +831,57 @@ mod tests {
 		let contents = contents(deadline);
 		let early = deadline - MINUTE;
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, early, None),
+			decide(
+				&mut state,
+				Some(&contents),
+				false,
+				early,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(deadline)
 		);
 		state.mark_woken(deadline, early);
 		let overdue = deadline + MINUTE;
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, overdue, None),
+			decide(
+				&mut state,
+				Some(&contents),
+				false,
+				overdue,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(deadline)
 		);
 		state.mark_woken(deadline, overdue);
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, overdue + MINUTE, None),
+			decide(
+				&mut state,
+				Some(&contents),
+				false,
+				overdue + MINUTE,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 		// Clearing the file forgets the suppressed deadline.
-		decide(&mut state, None, false, overdue + MINUTE, None);
+		decide(
+			&mut state,
+			None,
+			false,
+			overdue + MINUTE,
+			Instant::now(),
+			None,
+		);
 		assert_eq!(
 			decide(
 				&mut state,
 				Some(&contents),
 				false,
 				overdue + 2 * MINUTE,
+				Instant::now(),
 				None
 			),
 			WakeDecision::Wake(deadline)
@@ -704,17 +889,261 @@ mod tests {
 	}
 
 	#[test]
-	fn a_failed_start_is_retried_after_a_wait() {
+	fn startup_failures_back_off_from_completion_for_exactly_five_retries() {
 		let mut state = WakeState::default();
-		let contents = contents(MINUTE);
+		let deadline = MINUTE;
+		let contents = contents(deadline);
+		let mut now = Instant::now();
+		let mut results = Vec::new();
+		for seconds in [5, 10, 20, 40, 60] {
+			let initial = decide(&mut state, Some(&contents), false, deadline, now, None);
+			let completed_at = now + Duration::from_secs(17);
+			state.mark_start_failed(deadline, completed_at);
+			let retry_at = completed_at + Duration::from_secs(seconds);
+			results.push((
+				initial,
+				decide(
+					&mut state,
+					Some(&contents),
+					false,
+					deadline,
+					completed_at,
+					None,
+				),
+				decide(
+					&mut state,
+					Some(&contents),
+					false,
+					deadline,
+					retry_at - Duration::from_millis(1),
+					None,
+				),
+				decide(&mut state, Some(&contents), false, deadline, retry_at, None),
+				state.has_pending_work(Some(&contents)),
+			));
+			now = retry_at;
+		}
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, MINUTE, None),
-			WakeDecision::Wake(MINUTE)
+			results,
+			[5, 10, 20, 40, 60].map(|_| (
+				WakeDecision::Wake(deadline),
+				WakeDecision::Wait(POLL_INTERVAL),
+				WakeDecision::Wait(Duration::from_millis(1)),
+				WakeDecision::Wake(deadline),
+				true,
+			))
 		);
-		// The loop waits POLL_INTERVAL before asking again; without mark_woken it retries.
+	}
+
+	#[tokio::test]
+	async fn exhausted_startup_retries_release_idle_hold_without_marking_success() {
+		let mut state = WakeState::default();
+		let deadline = MINUTE;
+		let contents = contents(deadline);
+		for _ in 0..6 {
+			assert!(state
+				.start_for_deadline(deadline, deadline, std::future::ready(Err::<(), _>(())))
+				.await
+				.is_err());
+		}
+		let results = [0, MINUTE, 60 * MINUTE].map(|elapsed| {
+			let decision = decide(
+				&mut state,
+				Some(&contents),
+				false,
+				deadline + elapsed,
+				Instant::now() + Duration::from_millis(elapsed),
+				None,
+			);
+			(
+				decision,
+				state.has_pending_work(Some(&contents)),
+				state.woken_for,
+			)
+		});
 		assert_eq!(
-			decide(&mut state, Some(&contents), false, 2 * MINUTE, None),
-			WakeDecision::Wake(MINUTE)
+			results,
+			[0, 1, 2].map(|_| (WakeDecision::Wait(POLL_INTERVAL), false, None))
+		);
+	}
+
+	#[test]
+	fn missing_or_invalid_intent_does_not_restore_an_exhausted_retry_budget() {
+		let mut state = WakeState::default();
+		let deadline = MINUTE;
+		let contents = contents(deadline);
+		let now = Instant::now();
+		for _ in 0..6 {
+			state.mark_start_failed(deadline, now);
+		}
+		let results = [
+			Some(contents.as_str()),
+			None,
+			Some("invalid"),
+			Some(contents.as_str()),
+		]
+		.map(|intent| {
+			let decision = decide(&mut state, intent, false, deadline, now, None);
+			(decision, state.has_pending_work(intent), state.woken_for)
+		});
+		assert_eq!(
+			results,
+			[0, 1, 2, 3].map(|_| (WakeDecision::Wait(POLL_INTERVAL), false, None))
+		);
+	}
+
+	#[test]
+	fn a_new_deadline_resets_backoff_and_exhaustion_even_while_a_backend_runs() {
+		let mut results = Vec::new();
+		for failures in [2, 6] {
+			let mut state = WakeState::default();
+			let deadline = MINUTE;
+			let now = Instant::now();
+			for _ in 0..failures {
+				state.mark_start_failed(deadline, now);
+			}
+			let replacement = 2 * MINUTE;
+			let contents = contents(replacement);
+			let running = decide(&mut state, Some(&contents), true, replacement, now, None);
+			let retired = decide(&mut state, Some(&contents), false, replacement, now, None);
+			state.mark_start_failed(replacement, now);
+			results.push((
+				running,
+				retired,
+				decide(
+					&mut state,
+					Some(&contents),
+					false,
+					replacement,
+					now + Duration::from_millis(4999),
+					None,
+				),
+				decide(
+					&mut state,
+					Some(&contents),
+					false,
+					replacement,
+					now + Duration::from_secs(5),
+					None,
+				),
+				state.has_pending_work(Some(&contents)),
+			));
+		}
+		assert_eq!(
+			results,
+			[0, 1].map(|_| (
+				WakeDecision::Wait(POLL_INTERVAL),
+				WakeDecision::Wake(2 * MINUTE),
+				WakeDecision::Wait(Duration::from_millis(1)),
+				WakeDecision::Wake(2 * MINUTE),
+				true,
+			))
+		);
+	}
+
+	#[tokio::test]
+	async fn recovery_before_exhaustion_preserves_successful_and_early_wake_behavior() {
+		let mut results = Vec::new();
+		let deadline = MINUTE;
+		let contents = contents(deadline);
+		for started_at in [deadline - MINUTE, deadline] {
+			let mut state = WakeState::default();
+			let now = Instant::now();
+			for _ in 0..5 {
+				state.mark_start_failed(deadline, now);
+			}
+			state
+				.start_for_deadline(deadline, started_at, std::future::ready(Ok::<_, ()>(())))
+				.await
+				.unwrap();
+			results.push((
+				decide(&mut state, Some(&contents), false, deadline, now, None),
+				state.has_pending_work(Some(&contents)),
+				state.woken_for,
+			));
+		}
+		assert_eq!(
+			results,
+			[
+				(WakeDecision::Wake(deadline), true, None),
+				(WakeDecision::Wait(POLL_INTERVAL), false, Some(deadline)),
+			]
+		);
+	}
+
+	#[tokio::test]
+	async fn an_early_success_does_not_replenish_the_same_deadlines_failure_budget() {
+		let mut state = WakeState::default();
+		let deadline = MINUTE;
+		let now = Instant::now();
+		for _ in 0..5 {
+			state.mark_start_failed(deadline, now);
+		}
+		state
+			.start_for_deadline(deadline, 0, std::future::ready(Ok::<_, ()>(())))
+			.await
+			.unwrap();
+		state
+			.start_for_deadline(deadline, deadline, std::future::ready(Err::<(), _>(())))
+			.await
+			.unwrap_err();
+		let contents = contents(deadline);
+		assert_eq!(
+			(
+				decide(&mut state, Some(&contents), false, deadline, now, None),
+				state.has_pending_work(Some(&contents)),
+				state.woken_for,
+			),
+			(WakeDecision::Wait(POLL_INTERVAL), false, None)
+		);
+	}
+
+	#[tokio::test]
+	async fn exhausted_retries_release_only_the_scheduled_hold_not_backend_or_client_activity() {
+		use crate::tunnels::idle_timeout::{
+			new_activity_channel, wait_for_idle_timeout_unless_held,
+		};
+
+		struct ImmediateSleeper;
+		impl IdleSleeper for ImmediateSleeper {
+			fn sleep(
+				&self,
+				_: Duration,
+			) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+				Box::pin(std::future::ready(()))
+			}
+		}
+
+		let (tracker, events) = new_activity_channel();
+		let (pending, hold) = watch::channel(true);
+		let mut waiting = Box::pin(wait_for_idle_timeout_unless_held(
+			Duration::from_secs(3600),
+			events,
+			hold,
+			&ImmediateSleeper,
+		));
+		assert!(futures::poll!(&mut waiting).is_pending());
+		let backend = tracker.client_connected();
+		let client = tracker.client_connected();
+		assert!(futures::poll!(&mut waiting).is_pending());
+
+		let mut state = WakeState::default();
+		let deadline = MINUTE;
+		for _ in 0..6 {
+			state
+				.start_for_deadline(deadline, deadline, std::future::ready(Err::<(), _>(())))
+				.await
+				.unwrap_err();
+		}
+		state.update_pending_work(Some(&contents(deadline)), Some(&pending), None);
+		let both_active = futures::poll!(&mut waiting).is_pending();
+		drop(backend);
+		let client_active = futures::poll!(&mut waiting).is_pending();
+		drop(client);
+		waiting.await;
+		assert_eq!(
+			(*pending.borrow(), both_active, client_active),
+			(false, true, true)
 		);
 	}
 
@@ -735,7 +1164,14 @@ mod tests {
 			(
 				now_ms() >= deadline,
 				state.has_pending_work(Some(&contents)),
-				decide(&mut state, Some(&contents), false, now_ms(), None),
+				decide(
+					&mut state,
+					Some(&contents),
+					false,
+					now_ms(),
+					Instant::now(),
+					None
+				),
 			),
 			(true, true, WakeDecision::Wake(deadline))
 		);
@@ -746,7 +1182,14 @@ mod tests {
 		assert_eq!(
 			(
 				state.has_pending_work(Some(&contents)),
-				decide(&mut state, Some(&contents), false, now_ms(), None),
+				decide(
+					&mut state,
+					Some(&contents),
+					false,
+					now_ms(),
+					Instant::now(),
+					None
+				),
 			),
 			(false, WakeDecision::Wait(POLL_INTERVAL))
 		);
@@ -757,9 +1200,16 @@ mod tests {
 		let mut state = WakeState::default();
 		let deadline = MINUTE;
 		state.mark_woken(deadline, deadline);
-		decide(&mut state, None, true, deadline, None);
+		decide(&mut state, None, true, deadline, Instant::now(), None);
 		assert_eq!(
-			decide(&mut state, Some(&contents(deadline)), false, deadline, None),
+			decide(
+				&mut state,
+				Some(&contents(deadline)),
+				false,
+				deadline,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(deadline)
 		);
 		state.mark_woken(deadline, deadline);
@@ -768,10 +1218,18 @@ mod tests {
 			Some(&contents(3 * MINUTE)),
 			true,
 			deadline,
+			Instant::now(),
 			None,
 		);
 		assert_eq!(
-			decide(&mut state, Some(&contents(deadline)), false, deadline, None),
+			decide(
+				&mut state,
+				Some(&contents(deadline)),
+				false,
+				deadline,
+				Instant::now(),
+				None
+			),
 			WakeDecision::Wake(deadline)
 		);
 	}
@@ -780,7 +1238,7 @@ mod tests {
 	fn invalid_contents_are_ignored() {
 		let mut state = WakeState::default();
 		assert_eq!(
-			decide(&mut state, Some("soon"), false, 0, None),
+			decide(&mut state, Some("soon"), false, 0, Instant::now(), None),
 			WakeDecision::Wait(POLL_INTERVAL)
 		);
 		assert_eq!(state.invalid.as_deref(), Some("soon"));
