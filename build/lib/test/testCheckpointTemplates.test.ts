@@ -508,8 +508,8 @@ suite('Product test checkpoint templates', () => {
 					displayName: 'Linux (${{ upper(parameters.VSCODE_ARCH) }}) - ${{ parameters.VSCODE_JOB_DISPLAY_NAME }}',
 				},
 				productJobsMatchCI: true,
-				// Only Linux x64 runs tests, not arm64 or armhf
-				productJobsByPipeline: [0, 1].map(() => ({ runTests: [true, undefined, undefined], arches: ['x64'] })),
+				// Only Linux x64 runs tests, not arm64
+				productJobsByPipeline: [0, 1].map(() => ({ runTests: [true, undefined], arches: ['x64'] })),
 				testEnvironmentParameters: [],
 			},
 			{
