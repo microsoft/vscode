@@ -7,7 +7,7 @@ import { readFile } from 'fs/promises';
 import { isEqual } from '../../../base/common/extpath.js';
 import { basename, dirname, join, resolve } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
-import { parse as parseYaml, YamlParseError } from '../../../base/common/yaml.js';
+import { parse as parseYaml, YamlNode, YamlParseError } from '../../../base/common/yaml.js';
 import { discoverComposeFiles } from './devContainerSandbox.js';
 
 export const composeProjectLabel = 'com.docker.compose.project';
@@ -59,8 +59,19 @@ function getComposeName(source: string): string | undefined {
 	return value?.type === 'scalar' && value.value ? value.value : undefined;
 }
 
-/** Matches a local YAML tag at the start of a node, e.g., Compose's `!reset` and `!override`, which js-yaml rejects. */
-const localYamlTag = /(?:^[ \t]*(?:-[ \t]+)*|:[ \t]+)!\w/m;
+/**
+ * Whether the node has a local tag, e.g., Compose's `!reset` and `!override`, which js-yaml rejects. The parser reads a
+ * tag as the start of a plain scalar, which cannot start with `!` otherwise, and still returns the nodes it parsed when
+ * it reports errors, e.g., for anchors.
+ */
+function hasLocalYamlTag(node: YamlNode | undefined): boolean {
+	switch (node?.type) {
+		case 'scalar': return node.format === 'none' && /^!\w/.test(node.value);
+		case 'map': return node.properties.some(property => hasLocalYamlTag(property.key) || hasLocalYamlTag(property.value));
+		case 'sequence': return node.items.some(hasLocalYamlTag);
+		default: return false;
+	}
+}
 
 async function hasComposeName(files: readonly string[]): Promise<boolean> {
 	for (const file of files) {
@@ -72,7 +83,7 @@ async function hasComposeName(files: readonly string[]): Promise<boolean> {
 			continue;
 		}
 		// The CLI ignores files that js-yaml fails to parse, e.g., with local tags.
-		if (!localYamlTag.test(source) && getComposeName(source)) {
+		if (!hasLocalYamlTag(parseYaml(source)) && getComposeName(source)) {
 			return true;
 		}
 	}
