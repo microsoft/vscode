@@ -53,7 +53,8 @@ interface INamedLayoutState {
 	/**
 	 * The view containers of the bars of the parts in their order, with whether they are pinned. While a named layout is active, the
 	 * window has its own, so that pinning a view container changes neither the other layouts nor the other windows of the profile,
-	 * and they are saved into the layout as they change. A layout keeps the view containers that the window does not have, in their place.
+	 * and they are saved into the layout as they change. Saving merges what the window changed, so that what another window changed of
+	 * other view containers stays. A layout keeps the view containers that the window does not have, in their place.
 	 */
 	readonly sideBarPinnedViewContainers?: readonly IPinnedViewContainerState[];
 	readonly panelPinnedViewContainers?: readonly IPinnedViewContainerState[];
@@ -101,7 +102,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 	/**
 	 * The state of the active layout as this window started with it, applied or saved it last. Saving writes only what differs from it,
-	 * so that what another window saved into the same layout meanwhile is kept. Undefined until the window restored its layout.
+	 * so that what another window saved into the same layout meanwhile is kept. Undefined until the window restored its layout. Its
+	 * pinned view containers are those that the bars have, also those that are not registered in their parts, so that a view container
+	 * that is registered later has its place, and saving compares only those that are registered (see {@link saveChanges}).
 	 */
 	private baseline: INamedLayoutState | undefined;
 
@@ -152,7 +155,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 				this.applyChanges(this.readLayoutState(this.activeLayoutId));
 			}
 			this.updateWindowPinnedViewContainers();
-			this.baseline = this.captureState();
+			this.baseline = this.captureBaseline();
 		});
 
 		this._register(this.layoutService.onDidChangeZenMode(active => {
@@ -372,7 +375,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		for (const [key, location] of PINNED_VIEW_CONTAINERS) {
 			this.setWindowPinnedViewContainers(location, state[key] ?? this.paneCompositePartService.getPinnedViewContainers(location));
 		}
-		this.baseline = { ...this.baseline, ...this.capturePinnedViewContainers() };
+		this.baseline = { ...this.baseline, ...this.captureBarPinnedViewContainers() };
 	}
 
 	/**
@@ -386,14 +389,14 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private onDidChangePinnedViewContainers(location: ViewContainerLocation): void {
 		const previous = this.lastBarViewContainers.get(location);
 		this.lastBarViewContainers.set(location, this.getBarViewContainers(location));
-		const current = this.getPinnedViewContainers(location);
+		const current = this.paneCompositePartService.getPinnedViewContainers(location);
 		const key = PINNED_VIEW_CONTAINERS.find(([, pinnedLocation]) => pinnedLocation === location)?.[0];
 		const pinned = key && this.baseline?.[key];
 		if (!key || !pinned || !previous || this.settingWindowPinnedViewContainers) {
 			return;
 		}
 
-		const added = new Set(current.filter(({ id }) => !previous.has(id)).map(({ id }) => id));
+		const added = new Set(current.filter(({ id }) => !previous.has(id) && this.isRegisteredIn(id, location)).map(({ id }) => id));
 		if (added.size) {
 			this.baseline = { ...this.baseline, [key]: withRegisteredViewContainers(pinned, current, added) };
 		}
@@ -426,22 +429,31 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 	/**
 	 * Writes the values of a state that differ from the baseline into what is stored for the active named layout, and takes them into the baseline.
+	 * The pinned view containers that changed are merged into those that are stored (see {@link mergePinnedViewContainers}).
 	 */
 	private saveChanges(baseline: INamedLayoutState, current: INamedLayoutState): void {
 		if (!this.hasStoredLayout(this.activeLayoutId)) {
 			return;
 		}
 
-		const changes = getChanges(current, baseline);
-		this.storeLayoutState(this.activeLayoutId, withChanges(this.readLayoutState(this.activeLayoutId), changes, current));
+		// Only the view containers that are registered in their parts compare: a view container that is deregistered or moves to another
+		// part is not a change, and the stored layout keeps it as it is
+		const registeredBaseline = { ...baseline, ...this.getRegisteredPinnedViewContainers(baseline) };
+		const changes = getChanges({ ...current, ...this.getRegisteredPinnedViewContainers(current) }, registeredBaseline);
+		const stored = this.readLayoutState(this.activeLayoutId);
+		this.storeLayoutState(this.activeLayoutId, {
+			...withChanges(stored, changes, current),
+			...withPinnedViewContainerChanges(stored, registeredBaseline, changes),
+		});
+		const bars = this.captureBarPinnedViewContainers();
 		this.baseline = {
 			...baseline,
 			...withChanges(baseline, changes, current),
 			// The pinned view containers as the bars have them, without those that only the stored layout keeps, so that a bar that
-			// does not change does not differ from the baseline, and saving does not overwrite what another window saved into the layout
-			...(changes.sideBarPinnedViewContainers ? { sideBarPinnedViewContainers: changes.sideBarPinnedViewContainers } : {}),
-			...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: changes.panelPinnedViewContainers } : {}),
-			...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: changes.auxiliaryBarPinnedViewContainers } : {}),
+			// does not change does not differ from the baseline
+			...(changes.sideBarPinnedViewContainers ? { sideBarPinnedViewContainers: bars.sideBarPinnedViewContainers } : {}),
+			...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: bars.panelPinnedViewContainers } : {}),
+			...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: bars.auxiliaryBarPinnedViewContainers } : {}),
 		};
 	}
 
@@ -476,7 +488,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		this.activeLayoutId = id;
 		this.storeActiveLayoutId();
 		this.updateWindowPinnedViewContainers();
-		this.baseline = this.captureState();
+		this.baseline = this.captureBaseline();
 		this._onDidChangeActiveLayout.fire(this.activeLayout);
 	}
 
@@ -524,15 +536,50 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
+	 * Returns the state as the window shows it, with the pinned view containers as the bars have them (see {@link baseline}).
+	 */
+	private captureBaseline(): INamedLayoutState {
+		return { ...this.captureState(), ...this.captureBarPinnedViewContainers() };
+	}
+
+	/**
+	 * Returns the pinned view containers as the bars have them, also those that are not registered in their parts.
+	 */
+	private captureBarPinnedViewContainers(): Pick<INamedLayoutState, typeof PINNED_VIEW_CONTAINERS[number][0]> {
+		return {
+			sideBarPinnedViewContainers: this.paneCompositePartService.getPinnedViewContainers(ViewContainerLocation.Sidebar),
+			panelPinnedViewContainers: this.paneCompositePartService.getPinnedViewContainers(ViewContainerLocation.Panel),
+			auxiliaryBarPinnedViewContainers: this.paneCompositePartService.getPinnedViewContainers(ViewContainerLocation.AuxiliaryBar),
+		};
+	}
+
+	/**
 	 * Returns the pinned view containers of the bar of a part for the view containers that are registered in that part. A bar keeps
 	 * others, such as those of extensions that are not installed, and unpins a view container before it drops it, as the view container
 	 * is deregistered or moves to another part. They are not the user's to change: the stored layout keeps them as they are.
 	 */
 	private getPinnedViewContainers(location: ViewContainerLocation): IPinnedViewContainerState[] {
-		return this.paneCompositePartService.getPinnedViewContainers(location).filter(({ id }) => {
-			const viewContainer = this.viewDescriptorService.getViewContainerById(id);
-			return !!viewContainer && this.viewDescriptorService.getViewContainerLocation(viewContainer) === location;
-		});
+		return this.paneCompositePartService.getPinnedViewContainers(location).filter(({ id }) => this.isRegisteredIn(id, location));
+	}
+
+	/**
+	 * Returns the pinned view containers of a state, each with only the view containers that are registered in its part (see {@link getPinnedViewContainers}).
+	 */
+	private getRegisteredPinnedViewContainers(state: INamedLayoutState): INamedLayoutState {
+		const registered = (pinned: readonly IPinnedViewContainerState[] | undefined, location: ViewContainerLocation) => pinned?.filter(({ id }) => this.isRegisteredIn(id, location));
+		const sideBarPinnedViewContainers = registered(state.sideBarPinnedViewContainers, ViewContainerLocation.Sidebar);
+		const panelPinnedViewContainers = registered(state.panelPinnedViewContainers, ViewContainerLocation.Panel);
+		const auxiliaryBarPinnedViewContainers = registered(state.auxiliaryBarPinnedViewContainers, ViewContainerLocation.AuxiliaryBar);
+		return {
+			...(sideBarPinnedViewContainers ? { sideBarPinnedViewContainers } : {}),
+			...(panelPinnedViewContainers ? { panelPinnedViewContainers } : {}),
+			...(auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers } : {}),
+		};
+	}
+
+	private isRegisteredIn(id: string, location: ViewContainerLocation): boolean {
+		const viewContainer = this.viewDescriptorService.getViewContainerById(id);
+		return !!viewContainer && this.viewDescriptorService.getViewContainerLocation(viewContainer) === location;
 	}
 
 	/**
@@ -791,7 +838,7 @@ function getChangedParts(state: INamedLayoutState, other: INamedLayoutState): IN
 
 /**
  * Returns what of a state changed: each part with the values that changed, or as it is now when the state does not have the part,
- * and the pinned view containers as they are now, with those that only the state has.
+ * and the editor groups when they changed.
  */
 function withChanges(state: INamedLayoutState, changes: INamedLayoutChanges, current: INamedLayoutState): INamedLayoutState {
 	const withPartChanges = <T extends object>(part: T | undefined, partChanges: Partial<T> | undefined, currentPart: T | undefined): T | undefined => {
@@ -809,10 +856,50 @@ function withChanges(state: INamedLayoutState, changes: INamedLayoutChanges, cur
 		...(panel ? { panel } : {}),
 		...(auxiliaryBar ? { auxiliaryBar } : {}),
 		...(changes.editorGroups ? { editorGroups: changes.editorGroups } : {}),
-		...(changes.sideBarPinnedViewContainers ? { sideBarPinnedViewContainers: withPinnedViewContainers(state.sideBarPinnedViewContainers, changes.sideBarPinnedViewContainers) } : {}),
-		...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: withPinnedViewContainers(state.panelPinnedViewContainers, changes.panelPinnedViewContainers) } : {}),
-		...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: withPinnedViewContainers(state.auxiliaryBarPinnedViewContainers, changes.auxiliaryBarPinnedViewContainers) } : {}),
 	};
+}
+
+/**
+ * Returns the pinned view containers that changed since a baseline, each merged into those of a stored state (see {@link mergePinnedViewContainers}).
+ */
+function withPinnedViewContainerChanges(stored: INamedLayoutState, baseline: INamedLayoutState, changes: INamedLayoutChanges): INamedLayoutState {
+	return {
+		...(changes.sideBarPinnedViewContainers ? { sideBarPinnedViewContainers: mergePinnedViewContainers(stored.sideBarPinnedViewContainers, baseline.sideBarPinnedViewContainers, changes.sideBarPinnedViewContainers) } : {}),
+		...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: mergePinnedViewContainers(stored.panelPinnedViewContainers, baseline.panelPinnedViewContainers, changes.panelPinnedViewContainers) } : {}),
+		...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: mergePinnedViewContainers(stored.auxiliaryBarPinnedViewContainers, baseline.auxiliaryBarPinnedViewContainers, changes.auxiliaryBarPinnedViewContainers) } : {}),
+	};
+}
+
+/**
+ * Returns stored pinned view containers with what a window changed of them since its baseline, so that what another window changed of
+ * the other view containers stays, as for the values of a part: the view containers that the window pinned, unpinned or added, and its
+ * order only when it reordered the view containers. A view container that the window no longer has, as it was deregistered or moved
+ * to another part, is not a change, and the stored view containers that the window does not have stay in their place.
+ */
+function mergePinnedViewContainers(stored: readonly IPinnedViewContainerState[] | undefined, baseline: readonly IPinnedViewContainerState[] | undefined, current: readonly IPinnedViewContainerState[]): IPinnedViewContainerState[] {
+	if (!stored || !baseline) {
+		return withPinnedViewContainers(stored, current);
+	}
+
+	const changed = current.filter(viewContainer => baseline.find(({ id }) => id === viewContainer.id)?.pinned !== viewContainer.pinned);
+	const getChanged = (id: string) => changed.find(viewContainer => viewContainer.id === id);
+	const commonOrder = (pinned: readonly IPinnedViewContainerState[], other: readonly IPinnedViewContainerState[]) => pinned.filter(({ id }) => other.some(viewContainer => viewContainer.id === id)).map(({ id }) => id);
+	if (!equals(commonOrder(current, baseline), commonOrder(baseline, current))) {
+		// The window's order, with whether the view containers that it did not pin or unpin are pinned as stored
+		return withPinnedViewContainers(stored, current.map(viewContainer => getChanged(viewContainer.id) ?? { ...viewContainer, pinned: stored.find(({ id }) => id === viewContainer.id)?.pinned ?? viewContainer.pinned }));
+	}
+
+	// The stored order, with the view containers that the window added, each after the one that it follows
+	const result = stored.map(viewContainer => {
+		const changedViewContainer = getChanged(viewContainer.id);
+		return changedViewContainer ? { ...viewContainer, pinned: changedViewContainer.pinned } : viewContainer;
+	});
+	current.forEach((viewContainer, index) => {
+		if (!result.some(({ id }) => id === viewContainer.id)) {
+			result.splice(index === 0 ? 0 : result.findIndex(({ id }) => id === current[index - 1].id) + 1, 0, viewContainer);
+		}
+	});
+	return result;
 }
 
 /**

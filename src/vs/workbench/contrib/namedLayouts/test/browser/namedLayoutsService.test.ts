@@ -504,20 +504,72 @@ suite('NamedLayoutsService', () => {
 
 	test('moving a registered view container that the layout does not have, or one that the bar kept while it was not registered, changes the layout the first time', async () => {
 		const extensionView = { id: 'extension.view', pinned: true };
-		const { service, window, storedLayouts, setPinned } = createWindow({ layout: { name: 'Review', sideBarPinnedViewContainers: [explorer, search, gitlens] }, missingViewContainers: ['gitlens'], otherViewContainers: [extensionView.id] });
+		const kept = { id: 'extension.kept', pinned: true };
+		const { service, window, storedLayouts, setPinned } = createWindow({ layout: { name: 'Review', sideBarPinnedViewContainers: [explorer, search, gitlens, kept] }, missingViewContainers: [gitlens.id, kept.id], otherViewContainers: [extensionView.id] });
 		await service.saveLayout();
 
-		// The bar added the registered view container that the layout does not have as the layout applied, which the user moves to the top
-		setPinned(ViewContainerLocation.Sidebar, [extensionView, explorer, search, gitlens]);
-		const firstMove = storedLayouts()[0].sideBarPinnedViewContainers;
-
-		// GitLens is installed: the bar shows it, as it kept it, without storing anything, and the user moves it
+		// GitLens is installed: the bar shows it, as it kept it, without storing anything, and the user moves it to the top
 		window.missingViewContainers.delete(gitlens.id);
-		setPinned(ViewContainerLocation.Sidebar, [extensionView, gitlens, explorer, search]);
+		setPinned(ViewContainerLocation.Sidebar, [gitlens, explorer, search, kept, extensionView]);
+		const gitlensMoved = storedLayouts()[0].sideBarPinnedViewContainers;
 
-		assert.deepStrictEqual({ firstMove, secondMove: storedLayouts()[0].sideBarPinnedViewContainers }, {
-			firstMove: [extensionView, explorer, search, gitlens],
-			secondMove: [extensionView, gitlens, explorer, search],
+		// The bar added the registered view container that the layout does not have as the layout applied, which the user moves to the top
+		setPinned(ViewContainerLocation.Sidebar, [extensionView, gitlens, explorer, search, kept]);
+		const extensionViewMoved = storedLayouts()[0].sideBarPinnedViewContainers;
+
+		// The other view container that the bar kept, also while the layout was saved, is installed, and the user moves it to the top
+		window.missingViewContainers.delete(kept.id);
+		setPinned(ViewContainerLocation.Sidebar, [kept, extensionView, gitlens, explorer, search]);
+
+		assert.deepStrictEqual({ gitlensMoved, extensionViewMoved, keptMoved: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			gitlensMoved: [gitlens, kept, explorer, search, extensionView],
+			extensionViewMoved: [extensionView, gitlens, kept, explorer, search],
+			keptMoved: [kept, extensionView, gitlens, explorer, search],
+		});
+	});
+
+	test('a view container that goes away does not save the pinned view containers of its bar over those that another window saved into the layout', async () => {
+		const { service, window, storageService, storedLayouts, storeFromOtherWindow, removeViewContainer } = createWindow();
+		const extensionPanel = { id: 'extension.panel', pinned: true };
+		window.viewContainerLocations.set(extensionPanel.id, ViewContainerLocation.Panel);
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		window.profilePinned.set(ViewContainerLocation.Panel, [...profilePinned.panelPinnedViewContainers, extensionPanel]);
+		// A registered view container that the profile does not have, which the bar adds as the window gets its own pinned view containers
+		window.otherViewContainers.add('extension.view');
+		const review = (await service.createLayout('Review'))!;
+
+		// Another window with the layout active unpins Search and the terminal
+		const sideBarOtherWindow = [explorer, { ...search, pinned: false }, gitlens];
+		const panelOtherWindow = [{ id: 'terminal', pinned: false }, extensionPanel];
+		storeFromOtherWindow(review.id, 'sideBarPinnedViewContainers', sideBarOtherWindow);
+		storeFromOtherWindow(review.id, 'panelPinnedViewContainers', panelOtherWindow);
+
+		// GitLens is uninstalled, and the bar drops it. The extension's view container in the panel goes away too, which the bar of the
+		// hidden panel drops without storing, as it is not rendered
+		removeViewContainer(gitlens.id, ViewContainerLocation.Sidebar);
+		window.missingViewContainers.add(extensionPanel.id);
+		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+
+		const { sideBarPinnedViewContainers, panelPinnedViewContainers } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBarPinnedViewContainers, panelPinnedViewContainers }, { sideBarPinnedViewContainers: sideBarOtherWindow, panelPinnedViewContainers: panelOtherWindow });
+	});
+
+	test('pinning or moving a view container keeps what another window changed of the other view containers of the bar', async () => {
+		const { service, window, storedLayouts, storeFromOtherWindow, setPinned } = createWindow();
+		window.profilePinned.set(ViewContainerLocation.Sidebar, [explorer, search, gitlens]);
+		const review = (await service.createLayout('Review'))!;
+
+		// Another window with the layout active moves GitLens to the top and unpins Search
+		storeFromOtherWindow(review.id, 'sideBarPinnedViewContainers', [gitlens, explorer, { ...search, pinned: false }]);
+
+		// This window unpins the Explorer, then moves Search to the top
+		setPinned(ViewContainerLocation.Sidebar, [{ ...explorer, pinned: false }, search, gitlens]);
+		const unpinned = storedLayouts()[0].sideBarPinnedViewContainers;
+		setPinned(ViewContainerLocation.Sidebar, [search, { ...explorer, pinned: false }, gitlens]);
+
+		assert.deepStrictEqual({ unpinned, moved: storedLayouts()[0].sideBarPinnedViewContainers }, {
+			unpinned: [gitlens, { ...explorer, pinned: false }, { ...search, pinned: false }],
+			moved: [{ ...search, pinned: false }, { ...explorer, pinned: false }, gitlens],
 		});
 	});
 
