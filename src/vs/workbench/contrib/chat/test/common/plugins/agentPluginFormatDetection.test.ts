@@ -4,21 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { waitForState } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
-import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { FileSystemProviderCapabilities, FileSystemProviderErrorCode, IFileService, IWatchOptions, createFileSystemProviderError } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent } from '../../../../../../platform/workspace/common/workspace.js';
 import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { TestContextService } from '../../../../../test/common/workbenchTestServices.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
@@ -33,7 +35,7 @@ import { PluginFormat } from '../../../../../../platform/agentPlugins/common/plu
  */
 class TestPluginDiscovery extends AbstractAgentPluginDiscovery {
 	protected readonly _discoveryKind = 'configured';
-	private _sources: URI[] = [];
+	private _sources: { readonly uri: URI; readonly repositoryUri?: URI }[] = [];
 	private _remove: (() => Promise<boolean>) | undefined = async () => true;
 	private _nextDiscoveryBarrier: Promise<void> | undefined;
 
@@ -52,26 +54,32 @@ class TestPluginDiscovery extends AbstractAgentPluginDiscovery {
 
 	/** Set plugin sources and trigger a refresh. */
 	async setSourcesAndRefresh(uris: URI[]): Promise<void> {
-		this._sources = uris;
+		this._sources = uris.map(uri => ({ uri }));
+		await this._refreshPlugins();
+	}
+
+	async setSourcesWithRepositoryAndRefresh(sources: readonly { readonly uri: URI; readonly repositoryUri?: URI }[]): Promise<void> {
+		this._sources = [...sources];
 		await this._refreshPlugins();
 	}
 
 	async setRemoveAndRefresh(uri: URI, remove: (() => Promise<boolean>) | undefined): Promise<void> {
-		this._sources = [uri];
+		this._sources = [{ uri }];
 		this._remove = remove;
 		await this._refreshPlugins();
 	}
 
 	async setRemoveAndRefreshAfter(uri: URI, remove: (() => Promise<boolean>) | undefined, barrier: Promise<void>): Promise<void> {
-		this._sources = [uri];
+		this._sources = [{ uri }];
 		this._remove = remove;
 		this._nextDiscoveryBarrier = barrier;
 		await this._refreshPlugins();
 	}
 
 	protected override async _discoverPluginSources() {
-		const sources = this._sources.map(uri => ({
+		const sources = this._sources.map(({ uri, repositoryUri }) => ({
 			uri,
+			repositoryUri,
 			fromMarketplace: undefined,
 			remove: this._remove,
 		}));
@@ -105,6 +113,10 @@ suite('AgentPlugin format detection', () => {
 			getOperatingSystem: (_resource: URI): ReturnType<IPathService['getOperatingSystem']> => Promise.resolve(undefined),
 		} as Partial<IPathService> as IPathService);
 		instantiationService.stub(IInstantiationService, instantiationService);
+	});
+
+	teardown(() => {
+		sinon.restore();
 	});
 
 	const mockEnablementModel: IEnablementModel = {
@@ -1452,6 +1464,222 @@ suite('AgentPlugin format detection', () => {
 				command: 'node',
 				cwd: '/custom/cwd',
 			},
+		});
+	}));
+
+	test('watches nested plugin files recursively for live component updates', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const uri = pluginUri('/plugins/live-nested');
+		await writeFile('/plugins/live-nested/plugin.json', JSON.stringify({
+			$schema: AGENT_PLUGIN_SCHEMA,
+			name: 'live-nested',
+			version: '1.0.0',
+		}));
+		await writeFile('/plugins/live-nested/skills/alpha/SKILL.md', '---\nname: alpha\ndescription: Initial\n---');
+		await writeFile('/plugins/live-nested/.git/HEAD', 'ref: refs/heads/main\n');
+		await writeFile('/plugins/live-nested/dev/node_modules/pkg/package.json', '{}');
+
+		const discovery = createDiscovery();
+		discovery.start(mockEnablementModel);
+		await discovery.setSourcesAndRefresh([uri]);
+
+		const plugin = getDiscoveredPlugins(discovery)[0];
+		await waitForState(plugin.skills, skills => skills.length === 1);
+
+		// Add a nested agent under com.github.copilot/agents/ (directory did not exist initially)
+		// and add a second nested skill under skills/beta/SKILL.md.
+		await writeFile('/plugins/live-nested/com.github.copilot/agents/poteto.agent.md', '---\nname: Poteto\n---\n');
+		await writeFile('/plugins/live-nested/skills/beta/SKILL.md', '---\nname: beta\ndescription: Added\n---');
+
+		await waitForState(plugin.agents, agents => agents.some(agent => agent.name === 'poteto.agent'));
+		await waitForState(plugin.skills, skills => skills.length === 2);
+
+		const versionBeforeAssetEdit = plugin.contentVersion!.get();
+		await writeFile('/plugins/live-nested/com.github.copilot/extensions/canvas/index.js', 'export default 1;');
+		await waitForState(plugin.contentVersion!, version => version > versionBeforeAssetEdit);
+		const versionAfterAssetEdit = plugin.contentVersion!.get();
+
+		// Ignored directories (.git and node_modules) must not bump contentVersion.
+		await writeFile('/plugins/live-nested/.git/index', 'lock');
+		await writeFile('/plugins/live-nested/dev/node_modules/pkg/index.js', 'module.exports = {};');
+		await new Promise(resolve => setTimeout(resolve, 25));
+
+		assert.deepStrictEqual({
+			agents: plugin.agents.get().map(agent => agent.name),
+			skills: plugin.skills.get().map(skill => skill.name),
+			assetEditBumpedVersion: versionAfterAssetEdit > versionBeforeAssetEdit,
+			ignoredDirsBumpedVersion: plugin.contentVersion!.get() !== versionAfterAssetEdit,
+		}, {
+			agents: ['poteto.agent'],
+			skills: ['alpha', 'beta'],
+			assetEditBumpedVersion: true,
+			ignoredDirsBumpedVersion: false,
+		});
+	}));
+
+	test('skips uncorrelated recursive watch when plugin root is an opened workspace folder while keeping correlated component watches', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		await writeFile('/workspace/plugin.json', JSON.stringify({
+			$schema: AGENT_PLUGIN_SCHEMA,
+			name: 'workspace-plugin',
+			version: '1.0.0',
+		}));
+		await writeFile('/workspace/skills/alpha/SKILL.md', '---\nname: alpha\ndescription: Initial\n---');
+		const onDidChangeFolders = store.add(new Emitter<IWorkspaceFoldersChangeEvent>());
+		const mutableContextService = new class extends TestContextService {
+			override get onDidChangeWorkspaceFolders() { return onDidChangeFolders.event; }
+		}(testWorkspace(workspaceRoot));
+		const watchSpy = sinon.spy(fileService, 'watch');
+		const createWatcherSpy = sinon.spy(fileService, 'createWatcher');
+
+		const discovery = store.add(new TestPluginDiscovery(
+			fileService,
+			instantiationService.get(IPathService),
+			logService,
+			mutableContextService,
+		));
+		discovery.start(mockEnablementModel);
+		await discovery.setSourcesAndRefresh([workspaceRoot]);
+
+		const getUncorrelatedRecursiveWatches = () => watchSpy.getCalls()
+			.filter(call => {
+				const options: IWatchOptions | undefined = call.args[1];
+				return options?.recursive === true && options.correlationId === undefined;
+			})
+			.map(call => call.args[0].toString());
+
+		const watchedWhileOpen = getUncorrelatedRecursiveWatches();
+		const plugin = getDiscoveredPlugins(discovery)[0];
+		await waitForState(plugin.skills, skills => skills.length === 1);
+		const correlatedTargetsWhileOpen = new Set(createWatcherSpy.getCalls().map(call => call.args[0].toString()));
+		const versionBefore = plugin.contentVersion!.get();
+
+		await writeFile('/workspace/com.github.copilot/agents/live.agent.md', '---\nname: Live\n---\n');
+		await waitForState(plugin.agents, agents => agents.some(agent => agent.name === 'live.agent'));
+		const versionAfterEdit = plugin.contentVersion!.get();
+
+		// Removing the folder from the workspace should start watching it recursively.
+		const previousFolders = mutableContextService.getWorkspace().folders;
+		const nextWorkspace = testWorkspace(URI.from({ scheme: Schemas.inMemory, path: '/other-workspace' }));
+		mutableContextService.setWorkspace(nextWorkspace);
+		onDidChangeFolders.fire({ added: nextWorkspace.folders, removed: previousFolders, changed: [] });
+		const watchedAfterClose = getUncorrelatedRecursiveWatches();
+
+		assert.deepStrictEqual({
+			watchedWhileOpen,
+			watchesAgentsWhileOpen: correlatedTargetsWhileOpen.has(URI.from({ scheme: Schemas.inMemory, path: '/workspace/com.github.copilot/agents' }).toString()),
+			watchesSkillsWhileOpen: correlatedTargetsWhileOpen.has(URI.from({ scheme: Schemas.inMemory, path: '/workspace/skills' }).toString()),
+			watchesSkillSubdirWhileOpen: correlatedTargetsWhileOpen.has(URI.from({ scheme: Schemas.inMemory, path: '/workspace/skills/alpha' }).toString()),
+			bumpedWhileOpen: versionAfterEdit > versionBefore,
+			watchedAfterClose,
+		}, {
+			watchedWhileOpen: [],
+			watchesAgentsWhileOpen: true,
+			watchesSkillsWhileOpen: true,
+			watchesSkillSubdirWhileOpen: true,
+			bumpedWhileOpen: true,
+			watchedAfterClose: [workspaceRoot.toString()],
+		});
+	}));
+
+	test('uses non-recursive watcher for external component files resolved via repositoryUri', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const repoUri = pluginUri('/repo');
+		const uri = pluginUri('/repo/plugins/sub');
+		const externalHooksUri = pluginUri('/repo/shared/hooks.json');
+		await writeFile('/repo/plugins/sub/.plugin/plugin.json', JSON.stringify({
+			name: 'sub-plugin',
+			hooks: '../../shared/hooks.json',
+		}));
+		await writeFile('/repo/shared/hooks.json', JSON.stringify({
+			hooks: {
+				SessionStart: [{ hooks: [{ type: 'command', command: 'echo v1' }] }],
+			},
+		}));
+		const watchSpy = sinon.spy(fileService, 'watch');
+		const createWatcherSpy = sinon.spy(fileService, 'createWatcher');
+
+		const discovery = createDiscovery();
+		discovery.start(mockEnablementModel);
+		await discovery.setSourcesWithRepositoryAndRefresh([{ uri, repositoryUri: repoUri }]);
+
+		const plugin = getDiscoveredPlugins(discovery)[0];
+		await waitForState(plugin.hooks, hooks => hooks.length === 1);
+		await new Promise(resolve => setTimeout(resolve, 25));
+
+		const recursiveFileWatches = watchSpy.getCalls()
+			.filter(call => call.args[0].toString() === externalHooksUri.toString() && call.args[1]?.recursive === true)
+			.map(call => call.args[0].toString());
+		const nonRecursiveFileWatches = createWatcherSpy.getCalls()
+			.filter(call => call.args[0].toString() === externalHooksUri.toString())
+			.map(call => call.args[0].toString());
+
+		assert.deepStrictEqual({
+			recursiveFileWatches,
+			nonRecursiveFileWatches,
+		}, {
+			recursiveFileWatches: [],
+			nonRecursiveFileWatches: [externalHooksUri.toString()],
+		});
+	}));
+
+	test('normalizes Windows backslash realpath URIs when watching symlinked component ancestors', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		class WindowsRealpathInMemoryProvider extends InMemoryFileSystemProvider {
+			override get capabilities(): FileSystemProviderCapabilities {
+				return super.capabilities | FileSystemProviderCapabilities.FileRealpath;
+			}
+
+			async realpath(resource: URI): Promise<string> {
+				if (resource.path === '/C:/plugins/win-symlink') {
+					return '/C:\\plugins\\win-symlink';
+				}
+				if (resource.path === '/C:/plugins/win-symlink/linked-root') {
+					return '/C:\\external-ancestor';
+				}
+				throw createFileSystemProviderError('not found', FileSystemProviderErrorCode.FileNotFound);
+			}
+		}
+
+		const winFileService = store.add(new FileService(logService));
+		store.add(winFileService.registerProvider(Schemas.inMemory, store.add(new WindowsRealpathInMemoryProvider())));
+
+		const winPluginUri = URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink' });
+		const externalAncestorUri = URI.from({ scheme: Schemas.inMemory, path: '/C:/external-ancestor' });
+		await winFileService.createFolder(URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink/.claude-plugin' }));
+		await winFileService.writeFile(
+			URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink/.claude-plugin/plugin.json' }),
+			VSBuffer.fromString(JSON.stringify({ name: 'win-symlink', agents: ['./linked-root/agents'] })),
+		);
+		await winFileService.createFolder(URI.from({ scheme: Schemas.inMemory, path: '/C:/plugins/win-symlink/linked-root' }));
+		await winFileService.createFolder(externalAncestorUri);
+
+		const watchSpy = sinon.spy(winFileService, 'watch');
+		const winDiscovery = store.add(new TestPluginDiscovery(
+			winFileService,
+			instantiationService.get(IPathService),
+			logService,
+			new TestContextService(testWorkspace(URI.from({ scheme: Schemas.inMemory, path: '/C:/unrelated' }))),
+		));
+		winDiscovery.start(mockEnablementModel);
+		await winDiscovery.setSourcesAndRefresh([winPluginUri]);
+
+		const plugin = getDiscoveredPlugins(winDiscovery)[0];
+		await new Promise(resolve => setTimeout(resolve, 25));
+
+		const watchedExternal = watchSpy.getCalls().some(call =>
+			call.args[0].path === '/C:/external-ancestor' && call.args[1]?.recursive === true
+		);
+		const versionBefore = plugin.contentVersion!.get();
+		await winFileService.createFolder(URI.from({ scheme: Schemas.inMemory, path: '/C:/external-ancestor/agents' }));
+		await winFileService.writeFile(
+			URI.from({ scheme: Schemas.inMemory, path: '/C:/external-ancestor/agents/nested.agent.md' }),
+			VSBuffer.fromString('---\nname: Nested\n---\n'),
+		);
+		await waitForState(plugin.contentVersion!, version => version > versionBefore);
+
+		assert.deepStrictEqual({
+			watchedExternal,
+			bumpedVersion: plugin.contentVersion!.get() > versionBefore,
+		}, {
+			watchedExternal: true,
+			bumpedVersion: true,
 		});
 	}));
 });

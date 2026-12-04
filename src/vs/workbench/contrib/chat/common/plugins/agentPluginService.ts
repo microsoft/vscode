@@ -5,9 +5,11 @@
 
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { IObservable } from '../../../../../base/common/observable.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
 import { SyncDescriptor0 } from '../../../../../platform/instantiation/common/descriptors.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { type INamedPluginResource, type IMcpServerDefinition, type IParsedHookCommand, type PluginFormat } from '../../../../../platform/agentPlugins/common/pluginParsers.js';
@@ -20,6 +22,45 @@ import { localize } from '../../../../../nls.js';
 export const IAgentPluginService = createDecorator<IAgentPluginService>('agentPluginService');
 
 export const IAgentPluginEnablementService = createDecorator<IAgentPluginEnablementService>('agentPluginEnablementService');
+
+/** Directory names ignored when watching or fingerprinting plugin trees. */
+export const IGNORED_PLUGIN_DIR_NAMES: ReadonlySet<string> = new Set(['.git', 'node_modules']);
+
+/** Glob exclusions matching {@link IGNORED_PLUGIN_DIR_NAMES} for recursive plugin watchers. */
+export const PLUGIN_WATCH_EXCLUDES: readonly string[] = Object.freeze(['**/.git/**', '**/node_modules/**']);
+
+function normalizeRealpathUri(real: URI): URI {
+	if (real.scheme === Schemas.file) {
+		if (real.path.startsWith('/\\\\')) {
+			return URI.file(real.path.slice(1).replace(/\\/g, '/'));
+		}
+		if (/^\/[a-zA-Z]:\\/.test(real.path)) {
+			return real.with({ path: real.path.replace(/\\/g, '/') });
+		}
+		return extUriBiasedIgnorePathCase.normalizePath(real);
+	}
+	if (/^\/[a-zA-Z]:\\/.test(real.path)) {
+		return real.with({ path: real.path.replace(/\\/g, '/') });
+	}
+	return real;
+}
+
+/**
+ * Calls {@link IFileService.realpath} and normalizes any Windows path separators
+ * that `FileService.realpath` copies into `URI.path`, so `extUri.isEqual`,
+ * `URI.joinPath`, and `FileChangesEvent.affects` match on Windows.
+ */
+export async function resolveNormalizedRealpath(fileService: IFileService, resource: URI): Promise<URI | undefined> {
+	if (typeof fileService.realpath !== 'function') {
+		return undefined;
+	}
+	try {
+		const real = await fileService.realpath(resource);
+		return real ? normalizeRealpathUri(real) : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 export interface IAgentPluginEnablementService extends IEnablementModel {
 	readonly _serviceBrand: undefined;
@@ -90,6 +131,12 @@ export interface IAgentPlugin {
 	readonly label: string;
 	/** Version declared by the plugin manifest, falling back to marketplace metadata. */
 	readonly version?: IObservable<string | undefined>;
+	/**
+	 * Monotonically increasing counter incremented whenever watched content
+	 * inside the plugin directory changes (including nested files, scripts,
+	 * manifests, and extensions). Absent when the plugin is not watched.
+	 */
+	readonly contentVersion?: IObservable<number>;
 	readonly enablement: IObservable<ContributionEnablementState>;
 	/** Explicit managed enablement for this plugin. Undefined when policy does not mention it. */
 	readonly policyEnablement?: IObservable<boolean | undefined>;
