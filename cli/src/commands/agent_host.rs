@@ -425,10 +425,11 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 
 	let shutdown_rx = ShutdownRequest::create_rx([ShutdownRequest::CtrlC]);
 	// Lets the scheduled wake keep an idle-timeout supervisor up while it has
-	// work pending, so the supervisor is still there to wake the backend.
+	// work pending. Protect the initial persisted-intent read before it can
+	// establish that hold, even if the idle timeout expires immediately.
 	let (wake_pending, wake_hold) = match idle_timeout_duration {
 		Some(_) => {
-			let (tx, rx) = watch::channel(false);
+			let (tx, rx) = watch::channel(true);
 			(Some(tx), Some(rx))
 		}
 		None => (None, None),
