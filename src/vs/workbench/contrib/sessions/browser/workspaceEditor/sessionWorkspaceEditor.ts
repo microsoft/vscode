@@ -253,7 +253,7 @@ class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderA
 /**
  * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon and Color
  * at the start of the Name field, and Folders. Changes to an existing workspace apply as the user makes them, while it is
- * valid: it has a name and a folder. A new workspace is created once the user chooses Create.
+ * valid: it has a name and a folder, and Done closes the editor. A new workspace is created once the user chooses Create.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
@@ -262,7 +262,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	readonly onDidChangeContentHeight = this._onDidChangeContentHeight.event;
 
 	private readonly _onDidRequestClose = this._register(new Emitter<void>());
-	/** Fires when the user is done with a new workspace: created it, or cancelled. */
+	/** Fires when the user is done: created a new workspace or group, cancelled it, or chose Done for an existing one. */
 	readonly onDidRequestClose = this._onDidRequestClose.event;
 
 	private readonly _onDidApply = this._register(new Emitter<IRecentSessionWorkspace>());
@@ -304,7 +304,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private updateColors: () => void = () => { };
 
 	private readonly scrollable: DomScrollableElement;
+	/** The fields' viewport, which scrolls them when the modal, capped at the window's height, has less room than they need. */
+	private readonly content: HTMLElement;
 	private readonly body: HTMLElement;
+	/** The buttons under the fields, which stay in view while the fields scroll: Cancel and Create, or Done. */
+	private readonly footer: HTMLElement;
 	/** Says that the workspace's file is missing, and offers to recreate it or remove the workspace. */
 	private readonly missingNotice: HTMLElement;
 	private readonly missingMessage: HTMLElement;
@@ -374,8 +378,12 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.iconPicker = this._register(instantiationService.createInstance(IconPicker));
 
 		const body = this.body = DOM.$('.session-workspace-editor-body');
-		this.scrollable = this._register(new DomScrollableElement(body, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto }));
-		DOM.append(container, DOM.append(DOM.$('.session-workspace-editor'), this.scrollable.getDomNode()));
+		const content = this.content = DOM.$('.session-workspace-editor-content', undefined, body);
+		this.scrollable = this._register(new DomScrollableElement(content, { horizontal: ScrollbarVisibility.Hidden, vertical: ScrollbarVisibility.Auto }));
+		// Moving the keyboard to a field out of view scrolls the viewport, which the scrollbar follows
+		this._register(DOM.addDisposableListener(content, DOM.EventType.SCROLL, () => this.scrollable.setScrollPosition({ scrollTop: content.scrollTop })));
+		const editor = DOM.append(container, DOM.$('.session-workspace-editor'));
+		DOM.append(editor, this.scrollable.getDomNode());
 
 		// A workspace whose file is missing, which the workspace picker opens here to repair or remove
 		const missingNotice = this.missingNotice = DOM.append(body, DOM.$('.session-workspace-editor-missing'));
@@ -531,9 +539,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		addFolder.label = localize('workspaceEditor.addFolder', "Add Folder...");
 		this._register(addFolder.onDidClick(() => void this.addFolders()));
 
-		// A new workspace is created once the user chooses Create, in the order the platform's dialogs have their buttons
+		// A new workspace is created once the user chooses Create, in the order the platform's dialogs have their buttons.
+		// An existing one, whose changes apply as the user makes them, has Done, which closes the editor
+		const footer = this.footer = DOM.append(editor, DOM.$('.session-workspace-editor-footer'));
 		if (this.isNew) {
-			const footer = DOM.append(body, DOM.$('.session-workspace-editor-footer'));
 			const cancel = this.cancelButton = this._register(new Button(footer, { ...defaultButtonStyles, secondary: true }));
 			cancel.label = localize('workspaceEditor.cancel', "Cancel");
 			this._register(cancel.onDidClick(() => {
@@ -550,6 +559,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			if (isWindows) {
 				footer.insertBefore(create.element, cancel.element);
 			}
+		} else {
+			const done = this._register(new Button(footer, defaultButtonStyles));
+			done.label = localize('workspaceEditor.done', "Done");
+			this._register(done.onDidClick(() => this._onDidRequestClose.fire()));
 		}
 
 		this._register(this.themeService.onDidColorThemeChange(() => this.renderIconButton()));
@@ -572,14 +585,19 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.nameInput.focus();
 	}
 
-	/** The height the content takes at its width, unscrolled, which the modal fits. */
+	/** The height the content takes at its width, unscrolled, with the buttons under it, which the modal fits. */
 	get contentHeight(): number {
-		return Math.ceil(this.body.getBoundingClientRect().height);
+		return Math.ceil(this.body.getBoundingClientRect().height + this.footerHeight);
+	}
+
+	private get footerHeight(): number {
+		return this.footer.getBoundingClientRect().height;
 	}
 
 	layout(dimension: DOM.Dimension): void {
-		this.scrollable.getDomNode().style.height = `${dimension.height}px`;
 		this.layoutFolders();
+		// The fields take the room that the buttons leave under them, and scroll in less than they need
+		this.content.style.maxHeight = `${Math.max(dimension.height - this.footerHeight, 0)}px`;
 		this.scrollable.scanDomNode();
 	}
 

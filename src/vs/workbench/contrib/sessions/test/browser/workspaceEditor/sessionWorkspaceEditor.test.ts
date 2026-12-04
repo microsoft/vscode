@@ -360,11 +360,11 @@ suite('SessionWorkspaceEditor', () => {
 		lastRemove.click();
 		await widget.flush();
 
-		assert.deepStrictEqual({ initial, defaultSet, lastFolder, footer: !!container.querySelector('.session-workspace-editor-footer'), calls }, {
+		assert.deepStrictEqual({ initial, defaultSet, lastFolder, buttons: Array.from(container.querySelectorAll('.session-workspace-editor-footer .monaco-button'), candidate => candidate.textContent), calls }, {
 			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`], message: '' },
 			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`], message: '' },
 			lastFolder: { folders: [`${home}/work/vscode`], message: '', remove: 'Remove Folder (a workspace needs at least one folder) (disabled)' },
-			footer: false,
+			buttons: ['Done'],
 			calls: [
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"folders":["/work/vscode-docs","/work/vscode"]}',
 				'update /user/AgentsWorkspaces/Agents.code-workspace {"color":"terminal.ansiBlue"}',
@@ -886,11 +886,11 @@ suite('SessionWorkspaceEditor', () => {
 
 		assert.deepStrictEqual({
 			foldersHidden: Array.from(container.querySelectorAll<HTMLElement>('.session-workspace-editor-row')).find(row => row.querySelector('.session-workspace-editor-label')?.textContent?.startsWith('Folders'))!.hidden,
-			footer: !!container.querySelector('.session-workspace-editor-footer'),
+			footer: Array.from(container.querySelectorAll('.session-workspace-editor-footer .monaco-button'), candidate => candidate.textContent),
 			calls,
 		}, {
 			foldersHidden: true,
-			footer: false,
+			footer: ['Done'],
 			// Nothing applies while the group has no name
 			calls: ['renameGroup release Release work', 'setGroupColor release undefined'],
 		});
@@ -992,6 +992,51 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ created: await create('Create'), cancelled: await create('Cancel') }, {
 			created: ['createGroup Fixes +s1 +s2 in release'],
 			cancelled: [],
+		});
+	});
+
+	test('an existing workspace or group, whose changes are saved as the user makes them, closes on Done', () => {
+		const done = (target: SessionWorkspaceEditorTarget) => {
+			const { widget, button } = createWidget(target);
+			let closes = 0;
+			disposables.add(widget.onDidRequestClose(() => closes++));
+			button('Done').click();
+			return closes;
+		};
+
+		assert.deepStrictEqual({
+			workspace: done({ kind: 'edit', workspace: agents }),
+			group: done({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }),
+		}, { workspace: 1, group: 1 });
+	});
+
+	test('a group in a modal shorter than its content, as in a short window, keeps its buttons in view under its fields, which scroll', () => {
+		const run = (target: SessionWorkspaceEditorTarget) => {
+			const { container, widget } = createWidget(target);
+			const contentHeight = widget.contentHeight;
+			const height = Math.ceil(contentHeight / 2);
+			widget.layout(new Dimension(640, height));
+			const bottom = container.getBoundingClientRect().top + height;
+			const name = container.querySelector<HTMLElement>('.session-workspace-editor-row')!;
+			const nameTop = name.getBoundingClientRect().top;
+			// A turn of the wheel down, as Chromium sends it, with the legacy delta that the scrollbar reads
+			const wheel = new WheelEvent('wheel', { deltaY: 100 });
+			Object.defineProperty(wheel, 'wheelDeltaY', { value: -120 });
+			container.querySelector('.monaco-scrollable-element')!.dispatchEvent(wheel);
+			return {
+				buttons: Array.from(container.querySelectorAll('.session-workspace-editor-footer .monaco-button'), button => `${button.textContent}${button.getBoundingClientRect().bottom <= bottom ? '' : ' (out of view)'}`),
+				fieldsScrolled: name.getBoundingClientRect().top < nameTop,
+				// The modal fits the content again once the window has room for it
+				fitsAgain: widget.contentHeight === contentHeight,
+			};
+		};
+
+		assert.deepStrictEqual({
+			newGroup: run({ kind: 'newGroup' }),
+			group: run({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }),
+		}, {
+			newGroup: { buttons: isWindows ? ['Create', 'Cancel'] : ['Cancel', 'Create'], fieldsScrolled: true, fitsAgain: true },
+			group: { buttons: ['Done'], fieldsScrolled: true, fitsAgain: true },
 		});
 	});
 

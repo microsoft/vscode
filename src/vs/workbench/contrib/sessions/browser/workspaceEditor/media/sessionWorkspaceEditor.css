@@ -417,14 +417,16 @@
 	}
 }
 
-/* A new workspace's Create and Cancel, at the end */
+/* The buttons under the fields, in view while the fields scroll: Cancel and Create of a new workspace or group, Done of an existing one. The fields' bottom padding is the space above them */
 .session-workspace-editor-footer {
 	position: relative;
 
 	display: flex;
 	justify-content: flex-end;
 	gap: var(--vscode-spacing-size80);
-	margin-top: var(--vscode-spacing-size160);
+	max-width: 900px;
+	padding: 0 var(--vscode-spacing-size280) var(--vscode-spacing-size160);
+	box-sizing: border-box;
 
 	> .monaco-button {
 		width: auto;
