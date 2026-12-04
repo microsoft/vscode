@@ -81,7 +81,7 @@ export class CopilotSessionWrapper extends Disposable {
 	private readonly _instanceId = generateUuid();
 	private readonly _lifetime = new StopWatch();
 	private _beforeDisconnect: (() => Promise<void>) | undefined;
-	/** What the launch asked of Next Action Prediction (`execution.nextActionPrediction`); undefined when it asked nothing. */
+	/** What the launch's `options.update` asked of Next Action Prediction; undefined when the runtime didn't take it. */
 	launchNextActionPrediction: NextActionPredictionOptions | undefined;
 
 	constructor(

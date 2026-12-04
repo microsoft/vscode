@@ -80,13 +80,12 @@ const WINDOW_PRESENCE = { clientFocused: true, sessionVisible: true, inputFocuse
 
 // ---- what the runtime saw ------------------------------------------------------------------------
 
-/** A session the launcher created or resumed, with the Next Action Prediction option it sent. */
+/** A session the launcher created or resumed, with the Next Action Prediction options VS Code then asked for. */
 interface IOpenedSession {
 	readonly kind: 'create' | 'resume';
 	readonly sessionId: string;
-	/** Whether the options carried `execution.nextActionPrediction` at all, and its value. */
-	readonly sentOption: boolean;
-	readonly option: NextActionPredictionOptions | undefined;
+	/** Each `options.update` of `execution.nextActionPrediction`, the launch's first. */
+	readonly asked: NextActionPredictionOptions[];
 	readonly session: CopilotSession;
 	readonly events: SessionEvent[];
 	/** The session's methods as another client of it calls them: unrecorded, since VS Code didn't make the call. */
@@ -114,17 +113,17 @@ class RuntimeObserver {
 	/** NAP's unrestricted GitHub telemetry (`nap_*`) the runtime forwarded to the client. */
 	readonly telemetry: { readonly name: string; readonly properties: Record<string, string | undefined> }[] = [];
 
-	attach(kind: IOpenedSession['kind'], session: CopilotSession, execution: { readonly nextActionPrediction?: NextActionPredictionOptions } | undefined): void {
+	attach(kind: IOpenedSession['kind'], session: CopilotSession): void {
 		const events: SessionEvent[] = [];
 		session.on(event => {
 			if (KEPT_EVENT_TYPES.has(event.type)) {
 				events.push(event);
 			}
 		});
-		const sentOption = !!execution && Object.prototype.hasOwnProperty.call(execution, 'nextActionPrediction');
 		const { update } = session.rpc.options;
+		const asked: NextActionPredictionOptions[] = [];
 		this.opened.push({
-			kind, sessionId: session.sessionId, sentOption, option: execution?.nextActionPrediction && JSON.parse(JSON.stringify(execution.nextActionPrediction)), session, events,
+			kind, sessionId: session.sessionId, asked, session, events,
 			otherClient: { updateOptions: nextActionPrediction => update({ execution: { nextActionPrediction } }) },
 		});
 		const record = (target: Record<string, unknown>, key: string, method: string) => {
@@ -132,6 +131,10 @@ class RuntimeObserver {
 			target[key] = async (params?: Record<string, unknown>) => {
 				const call: IRuntimeCall = { sessionId: session.sessionId, method, params: JSON.parse(JSON.stringify(params ?? {})) };
 				this.calls.push(call);
+				const execution = call.params.execution as { nextActionPrediction?: NextActionPredictionOptions } | undefined;
+				if (method === 'options.update' && execution?.nextActionPrediction) {
+					asked.push(execution.nextActionPrediction);
+				}
 				try {
 					const result = await original(params);
 					call.outcome = 'ok';
@@ -190,13 +193,13 @@ class LiveCopilotClient extends CopilotClient {
 
 	override async createSession(config: CreateSessionOptions): Promise<CopilotSession> {
 		const session = await super.createSession(config);
-		this._observer.attach('create', session, config.execution);
+		this._observer.attach('create', session);
 		return session;
 	}
 
 	override async resumeSession(sessionId: string, config: ResumeSessionOptions): Promise<CopilotSession> {
 		const session = await super.resumeSession(sessionId, config);
-		this._observer.attach('resume', session, config.execution);
+		this._observer.attach('resume', session);
 		return session;
 	}
 }
@@ -520,7 +523,7 @@ class LiveHost {
 		test('create sends VS Code\'s opt-in, and the host serves the session', async () => {
 			a = await host.createChat('a', model);
 			const created = host.agent.observer.latest(a.sdkSessionId)!;
-			assert.deepStrictEqual({ sent: created.sentOption, option: created.option }, { sent: true, option: { enabled: true } });
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { enabled: true });
 			await until('the served chat', () => host.publishedFor(a.chat).some(s => s.served), 30_000, () => host.agent.observer.summary());
 			assert.strictEqual(host.publishedFor(a.chat).at(-1)?.session, a.context.resource.toString(), 'The agent service names the chat\'s session');
 		});
@@ -630,7 +633,7 @@ class LiveHost {
 			const resumed = host.agent.observer.opened.slice(opened).find(o => o.kind === 'resume');
 			assert.ok(resumed, 'The chat resumed its SDK session');
 			// The option is there, so the runtime knows VS Code renders NAP; with `enabled` unset, its rollout decides.
-			assert.deepStrictEqual({ sent: resumed.sentOption, option: resumed.option }, { sent: true, option: {} });
+			assert.deepStrictEqual(await until('the options VS Code asks for', () => resumed.asked[0], 30_000), {});
 
 			// Another client of the session turns NAP on: VS Code shows what the runtime then offers.
 			const before = host.agent.observer.changes(a.sdkSessionId).reduce((best, c) => isAfter(c, best) ? c : best, { epoch: -1, revision: -1 });
@@ -680,7 +683,7 @@ class LiveHost {
 			const runOnce = async (attempt: number) => {
 				const c = await host.createChat(`c${attempt}`, model);
 				const created = host.agent.observer.latest(c.sdkSessionId)!;
-				assert.deepStrictEqual(created.option, { answerQuestions: true, applySteers: true });
+				assert.deepStrictEqual(await until('the options VS Code asks for', () => created.asked[0], 30_000), { answerQuestions: true, applySteers: true });
 				await host.send(c.chat, c.context, [
 					'I want a tiny hello-world script in this folder.',
 					'Before writing anything, use the ask_user tool to ask me which language to use, offering exactly two choices: Python and Go.',

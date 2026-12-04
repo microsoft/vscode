@@ -94,7 +94,9 @@ suite('CopilotNextActionPrediction', () => {
 		// A removed setting is null, which clears it so the runtime's rollout decides again.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true }), { workIq: null });
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate({ enabled: true, applySteers: true }, {}), { enabled: null, applySteers: null });
+		// Nothing applied yet: the whole object, an empty one included, since its presence asks for Next Action Prediction.
 		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, { enabled: true, answerQuestions: true }), { enabled: true, answerQuestions: true });
+		assert.deepStrictEqual(nextActionPredictionOptionsUpdate(undefined, {}), {});
 		assert.strictEqual(nextActionPredictionOptionsUpdate({ enabled: true, workIq: true }, { enabled: true, workIq: true }), undefined);
 	});
 

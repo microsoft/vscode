@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, NextActionPredictionOptions, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
 import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { getEagerMcpDiagnosticLevel } from './copilotMcpServerLogs.js';
@@ -1505,6 +1505,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		if (resetAutoTier) {
 			await this._resetAutoTier(raw, plan.sessionId);
 		}
+		const nextActionPrediction = await this._askForNextActionPrediction(raw, plan.sessionId);
 		if (this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true) {
 			// Reconciliation restarts the session's Connector MCP servers and resolves only after their remote handshake,
 			// which takes seconds. Opening a session must not wait for it; the session orders later work after it.
@@ -1517,7 +1518,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			providers: config.inference?.providers && [...config.inference.providers],
 			models: config.inference?.models && [...config.inference.models],
 		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, config.experiments?.flags?.CONNECTORS === true, this._logService);
-		wrapper.launchNextActionPrediction = config.execution?.nextActionPrediction;
+		wrapper.launchNextActionPrediction = nextActionPrediction;
 		return wrapper;
 	}
 
@@ -1557,6 +1558,23 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	}
 
 	/** Sets output verbosity after session creation. */
+	/**
+	 * Every session a user sees here asks for Next Action Prediction right after it opens: the option's presence says VS
+	 * Code renders it (CLIENTS.md 3.1). Resolves what the runtime took, or undefined, so the session asks again.
+	 */
+	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
+		const nextActionPrediction = nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
+		try {
+			if ((await session.rpc.options.update({ execution: { nextActionPrediction } })).success) {
+				return nextActionPrediction;
+			}
+			this._logService.warn(`[Copilot:${sessionId}] The runtime did not take Next Action Prediction's options`);
+		} catch (err) {
+			this._logService.warn(`[Copilot:${sessionId}] Failed to apply Next Action Prediction's options`, err);
+		}
+		return undefined;
+	}
+
 	private async _applyVerbosity(session: CopilotSessionWrapper['session'], verbosity: Verbosity, sessionId: string): Promise<void> {
 		try {
 			await session.rpc.options.update({
@@ -1935,7 +1953,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		}
 		const enableSessionTelemetry = isCopilotSessionTelemetryEnabled(this._configurationService, this._telemetryService);
 		const virtualSessionFs = plan.virtualSessionFs;
-		const nextActionPrediction = nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
 		const config: ICopilotSessionConfig = {
 			clientName: AGENT_HOST_COPILOT_CLIENT_NAME,
 			// TODO: Remove on the next Copilot SDK bump. The bundled runtime runs an uncached Team-repository git probe on every session create (~90 ms in non-git folders); this is fixed upstream.
@@ -2020,8 +2037,6 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				}),
 			},
 			workingDirectory: await getCopilotRuntimeWorkingDirectory(plan),
-			// Every session a user sees here: the option's presence says VS Code renders Next Action Prediction (CLIENTS.md 3.1).
-			execution: { nextActionPrediction },
 			systemMessage,
 			agents: {
 				...toolConfiguration.sessionConfig.agents,

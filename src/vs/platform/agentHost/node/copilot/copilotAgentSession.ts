@@ -8715,8 +8715,9 @@ export class CopilotAgentSession extends Disposable {
 		this._launchedNextActionPredictionChange = undefined;
 		this._nextActionPrediction = undefined;
 		this._markedInputRequests.clear();
-		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched is applied below.
-		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction ?? {};
+		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched, or options the
+		// runtime didn't take, are applied below.
+		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
 		if (!this._nextActionPredictionHub) {
 			return;
 		}
@@ -8785,7 +8786,7 @@ export class CopilotAgentSession extends Disposable {
 		const wrapper = this._wrapper as CopilotSessionWrapper | undefined;
 		const applied = this._nextActionPredictionApplied;
 		const bridge = this._nextActionPrediction;
-		if (!bridge || !wrapper || !applied || this._store.isDisposed) {
+		if (!bridge || !wrapper || this._store.isDisposed) {
 			return;
 		}
 		const now = this._nextActionPredictionOptionsNow();

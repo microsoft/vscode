@@ -572,7 +572,7 @@ export const AgentHostAutoReplyAnswer = 'The user is not available to answer you
 
 /**
  * Root config keys forwarded from the renderer's `chat.nextActionPrediction.*` settings, one per Next Action Prediction
- * option. A Copilot session asks the runtime for Next Action Prediction with them (`execution.nextActionPrediction`):
+ * option. A Copilot session asks the runtime for Next Action Prediction with them (`options.update` of `execution.nextActionPrediction`):
  * the suggestions a client shows, the user's consent to Work IQ, and in autopilot the harness answering the agent's
  * questions and applying its steers.
  *
