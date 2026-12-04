@@ -15,7 +15,7 @@ import { workbenchInstantiationService } from '../../../../test/browser/workbenc
 import { FilterOptions } from '../../browser/markersFilterOptions.js';
 import { Marker, ResourceMarkers } from '../../browser/markersModel.js';
 import { MarkersTable } from '../../browser/markersTable.js';
-import { MarkersViewModel } from '../../browser/markersTreeViewer.js';
+import { MarkersViewModel, MarkersWidgetAccessibilityProvider } from '../../browser/markersTreeViewer.js';
 import { MarkersViewMode } from '../../common/markers.js';
 
 suite('MarkersTable', () => {
@@ -23,7 +23,7 @@ suite('MarkersTable', () => {
 	const target = URI.parse('https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide0270');
 
 	for (const code of ['IDE0270', { value: 'IDE0270', target }]) {
-		test(`shows ${typeof code === 'string' ? 'plain' : 'linked'} diagnostic code without a source`, () => {
+		test(`shows and announces ${typeof code === 'string' ? 'plain' : 'linked'} diagnostic code without a source`, () => {
 			const instantiationService = workbenchInstantiationService(undefined, store);
 			instantiationService.stub(IOpenerService, { ...NullOpenerService });
 			const resource = URI.file('/test.cs');
@@ -35,7 +35,8 @@ suite('MarkersTable', () => {
 			})]);
 			const viewModel = store.add(instantiationService.createInstance(MarkersViewModel, false, MarkersViewMode.Table));
 			const filter = new FilterOptions('', [], true, true, true, instantiationService.get(IUriIdentityService));
-			const table = store.add(instantiationService.createInstance(MarkersTable, $('div'), viewModel, [], filter, {}));
+			const accessibilityProvider = instantiationService.createInstance(MarkersWidgetAccessibilityProvider);
+			const table = store.add(instantiationService.createInstance(MarkersTable, $('div'), viewModel, [], filter, { accessibilityProvider }));
 			table.layout(200, 800);
 			table.reset([resourceMarkers]);
 
@@ -45,11 +46,13 @@ suite('MarkersTable', () => {
 				title: column.title,
 				mode: column.className,
 				href: column.querySelector('a')?.getAttribute('href'),
+				ariaLabel: column.closest('.monaco-list-row')?.getAttribute('aria-label'),
 			}, {
 				text: 'IDE0270',
 				title: 'IDE0270',
 				mode: typeof code === 'string' ? 'code code-label' : 'code code-link',
 				href: typeof code === 'string' ? '' : target.toString(true),
+				ariaLabel: 'Diagnostic code IDE0270. Warning: Null check can be simplified at line 33 and character 17.',
 			});
 		});
 	}
