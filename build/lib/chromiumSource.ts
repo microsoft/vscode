@@ -43,6 +43,18 @@ export function getChromiumVersion(): string {
 	return chromiumManifest.version;
 }
 
+function getChromiumFileChecksum(version: string, filePath: string): string {
+	const checksums = readFileSync(path.join(import.meta.dirname, '..', 'checksums', 'chromium.txt'), 'utf8');
+	const expectedName = `${version}/${filePath}`;
+	for (const line of checksums.split(/\r?\n/)) {
+		const [checksum, name] = line.split(/\s+/);
+		if (name === expectedName && /^[a-f0-9]{64}$/.test(checksum)) {
+			return checksum;
+		}
+	}
+	throw new Error(`No pinned SHA-256 for Chromium ${expectedName}`);
+}
+
 // Pass headers through a curl config on stdin so the token does not appear in the process list.
 // Bound each request so a stalled connection fails over to the next source instead of hanging.
 export function curlGet(url: string, headers: readonly string[]): HttpGetResult {
@@ -85,6 +97,8 @@ function getSources(filePath: string, version: string, token: string | undefined
 
 export interface DownloadChromiumFileOptions {
 	readonly version?: string;
+	/** Override the repository-pinned checksum when testing a different Chromium version. */
+	readonly checksumSha256?: string;
 	readonly token?: string;
 	readonly httpGet?: HttpGet;
 	readonly retryDelaysMs?: readonly number[];
@@ -101,21 +115,20 @@ export interface DownloadChromiumFileOptions {
  */
 export function downloadChromiumFile(filePath: string, destination: string, options: DownloadChromiumFileOptions = {}): void {
 	const version = options.version ?? getChromiumVersion();
+	const checksumSha256 = options.checksumSha256 ?? getChromiumFileChecksum(version, filePath);
 	const validate = options.validate ?? (content => content.subarray(0, 2).toString('utf8') === '#!');
 	const cacheDir = options.cacheDir ?? DEFAULT_CACHE_DIR;
-	const cached = cacheDir ? readCachedFile(cacheDir, version, filePath, validate) : undefined;
+	const cached = cacheDir ? readCachedFile(cacheDir, version, filePath, validate, checksumSha256) : undefined;
 	if (cached) {
 		writeFileSync(destination, cached);
 		console.log(`Using Chromium ${version} ${filePath} from the cache`);
 		return;
 	}
 
-	writeFileSync(destination, fetchChromiumFile(filePath, version, options, validate, options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS));
+	writeFileSync(destination, fetchChromiumFile(filePath, version, options, validate, checksumSha256, options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS));
 }
 
-// The SHA-256 of a cached file, recorded when it was downloaded, guards against a damaged cache. A file without one, or
-// whose content doesn't match it, counts as missing. The cache's own scope guards against untrusted writers: a pipeline
-// cache that a pull request or another branch saves is never restored on main.
+// The cached sidecar guards against damaged entries; the pinned checksum also guards against altered cache contents.
 function sha256(content: Buffer): string {
 	return createHash('sha256').update(content).digest('hex');
 }
@@ -136,8 +149,9 @@ export function prefetchChromiumBuildFiles(options: DownloadChromiumFileOptions 
 	try {
 		version = options.version ?? getChromiumVersion();
 		for (const file of CHROMIUM_BUILD_FILES) {
-			if (!readCachedFile(cacheDir, version, file, validate)) {
-				missing.set(file, fetchChromiumFile(file, version, options, validate, []));
+			const checksumSha256 = options.checksumSha256 ?? getChromiumFileChecksum(version, file);
+			if (!readCachedFile(cacheDir, version, file, validate, checksumSha256)) {
+				missing.set(file, fetchChromiumFile(file, version, options, validate, checksumSha256, []));
 			}
 		}
 	} catch (err) {
@@ -158,7 +172,7 @@ export function prefetchChromiumBuildFiles(options: DownloadChromiumFileOptions 
 		}
 	}
 }
-function readCachedFile(cacheDir: string, version: string, filePath: string, validate: (content: Buffer) => boolean): Buffer | undefined {
+function readCachedFile(cacheDir: string, version: string, filePath: string, validate: (content: Buffer) => boolean, checksumSha256: string): Buffer | undefined {
 	const file = path.join(cacheDir, version, filePath);
 	if (!existsSync(file) || !existsSync(`${file}.sha256`)) {
 		return undefined;
@@ -176,6 +190,10 @@ function readCachedFile(cacheDir: string, version: string, filePath: string, val
 		console.log(`Ignoring the cached Chromium ${version} ${filePath}: its content doesn't match its SHA-256`);
 		return undefined;
 	}
+	if (hash !== checksumSha256) {
+		console.log(`Ignoring the cached Chromium ${version} ${filePath}: its content doesn't match the pinned SHA-256`);
+		return undefined;
+	}
 	return validate(content) ? content : undefined;
 }
 
@@ -186,7 +204,7 @@ function writeCachedFile(cacheDir: string, version: string, filePath: string, co
 	writeFileSync(`${file}.sha256`, sha256(content));
 }
 
-function fetchChromiumFile(filePath: string, version: string, options: DownloadChromiumFileOptions, validate: (content: Buffer) => boolean, retryDelaysMs: readonly number[]): Buffer {
+function fetchChromiumFile(filePath: string, version: string, options: DownloadChromiumFileOptions, validate: (content: Buffer) => boolean, checksumSha256: string, retryDelaysMs: readonly number[]): Buffer {
 	const httpGet = options.httpGet ?? curlGet;
 	const sources = getSources(filePath, version, options.token ?? process.env['GITHUB_TOKEN']);
 	const errors: string[] = [];
@@ -197,11 +215,11 @@ function fetchChromiumFile(filePath: string, version: string, options: DownloadC
 			let error: string;
 			if (result.ok) {
 				const content = source.decode(result.body);
-				if (validate(content)) {
+				if (validate(content) && sha256(content) === checksumSha256) {
 					console.log(`Downloaded Chromium ${version} ${filePath} from ${source.name}`);
 					return content;
 				}
-				error = 'downloaded content is not the expected file';
+				error = 'downloaded content is not the expected file or does not match its pinned SHA-256';
 			} else {
 				error = result.error;
 			}
