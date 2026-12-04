@@ -15,5 +15,8 @@
 	},
 	"include": [
 		"./**/*"
+	],
+	"exclude": [
+		"./**/*.fixture.ts"
 	]
 }

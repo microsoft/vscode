@@ -1,0 +1,138 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+	addEdge,
+	addNodeAndEdge,
+	applyStringEdits,
+	changeEdgeOperator,
+	editEdgeLabel,
+	editNodeLabel,
+	parseFlowchart,
+	removeEdge,
+	removeNode,
+	retargetEdge,
+} from '../preview-src/markdownEditor/flowchartAst.ts';
+
+const SAMPLE = [
+	'flowchart LR',
+	'  Source[Markdown Source] --> Parse[Parse AST]',
+	'  Parse -->|valid| Render[Render SVG]',
+	'  Parse -.->|error| Error[Show Error]',
+	'',
+].join('\n');
+
+describe('flowchartAst', () => {
+	it('parses flowchart nodes, labels, edges, and returns undefined for non-flowcharts', () => {
+		const doc = parseFlowchart(SAMPLE);
+		assert.ok(doc);
+		assert.deepEqual({
+			direction: doc.direction,
+			nodes: [...doc.nodes.values()].map(n => ({ id: n.id, label: n.label })),
+			edges: doc.edges.map(e => ({ index: e.index, from: e.fromId, to: e.toId, op: e.operator, label: e.label, chained: e.isChained })),
+			indent: doc.defaultIndent,
+		}, {
+			direction: 'LR',
+			nodes: [
+				{ id: 'Source', label: 'Markdown Source' },
+				{ id: 'Parse', label: 'Parse AST' },
+				{ id: 'Render', label: 'Render SVG' },
+				{ id: 'Error', label: 'Show Error' },
+			],
+			edges: [
+				{ index: 0, from: 'Source', to: 'Parse', op: '-->', label: undefined, chained: false },
+				{ index: 1, from: 'Parse', to: 'Render', op: '-->', label: 'valid', chained: false },
+				{ index: 2, from: 'Parse', to: 'Error', op: '-.->', label: 'error', chained: false },
+			],
+			indent: '  ',
+		});
+
+		assert.equal(parseFlowchart('sequenceDiagram\n  Alice->>Bob: Hi'), undefined);
+	});
+
+	it('surgically edits node labels, including quoting special characters and bare nodes', () => {
+		const doc = parseFlowchart(SAMPLE)!;
+		const updated = applyStringEdits(SAMPLE, editNodeLabel(doc, 'Parse', 'Parse (v2)'));
+		assert.equal(updated, SAMPLE.replace('Parse[Parse AST]', 'Parse["Parse (v2)"]'));
+
+		const bare = 'flowchart TD\n  A --> B\n';
+		const bareDoc = parseFlowchart(bare)!;
+		assert.equal(applyStringEdits(bare, editNodeLabel(bareDoc, 'A', 'Start')), 'flowchart TD\n  A[Start] --> B\n');
+	});
+
+	it('adds, edits, and clears edge labels', () => {
+		const doc = parseFlowchart(SAMPLE)!;
+		assert.equal(
+			applyStringEdits(SAMPLE, editEdgeLabel(doc, 0, 'tokens')),
+			SAMPLE.replace('--> Parse', '-->|tokens| Parse'),
+		);
+		assert.equal(
+			applyStringEdits(SAMPLE, editEdgeLabel(doc, 1, 'ok')),
+			SAMPLE.replace('-->|valid|', '-->|ok|'),
+		);
+		assert.equal(
+			applyStringEdits(SAMPLE, editEdgeLabel(doc, 1, '')),
+			SAMPLE.replace('-->|valid|', '-->'),
+		);
+	});
+
+	it('retargets edges, changes operators, removes edges, and adds edges/nodes', () => {
+		const doc = parseFlowchart(SAMPLE)!;
+		assert.equal(
+			applyStringEdits(SAMPLE, retargetEdge(doc, 1, 'Error')),
+			[
+				'flowchart LR',
+				'  Source[Markdown Source] --> Parse[Parse AST]',
+				'  Render[Render SVG]',
+				'  Parse -->|valid| Error',
+				'  Parse -.->|error| Error[Show Error]',
+				'',
+			].join('\n'),
+		);
+		assert.equal(
+			applyStringEdits(SAMPLE, changeEdgeOperator(doc, 0, '==>')),
+			SAMPLE.replace('Source[Markdown Source] --> Parse[Parse AST]', 'Source[Markdown Source] ==> Parse[Parse AST]'),
+		);
+		assert.equal(
+			applyStringEdits(SAMPLE, removeEdge(doc, 2)),
+			[
+				'flowchart LR',
+				'  Source[Markdown Source] --> Parse[Parse AST]',
+				'  Parse -->|valid| Render[Render SVG]',
+				'',
+			].join('\n'),
+		);
+		assert.equal(
+			applyStringEdits(SAMPLE, addEdge(doc, 'Render', 'Source', 'edit')),
+			SAMPLE + '  Render -->|edit| Source\n',
+		);
+
+		const { nodeId, edits } = addNodeAndEdge(doc, 'Render', 'Export');
+		assert.equal(nodeId, 'Node1');
+		assert.equal(applyStringEdits(SAMPLE, edits), SAMPLE + '  Render --> Node1[Export]\n');
+	});
+
+	it('removes a node and its standalone incident edges, refusing chained lines', () => {
+		const doc = parseFlowchart(SAMPLE)!;
+		assert.equal(
+			applyStringEdits(SAMPLE, removeNode(doc, 'Error')),
+			[
+				'flowchart LR',
+				'  Source[Markdown Source] --> Parse[Parse AST]',
+				'  Parse -->|valid| Render[Render SVG]',
+				'',
+			].join('\n'),
+		);
+
+		const chained = 'flowchart LR\n  A --> B --> C\n';
+		const chainedDoc = parseFlowchart(chained)!;
+		assert.equal(chainedDoc.edges.length, 2);
+		assert.equal(chainedDoc.edges[0].isChained, true);
+		assert.deepEqual(removeEdge(chainedDoc, 0), []);
+		assert.deepEqual(removeNode(chainedDoc, 'B'), []);
+	});
+});
