@@ -329,7 +329,8 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * What a part changes as a view container that it shows is deregistered, as an extension is uninstalled or the profile switches, is not
 	 * a change of the layout: it opens another view container, or hides as it has no other one left. The layout keeps the view container and
 	 * the part visible, until the user opens another view container in that part. A part that showed another view container keeps it, which
-	 * the user opened, and which replaces the deregistered one in the layout.
+	 * the user opened, and which replaces the deregistered one in the layout. When the deregistered view container is one that the user
+	 * opened since the layout applied or was saved, it replaces the view container of the layout right away, as the part no longer shows it.
 	 */
 	private onDidRemoveViewContainers(removed: readonly { readonly container: ViewContainer; readonly location: ViewContainerLocation }[]): void {
 		const shown = removed.filter(({ container }) => this.closedDeregisteredViewContainers.has(container.id));
@@ -340,6 +341,23 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		const baseline = this.baseline;
 		if (!parts || !baseline || !shown.length) {
 			return;
+		}
+
+		const withShown = <T extends { readonly viewContainerId?: string }>(part: T | undefined, location: ViewContainerLocation): T | undefined => {
+			const id = shown.find(viewContainer => viewContainer.location === location)?.container.id;
+			return part && id ? { ...part, viewContainerId: id } : undefined;
+		};
+		const sideBarShown = withShown(baseline.sideBar, ViewContainerLocation.Sidebar);
+		const panelShown = withShown(baseline.panel, ViewContainerLocation.Panel);
+		const auxiliaryBarShown = withShown(baseline.auxiliaryBar, ViewContainerLocation.AuxiliaryBar);
+		const shownParts: INamedLayoutState = {
+			...(sideBarShown ? { sideBar: sideBarShown } : {}),
+			...(panelShown ? { panel: panelShown } : {}),
+			...(auxiliaryBarShown ? { auxiliaryBar: auxiliaryBarShown } : {}),
+		};
+		const opened = getChanges(shownParts, baseline);
+		if ((opened.sideBar || opened.panel || opened.auxiliaryBar) && this.isEnabled() && this.hasStoredLayout(this.activeLayoutId)) {
+			this.storeLayoutState(this.activeLayoutId, withChanges(this.readLayoutState(this.activeLayoutId), opened, shownParts));
 		}
 
 		const rebase = <T extends { readonly visible: boolean }>(part: T | undefined, current: T, location: ViewContainerLocation): T | undefined => {

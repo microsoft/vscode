@@ -394,6 +394,30 @@ suite('NamedLayoutsService', () => {
 		assert.deepStrictEqual(storedLayouts()[0].sideBar, partsState(true, Position.BOTTOM, 'workbench.view.extensions').sideBar);
 	});
 
+	test('a view container that the user opened and that goes away before the layout is saved replaces the view container of the layout, also when its part hides, and keeps what another window saved, also the view container of the layout that goes away', async () => {
+		const { service, window, storedLayouts, removeViewContainer, storeFromOtherWindow } = createWindow();
+		const auxiliaryBar = { visible: true, size: 300, maximized: false, viewContainerId: 'workbench.view.chat' };
+		const panel = { ...window.parts.panel, viewContainerId: 'extension.panel' };
+		window.parts = { ...window.parts, panel, auxiliaryBar };
+		const review = (await service.createLayout('Review'))!;
+		window.parts = { ...window.parts, sideBar: { ...window.parts.sideBar, viewContainerId: 'gitlens' }, auxiliaryBar: { ...auxiliaryBar, viewContainerId: 'extension.chat' } };
+		const panelOtherWindow = { ...panel, viewContainerId: 'terminal' };
+		storeFromOtherWindow(review.id, 'panel', panelOtherWindow);
+		storeFromOtherWindow(review.id, 'sideBar', { ...partsState(true, Position.BOTTOM).sideBar, size: 400 });
+
+		removeViewContainer('gitlens', ViewContainerLocation.Sidebar, 'workbench.view.search');
+		removeViewContainer('extension.chat', ViewContainerLocation.AuxiliaryBar);
+		removeViewContainer('extension.panel', ViewContainerLocation.Panel, 'workbench.panel.output');
+		await service.saveLayout();
+
+		const { sideBar, panel: storedPanel, auxiliaryBar: storedAuxiliaryBar } = storedLayouts()[0];
+		assert.deepStrictEqual({ sideBar, panel: storedPanel, auxiliaryBar: storedAuxiliaryBar }, {
+			sideBar: { ...partsState(true, Position.BOTTOM, 'gitlens').sideBar, size: 400 },
+			panel: panelOtherWindow,
+			auxiliaryBar: { ...auxiliaryBar, viewContainerId: 'extension.chat' },
+		});
+	});
+
 	test('a part that hides as its last view container goes away stays visible in the layout, and keeps the size that the user changed', async () => {
 		const { service, window, storedLayouts, removeViewContainer } = createWindow();
 		const auxiliaryBar = { visible: true, size: 300, maximized: true, viewContainerId: 'extension.chat' };
