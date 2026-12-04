@@ -420,3 +420,15 @@ export interface IChatDraftRequestService {
 	/** The draft the user moved into a session's input to edit, until it is sent or abandoned. */
 	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined;
 }
+
+// ---- Next Action Prediction settings ----
+
+export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
+/** Whether a new steer for a session out of view raises a notification. */
+export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
+/** In autopilot, whether NAP answers the agent's questions for the user, and applies its steers itself. */
+export const NextActionPredictionHarnessAnswerQuestionsSettingId = 'chat.nextActionPrediction.harness.answerQuestions';
+export const NextActionPredictionHarnessApplySteersSettingId = 'chat.nextActionPrediction.harness.applySteers';
+
+/** The user's consent to NAP reading their Work IQ mail, chats and meetings. */
+export const NextActionPredictionWorkIqSettingId = 'chat.nextActionPrediction.workiq.enabled';

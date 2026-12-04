@@ -9,7 +9,7 @@ import { InstantiationType, registerSingleton } from '../../../../../platform/in
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
-import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, NextActionPredictionEnabledSettingId, NextActionPredictionHarnessAnswerQuestionsSettingId, NextActionPredictionHarnessApplySteersSettingId, NextActionPredictionNotificationsSettingId, NextActionPredictionWorkIqSettingId } from '../../common/sessionObserver/chatSessionObserver.js';
 import { ChatSessionAttentionService } from './chatSessionAttentionService.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
@@ -19,15 +19,6 @@ import { ChatSessionObserverService } from './chatSessionObserverService.js';
 import '../agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey } from '../../../../../platform/agentHost/common/agentHostSchema.js';
 
-export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
-/** Whether a new steer for a session out of view raises a notification. */
-export const NextActionPredictionNotificationsSettingId = 'chat.nextActionPrediction.notifications.enabled';
-/** In autopilot, whether NAP answers the agent's questions for the user, and applies its steers itself. */
-export const NextActionPredictionHarnessAnswerQuestionsSettingId = 'chat.nextActionPrediction.harness.answerQuestions';
-export const NextActionPredictionHarnessApplySteersSettingId = 'chat.nextActionPrediction.harness.applySteers';
-
-/** The user's consent to NAP reading their Work IQ mail, chats and meetings. */
-export const NextActionPredictionWorkIqSettingId = 'chat.nextActionPrediction.workiq.enabled';
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chat',

@@ -33,8 +33,7 @@ import { AgentHostNextActionPredictionContribution, isRuntimeSession, NAP_OWNER,
 import { agentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import type { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
-import { NextActionPredictionEnabledSettingId } from '../../../../browser/sessionObserver/sessionObserver.contribution.js';
-import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionEvent, type IChatSessionObservedInfo, type IChatSessionObserverService, type IChatSessionsObservedChangeEvent, type IChatSessionTranscript } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { chatSessionAttentionRegistry, type IActiveChatSession, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionNotificationResult, type IChatSessionEvent, type IChatSessionObservedInfo, type IChatSessionObserverService, type IChatSessionsObservedChangeEvent, type IChatSessionTranscript, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
 	return { id, kind: 'reply', text: `text ${id}`, trigger: 'handback', createdAt: '2026-11-28T00:00:00.000Z', ...overrides };
