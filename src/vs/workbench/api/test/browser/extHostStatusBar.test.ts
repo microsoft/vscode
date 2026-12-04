@@ -18,7 +18,7 @@ import { ExtHostContext, ExtHostStatusBarShape, ICommandDto, MainThreadCommandsS
 import { MainThreadStatusBar } from '../../browser/mainThreadStatusBar.js';
 import { IExtensionStatusBarItemService, StatusBarUpdateKind } from '../../browser/statusBarExtensionPoint.js';
 import { ExtHostCommands } from '../../common/extHostCommands.js';
-import { ExtHostStatusBarEntry } from '../../common/extHostStatusBar.js';
+import { ExtHostStatusBar, ExtHostStatusBarEntry } from '../../common/extHostStatusBar.js';
 import { IExtHostTelemetry } from '../../common/extHostTelemetry.js';
 import { SingleProxyRPCProtocol, TestRPCProtocol } from '../common/testRPCProtocol.js';
 
@@ -51,14 +51,27 @@ suite('ExtHostStatusBar', () => {
 
 	test('supports async tooltips through the stable tooltip property', async () => {
 		const provider = sinon.stub().resolves('Tooltip content');
-		item.tooltip = provider;
-		item.show();
+		let entryId: string | undefined;
+		const statusBar = disposables.add(new ExtHostStatusBar(SingleProxyRPCProtocol(new class extends mock<MainThreadStatusBarShape>() {
+			override $setEntry(...args: Parameters<MainThreadStatusBarShape['$setEntry']>): void {
+				entryId = args[0];
+				displayedTooltip = args[5];
+				hasTooltipProvider = args[6];
+			}
+			override $disposeEntry(): void { }
+		}), commands.converter));
+		const tooltipItem = disposables.add(statusBar.createStatusBarEntry(nullExtensionDescription, 'test.tooltip', undefined, undefined));
+		tooltipItem.tooltip = provider;
+		tooltipItem.show();
 		await timeout(0);
 
 		assert.strictEqual(displayedTooltip, undefined);
 		assert.strictEqual(hasTooltipProvider, true);
-		assert.strictEqual(item.tooltip, provider);
-		assert.strictEqual(await provider(CancellationToken.None), 'Tooltip content');
+		assert.strictEqual(tooltipItem.tooltip, provider);
+		assert.ok(entryId);
+		assert.strictEqual(await statusBar.$provideTooltip(entryId, CancellationToken.None), 'Tooltip content');
+		tooltipItem.dispose();
+		sinon.assert.calledOnceWithExactly(provider, CancellationToken.None);
 	});
 
 	test('replacing commands that were never published releases their arguments', () => {

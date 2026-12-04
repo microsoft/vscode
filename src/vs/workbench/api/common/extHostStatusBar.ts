@@ -392,4 +392,11 @@ export class ExtHostStatusBar implements ExtHostStatusBarShape {
 			clearTimeout(handle);
 		});
 	}
+
+	dispose(): void {
+		this._statusMessage.dispose();
+		for (const entry of this._entries.values()) {
+			entry.dispose();
+		}
+	}
 }
