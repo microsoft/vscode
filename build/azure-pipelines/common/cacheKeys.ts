@@ -104,6 +104,8 @@ export function computePnpmStoreCacheKey(readFile: ReadRepositoryFile = readRepo
 export function computeBuiltInDepsCacheKey(getTarget: () => string | undefined = getCurrentExtensionTarget, readFile: ReadRepositoryFile = readRepositoryFile): string {
 	const productjson = JSON.parse(readFile('product.json').toString());
 	const shasum = crypto.createHash('sha256');
+	// Do not reuse caches populated from unverified latest releases before built-in extensions were pinned.
+	shasum.update('pinned-vsix-releases');
 
 	// Only fold the build target into the key when at least one built-in extension is platform-specific.
 	// Otherwise the cache stays shared across platforms (as before), so a single platform populates it

@@ -4,15 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { suite, test } from 'node:test';
-import { computeNodeModulesBaseCacheKey, computePnpmStoreBaseCacheKey, computePnpmStoreCacheKey, type ReadRepositoryFile } from '../../azure-pipelines/common/cacheKeys.ts';
+import { computeBuiltInDepsCacheKey, computeNodeModulesBaseCacheKey, computePnpmStoreBaseCacheKey, computePnpmStoreCacheKey, type ReadRepositoryFile } from '../../azure-pipelines/common/cacheKeys.ts';
 
 /** Reads the given repository files, every other `package.json` as one that only pins pnpm, and other files as empty. */
 function reader(files: Record<string, string> = {}): ReadRepositoryFile {
 	return file => Buffer.from(files[file] ?? (file.endsWith('package.json') ? '{"packageManager":"pnpm@12.0.0"}' : ''));
 }
 
-suite('node_modules cache keys', () => {
+suite('build cache keys', () => {
 	test('the base key covers what a node_modules folder needs for pnpm install to update its dependencies', () => {
 		const args = ['linux', 'x64', 'x64'];
 		const base = computeNodeModulesBaseCacheKey(args, reader());
@@ -60,6 +61,16 @@ suite('node_modules cache keys', () => {
 			salt: { base: true, key: false },
 			pnpmVersion: { base: true, key: false },
 			platform: { base: true, key: false },
+		});
+	});
+
+	suite('built-in extension cache migration', () => {
+		test('does not reuse caches populated by unverified latest releases', () => {
+			const extension = { name: 'publisher.extension', version: '1.0.0' };
+			const previousVersionOnlyKey = createHash('sha256').update(`${extension.name}@${extension.version}`).digest('hex');
+			const product = { builtInExtensions: [extension] };
+			const pinnedKey = computeBuiltInDepsCacheKey(() => undefined, reader({ 'product.json': JSON.stringify(product) }));
+			assert.notStrictEqual(pinnedKey, previousVersionOnlyKey);
 		});
 	});
 });
