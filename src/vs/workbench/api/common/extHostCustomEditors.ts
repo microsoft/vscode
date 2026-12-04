@@ -282,6 +282,7 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 			contentOptions: extHostProtocol.IWebviewContentOptions;
 			options: extHostProtocol.IWebviewPanelOptions;
 			active: boolean;
+			initialMode?: 'read' | 'edit';
 		},
 		position: EditorGroupColumn,
 		cancellation: CancellationToken,
@@ -310,6 +311,12 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 			}
 			case CustomEditorType.Text: {
 				const document = this._extHostDocuments.getDocument(revivedResource);
+				if (initData.initialMode && isProposedApiEnabled(entry.extension, 'customEditorInitialMode')) {
+					const initialMode = initData.initialMode === 'edit'
+						? extHostTypes.CustomTextEditorInitialMode.Edit
+						: extHostTypes.CustomTextEditorInitialMode.Read;
+					return entry.provider.resolveCustomTextEditor(document, panel, cancellation, { initialMode });
+				}
 				return entry.provider.resolveCustomTextEditor(document, panel, cancellation);
 			}
 			default: {

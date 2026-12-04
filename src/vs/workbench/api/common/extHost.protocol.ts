@@ -1245,6 +1245,7 @@ export interface ExtHostCustomEditorsShape {
 			contentOptions: IWebviewContentOptions;
 			options: IWebviewPanelOptions;
 			active: boolean;
+			initialMode?: 'read' | 'edit';
 		},
 		position: EditorGroupColumn,
 		cancellation: CancellationToken

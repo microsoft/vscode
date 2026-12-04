@@ -369,10 +369,16 @@ export class MarkdownEditorPromotion extends Disposable {
 			if (extension && languageService.guessLanguageIdByFilepathOrFirstLine(URI.file(`/file${extension}`)) === 'markdown') {
 				editorResolverService.setDefaultEditor(shown.resource, MARKDOWN_EDITOR_ID, false, { source: 'markdownEditorNudge', associationPattern: `*${extension}` });
 			}
-			await commandService.executeCommand(REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID, MARKDOWN_EDITOR_ID, {
-				groupId: shown.group.id,
-				editorIndex: shown.group.getIndexOfEditor(shown.editor),
-			});
+			const reopenOptions = shown.kind === 'textEditor' ? { initialMode: 'edit' as const } : undefined;
+			await commandService.executeCommand(
+				REOPEN_ACTIVE_EDITOR_WITH_COMMAND_ID,
+				MARKDOWN_EDITOR_ID,
+				{
+					groupId: shown.group.id,
+					editorIndex: shown.group.getIndexOfEditor(shown.editor),
+				},
+				...(reopenOptions ? [reopenOptions] : []),
+			);
 		};
 
 		const step = (title: string, description: string): ISpotlightStep => ({

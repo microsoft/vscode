@@ -198,6 +198,8 @@ export enum ViewColumn {
 	Nine = 9
 }
 
+export type EditorInitialMode = 'read' | 'edit';
+
 export interface IEditorOptions {
 
 	/**
@@ -207,6 +209,12 @@ export interface IEditorOptions {
 	 * the active one. This behaviour can be overridden via the `activation` option.
 	 */
 	preserveFocus?: boolean;
+
+	/**
+	 * Optional hint for editors with separate reading and editing modes (such as the
+	 * Markdown editor) to open in a specific mode without changing the user's persisted default.
+	 */
+	initialMode?: EditorInitialMode;
 
 	/**
 	 * This option is only relevant if an editor is opened into a group that is not active
