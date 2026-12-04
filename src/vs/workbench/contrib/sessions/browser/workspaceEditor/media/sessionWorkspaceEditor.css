@@ -417,7 +417,7 @@
 	}
 }
 
-/* The buttons under the fields, in view while the fields scroll: Cancel and Create of a new workspace or group, Done of an existing one. The fields' bottom padding is the space above them */
+/* The buttons under the fields, in view while the fields scroll: Cancel, and Create for a new workspace or group or Save for an existing one. The fields' bottom padding is the space above them */
 .session-workspace-editor-footer {
 	position: relative;
 
@@ -434,8 +434,8 @@
 	}
 }
 
-/* Why Create is disabled: read by screen readers, never shown */
-.session-workspace-editor-create-reason {
+/* Why Create or Save is disabled: read by screen readers, never shown */
+.session-workspace-editor-submit-reason {
 	position: absolute;
 	width: 1px;
 	height: 1px;
