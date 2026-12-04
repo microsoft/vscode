@@ -35,8 +35,9 @@ suite('Cloud automation task conversations', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const resource = URI.from({ scheme: SessionType.CopilotCloud, path: '/task/original' });
 	const date = '2026-01-01T00:00:00Z';
-	const user = (id: string, type: string, content: string): TaskEvent => ({ id, parentId: null, timestamp: date, type, data: { content } });
-	const start = (sessionId: string): TaskEvent => ({ id: `start-${sessionId}`, parentId: null, timestamp: date, type: 'session.start', data: { sessionId } });
+	const event = (id: string, type: string, data: TaskEvent['data']): TaskEvent => ({ id, parentId: null, timestamp: date, type, data });
+	const user = (id: string, type: string, content: string): TaskEvent => event(id, type, { content });
+	const start = (sessionId: string): TaskEvent => event(`start-${sessionId}`, 'session.start', { sessionId });
 	const original: GetTaskResponse = { id: 'original', automation_id: 'automation', created_at: date, remote_steerable: true, state: 'completed', sessions: [{ id: 'first', created_at: date, state: 'completed', prompt: 'Execution instructions', event_content: 'Review' }] };
 	type Tasks = Pick<ITasksClient, 'get' | 'getEvents' | 'steer'>;
 	const request = upcastPartial<IChatAgentRequest>({ sessionResource: resource, message: 'Continue', variables: { variables: [] } });
@@ -177,15 +178,42 @@ suite('Cloud automation task conversations', () => {
 			await rendered([start('second'), repeated, user('answer', 'assistant.message', 'Follow-up answer')], true),
 			await rendered([repeated, user('answer', 'assistant.message', 'Follow-up answer')], true),
 			await rendered([{ ...repeated, id: 'input', data: { content: 'Execution instructions', source: 'automation' } }, user('opening', 'assistant.message', 'Opening'), repeated, user('next', 'assistant.message', 'Next')]),
-			await rendered([start('first'), user('opening', 'assistant.message', 'Opening'), user('reply', 'user.message', 'Continue'), user('next', 'assistant.message', 'Next')]),
+			await rendered([start('first'), user('opening', 'assistant.message', 'Opening'), event('end', 'assistant.turn_end', { turnId: 'opening' }), user('reply', 'user.message', 'Continue'), user('next', 'assistant.message', 'Next')]),
+			await rendered([start('first'), user('opening', 'assistant.message', 'Opening'), event('reply', 'user.message', { source: 'user', content: 'Continue', transformedContent: 'Continue' }), user('next', 'assistant.message', 'Next')]),
 			await rendered([start('first'), setupOutput, repeated, user('answer', 'assistant.message', 'Done')]),
 		], [
 			['Review', [], 'Execution instructions', ['Follow-up answer']],
 			['Review', [], 'Execution instructions', ['Follow-up answer']],
 			['Review', ['Opening'], 'Execution instructions', ['Next']],
 			['Review', ['Opening'], 'Continue', ['Next']],
+			['Review', ['Opening'], 'Continue', ['Next']],
 			['Review', ['Done']],
 		]);
+	});
+
+	for (const verbatim of [false, true]) {
+		test(`plain-text setup does not end the opening turn (verbatim: ${verbatim})`, async () => {
+			const events = [
+				start('first'), user('setup', 'assistant.message', 'Cloning repo…'),
+				event('input', 'user.message', { content: 'Execution instructions', transformedContent: verbatim ? 'Execution instructions' : 'Expanded execution instructions' }),
+				user('answer', 'assistant.message', 'Done'),
+			];
+			const { controller } = setup({
+				get: async () => original, getEvents: async () => ({ data: { events, total: events.length } }), steer: async () => assert.fail('Unexpected write'),
+			});
+			const { history } = disposables.add(await controller.provideChatSessionContent(resource, CancellationToken.None));
+			assert.deepStrictEqual(history.map(turn => turn.type === 'request' ? turn.prompt : turn.parts.map(part => part.kind === 'markdownContent' && part.content.value)), ['Review', ['Done']]);
+		});
+	}
+
+	test('uses recorded follow-ups when the log contains only lifecycle events', async () => {
+		const events = [start('first'), event('idle', 'session.idle', {}), event('requested', 'session.requested', {})];
+		const { controller } = setup({
+			get: async () => ({ ...original, sessions: [...original.sessions!, { id: 'second', prompt: 'Continue', created_at: date, state: 'completed' }] }),
+			getEvents: async () => ({ data: { events, total: events.length } }), steer: async () => assert.fail('Unexpected write'),
+		});
+		const { history } = disposables.add(await controller.provideChatSessionContent(resource, CancellationToken.None));
+		assert.deepStrictEqual(history.map(turn => turn.type === 'request' ? [turn.id, turn.prompt] : turn.parts), [['first', 'Review'], [], ['second', 'Continue'], []]);
 	});
 
 	test('steering an active task waits past prior completion for the confirmed reply and only streams its output', () => runWithFakedTimers({}, async () => {

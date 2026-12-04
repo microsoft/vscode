@@ -723,12 +723,25 @@ describe('cloud session visibility', () => {
 				const { history } = await open({ ...task, sessions: [{ ...initialSession, event_content: 'Scheduled instructions' }] }, [
 					...(hasStart ? [evt('session.start', { sessionId: initialSession.id })] : []),
 					evt('assistant.message', { messageId: 'first-answer', content: 'Opening answer' }),
+					...(hasStart ? [evt('assistant.turn_end', { turnId: 'first' })] : []),
 					userMessage('Continue from here'),
 					evt('assistant.message', { messageId: 'next-answer', content: 'Next answer' }),
 				]);
 				expect(summarise(history)).toEqual([
 					{ kind: 'request', prompt: 'Scheduled instructions' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Opening answer' }] },
 					{ kind: 'request', prompt: 'Continue from here' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Next answer' }] },
+				]);
+			});
+
+			it.each([raw, `Expanded: ${raw}`])('ignores plain-text bootstrap before the opening input (%s)', async transformedContent => {
+				const { history } = await open({ ...task, sessions: [{ ...initialSession, event_content: 'Scheduled instructions' }] }, [
+					evt('session.start', { sessionId: initialSession.id }),
+					evt('assistant.message', { messageId: 'setup', content: 'Cloning repo…' }),
+					evt('user.message', { content: raw, transformedContent }),
+					evt('assistant.message', { messageId: 'answer', content: 'Done' }),
+				]);
+				expect(summarise(history)).toEqual([
+					{ kind: 'request', prompt: 'Scheduled instructions' }, { kind: 'response', parts: [{ type: 'markdown', value: 'Done' }] },
 				]);
 			});
 		});

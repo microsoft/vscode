@@ -89,10 +89,6 @@ function historyPollRetryDelay(error: unknown, failures: number): number | undef
 	return undefined;
 }
 
-function isTopLevelReply(event: TaskEvent): boolean {
-	return event.type === 'assistant.message' && !!eventContent(event) && isEventObject(event.data) && !(Array.isArray(event.data.toolRequests) && event.data.toolRequests.length);
-}
-
 /** Renders the run's opening from its recorded session, separately from the user messages that follow it. */
 function turnHistory({ task, events }: ITaskSnapshot, configuredPrompt: string | undefined, participant: string): IChatSessionHistoryItem[] {
 	const firstSession = task.sessions?.[0];
@@ -117,12 +113,12 @@ function turnHistory({ task, events }: ITaskSnapshot, configuredPrompt: string |
 		}
 		const content = eventContent(event);
 		if (event.type === 'user.message' && content && data) {
-			if (openingInput && (openingInput === 'started' || data.source === 'automation')) {
+			if (openingInput && (data.source === 'automation' || (openingInput === 'started' && !data.source))) {
 				// Only now do we know that the earlier output was bootstrap,
 				// not the opening's reply in a log missing its input.
 				opening.parts.length = 0;
 				openingInput = undefined;
-			} else if (data.transformedContent !== content) {
+			} else if (data.source === 'user' || data.transformedContent !== content) {
 				openingInput = undefined;
 				bootstrap = false;
 				turns.push({ id: event.id, prompt: content, parts: [] });
@@ -134,16 +130,15 @@ function turnHistory({ task, events }: ITaskSnapshot, configuredPrompt: string |
 		}
 		if (event.type === 'session.idle' || event.type === 'session.shutdown') {
 			openingInput = undefined;
-		} else if (openingInput === 'started' && isTopLevelReply(event)) {
-			// This could already be the answer. Require an explicit source from here
-			// rather than consuming the next user message on the strength of the start.
+		} else if (openingInput === 'started' && event.type === 'assistant.turn_end') {
+			// Setup can emit plain assistant text; only a turn boundary ends the inference from session.start.
 			openingInput = 'unmarked';
 		}
 		if (!bootstrap && event.type === 'assistant.message' && content) {
 			turns[turns.length - 1].parts.push({ kind: 'markdownContent', content: new MarkdownString(content) });
 		}
 	}
-	if (!events.length) {
+	if (turns.length === 1) {
 		for (const session of task.sessions?.slice(1) ?? []) {
 			turns.push({ id: session.id, prompt: session.prompt ?? '', parts: [] });
 		}
