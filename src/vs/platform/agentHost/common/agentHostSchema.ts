@@ -580,6 +580,16 @@ export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
  */
 export const AgentHostHooksEnabledConfigKey = 'hooksEnabled';
 
+/**
+ * Root config keys forwarded from the renderer's `ChatAllowManagedHooksOnly` and
+ * `ChatStrictPluginOnlyCustomization` policies. Only policy values are mirrored, never a
+ * user value of the hidden settings. Copilot sessions refuse to launch while one is
+ * `true` and the runtime's own managed settings do not report the same hooks restriction.
+ * They are persisted across host restarts: restoring a restriction is the safe direction.
+ */
+export const AgentHostAllowManagedHooksOnlyPolicyConfigKey = 'allowManagedHooksOnlyPolicy';
+export const AgentHostStrictPluginOnlyCustomizationPolicyConfigKey = 'strictPluginOnlyCustomizationPolicy';
+
 export interface IAgentHostWorkspaceTrust {
 	readonly enabled: boolean;
 	readonly trustedUris: readonly string[];
@@ -1045,6 +1055,20 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.hooksEnabled.title', "Hooks"),
 		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository, user, plugin or custom agent hooks. Managed policy hooks, and hooks of plugins that managed policy requires, still run."),
 		default: true,
+	}),
+	[AgentHostAllowManagedHooksOnlyPolicyConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.allowManagedHooksOnlyPolicy.title', "Organization Hooks Only"),
+		description: localize('agentHost.config.allowManagedHooksOnlyPolicy.description', "Whether VS Code's `ChatAllowManagedHooksOnly` policy is set. When `true`, Copilot sessions start only if the Copilot runtime's managed settings also allow only organization hooks."),
+		default: false,
+		readOnly: true,
+	}),
+	[AgentHostStrictPluginOnlyCustomizationPolicyConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.strictPluginOnlyCustomizationPolicy.title', "Plugin Hooks Only"),
+		description: localize('agentHost.config.strictPluginOnlyCustomizationPolicy.description', "Whether VS Code's `ChatStrictPluginOnlyCustomization` policy is set. When `true`, Copilot sessions start only if the Copilot runtime's managed settings also block user and workspace hooks."),
+		default: false,
+		readOnly: true,
 	}),
 	[AgentHostAutoReplyEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',

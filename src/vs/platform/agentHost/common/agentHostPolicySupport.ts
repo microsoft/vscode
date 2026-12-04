@@ -102,13 +102,17 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	ChatExtraMarketplaces: { status: 'partial' },
 	// The workbench filters synchronized customizations only for the boolean form. Runtime managed settings
 	// govern independent discovery, including executable Copilot extensions, but VS Code-only policy values
-	// do not reach those paths and standalone instructions still lack equivalent runtime coverage.
+	// do not reach those paths. Copilot sessions therefore refuse to start unless the runtime's managed settings
+	// also lock hooks, so blocked hooks can't run, but those sessions are unavailable. A session that starts applies
+	// only the surfaces the runtime locks, and standalone instructions still lack equivalent runtime coverage.
 	ChatStrictPluginOnlyCustomization: { status: 'partial' },
 	// Copilot sessions leave out repository, user, plugin and custom agent hooks. Hooks that the organization's own
 	// Copilot managed policy sets, or that come with plugins it requires, still run; Local stops required plugins' hooks.
 	ChatHooks: { status: 'partial' },
-	// Shared prompt discovery filters hooks, but VS Code-only values do not govern runtime file
-	// hooks. Runtime-native enforcement and its effect on SDK callbacks remain unverified here.
+	// Shared prompt discovery filters hooks, but VS Code-only values do not reach the runtime. Copilot sessions
+	// therefore refuse to start unless the runtime's managed settings also allow only managed hooks, so blocked hooks
+	// can't run, but those sessions are unavailable. Where the runtime enforces it, it also drops VS Code's own SDK
+	// hook callbacks, so features built on them, such as edit tracking, stop working.
 	ChatAllowManagedHooksOnly: { status: 'partial' },
 
 	// #endregion

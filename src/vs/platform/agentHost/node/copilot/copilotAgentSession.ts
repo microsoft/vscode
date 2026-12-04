@@ -117,6 +117,7 @@ import { NonPtyShellTerminalStreams, type INonPtyShellToolCompletion } from './c
 import { readCopilotSessionEvents, restoreStoredShellOutputs } from './copilotSessionHistory.js';
 import { CopilotGrepSearchNudge } from './copilotGrepSearchNudge.js';
 import { createHookFailureNotification, createHookWarningNotification, createPromptBlockedNotification, CopilotHookWarnings } from './copilotHookNotices.js';
+import { assertCopilotHookPolicyConfirmed, CopilotHookPolicyRequirement, getCopilotHookPolicyRequirement } from './copilotHookPolicy.js';
 import { CopilotHookToolDenials } from './copilotHookToolDenials.js';
 import { CopilotSessionSandbox } from './copilotSessionSandbox.js';
 import { reportCopilotRuntimeRestart, type CopilotRuntimeMutation, type CopilotRuntimeRestartEvent } from './copilotRuntimeRestartTelemetry.js';
@@ -1743,6 +1744,11 @@ export class CopilotAgentSession extends Disposable {
 	get hooksEnabled(): boolean { return this._wrapper?.launchHooksEnabled !== false; }
 	/** Whether the SDK session was launched with Copilot Connectors; `undefined` until it has launched. */
 	get connectorsEnabled(): boolean | undefined { return this._wrapper?.launchConnectorsEnabled; }
+	/**
+	 * Whether VS Code policy now requires a stricter hooks restriction than this runtime's managed settings reported
+	 * when it launched. Its messages then wait for a relaunch, which refuses them unless the runtime reports it.
+	 */
+	get requiresStricterHookPolicy(): boolean { return getCopilotHookPolicyRequirement(this._configurationService) > this._confirmedHookPolicy; }
 	/** Reuses persisted history to distinguish restored chats from a chat's first turn. */
 	get completedTurnHistory(): Promise<boolean> | undefined {
 		return this._launchPlan.kind === 'resume'
@@ -2288,6 +2294,8 @@ export class CopilotAgentSession extends Disposable {
 	private _progressUpdatesPromptEligible = false;
 	/** Whether the launched session enabled Copilot Memory with an experiment-controlled placement, fixed with its SDK config at launch. */
 	private _memoryModeEligible = false;
+	/** The strongest hooks restriction the runtime's managed settings reported when this runtime launched. */
+	private _confirmedHookPolicy = CopilotHookPolicyRequirement.None;
 	private _pendingClientToolReplacement: ICopilotClientToolReplacement | undefined;
 	private readonly _appliedPluginSources: ReadonlySet<string>;
 	private readonly _appliedPluginDirectories: readonly URI[];
@@ -6904,6 +6912,7 @@ export class CopilotAgentSession extends Disposable {
 			configureClientTools: configuration => { this._clientToolConfiguration = configuration; },
 			setProgressUpdatesPromptEligible: eligible => { this._progressUpdatesPromptEligible = eligible; },
 			setMemoryModeEligible: eligible => { this._memoryModeEligible = eligible; },
+			setConfirmedHookPolicy: confirmed => { this._confirmedHookPolicy = confirmed; },
 			createServerSdkTools: toolSearchActive => this._createServerSdkTools(toolSearchActive),
 			createComputerUseActivationTools: () => this._computerUseActivation.createTools(),
 			createModelRouterTools: () => this._modelRouterTools?.() ?? [],
@@ -7900,6 +7909,8 @@ export class CopilotAgentSession extends Disposable {
 		const recorder = turn?.timingRecorder;
 		const execute = async (): Promise<T> => {
 			this._assertScopedGitHubCredential();
+			// Every operation here can run hooks; a policy that tightened since the turn was prepared stops it.
+			assertCopilotHookPolicyConfirmed(this._configurationService, this._confirmedHookPolicy);
 			providerCall?.markProviderCallPending();
 			try {
 				const value = await operation();
@@ -8697,6 +8708,10 @@ export class CopilotAgentSession extends Disposable {
 		if (this._steeringMessagesInFlight.has(steeringMessage.id) || this._pendingSteeringFlips.has(steeringMessage.id)) {
 			return true;
 		}
+		if (this.requiresStricterHookPolicy) {
+			this._logService.info(`[Copilot:${this.sessionId}] Not steering: VS Code hook policy tightened since launch; the message waits for a relaunched turn: id=${steeringMessage.id}`);
+			return false;
+		}
 		const messageSource = toCopilotMessageSource(provenance, steeringMessage.message.origin.kind);
 		const steeringTurn = this._currentTurn.value;
 		const abortToken = this._abortToken;
@@ -8721,6 +8736,10 @@ export class CopilotAgentSession extends Disposable {
 			const steeringPrompt = snapshotReminder
 				? `${steeringMessage.message.text}\n\n<reminder>\n${snapshotReminder}\n</reminder>`
 				: steeringMessage.message.text;
+			if (this.requiresStricterHookPolicy && this._pendingSteeringFlips.delete(steeringMessage.id)) {
+				this._logService.info(`[Copilot:${this.sessionId}] Not steering: VS Code hook policy tightened while the message was prepared; handing it back: id=${steeringMessage.id}`);
+				return false;
+			}
 			const traceContext = this._otelService.getSessionTraceContext(this.sessionId, this.resourceUri.toString());
 			const execution = await this._executeSdkOperation(
 				async () => {

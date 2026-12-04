@@ -31,6 +31,7 @@ const HIDDEN_SETTING = 'test.agentHostSync.hidden';
 const UNSYNCED_SETTING = 'test.agentHostSync.unsynced';
 const ENUM_SETTING = 'test.agentHostSync.enum';
 const FREEFORM_SETTING = 'test.agentHostSync.freeform';
+const POLICY_ONLY_SETTING = 'test.agentHostSync.policyOnly';
 
 /**
  * Stands in for `IConfigurationService` with per-layer control over `inspect`,
@@ -100,11 +101,28 @@ suite('AgentHostConfigurationSync', () => {
 				default: '',
 				agentHost: { key: 'freeformValue' },
 			},
+			[POLICY_ONLY_SETTING]: {
+				type: 'boolean' as const,
+				default: false,
+				included: false,
+				agentHost: { key: 'policyOnlyValue', policyOnly: true },
+			},
 		},
 	};
 
 	suiteSetup(() => registry.registerConfiguration(node));
 	suiteTeardown(() => registry.deregisterConfigurations([node]));
+
+	test('mirrors only the policy value of a policy-only setting, and its default once the policy is removed', () => {
+		const mirrored = (value: IConfigurationValue<unknown>) => resolveAgentHostConfigurationSyncPatch(createConfigurationService({ [POLICY_ONLY_SETTING]: value }), AgentHostConfigurationSyncTarget.Local).policyOnlyValue;
+
+		assert.deepStrictEqual({
+			policy: mirrored({ policyValue: true, userValue: false }),
+			userOnly: mirrored({ userValue: true, applicationValue: true }),
+			malformedPolicy: mirrored({ policyValue: 'yes', userValue: true }),
+			none: mirrored({}),
+		}, { policy: true, userOnly: false, malformedPolicy: false, none: false });
+	});
 
 	test('resolves the global value, ignoring workspace and folder layers', () => {
 		const configurationService = createConfigurationService({

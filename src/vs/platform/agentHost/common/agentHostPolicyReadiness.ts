@@ -59,11 +59,11 @@ export function getAgentHostPolicyGapImpact(policyName: string): string {
 		case 'ChatExtraMarketplaces':
 			return localize('policyGap.marketplaces', "Shared marketplace discovery and installation honor additional marketplaces. Runtime-owned marketplace operations do not receive VS Code-only values and need separate verification.");
 		case 'ChatStrictPluginOnlyCustomization':
-			return localize('policyGap.customizations', "Copilot managed settings restrict runtime discovery, including executable Copilot extensions, but values delivered only through VS Code policy do not reach those paths and standalone instructions still lack equivalent runtime coverage.");
+			return localize('policyGap.customizations', "Copilot sessions don't start unless Copilot managed settings also block user and workspace hooks, because a value set only through VS Code policy doesn't reach the Copilot runtime yet. A session that starts applies only the restrictions set in Copilot managed settings, and standalone instructions still lack equivalent runtime coverage.");
 		case 'ChatHooks':
 			return localize('policyGap.hooks', "Copilot sessions skip repository, user, plugin and custom agent hooks, but still run hooks set by Copilot managed policy and the hooks of plugins it requires, which Local does not run.");
 		case 'ChatAllowManagedHooksOnly':
-			return localize('policyGap.managedHooks', "Shared prompt discovery filters hooks, but the VS Code-only requirement is not delivered to runtime file hooks. Runtime-native managed-hook and SDK callback behavior needs separate verification.");
+			return localize('policyGap.managedHooks', "Copilot sessions don't start unless Copilot managed settings also allow only organization hooks, because a value set only through VS Code policy doesn't reach the Copilot runtime yet. Where Copilot managed settings set it, VS Code features that rely on hooks, such as showing changed files, don't work in Copilot sessions.");
 		case 'ChatAgentMode':
 			return localize('policyGap.agentMode', "Agent Host session targets can remain available in the editor even when agent mode is disabled by policy.");
 		case 'CopilotOtelProtocol':

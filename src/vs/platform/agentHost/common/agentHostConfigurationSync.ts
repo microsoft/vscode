@@ -153,8 +153,15 @@ export function resolveAgentHostConfigurationSyncValue(configurationService: ICo
 	if (entry.settingId === AgentMergeSettingId.Enabled && getGlobalConfigurationValue(configurationService, ArtifactIntegrationsSettingId) === true) {
 		return false;
 	}
-	const value = getGlobalConfigurationValue(configurationService, entry.settingId);
+	const value = entry.sync.policyOnly ? getPolicyConfigurationValue(configurationService, entry.settingId) : getGlobalConfigurationValue(configurationService, entry.settingId);
 	return entry.sync.transform ? entry.sync.transform(value) : value;
+}
+
+/** The policy value of `settingId` when it conforms to the setting's declared `type`, otherwise its registered default. */
+function getPolicyConfigurationValue(configurationService: IConfigurationService, settingId: string): unknown {
+	const policyValue = configurationService.inspect(settingId).policyValue;
+	const property = getPropertySchema(settingId);
+	return policyValue !== undefined && matchesSchemaType(policyValue, property?.type) ? policyValue : property?.default;
 }
 
 /**
