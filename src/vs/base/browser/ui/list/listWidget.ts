@@ -642,20 +642,21 @@ class DOMFocusController<T> implements IDisposable {
 		}
 
 		// eslint-disable-next-line no-restricted-syntax
-		const tabIndexElement = focusedDomElement.querySelector('[tabIndex]');
+		const tabIndexElements = focusedDomElement.querySelectorAll('[tabindex]');
+		for (const tabIndexElement of tabIndexElements) {
+			if (!isHTMLElement(tabIndexElement) || tabIndexElement.tabIndex < 0 || !tabIndexElement.getClientRects().length) {
+				continue;
+			}
 
-		if (!tabIndexElement || !(isHTMLElement(tabIndexElement)) || tabIndexElement.tabIndex === -1) {
+			if (getWindow(tabIndexElement).getComputedStyle(tabIndexElement).visibility !== 'visible') {
+				continue;
+			}
+
+			e.preventDefault();
+			e.stopPropagation();
+			tabIndexElement.focus();
 			return;
 		}
-
-		const style = getWindow(tabIndexElement).getComputedStyle(tabIndexElement);
-		if (style.visibility === 'hidden' || style.display === 'none') {
-			return;
-		}
-
-		e.preventDefault();
-		e.stopPropagation();
-		tabIndexElement.focus();
 	}
 
 	dispose() {

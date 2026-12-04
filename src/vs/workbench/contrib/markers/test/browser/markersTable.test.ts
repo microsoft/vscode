@@ -5,9 +5,11 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../base/browser/dom.js';
+import { toAction } from '../../../../../base/common/actions.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
+import { IMarker, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -16,44 +18,77 @@ import { FilterOptions } from '../../browser/markersFilterOptions.js';
 import { Marker, ResourceMarkers } from '../../browser/markersModel.js';
 import { MarkersTable } from '../../browser/markersTable.js';
 import { MarkersViewModel, MarkersWidgetAccessibilityProvider } from '../../browser/markersTreeViewer.js';
+import '../../browser/media/markers.css';
 import { MarkersViewMode } from '../../common/markers.js';
 
 suite('MarkersTable', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const target = URI.parse('https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide0270');
+	const linkedCode = { value: 'IDE0270', target };
 
-	for (const code of ['IDE0270', { value: 'IDE0270', target }]) {
-		test(`shows and announces ${typeof code === 'string' ? 'plain' : 'linked'} diagnostic code without a source`, () => {
-			const instantiationService = workbenchInstantiationService(undefined, store);
-			instantiationService.stub(IOpenerService, { ...NullOpenerService });
-			const resource = URI.file('/test.cs');
-			const resourceMarkers = new ResourceMarkers('resource', resource);
-			resourceMarkers.set(resource, [new Marker('marker', {
-				owner: 'test', resource, severity: MarkerSeverity.Warning,
-				message: 'Null check can be simplified', code,
-				startLineNumber: 33, startColumn: 17, endLineNumber: 33, endColumn: 18,
-			})]);
-			const viewModel = store.add(instantiationService.createInstance(MarkersViewModel, false, MarkersViewMode.Table));
-			const filter = new FilterOptions('', [], true, true, true, instantiationService.get(IUriIdentityService));
-			const accessibilityProvider = instantiationService.createInstance(MarkersWidgetAccessibilityProvider);
-			const table = store.add(instantiationService.createInstance(MarkersTable, $('div'), viewModel, [], filter, { accessibilityProvider }));
-			table.layout(200, 800);
-			table.reset([resourceMarkers]);
-
-			const column = table.getHTMLElement().querySelector<HTMLElement>('.code')!;
-			assert.deepStrictEqual({
-				text: column.textContent,
-				title: column.title,
-				mode: column.className,
-				href: column.querySelector('a')?.getAttribute('href'),
-				ariaLabel: column.closest('.monaco-list-row')?.getAttribute('aria-label'),
-			}, {
-				text: 'IDE0270',
-				title: 'IDE0270',
-				mode: typeof code === 'string' ? 'code code-label' : 'code code-link',
-				href: typeof code === 'string' ? '' : target.toString(true),
-				ariaLabel: 'Diagnostic code IDE0270. Warning: Null check can be simplified at line 33 and character 17.',
-			});
+	function createTable(code: IMarker['code'], source?: string, container = $('div')) {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IOpenerService, { ...NullOpenerService });
+		const resource = URI.file('/test.cs');
+		const marker = new Marker('marker', {
+			owner: 'test', resource, severity: MarkerSeverity.Warning,
+			message: 'Null check can be simplified', code, source,
+			startLineNumber: 33, startColumn: 17, endLineNumber: 33, endColumn: 18,
 		});
+		const resourceMarkers = new ResourceMarkers('resource', resource);
+		resourceMarkers.set(resource, [marker]);
+		const viewModel = store.add(instantiationService.createInstance(MarkersViewModel, false, MarkersViewMode.Table));
+		viewModel.add(marker);
+		const filter = new FilterOptions('', [], true, true, true, instantiationService.get(IUriIdentityService));
+		const accessibilityProvider = instantiationService.createInstance(MarkersWidgetAccessibilityProvider);
+		const table = store.add(instantiationService.createInstance(MarkersTable, container, viewModel, [], filter, { accessibilityProvider }));
+		table.layout(200, 800);
+		table.reset([resourceMarkers]);
+		return { table, quickFixAction: viewModel.getViewModel(marker)!.quickFixAction };
 	}
+
+	for (const code of ['IDE0270', linkedCode]) {
+		for (const source of [undefined, 'C#']) {
+			test(`shows and announces ${typeof code === 'string' ? 'plain' : 'linked'} diagnostic code ${source ? 'with' : 'without'} a source`, () => {
+				const { table } = createTable(code, source);
+				const column = table.getHTMLElement().querySelector<HTMLElement>('.code')!;
+				assert.deepStrictEqual({
+					text: column.textContent,
+					title: column.title,
+					mode: column.className,
+					href: column.querySelector('a')?.getAttribute('href'),
+					ariaLabel: column.closest('.monaco-list-row')?.getAttribute('aria-label'),
+				}, {
+					text: source ? 'C#IDE0270' : 'IDE0270',
+					title: source ? 'C# (IDE0270)' : 'IDE0270',
+					mode: typeof code === 'string' ? 'code code-label' : 'code code-link',
+					href: typeof code === 'string' ? '' : target.toString(true),
+					ariaLabel: source
+						? 'Warning: Null check can be simplified at line 33 and character 17. generated by C#, diagnostic code IDE0270.'
+						: 'Warning: Null check can be simplified at line 33 and character 17. Diagnostic code IDE0270.',
+				});
+			});
+		}
+	}
+
+	test('Tab reaches the diagnostic code link when the quick fix is hidden', () => {
+		const panel = document.body.appendChild($('.markers-panel'));
+		store.add(toDisposable(() => panel.remove()));
+		const { table, quickFixAction } = createTable(linkedCode, undefined, panel.appendChild($('.markers-table-container')));
+		const tableElement = table.getHTMLElement();
+		const list = tableElement.querySelector<HTMLElement>('.monaco-list')!;
+		const codeLink = tableElement.querySelector('.code a')!;
+		const quickFixButton = tableElement.querySelector('.actions .action-label')!;
+		table.setMarkerSelection();
+
+		const tabFromTable = () => {
+			table.domFocus();
+			list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
+			return document.activeElement;
+		};
+
+		assert.strictEqual(tabFromTable(), codeLink);
+		quickFixAction.quickFixes = [toAction({ id: 'fix', label: 'Fix', run: () => { } })];
+		assert.strictEqual(tabFromTable(), quickFixButton);
+	});
 });

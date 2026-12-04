@@ -83,8 +83,14 @@ export class MarkersWidgetAccessibilityProvider implements IListAccessibilityPro
 		}
 		if (element instanceof Marker || element instanceof MarkerTableItem) {
 			const label = Messages.MARKERS_TREE_ARIA_LABEL_MARKER(element);
-			const code = typeof element.marker.code === 'string' ? element.marker.code : element.marker.code?.value;
-			return code ? localize('markerAriaLabelWithCode', "Diagnostic code {0}. {1}", code, label) : label;
+			const { code, source } = element.marker;
+			const codeValue = typeof code === 'string' ? code : code?.value;
+			if (!codeValue) {
+				return label;
+			}
+			return source
+				? localize('markerAriaLabelWithSourceAndCode', "{0}, diagnostic code {1}.", label, codeValue)
+				: localize('markerAriaLabelWithCodeSuffix', "{0} Diagnostic code {1}.", label, codeValue);
 		}
 		if (element instanceof RelatedInformation) {
 			return Messages.MARKERS_TREE_ARIA_LABEL_RELATED_INFORMATION(element.raw);
