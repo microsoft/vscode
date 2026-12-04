@@ -228,7 +228,7 @@ function isPickerAutoTierKind(tier: CopilotAutoTierDescriptor): boolean {
 }
 
 /**
- * Whether the provider offers at least one Fusion tier this account can run, which is what presents Auto as Fusion.
+ * Whether the provider offers at least one Fusion tier this account can run, which is what lets Fusion run its own tiers.
  * Fusion is only enabled for some accounts; the others get the Fusion tiers back as unavailable.
  */
 export function offersFusionAutoTier(metadata: CopilotAutoTierMetadata): boolean {
@@ -1986,8 +1986,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/**
-	 * Auto is presented as Fusion when CAPI's tiers include a Fusion tier this account can run. With CAPI's tiers
-	 * but no runnable Fusion tier, Auto stays Auto with CAPI's other tiers. Without CAPI's tiers, Auto has no tiers.
+	 * Whether CAPI's tiers include a Fusion tier this account can run. Auto is named Copilot Fusion either way: without
+	 * one it offers CAPI's other tiers, and without CAPI's tiers it has none.
 	 */
 	private _isFusionEnabled(): boolean {
 		return !!this._autoTierMetadata && offersFusionAutoTier(this._autoTierMetadata);
@@ -5197,14 +5197,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	private _presentModels(models: readonly IAgentModelInfo[], autoTierMetadata: CopilotAutoTierMetadata | undefined, policy: Parameters<typeof projectCopilotManagedModelConfiguration>[1] | undefined): IAgentModelInfo[] {
-		const fusion = !!autoTierMetadata && offersFusionAutoTier(autoTierMetadata);
 		const support = getAutoModeTierSupport(autoTierMetadata);
 		return models
 			.map(model => policy ? projectCopilotManagedModelConfiguration(model, policy, this._logService) : model)
 			// HydraFusion is offered only as a Copilot Fusion tier the service lets the account run, even when the runtime lists it.
 			.filter(model => !isCopilotHydraFusionModelId(model.id) || offersRunnableFusionTier(autoTierMetadata, model.id))
 			.map(model => isCopilotHydraFusionModelId(model.id) ? { ...model, name: getFusionTierModelName(model.id, autoTierMetadata) } : model)
-			.map(model => this._withModelConfigAliases(this._asPresented(model, fusion, support)));
+			.map(model => this._withModelConfigAliases(this._asPresented(model, support)));
 	}
 
 	/**
@@ -5243,13 +5242,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	/** The model as the picker presents it, so per-chat reports offer the same choices as the catalog. */
-	private _asPresented(model: IAgentModelInfo, fusion = this._isFusionEnabled(), support = getAdvertisedAutoModeTierSupport()): IAgentModelInfo {
-		return fusion ? this._asFusion(model, support) : model;
+	private _asPresented(model: IAgentModelInfo, support = getAdvertisedAutoModeTierSupport()): IAgentModelInfo {
+		return this._asFusion(model, support);
 	}
 
 	/**
-	 * Fusion is presented only with CAPI's tiers, so it offers each of them as CAPI names and describes it, unavailable
-	 * ones included, and only renames Auto and its tier setting.
+	 * Auto is always presented as Copilot Fusion. It offers each of CAPI's tiers as CAPI names and describes it,
+	 * unavailable ones included, and only renames Auto and its tier setting.
 	 */
 	private _asFusion(model: IAgentModelInfo, support: IAutoModeTierSupport): IAgentModelInfo {
 		if (!isAutoModel(model.id)) {
@@ -6006,15 +6005,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 	}
 
-	/** Logs why the picker shows Fusion, Auto with CAPI's tiers, or Auto without tiers. */
+	/** Logs which tiers back Copilot Fusion: CAPI's Fusion tiers, CAPI's other tiers, or none. */
 	private _logAutoPresentation(fusion: boolean): void {
 		const metadata = this._autoTierMetadata;
 		const fusionTiers = metadata?.tiers.filter(tier => tier.type === 'fusion').map(tier => `${tier.id}=${tier.status.enabled ? 'enabled' : `disabled${tier.status.message ? ` (${tier.status.message})` : ''}`}`).join(', ') || 'none';
 		const presentation = fusion
 			? `Fusion: CAPI offers a Fusion tier [${fusionTiers}]`
 			: metadata
-				? `Auto with CAPI's tiers, no Fusion: CAPI offers no Fusion tier [${fusionTiers}]`
-				: 'Auto without tiers (fallback): CAPI provided no Auto tiers';
+				? `Fusion with CAPI's Auto tiers: CAPI offers no Fusion tier [${fusionTiers}]`
+				: 'Fusion without tiers (fallback): CAPI provided no Auto tiers';
 		if (presentation !== this._loggedAutoPresentation) {
 			this._loggedAutoPresentation = presentation;
 			this._logService.info(`[Copilot] Auto presentation: ${presentation}`);

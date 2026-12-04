@@ -18040,7 +18040,7 @@ suite('CopilotAgent', () => {
 			],
 		});
 
-		test('presents Fusion with CAPI\'s Fusion tiers unavailable and no HydraFusion when the account cannot run them, and Auto when CAPI offers no Fusion tier', async () => {
+		test('presents Fusion with CAPI\'s Fusion tiers unavailable and no HydraFusion when the account cannot run them, and with CAPI\'s other tiers when it offers no Fusion tier', async () => {
 			const presented = async (models: { id: string; name: string }[], autoTierMetadata: CopilotAutoTierMetadata) => {
 				const client = new TestCopilotClient([], models);
 				client.autoTierMetadata = autoTierMetadata;
@@ -18081,9 +18081,9 @@ suite('CopilotAgent', () => {
 					autoTiers: ['efficiency:true', 'balance:true', 'intelligence:true', 'hydrafusion:false', 'hydrafusion-max:false'],
 				},
 				noFusionTier: {
-					models: ['auto:Auto', 'gpt-5:GPT-5'],
-					tier: 'efficiency/balance/intelligence=balance:Efficiency/Balance/Intelligence:Optimize for',
-					tierDescription: 'Biases which models Auto routes this session to.',
+					models: ['auto:Copilot Fusion:fusion', 'gpt-5:GPT-5'],
+					tier: 'efficiency/balance/intelligence=balance:Efficiency/Balance/Intelligence:Effort Level',
+					tierDescription: 'Biases which models Copilot Fusion routes this session to.',
 					autoTiers: ['efficiency:true', 'balance:true', 'intelligence:true'],
 				},
 			});
@@ -18113,7 +18113,7 @@ suite('CopilotAgent', () => {
 			}
 		});
 
-		test('presents Auto as Fusion with CAPI\'s tiers, and otherwise offers Auto without tiers or HydraFusion', async () => {
+		test('presents Auto as Fusion with CAPI\'s tiers, and otherwise offers Fusion without tiers or HydraFusion', async () => {
 			const client = new TestCopilotClient([], [{ id: 'auto', name: 'Auto' }, { id: 'gpt-5', name: 'GPT-5' }]);
 			client.autoTierMetadata = fusionTierMetadata();
 			const { agent } = createTestAgentContext(disposables, { copilotClient: client });
@@ -18133,7 +18133,7 @@ suite('CopilotAgent', () => {
 				assert.deepStrictEqual({ fusion, withoutProviderTiers: published() }, {
 					// HydraFusion's tiers the account can run are also models, so a chat on one keeps it.
 					fusion: ['auto:Copilot Fusion:fusion:efficiency/balance/intelligence/hydrafusion/hydrafusion-max=balance:Efficiency/Balance/Intelligence/High/Max:Effort Level', 'gpt-5:GPT-5', 'hydrafusion:Copilot Fusion High', 'hydrafusion-max:Copilot Fusion Max'],
-					withoutProviderTiers: ['auto:Auto', 'gpt-5:GPT-5'],
+					withoutProviderTiers: ['auto:Copilot Fusion:fusion', 'gpt-5:GPT-5'],
 				});
 			} finally {
 				await disposeAgent(agent);
@@ -18187,7 +18187,7 @@ suite('CopilotAgent', () => {
 			}, {
 				fusionAvailable: ['auto:Copilot Fusion', 'hydrafusion:Copilot Fusion High', 'hydrafusion-max:Copilot Fusion Max'],
 				fusionUnavailable: ['auto:Copilot Fusion'],
-				withoutProviderTiers: ['auto:Auto'],
+				withoutProviderTiers: ['auto:Copilot Fusion'],
 			});
 		});
 
@@ -20640,14 +20640,14 @@ suite('CopilotAgent', () => {
 		}
 	});
 
-	test('offers Auto without built-in tiers when the runtime lists no models and CAPI provides no tiers', async () => {
+	test('offers Fusion without built-in tiers when the runtime lists no models and CAPI provides no tiers', async () => {
 		const agent = createTestAgent(disposables, { copilotClient: new TestCopilotClient([], []) });
 		afterTest(() => disposeAgent(agent));
 		await agent.authenticate('https://api.github.com', 'token');
 		const published = await waitForState(agent.models, published => published.length > 0);
 
 		assert.deepStrictEqual(published.map(model => ({ id: model.id, name: model.name, configSchema: model.configSchema })), [
-			{ id: 'auto', name: 'Auto', configSchema: undefined },
+			{ id: 'auto', name: 'Copilot Fusion', configSchema: undefined },
 		]);
 	});
 
