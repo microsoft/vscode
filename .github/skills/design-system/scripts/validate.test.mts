@@ -114,6 +114,8 @@ test('rejects bindings that are misplaced, unsupported, or duplicate chapter str
 			[foundation, { title: 'Example', kind: 'foundation', isDraft: true, specimens: { isDraft: true } }, /must not duplicate chapter identity or structure/],
 			[foundation, { title: 'Example', kind: 'foundation', isDraft: true, specimens: { preview: { $ref: 'x' } } }, /invalid example bindings/],
 			[foundation, { title: 'Example', kind: 'foundation', isDraft: true, specimens: { preview: { file: 'src/vs/base/ui/missing.css' } } }, /example\.design\.md: referenced file does not exist: src\/vs\/base\/ui\/missing\.css/],
+			[foundation, { title: 'Example', kind: 'foundation', isDraft: true, specimens: { ramp: { patternsFile: 'src/vs/base/ui/missing-patterns.css' } } }, /referenced file does not exist: src\/vs\/base\/ui\/missing-patterns\.css/],
+			[foundation, { title: 'Example', kind: 'foundation', isDraft: true, specimens: { ramp: { responsiveFile: 'src/vs/base/ui/missing-responsive.css' } } }, /referenced file does not exist: src\/vs\/base\/ui\/missing-responsive\.css/],
 			[foundation, { title: 'Example', kind: 'foundation', isDraft: true, component: { implementation: 'src/vs/base/ui/button.ts' } }, /invalid component bindings/],
 			[component, { title: 'Button', kind: 'primitive', isDraft: true }, /kind 'primitive' is not valid under component/],
 			[component, { title: 'Button', kind: 'composite', isDraft: true }, /kind 'composite' is not valid under component/],
@@ -165,10 +167,16 @@ test('allows shared fixture examples in each topic kind and checks their Markdow
 		for (const [examples, body] of [
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n## Usage\n\nNo marker.'],
 			[{ actions: 'baseUI/Buttons' }, '# Example\n\n<!-- design-example: actions -->\n<!-- design-example: actions -->'],
-			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n<!-- design-example: actions -->\n```']
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n```\n<!-- design-example: actions -->\n```'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n    <!-- design-example: actions -->'],
+			[{ actions: 'baseUI/Buttons' }, '# Example\n\n\t<!-- design-example: actions -->']
 		] as const) {
 			await writeSpec(root, file, { title: 'Example', kind, examples }, body);
 			await assert.rejects(discoverDesignSpecs(root), /one matching Markdown design-example marker/);
+		}
+		for (const body of ['# Example\n\n    <!-- design-example: actions -->', '# Example\n\n\t<!-- design-example: actions -->']) {
+			await writeSpec(root, file, { title: 'Example', kind }, body);
+			assert.strictEqual((await discoverDesignSpecs(root)).find(spec => spec.path === file)?.examples, undefined);
 		}
 		await writeSpec(root, file, { title: 'Example', kind, examples: { actions: '../outside' } }, '# Example');
 		await assert.rejects(discoverDesignSpecs(root), /must map kebab-case IDs to fixture groups/);

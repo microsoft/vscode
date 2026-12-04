@@ -195,7 +195,7 @@ async function exampleValue(root: string, value: unknown, file: string, depth = 
 	}
 	const result: Record<string, ExampleValue> = {};
 	for (const [key, entry] of Object.entries(value)) {
-		if ((key === 'file' || key === 'textSource') && typeof entry === 'string') {
+		if ((key === 'file' || key === 'textSource' || /^[a-z][A-Za-z0-9]*File$/.test(key)) && typeof entry === 'string') {
 			await checkFile(root, entry, file);
 		}
 		result[key] = await exampleValue(root, entry, file, depth + 1);
@@ -236,8 +236,9 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 	const markers: string[] = [];
 	let fence = '';
 	let comment = false;
+	// Markdown blocks indented by four or more columns are code, so only 0-3 spaces can open a fence, comment, or marker.
 	for (const line of source.split(/\r?\n/)) {
-		const delimiter = !comment && /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		const delimiter = !comment && /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
 		if (delimiter) {
 			if (!fence) {
 				fence = delimiter;
@@ -246,10 +247,10 @@ async function sharedExamples(root: string, value: unknown, file: string): Promi
 			}
 			continue;
 		}
-		const marker = !fence && !comment && /^\s*<!--\s*design-example:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->\s*$/.exec(line);
+		const marker = !fence && !comment && /^ {0,3}<!--\s*design-example:\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*-->\s*$/.exec(line);
 		if (marker) {
 			markers.push(marker[1]);
-		} else if (!fence && (comment || /^\s*<!--/.test(line))) {
+		} else if (!fence && (comment || /^ {0,3}<!--/.test(line))) {
 			comment = !line.includes('-->');
 		}
 	}
