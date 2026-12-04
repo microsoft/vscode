@@ -2362,10 +2362,11 @@ export interface IAgent {
 	setModelSources?(sources: readonly IAgentModelSource[]): void;
 
 	/**
-	 * Settles once no running turn uses a model of the model source `id`, and no
-	 * model router of that source is routing a turn, so the host can remove a
-	 * {@link IAgentModelSource.draining draining} source without ending those
-	 * turns. Required with {@link setModelSources}.
+	 * Settles once no running turn uses a model of the model source `id`, so the
+	 * host can remove a {@link IAgentModelSource.draining draining} source
+	 * without ending those turns. A source that is a model router settles at
+	 * once: a turn it routed runs on one of the agent's own models. Required
+	 * with {@link setModelSources}.
 	 */
 	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
 

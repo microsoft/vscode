@@ -1401,11 +1401,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 	private readonly _modelRouterCatalogListener = this._register(new MutableDisposable());
 	/** The model routers clients registered as model sources. Those registered before routers were turned off are listed again when routers turn on. */
 	private _registeredModelRouters: readonly IAgentModelSource[] = [];
-	/**
-	 * The latest turn of each chat that a registered model router routed: its model source is in
-	 * use while the router picks a route for the turn, and while the turn then runs.
-	 */
-	private readonly _registeredModelRouterTurns = new Map<string, { readonly turnId: string; readonly modelSourceId: string; picking: boolean }>();
 	/** The catalog's source of {@link _registeredModelRouters}, which the catalog owns. */
 	private _registeredModelRouterSource: RegisteredModelRouterSource | undefined;
 	private _modelRouter: CopilotModelRouter | undefined;
@@ -4922,7 +4917,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		try {
 			models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
 		} catch (error) {
-			if (!registered || isCancellationError(error)) {
+			// A listing this turn shares with another caller can be cancelled for that caller, which does not cancel the turn.
+			if (!registered || token.isCancellationRequested) {
 				throw error;
 			}
 			this._logService.warn(`[ModelRouter] The models that ${request.selection.id} routes between could not be listed`, error);
@@ -4933,30 +4929,18 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (registered && !file?.router) {
 			throw unavailable();
 		}
-		const routing = file?.modelSourceId !== undefined ? { turnId: request.turnId, modelSourceId: file.modelSourceId, picking: true } : undefined;
-		if (routing) {
-			this._registeredModelRouterTurns.set(chatKey, routing);
-		} else {
-			this._registeredModelRouterTurns.delete(chatKey);
-		}
-		let resolution: IAgentTurnModelResolution;
-		try {
-			resolution = await this._modelRouter.resolve({
-				chat: chatKey,
-				modelId: request.selection.id,
-				file,
-				text: request.text,
-				models,
-				previousTurns: request.previousTurns,
-				situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
-				picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
-			});
-		} finally {
-			if (routing) {
-				routing.picking = false;
-				this._settleModelSourceIdleWaiters();
-			}
-		}
+		// From here the turn has the router as it was read. A registered router that leaves meanwhile does not stop it:
+		// the pick and the guidance come from this file, and the turn runs on one of the agent's own models.
+		const resolution = await this._modelRouter.resolve({
+			chat: chatKey,
+			modelId: request.selection.id,
+			file,
+			text: request.text,
+			models,
+			previousTurns: request.previousTurns,
+			situation: { ...request.situation, ...(customAgentName ? { agent: customAgentName } : {}) },
+			picker: new DecisionsModelRouterPicker(decisionsRequest => this.askDecisions(decisionsRequest, context.credentials, token), this._configurationService.getRootValue(platformRootSchema, ModelRouterDecisionModelConfigKey)),
+		});
 		if (file?.router && resolution.routed) {
 			this._modelRouterGuidance.routeTurn(chatKey, request.turnId, resolveModelRouterGuidance(file.router, resolution.routed, models), request.previousTurns.length > 0);
 		}
@@ -5405,14 +5389,13 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 	}
 
-	/** Whether a running turn or completion uses a model of the model source `id`, or a model router of that source is routing a turn. */
+	/**
+	 * Whether a running turn or completion uses a model of the model source `id`. A registered model router is
+	 * never in use: a turn it routed runs on one of the agent's own models, with the router as it was read.
+	 */
 	private _isModelSourceInUse(id: string): boolean {
 		const models = new Set(this._modelSourceModels.filter(model => model.modelSourceId === id).map(model => model.id));
-		const sessions = this._allLiveSessions();
-		return this._completionSessions.usesModel(models)
-			|| sessions.some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId))
-			|| [...this._registeredModelRouterTurns].some(([chat, routing]) => routing.modelSourceId === id
-				&& (routing.picking || sessions.some(session => session.currentTurnId === routing.turnId && session.chatUri.toString() === chat)));
+		return this._completionSessions.usesModel(models) || this._allLiveSessions().some(session => session.hasActiveTurn && session.requestedModelId !== undefined && models.has(session.requestedModelId));
 	}
 
 	async completeWithModelSource(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult> {
@@ -5442,16 +5425,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Withdraws draining sources from sessions whose turns on them ended, and lets the host remove the sources no turn uses. */
 	private _releaseDrainingModelSources(): void {
-		if (this._modelSourceModels.some(model => model.draining)) {
-			this._syncByokModelsOnLiveSessions();
+		if (!this._modelSourceModels.some(model => model.draining)) {
+			return;
 		}
-		// A turn that a registered model router routed has ended, or was never started.
-		const sessions = this._allLiveSessions();
-		for (const [chat, routing] of this._registeredModelRouterTurns) {
-			if (!routing.picking && !sessions.some(session => session.currentTurnId === routing.turnId && session.chatUri.toString() === chat)) {
-				this._registeredModelRouterTurns.delete(chat);
-			}
-		}
+		this._syncByokModelsOnLiveSessions();
 		this._settleModelSourceIdleWaiters();
 	}
 
