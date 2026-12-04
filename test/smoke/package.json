@@ -22,7 +22,7 @@
     "ssh2": "^1.16.0",
     "tree-kill": "1.2.2",
     "vscode-jsonrpc": "^8.2.1",
-    "ws": "^8.19.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.1",

@@ -40,7 +40,7 @@
 		"rimraf": "^6.0.1",
 		"tsx": "^4.22.4",
 		"typescript": "npm:@typescript/typescript6@^6.0.2",
-		"vite": "^8.0.16",
+		"vite": "^8.4.0",
 		"vitest": "^4.1.8"
 	},
 	"keywords": [
