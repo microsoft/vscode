@@ -478,6 +478,7 @@ class FakeSessionsService extends mock<ISessionsService>() {
 	override readonly slotPanes = testGridPanes(this.gridShown);
 	readonly activeSession = constObservable<ITestSessionWithChat | undefined>(undefined);
 	readonly openGate = new DeferredPromise<void>();
+	readonly openStarted = new DeferredPromise<void>();
 	openCalls = 0;
 	openNewSessionCalls = 0;
 	error: Error | undefined;
@@ -488,6 +489,7 @@ class FakeSessionsService extends mock<ISessionsService>() {
 
 	override async openSession(): Promise<void> {
 		this.openCalls++;
+		void this.openStarted.complete();
 		await this.openGate.p;
 		if (this.error) {
 			throw this.error;
@@ -6609,6 +6611,7 @@ suite('AutomationsCardsWidget', () => {
 
 		assert.ok(row);
 		row.click();
+		await sessionsService.openStarted.p;
 		assert.deepStrictEqual({
 			openCalls: sessionsService.openCalls,
 			readBeforeOpen: sessionsManagementService.isRead.get(),
