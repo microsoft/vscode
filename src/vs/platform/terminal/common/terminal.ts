@@ -161,6 +161,7 @@ export const enum GeneralShellType {
 	Codex = 'codex',
 	CommandCode = 'commandcode',
 	Copilot = 'copilot',
+	Fx = 'fx',
 	Gemini = 'gemini',
 	PowerShell = 'pwsh',
 	Python = 'python',
