@@ -506,13 +506,15 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
-	test('delivers the key to a source it registered again while an earlier read of the key was pending', async () => {
+	test('delivers the key to a source it registered again, without waiting for an earlier read of the key', async () => {
 		const { connection, root, models, changeGroups } = createRegistrar();
 		await timeout(0);
-		const keyRead = new DeferredPromise<void>();
-		models.keyGate = keyRead.p;
+		// Only the first read of the key is held up.
+		const firstRead = new DeferredPromise<void>();
+		models.keyGate = firstRead.p;
 		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
 		await timeout(0);
+		models.keyGate = undefined;
 		// The user changes the group while its key is being read: the source is registered again, and the host asks for the key of the new definition.
 		changeGroups(() => {
 			models.groups[0] = { ...models.groups[0], models: ['gpt-x', 'gpt-y'].map(id => ({ id, url: PUBLIC_URL, toolCalling: true })) };
@@ -521,12 +523,14 @@ suite('AgentHostModelSourceRegistrar', () => {
 		await timeout(0);
 		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
 		await timeout(0);
-		keyRead.complete();
+		const keysBeforeFirstReadEnds = connection.keys.map(key => key.token);
+		firstRead.complete();
 		await timeout(0);
 
-		assert.deepStrictEqual({ actions: connection.actions.map(action => action.type), keys: connection.keys.map(key => key.token) }, {
+		assert.deepStrictEqual({ actions: connection.actions.map(action => action.type), keysBeforeFirstReadEnds, keys: connection.keys.map(key => key.token) }, {
 			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRegisterRequested],
-			// The earlier read was for the definition that was replaced, so the host gets the key once.
+			keysBeforeFirstReadEnds: ['key-1'],
+			// The first read was for the definition that was replaced, so it delivers nothing.
 			keys: ['key-1'],
 		});
 	});
