@@ -7,7 +7,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { isValidBasename } from '../../../../../base/common/extpath.js';
 import { ExtraKnownMarketplacesConfigDict, IExtraKnownMarketplaceConfigValue } from '../../../../../base/common/managedSettings.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { isAbsolute } from '../../../../../base/common/path.js';
 import { isWeb, isWindows } from '../../../../../base/common/platform.js';
 import { extUri, extUriIgnorePathCase, joinPath, normalizePath, removeTrailingPathSeparator } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -209,10 +208,24 @@ export function parseProviderMarketplaceReference(source: string): IMarketplaceR
  * Turns an absolute local path into the `file://` URI that
  * {@link parseMarketplaceReference} accepts for a local marketplace. Other
  * values are returned trimmed.
+ *
+ * Windows paths (`C:\...`, `\\server\share\...`) and POSIX paths (`/...`) are
+ * both recognized, whatever the local OS, because the marketplace may belong
+ * to an agent host on another OS.
  */
 export function normalizeMarketplaceSource(value: string): string {
 	const trimmed = value.trim();
-	return isAbsolute(trimmed) ? URI.file(trimmed).toString() : trimmed;
+	if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+		return URI.from({ scheme: Schemas.file, path: `/${trimmed.replace(/\\/g, '/')}` }).toString();
+	}
+	const uncPath = /^[\\/]{2}([^\\/]+)([\\/].*)?$/.exec(trimmed);
+	if (uncPath) {
+		return URI.from({ scheme: Schemas.file, authority: uncPath[1], path: uncPath[2]?.replace(/\\/g, '/') || '/' }).toString();
+	}
+	if (trimmed.startsWith('/')) {
+		return URI.from({ scheme: Schemas.file, path: trimmed }).toString();
+	}
+	return trimmed;
 }
 
 export function parseMarketplaceReference(value: string): IMarketplaceReference | undefined {
