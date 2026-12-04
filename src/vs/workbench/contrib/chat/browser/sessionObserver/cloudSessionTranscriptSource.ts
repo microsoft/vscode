@@ -88,24 +88,28 @@ export class CloudSessionTranscriptSource extends Disposable implements IChatSes
 
 		// Releasing the model lets it go only once no one else holds it (an open editor keeps it
 		// live anyway); disposal is asynchronous, and acquiring before it ends revives the old one.
-		const reload = () => reloading ??= (async () => {
-			try {
-				if (model?.hasActiveRequest.get()) {
-					return;
-				}
-				const old = model;
-				const disposed = old ? Event.toPromise(Event.filter(this.chatService.onDidDisposeSession, e => e.sessionResources.some(r => isEqual(r, resource)))) : Promise.resolve();
-				held.clear();
-				await Promise.race([disposed, timeout(2_000)]);
-				if (!store.isDisposed) {
-					await hold();
-				}
-			} catch (e) {
-				this.logService.warn(`[chatSessionObserver] reloading cloud session ${resource.toString()} failed`, e);
-			} finally {
-				reloading = undefined;
+		const reload = (): Promise<void> => {
+			// Checked before `reloading` is assigned: an async body that returns before its first
+			// await clears `reloading` in its `finally` before `??=` stores the settled promise.
+			if (model?.hasActiveRequest.get()) {
+				return Promise.resolve();
 			}
-		})();
+			return reloading ??= (async () => {
+				try {
+					const old = model;
+					const disposed = old ? Event.toPromise(Event.filter(this.chatService.onDidDisposeSession, e => e.sessionResources.some(r => isEqual(r, resource)))) : Promise.resolve();
+					held.clear();
+					await Promise.race([disposed, timeout(2_000)]);
+					if (!store.isDisposed) {
+						await hold();
+					}
+				} catch (e) {
+					this.logService.warn(`[chatSessionObserver] reloading cloud session ${resource.toString()} failed`, e);
+				} finally {
+					reloading = undefined;
+				}
+			})();
+		};
 
 		await hold();
 
