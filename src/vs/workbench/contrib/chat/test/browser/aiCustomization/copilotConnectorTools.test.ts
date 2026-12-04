@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
@@ -63,6 +63,16 @@ class TestConnectorsService extends mock<ICopilotConnectorsService>() {
 		this.connectCalls.push(name);
 		if (this.connectError) {
 			throw this.connectError;
+		}
+	}
+}
+
+/** Records the connector suggestion events the tools log. */
+class RecordingTelemetryService extends mock<ITelemetryService>() {
+	readonly events: unknown[] = [];
+	override publicLog2(eventName: string, data?: unknown): void {
+		if (eventName === 'copilotConnectors.suggestion') {
+			this.events.push(data);
 		}
 	}
 }
@@ -189,7 +199,8 @@ suite('CopilotConnectorTools', () => {
 		const chatWidgetService = options.otherChatPermissionLevel !== undefined
 			? chatWidgetServiceWithLivePermissionLevel(options.otherChatPermissionLevel, true)
 			: chatWidgetServiceWithLivePermissionLevel(options.livePermissionLevel);
-		const suggest = disposables.add(new SuggestConnectorTool(connectors, suggestions, configuration, options.chatService ?? chatServiceWithPermissionLevel(options.permissionLevel), chatWidgetService, NullTelemetryService, customization));
+		const telemetry = new RecordingTelemetryService();
+		const suggest = disposables.add(new SuggestConnectorTool(connectors, suggestions, configuration, options.chatService ?? chatServiceWithPermissionLevel(options.permissionLevel), chatWidgetService, telemetry, customization));
 		let callId = 0;
 
 		const listConnectors = async (parameters: Record<string, unknown> = {}, inChat = chat) => {
@@ -197,8 +208,8 @@ suite('CopilotConnectorTools', () => {
 			return JSON.parse(textOf(result));
 		};
 
-		const prepare = (parameters: Record<string, unknown>, toolCallId: string, inChat = chat) =>
-			suggest.prepareToolInvocation({ parameters, toolCallId, chatSessionResource: inChat, originatingChatResource: inChat }, CancellationToken.None);
+		const prepare = (parameters: Record<string, unknown>, toolCallId: string, inChat = chat, token = CancellationToken.None) =>
+			suggest.prepareToolInvocation({ parameters, toolCallId, chatSessionResource: inChat, originatingChatResource: inChat }, token);
 
 		/** Invokes a prepared call with the user's `button` on its card, forwarding the card's data like the tools service. */
 		const invoke = async (parameters: Record<string, unknown>, toolCallId: string, prepared: IPreparedToolInvocation, button?: string, inChat = chat) => {
@@ -232,7 +243,7 @@ suite('CopilotConnectorTools', () => {
 			};
 		};
 
-		return { connectors, customization, listConnectors, prepare, invoke, suggestConnector };
+		return { connectors, customization, telemetry, listConnectors, prepare, invoke, suggestConnector };
 	}
 
 	function textOf(result: IToolResult): string {
@@ -391,6 +402,30 @@ suite('CopilotConnectorTools', () => {
 			},
 			catalogName: 'partnerslackmcp',
 		});
+	});
+
+	test('records each shown suggestion once: the user\'s choice and how long it took, or dismissed when the card got no choice', async () => {
+		const chatWithTurn = chatServiceWithActiveTurn({ canceled: false });
+		const fixture = createFixture({ chatService: chatWithTurn.chatService });
+		const parameters = (connector: string) => ({ connector, reason: 'I can help with this.' });
+		await fixture.suggestConnector(parameters('Slack'), 'notNow');
+		await fixture.suggestConnector(parameters('Work IQ'));
+		const stopped = disposables.add(new CancellationTokenSource());
+		await fixture.prepare(parameters('Notion'), 'stopped', chat, stopped.token);
+		stopped.cancel();
+		await fixture.prepare(parameters('Figma'), 'turnEnded');
+		chatWithTurn.endTurn();
+		await timeout(0);
+
+		assert.deepStrictEqual(fixture.telemetry.events.map(event => {
+			const { choiceMs, durationMs, ...rest } = event as { choiceMs: number; durationMs: number };
+			return { ...rest, hasDuration: durationMs >= 0, choiceMs: choiceMs >= 0 ? 'measured' : choiceMs };
+		}), [
+			{ outcome: 'notNow', notShownReason: undefined, connector: 'githubcopilotslackmcp', connectionStatus: 'not_connected', hasDuration: true, choiceMs: 'measured' },
+			{ outcome: 'notShown', notShownReason: 'connected', connector: 'workiqmcp', connectionStatus: 'connected', hasDuration: true, choiceMs: -1 },
+			{ outcome: 'dismissed', notShownReason: undefined, connector: 'githubcopilotnotionmcp', connectionStatus: 'not_connected', hasDuration: true, choiceMs: -1 },
+			{ outcome: 'dismissed', notShownReason: undefined, connector: 'githubcopilotfigmamcp', connectionStatus: 'error', hasDuration: true, choiceMs: -1 },
+		]);
 	});
 
 	test('continues the conversation with a notice once the turn that connected a connector ends', async () => {
