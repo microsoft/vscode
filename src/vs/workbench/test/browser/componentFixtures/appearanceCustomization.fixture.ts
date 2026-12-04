@@ -215,6 +215,22 @@ export default defineThemedFixtureGroup({ path: 'appearanceCustomization/' }, {
 	CombinedSelectedAndFocused: fixture('panel', 'combined', 'selected'),
 	CombinedSelectedBesideFocus: fixture('panel', 'combined', 'other'),
 	CombinedMoreColors: fixture('color', 'combined'),
+	CombinedShortMoreColors: defineComponentFixture({
+		themes: ['dark'],
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: async ctx => {
+			await render(ctx, 'color', 'combined');
+			ctx.container.style.height = '300px';
+			const panel = ctx.container.querySelector<HTMLElement>('.appearance-panel')!;
+			const picker = panel.querySelector<HTMLElement>('.colorpicker-body')!;
+			panel.style.maxHeight = '180px';
+			panel.scrollTop = panel.scrollHeight;
+			await waitForFixtureCondition(() => {
+				const bottom = panel.getBoundingClientRect().top + panel.clientTop + panel.clientHeight;
+				return panel.scrollTop > 0 && picker.getBoundingClientRect().bottom <= bottom + 1;
+			}, 'The short Appearance panel did not reveal the complete color picker');
+		},
+	}),
 	CombinedHexEdit: fixture('hexEdit', 'combined'),
 	CombinedMoreIcons: fixture('icons', 'combined'),
 	CombinedIconGridFocus: fixture('icons', 'combined', 'grid'),

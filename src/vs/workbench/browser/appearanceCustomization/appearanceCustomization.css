@@ -74,9 +74,8 @@
 	flex-direction: column;
 	max-width: 100vw;
 	max-height: 100vh;
-	overflow-x: auto;
-	overflow-y: hidden;
-	scroll-padding-inline: var(--vscode-spacing-size40, 4px);
+	overflow: auto;
+	scroll-padding: var(--vscode-spacing-size40, 4px);
 	padding: var(--vscode-spacing-size40) 0;
 	color: var(--vscode-menu-foreground);
 	background: var(--vscode-menu-background);

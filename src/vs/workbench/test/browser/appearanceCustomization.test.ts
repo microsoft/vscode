@@ -664,7 +664,7 @@ suite('AppearanceCustomization', () => {
 		grid.dispatchEvent(new WheelEvent('wheel', { deltaY: 200, bubbles: true }));
 		const options = Array.from(grid.querySelectorAll<HTMLElement>('[role="option"]'));
 		const result = {
-			panelOverflow: dom.getWindow(element).getComputedStyle(element).overflowY,
+			panelScrollTop: element.scrollTop,
 			panelScrolls: element.scrollHeight > element.clientHeight + 1,
 			gridScrolls: grid.scrollHeight > grid.clientHeight,
 			gridBounded: grid.clientHeight > 0 && grid.clientHeight <= 204,
@@ -672,7 +672,7 @@ suite('AppearanceCustomization', () => {
 			fixedUnchanged: fixed().every((top, index) => top === before[index]),
 		};
 		menu.dispose();
-		assert.deepStrictEqual(result, { panelOverflow: 'hidden', panelScrolls: false, gridScrolls: true, gridBounded: true, cell: [32, 32], fixedUnchanged: true });
+		assert.deepStrictEqual(result, { panelScrollTop: 0, panelScrolls: false, gridScrolls: true, gridBounded: true, cell: [32, 32], fixedUnchanged: true });
 	});
 
 	test('the icon flyout keeps its layout while the search changes and after an emoji is applied', () => {
@@ -1288,6 +1288,36 @@ suite('AppearanceCustomization', () => {
 		}
 
 		for (const entry of ['flyout', 'standalone'] as const) {
+			test(`a short ${entry} can scroll to the color picker and return to the presets`, () => {
+				const { controller, options, openMenu, panel, query, colorRow, more } = combined();
+				const menu = entry === 'flyout' ? openMenu() : undefined;
+				if (menu) {
+					menu.trigger(0);
+				} else {
+					controller.show(options);
+				}
+				click(more('color')!);
+				const element = panel()!;
+				element.style.maxHeight = '180px';
+				const constrained = {
+					bounded: element.getBoundingClientRect().height <= 180,
+					overflows: element.scrollHeight > element.clientHeight,
+					scrollable: ['auto', 'scroll'].includes(dom.getWindow(element).getComputedStyle(element).overflowY),
+				};
+				element.scrollTop = element.scrollHeight;
+				const bottomVisible = query('.colorpicker-body')!.getBoundingClientRect().bottom <= element.getBoundingClientRect().top + element.clientTop + element.clientHeight + 1;
+				colorRow()[0].focus();
+				press(colorRow()[0], 'Home', 36);
+				const presetVisible = colorRow()[0].getBoundingClientRect().top >= element.getBoundingClientRect().top;
+				element.style.maxHeight = '';
+				const unconstrainedScrolls = element.scrollHeight > element.clientHeight + 1;
+				menu?.dispose();
+				assert.deepStrictEqual({ constrained, bottomVisible, presetVisible, unconstrainedScrolls }, {
+					constrained: { bounded: true, overflows: true, scrollable: true },
+					bottomVisible: true, presetVisible: true, unconstrainedScrolls: false,
+				});
+			});
+
 			test(`a narrow ${entry} keeps presets separate and reveals both ends with the keyboard`, () => {
 				const { controller, options, openMenu, panel, colorRow, iconRow } = combined();
 				const menu = entry === 'flyout' ? openMenu() : undefined;
