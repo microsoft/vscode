@@ -3150,6 +3150,19 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('issue #347836: adds a local marketplace given as a file URI by its path', async () => {
+		const client = new TestCopilotClient([]);
+		const folder = URI.file(isWindows ? 'C:\\work\\my-marketplace' : '/work/my-marketplace');
+		client.pluginMarketplaces = [{ name: 'marketplace', source: folder.fsPath, isDefault: false, managed: false, available: true }];
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+
+		await agent.addPluginMarketplace(undefined, folder.toString());
+		await agent.addPluginMarketplace(undefined, folder.fsPath);
+
+		assert.deepStrictEqual(client.pluginMarketplaceAddRequests, [{ source: folder.fsPath }, { source: folder.fsPath }]);
+	});
+
 	for (const source of [
 		{ source: 'github', repo: 'owner/repository', ref: 'feature/beta' },
 		{ source: 'git', url: 'https://example.com/marketplace.git', ref: 'release/v1' },
