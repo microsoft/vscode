@@ -11,18 +11,24 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IMenuItem, isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IRemoteTunnelService, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IAgentSession, IMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
 import { IChatResponseViewModel } from '../../../chat/common/model/chatViewModel.js';
-import { OPEN_SESSION_ON_MOBILE_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
+import { getLocalSessionWebLink, OPEN_SESSION_ON_MOBILE_COMMAND_ID, OPEN_SESSION_ON_WEB_COMMAND_ID, resolveOpenOnTarget } from '../../browser/openOn/sessionOpenOn.contribution.js';
 import { Menus, SessionHeaderMenus } from '../../browser/menus.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
-import { getAgentsWebSessionLink, parseAgentsWebSessionLink } from '../../common/agentsWebLink.js';
+import { getAgentsWebLink, parseAgentsWebLink } from '../../common/agentsWebLink.js';
 
 suite('Continue on', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const taskResource = cloudSandboxTaskResource('task-1');
 
@@ -108,58 +114,79 @@ suite('Continue on', () => {
 		});
 	});
 
-	test('links a cloud task on vscode.dev and on GitHub Mobile, and reads the vscode.dev link back', () => {
-		const stable = getAgentsWebSessionLink(taskResource, 'stable');
-		const insider = getAgentsWebSessionLink(taskResource, 'insider');
-		const link = (session: string) => `?session=${encodeURIComponent(session)}`;
+	test('links cloud tasks, GitHub environments and tunnels on vscode.dev, reads the links back from the page path, and links tasks on GitHub Mobile', () => {
+		const links = {
+			cloud: getAgentsWebLink({ kind: 'cloud' }, 'stable'),
+			cloudTask: getAgentsWebLink({ kind: 'cloud', taskId: 'task-1' }, 'insider'),
+			environment: getAgentsWebLink({ kind: 'env', environmentId: 'env-1' }, 'stable'),
+			environmentSession: getAgentsWebLink({ kind: 'env', environmentId: 'env-1', sessionId: 'session-1' }, 'stable'),
+			tunnelSession: getAgentsWebLink({ kind: 'tunnel', tunnel: 'my-desktop', sessionId: 'session-1' }, 'stable'),
+		};
 
 		assert.deepStrictEqual({
-			stable,
-			insider,
+			links,
+			parsed: Object.values(links).map(link => parseAgentsWebLink(new URL(link).pathname)),
+			// agents.vscode.dev serves the Agents web app at its root.
+			atRoot: parseAgentsWebLink('/tunnel/my-desktop/'),
+			encoded: parseAgentsWebLink('/agents/env/env%2D1'),
+			invalid: ['/', '/agents', '/agents/', '/agents/cloud/task-1/other', '/agents/env', '/agents/tunnel/a/b/c', '/agents/other/x', '/github/tunnel/x', '/agents/tunnel/a%2Fb', '/agents/tunnel/%E0%A4%A'].map(parseAgentsWebLink),
 			mobile: cloudSandboxTaskMobileUrl(cloudSandboxTaskWebUrl('task-1')).toString(true),
-			parsed: parseAgentsWebSessionLink(new URL(stable).search)?.toString(),
-			withQuery: parseAgentsWebSessionLink(link('cloud-sandbox-task:/task-1?x=1#chat'))?.toString(),
-			otherScheme: parseAgentsWebSessionLink(link('file:///etc/passwd')),
-			nestedPath: parseAgentsWebSessionLink(link('cloud-sandbox-task:/task-1/other')),
-			invalid: parseAgentsWebSessionLink(link('not a uri')),
-			missing: parseAgentsWebSessionLink('?other=1'),
+			mobileEnvironmentSession: cloudSandboxTaskMobileUrl(environmentSessionTaskWebUrl({ taskId: 'task-1', sessionId: 'mc-session-1' })).toString(true),
 		}, {
-			stable: 'https://vscode.dev/agents?session=cloud-sandbox-task%3A%2Ftask-1',
-			insider: 'https://insiders.vscode.dev/agents?session=cloud-sandbox-task%3A%2Ftask-1',
+			links: {
+				cloud: 'https://vscode.dev/agents/cloud',
+				cloudTask: 'https://insiders.vscode.dev/agents/cloud/task-1',
+				environment: 'https://vscode.dev/agents/env/env-1',
+				environmentSession: 'https://vscode.dev/agents/env/env-1/session-1',
+				tunnelSession: 'https://vscode.dev/agents/tunnel/my-desktop/session-1',
+			},
+			parsed: [
+				{ kind: 'cloud' },
+				{ kind: 'cloud', taskId: 'task-1' },
+				{ kind: 'env', environmentId: 'env-1' },
+				{ kind: 'env', environmentId: 'env-1', sessionId: 'session-1' },
+				{ kind: 'tunnel', tunnel: 'my-desktop', sessionId: 'session-1' },
+			],
+			atRoot: { kind: 'tunnel', tunnel: 'my-desktop' },
+			encoded: { kind: 'env', environmentId: 'env-1' },
+			invalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
 			mobile: 'https://github.com/copilot/tasks/task-1?source=vscode',
-			parsed: 'cloud-sandbox-task:/task-1',
-			withQuery: 'cloud-sandbox-task:/task-1',
-			otherScheme: undefined,
-			nestedPath: undefined,
-			invalid: undefined,
-			missing: undefined,
+			mobileEnvironmentSession: 'https://github.com/copilot/tasks/task-1?session_id=mc-session-1&source=vscode',
 		});
 	});
 
-	test('links a session of this computer on vscode.dev through its GitHub environment, and on GitHub Mobile through its task', () => {
+	test('links a session of this computer through its GitHub environment or, while it is shared through a dev tunnel instead, that tunnel', async () => {
 		const localResource = URI.parse('agent-host-copilotcli:/session-1');
-		const web = getAgentsWebSessionLink(localResource, 'stable', 'env-1');
-		const link = (session: string, environment: string) => `?session=${encodeURIComponent(session)}&environment=${encodeURIComponent(environment)}`;
+		const link = async (sharing: 'disabled' | 'enabled', tunnel: TunnelStatus, resource = localResource) => {
+			const log: string[] = [];
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({
+				resolveSessionResourceIdentity: candidate => candidate.scheme.startsWith('agent-host-') ? { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession: URI.from({ scheme: 'ahp-session', path: candidate.path }) } : undefined,
+			}));
+			instantiationService.stub(IMissionControlSharingService, upcastPartial<IMissionControlSharingService>({ state: constObservable(sharing) }));
+			instantiationService.stub(IRemoteTunnelService, upcastPartial<IRemoteTunnelService>({ getTunnelStatus: async () => tunnel }));
+			instantiationService.stub(IAgentHostService, upcastPartial<IAgentHostService>({ getMissionControlEnvironmentId: async () => 'env-1' }));
+			instantiationService.stub(ICommandService, upcastPartial<ICommandService>({
+				executeCommand: async <R>(id: string) => {
+					log.push(`run ${id}`);
+					return false as R;
+				},
+			}));
+			const target = await instantiationService.invokeFunction(accessor => getLocalSessionWebLink(accessor, resource));
+			return [...log, target && getAgentsWebLink(target, 'stable')];
+		};
+		const hostedTunnel = TunnelStates.connected({ tunnelName: 'my-desktop', isAttached: false }, false);
 
 		assert.deepStrictEqual({
-			web,
-			mobile: cloudSandboxTaskMobileUrl(environmentSessionTaskWebUrl({ taskId: 'task-1', sessionId: 'mc-session-1' })).toString(true),
-			// The session as the web app's connection to the environment lists it.
-			parsed: parseAgentsWebSessionLink(new URL(web).search)?.toString(),
-			remoteSession: parseAgentsWebSessionLink(link('remote-host-copilotcli:/session-1', 'env-1')),
-			cloudTask: parseAgentsWebSessionLink(link('cloud-sandbox-task:/task-1', 'env-1')),
-			nestedPath: parseAgentsWebSessionLink(link('agent-host-copilotcli:/session-1/other', 'env-1')),
-			withFragment: parseAgentsWebSessionLink(link('agent-host-copilotcli:/session-1#chat', 'env-1')),
-			invalidEnvironment: parseAgentsWebSessionLink(link('agent-host-copilotcli:/session-1', 'env/1')),
+			environment: await link('enabled', hostedTunnel),
+			tunnel: await link('disabled', hostedTunnel),
+			notShared: await link('disabled', TunnelStates.disconnected()),
+			remoteSession: await link('enabled', hostedTunnel, URI.parse('remote-host-copilotcli:/session-1')),
 		}, {
-			web: 'https://vscode.dev/agents?session=agent-host-copilotcli%3A%2Fsession-1&environment=env-1',
-			mobile: 'https://github.com/copilot/tasks/task-1?session_id=mc-session-1&source=vscode',
-			parsed: 'remote-cloudsandbox__env-1-copilotcli:/session-1',
-			remoteSession: undefined,
-			cloudTask: undefined,
-			nestedPath: undefined,
-			withFragment: undefined,
-			invalidEnvironment: undefined,
+			environment: ['https://vscode.dev/agents/env/env-1/session-1'],
+			tunnel: ['https://vscode.dev/agents/tunnel/my-desktop/session-1'],
+			notShared: ['run sessions.shareThisComputerAsGitHubEnvironment', undefined],
+			remoteSession: [undefined],
 		});
 	});
 });

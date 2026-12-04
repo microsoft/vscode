@@ -10,6 +10,7 @@ import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService, LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { AgentSession } from '../../../../../platform/agentHost/common/agent.js';
 import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AgentHostOpenOnWebAndMobileSettingId, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, getCloudSandboxTaskId, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
@@ -23,6 +24,7 @@ import { IInstantiationService, ServicesAccessor } from '../../../../../platform
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { IRemoteTunnelService } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ActiveEditorContext, IsPhoneLayoutContext, RemoteNameContext, ResourceContextKey } from '../../../../common/contextkeys.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { isMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
@@ -32,7 +34,7 @@ import { ChatEditorInput } from '../../../chat/browser/widgetHosts/editor/chatEd
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { isResponseVM } from '../../../chat/common/model/chatViewModel.js';
 import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
-import { getAgentsWebSessionLink } from '../../common/agentsWebLink.js';
+import { getAgentsWebLink, type AgentsWebLinkTarget } from '../../common/agentsWebLink.js';
 import { SessionHasWebUrlContext, SessionIsCreatedContext, SessionItemIsMultiSelectionContext, SessionProviderIdContext } from '../../common/contextkeys.js';
 import { SHARE_THIS_COMPUTER_COMMAND_ID } from '../../common/sessionCommands.js';
 import { Menus, SessionHeaderMenus } from '../menus.js';
@@ -63,7 +65,7 @@ export type IOpenOnTarget = {
 	/** The session's GitHub task page, which GitHub Mobile opens in the app. */
 	readonly webUrl: URI;
 } | {
-	/** A session of this computer's agent host, continued through this computer shared as a GitHub environment. */
+	/** A session of this computer's agent host, continued through this computer shared as a GitHub environment or a dev tunnel. */
 	readonly kind: 'local';
 	/** The session's resource, such as `agent-host-copilotcli:/<id>`. */
 	readonly sessionResource: URI;
@@ -127,26 +129,52 @@ function resolveTarget(accessor: ServicesAccessor, arg: unknown): IOpenOnTarget 
 }
 
 /**
- * The GitHub environment of this computer, after asking to share it as one if it isn't yet, or `undefined` if it isn't
- * shared. `justShared` tells whether its sessions may not have reached GitHub yet.
+ * Returns what gets the GitHub environment of this computer, after asking to share it as one if it isn't yet, or
+ * `undefined` if it isn't shared. `justShared` tells whether its sessions may not have reached GitHub yet.
  */
-async function getSharedEnvironment(accessor: ServicesAccessor): Promise<{ readonly environmentId: string; readonly justShared: boolean } | undefined> {
+function sharedEnvironmentResolver(accessor: ServicesAccessor): () => Promise<{ readonly environmentId: string; readonly justShared: boolean } | undefined> {
 	const agentHostService = accessor.get(IAgentHostService);
 	const sharingService = accessor.get(IMissionControlSharingService);
 	const commandService = accessor.get(ICommandService);
-	const justShared = sharingService.state.get() !== 'enabled';
-	if (justShared && !await commandService.executeCommand<boolean>(SHARE_THIS_COMPUTER_COMMAND_ID)) {
+	return async () => {
+		const justShared = sharingService.state.get() !== 'enabled';
+		if (justShared && !await commandService.executeCommand<boolean>(SHARE_THIS_COMPUTER_COMMAND_ID)) {
+			return undefined;
+		}
+		// The agent host knows its current registration, also right after sharing, when inventories may still name a previous one.
+		for (let attempt = 0; attempt < 20 && sharingService.state.get() === 'enabled'; attempt++) {
+			const environmentId = await agentHostService.getMissionControlEnvironmentId?.();
+			if (environmentId) {
+				return { environmentId, justShared };
+			}
+			await timeout(500);
+		}
+		return undefined;
+	};
+}
+
+/**
+ * The Agents web link to a session of this computer's agent host: through this computer's GitHub environment or, while
+ * this computer is shared through a dev tunnel instead, through that tunnel. Asks to share this computer as a GitHub
+ * environment if it is shared neither way.
+ */
+export async function getLocalSessionWebLink(accessor: ServicesAccessor, sessionResource: URI): Promise<AgentsWebLinkTarget | undefined> {
+	const identity = accessor.get(IAgentHostConnectionsService).resolveSessionResourceIdentity(sessionResource);
+	if (identity?.connectionAuthority !== AMBIENT_AGENT_HOST_AUTHORITY) {
 		return undefined;
 	}
-	// The agent host knows its current registration, also right after sharing, when inventories may still name a previous one.
-	for (let attempt = 0; attempt < 20 && sharingService.state.get() === 'enabled'; attempt++) {
-		const environmentId = await agentHostService.getMissionControlEnvironmentId?.();
-		if (environmentId) {
-			return { environmentId, justShared };
+	const sessionId = AgentSession.id(identity.backendSession);
+	const sharingService = accessor.get(IMissionControlSharingService);
+	const remoteTunnelService = accessor.get(IRemoteTunnelService);
+	const getSharedEnvironment = sharedEnvironmentResolver(accessor);
+	if (sharingService.state.get() === 'disabled') {
+		const tunnelStatus = await remoteTunnelService.getTunnelStatus();
+		if (tunnelStatus.type === 'connected') {
+			return { kind: 'tunnel', tunnel: tunnelStatus.info.tunnelName, sessionId };
 		}
-		await timeout(500);
 	}
-	return undefined;
+	const environment = await getSharedEnvironment();
+	return environment && { kind: 'env', environmentId: environment.environmentId, sessionId };
 }
 
 // The sessions list disables single-session actions for a multi-selection; its key is set only for its rows.
@@ -192,13 +220,11 @@ registerAction2(class OpenSessionOnWebAction extends Action2 {
 		}
 		const openerService = accessor.get(IOpenerService);
 		const quality = accessor.get(IProductService).quality;
-		if (target.kind === 'cloud') {
-			await openerService.open(getAgentsWebSessionLink(target.sessionResource, quality), { openExternal: true });
-			return;
-		}
-		const environment = await getSharedEnvironment(accessor);
-		if (environment) {
-			await openerService.open(getAgentsWebSessionLink(target.sessionResource, quality, environment.environmentId), { openExternal: true });
+		const link = target.kind === 'cloud'
+			? { kind: 'cloud' as const, taskId: getCloudSandboxTaskId(target.sessionResource) }
+			: await getLocalSessionWebLink(accessor, target.sessionResource);
+		if (link) {
+			await openerService.open(getAgentsWebLink(link, quality), { openExternal: true });
 		}
 	}
 });
@@ -240,7 +266,8 @@ registerAction2(class OpenSessionOnMobileAction extends Action2 {
 			const apiService = accessor.get(ICloudSandboxApiService);
 			const notificationService = accessor.get(INotificationService);
 			const identity = connectionsService.resolveSessionResourceIdentity(target.sessionResource);
-			const environment = identity?.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY ? await getSharedEnvironment(accessor) : undefined;
+			const getSharedEnvironment = sharedEnvironmentResolver(accessor);
+			const environment = identity?.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY ? await getSharedEnvironment() : undefined;
 			if (!identity || !environment) {
 				return;
 			}
