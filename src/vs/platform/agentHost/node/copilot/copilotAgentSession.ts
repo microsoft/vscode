@@ -6,7 +6,8 @@
 import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
-import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, NextActionPredictionOptions, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
+import { nextActionPredictionChangedData, nextActionPredictionRpc, type NextActionPredictionChangedData, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
 import { attributePermissionResult, isPermissionDeniedKind, permissionResultToConfirmKind } from './copilotPermissionAttribution.js';
 import { attributePromptResult } from './copilotPromptAttribution.js';
 import { McpSkillCacheWriter } from '../shared/mcpSkillCache.js';
@@ -2246,7 +2247,7 @@ export class CopilotAgentSession extends Disposable {
 	private _nextActionPredictionApplied: NextActionPredictionOptions | undefined;
 	private _nextActionPredictionSync: Promise<void> = Promise.resolve();
 	/** What the runtime published while the SDK session launched, before its bridge listened: a resume's restored offers. */
-	private _launchedNextActionPredictionChange: SessionEventPayload<'next_action_prediction.changed'>['data'] | undefined;
+	private _launchedNextActionPredictionChange: NextActionPredictionChangedData | undefined;
 	/** Session error reports deferred while this session is an unclaimed pre-warmed session. */
 	private _heldSessionErrorReports: (() => void)[] | undefined;
 	/** BYOK providers and models registered on {@link _wrapper}; seeded at launch and grown by {@link syncByokModels}. */
@@ -6884,8 +6885,9 @@ export class CopilotAgentSession extends Disposable {
 					if (this._launchMcpRestartObserver === launch && event.type === 'session.mcp_server_status_changed') {
 						this._observeMcpRestart(event.data.serverName, event.data.status);
 					}
-					if (this._launchMcpRestartObserver === launch && event.type === 'next_action_prediction.changed') {
-						this._launchedNextActionPredictionChange = event.data;
+					const nextActionPredictionChange = nextActionPredictionChangedData(event);
+					if (this._launchMcpRestartObserver === launch && nextActionPredictionChange) {
+						this._launchedNextActionPredictionChange = nextActionPredictionChange;
 					}
 					this._recordSdkTiming(event);
 					this._onSessionEvent?.(event);
@@ -8737,7 +8739,9 @@ export class CopilotAgentSession extends Disposable {
 		// What this launch asked for (what the user set, CLIENTS.md 3.1); a setting changed while it launched, or options the
 		// runtime didn't take, are applied below.
 		this._nextActionPredictionApplied = wrapper.launchNextActionPrediction;
-		if (!this._nextActionPredictionHub) {
+		// A published SDK without the contract has no Next Action Prediction: it stays dormant.
+		const rpc = nextActionPredictionRpc(wrapper.session);
+		if (!this._nextActionPredictionHub || !rpc) {
 			return;
 		}
 		// The runtime answers a question it said it would itself (CLIENTS.md 4.2): close the question with its answer.
@@ -8746,7 +8750,7 @@ export class CopilotAgentSession extends Disposable {
 		this._wrapperDisposables.add(wrapper.onElicitationCompleted(e => this._onRuntimeAnsweredElicitation(e.requestId, e.action, e.content)));
 		const bridge = this._wrapperDisposables.add(new CopilotNextActionPredictionBridge(
 			this._chatChannelUri,
-			wrapper.session,
+			{ rpc },
 			wrapper.onNextActionPredictionChanged,
 			this._nextActionPredictionOptionsNow().enabled === true,
 			this._logService,

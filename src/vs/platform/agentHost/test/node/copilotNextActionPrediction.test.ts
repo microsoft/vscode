@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { NextActionPredictionChangedData, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '../../node/copilot/copilotNextActionPredictionContract.js';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';

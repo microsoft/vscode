@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, ElicitationCompletedData, NamedProviderConfig, NextActionPredictionChangedData, NextActionPredictionOptions, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType, UserInputCompletedData } from '@microsoft/copilot-sdk';
+import type { CopilotSession, ElicitationCompletedData, NamedProviderConfig, ProviderModelConfig, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionEventType, UserInputCompletedData } from '@microsoft/copilot-sdk';
+import { NextActionPredictionChangedEventType, nextActionPredictionChangedData, type NextActionPredictionChangedData, type NextActionPredictionOptions } from './copilotNextActionPredictionContract.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -551,7 +552,8 @@ export class CopilotSessionWrapper extends Disposable {
 	private _onNextActionPredictionChanged: Event<NextActionPredictionChangedData> | undefined;
 	/** The runtime's Next Action Prediction snapshots (ephemeral, never replayed). */
 	get onNextActionPredictionChanged(): Event<NextActionPredictionChangedData> {
-		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent('next_action_prediction.changed'), e => e.data);
+		// Published SDKs don't type the event (see copilotNextActionPredictionContract.ts); their sessions never fire it.
+		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent(NextActionPredictionChangedEventType as SessionEventType), e => nextActionPredictionChangedData(e)!);
 	}
 
 	private _onQuestionRequested: Event<{ readonly requestId: string; readonly toolCallId?: string }> | undefined;

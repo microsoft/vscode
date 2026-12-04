@@ -3,7 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CopilotClient, type CopilotClientOptions, type CopilotSession, type CreateSessionOptions, type MessageOptions, type NextActionPredictionOptions, type ResumeSessionOptions, type SessionEvent } from '@microsoft/copilot-sdk';
+import { CopilotClient, type CopilotClientOptions, type CopilotSession, type CreateSessionOptions, type MessageOptions, type ResumeSessionOptions, type SessionEvent } from '@microsoft/copilot-sdk';
+import { nextActionPredictionChangedData, type INextActionPredictionSessionRpc, type NextActionPredictionOptions } from '../../node/copilot/copilotNextActionPredictionContract.js';
 import assert from 'assert';
 import { execFileSync } from 'child_process';
 import { existsSync, readdirSync, readFileSync } from 'fs';
@@ -126,7 +127,7 @@ class RuntimeObserver {
 		const asked: NextActionPredictionOptions[] = [];
 		this.opened.push({
 			kind, sessionId: session.sessionId, asked, session, events,
-			otherClient: { updateOptions: nextActionPrediction => update({ execution: { nextActionPrediction } }) },
+			otherClient: { updateOptions: nextActionPrediction => (update as INextActionPredictionSessionRpc['options']['update'])({ execution: { nextActionPrediction } }) },
 		});
 		const record = (target: Record<string, unknown>, key: string, method: string) => {
 			const original = target[key] as (params?: Record<string, unknown>) => Promise<unknown>;
@@ -149,7 +150,7 @@ class RuntimeObserver {
 				}
 			};
 		};
-		const nap = session.rpc.nextActionPrediction as unknown as Record<string, unknown>;
+		const nap = (session.rpc as unknown as INextActionPredictionSessionRpc).nextActionPrediction as unknown as Record<string, unknown>;
 		for (const key of Object.keys(nap)) {
 			record(nap, key, `nextActionPrediction.${key}`);
 		}
@@ -178,8 +179,7 @@ class RuntimeObserver {
 
 	changes(sessionId: string): { epoch: number; revision: number; suggestions: { id: string; kind: string; text: string; trigger: string; applied?: boolean }[] }[] {
 		return this.opened.filter(o => o.sessionId === sessionId).flatMap(o => o.events)
-			.filter(e => e.type === 'next_action_prediction.changed')
-			.map(e => e.data as { epoch: number; revision: number; suggestions: { id: string; kind: string; text: string; trigger: string; applied?: boolean }[] });
+			.flatMap(e => nextActionPredictionChangedData(e) ?? []);
 	}
 
 	/** One line per call, for a failure's message: method, outcome and the keys it sent. */
@@ -699,7 +699,7 @@ class LiveHost {
 			const diagnostics = JSON.stringify({ requested: requested.map(e => e.data), completed: completed.map(e => e.data) }).slice(0, 4000);
 			assert.ok(requested.length > 0, `The agent asked a question: ${diagnostics}`);
 			// NAP's own event listed each question, by its tool call, before it was asked.
-			const promised = new Set(events.flatMap(e => e.type === 'next_action_prediction.changed' ? (e.data as { pendingAutoAnswer?: string[] }).pendingAutoAnswer ?? [] : []));
+			const promised = new Set(events.flatMap(e => nextActionPredictionChangedData(e)?.pendingAutoAnswer ?? []));
 			assert.ok(requested.every(e => promised.has((e.data as { toolCallId?: string }).toolCallId ?? '')), `The runtime said it answers the question: ${diagnostics}`);
 
 			// VS Code's autopilot didn't answer it: the host closed its question with the runtime's answer, labeled the assistant's.

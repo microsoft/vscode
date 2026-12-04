@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { INextActionPredictionSessionRpc, NextActionPredictionChangedData, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from './copilotNextActionPredictionContract.js';
 import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
 import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
@@ -22,14 +22,9 @@ import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPrediction
 // request ids to the host's, and forwards what the host's clients report; the hub routes the clients' calls
 // to the bridges by chat.
 
-type NextActionPredictionRpc = CopilotSession['rpc']['nextActionPrediction'];
-
 /** The parts of an SDK session the bridge uses. */
 export interface ICopilotNextActionPredictionSession {
-	readonly rpc: {
-		readonly nextActionPrediction: Pick<NextActionPredictionRpc, 'reportInteraction' | 'updateInput' | 'reportSessions'>;
-		readonly options: Pick<CopilotSession['rpc']['options'], 'update'>;
-	};
+	readonly rpc: INextActionPredictionSessionRpc;
 }
 
 /** A root `user.message` that is a steer Next Action Prediction applied: never the user's own message. */

@@ -478,6 +478,7 @@ suite('CopilotSessionLauncher agent catalog readiness', () => {
 						return new class extends mock<CopilotSession['rpc']>() {
 							override readonly agent = agent;
 							override readonly options = options;
+							readonly nextActionPrediction = { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } };
 						};
 					}
 					override readonly on: CopilotSession['on'] = () => () => { };
@@ -730,6 +731,8 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 			disconnect: async () => { disconnected = true; },
 			rpc: {
 				agent: emptyAgentCatalog,
+				// The Next Action Prediction RPCs of an SDK with the contract (see copilotNextActionPredictionContract.ts).
+				nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } },
 				commands: {
 					invoke: async ({ input }: { input: string }) => {
 						commands.push(input);
@@ -738,8 +741,9 @@ suite('CopilotSessionLauncher sandbox policy', () => {
 				},
 				options: {
 					update: async (params: Parameters<CopilotSession['rpc']['options']['update']>[0]) => {
-						if (params.execution?.nextActionPrediction) {
-							nextActionPrediction.push(params.execution.nextActionPrediction);
+						const requested = (params.execution as { nextActionPrediction?: unknown } | undefined)?.nextActionPrediction;
+						if (requested) {
+							nextActionPrediction.push(requested);
 							return { success: true };
 						}
 						const options = { sandboxConfig: params.permissions?.sandbox };
@@ -3988,7 +3992,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 			sessionId: 'session-1',
 			on: () => () => { },
 			disconnect: async () => { },
-			rpc: { agent: emptyAgentCatalog, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
+			rpc: { agent: emptyAgentCatalog, nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } }, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
 		} as unknown as CopilotSession;
 		const launcher = createTestLauncher();
 		const plan: CopilotSessionLaunchPlan = {
@@ -4052,7 +4056,7 @@ suite('CopilotSessionLauncher GPT-5.6 customizations', () => {
 				sessionId: 'session-1',
 				on: () => () => { },
 				disconnect: async () => { },
-				rpc: { agent: emptyAgentCatalog, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
+				rpc: { agent: emptyAgentCatalog, nextActionPrediction: { reportInteraction: async () => { }, updateInput: async () => { }, reportSessions: async () => { } }, options: { update: async (options: unknown) => { updates.push(options); return { success: true }; } } },
 			} as unknown as CopilotSession;
 			const launcher = createTestLauncher();
 			const model: ModelSelection = { id: 'gpt-5.6-sol', config: {} };

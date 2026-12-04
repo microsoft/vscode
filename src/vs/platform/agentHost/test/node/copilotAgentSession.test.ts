@@ -107,6 +107,7 @@ import { GENERATED_IMAGE_PRESENTATION_CONTEXT } from '../../node/copilot/copilot
 import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
 import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
+import { NextActionPredictionChangedEventType, type NextActionPredictionChangedData } from '../../node/copilot/copilotNextActionPredictionContract.js';
 import { isAnsweredByNextActionPrediction, isNextActionPredictionAutoAnswer } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
@@ -568,6 +569,12 @@ class MockCopilotSession {
 		managedSettings: {
 			get: async () => (await createUnmanagedCopilotSettings().resolve({})).resolved,
 		},
+		// The Next Action Prediction RPCs of an SDK with the contract (see copilotNextActionPredictionContract.ts).
+		nextActionPrediction: {
+			reportInteraction: async () => { },
+			updateInput: async () => { },
+			reportSessions: async () => { },
+		} as unknown,
 		name: {
 			get: async () => {
 				await this.nameGetGate;
@@ -2172,6 +2179,11 @@ function createTestShellManager(disposables: DisposableStore, workingDirectory: 
 		dispose: () => { },
 	} as unknown as ShellManager;
 	return { shellManager, preflightCalls: () => preflightCalls, setCalls };
+}
+
+/** Fires the runtime's `next_action_prediction.changed`, which published SDKs don't type (see copilotNextActionPredictionContract.ts). */
+function fireNextActionPredictionChanged(session: MockCopilotSession, data: NextActionPredictionChangedData): void {
+	session.fire(NextActionPredictionChangedEventType as SessionEventType, data as never);
 }
 
 suite('CopilotAgentSession', () => {
@@ -19978,9 +19990,9 @@ Use the attached image as context.
 			await createAgentSession(disposables, {
 				nextActionPrediction: hub,
 				duringLaunch: runtime => runtime.onSessionEvent?.({
-					type: 'next_action_prediction.changed', id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
-					data: { epoch: 2, revision: 1, cause: 'suggested', suggestionId: 'restored', suggestions: [reply] },
-				}),
+					type: NextActionPredictionChangedEventType, id: 'nap-1', timestamp: new Date(0).toISOString(), parentId: null, ephemeral: true,
+					data: { epoch: 2, revision: 1, cause: 'suggested', suggestionId: 'restored', suggestions: [reply] } satisfies NextActionPredictionChangedData,
+				} as unknown as SessionEvent),
 			});
 			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
 		});
@@ -20015,7 +20027,7 @@ Use the attached image as context.
 					const update = value.rpc.options.update;
 					value.rpc.options.update = async params => {
 						if (params.execution) {
-							updates.push(params.execution.nextActionPrediction);
+							updates.push((params.execution as { nextActionPrediction?: unknown }).nextActionPrediction);
 						}
 						return update(params);
 					};
@@ -31555,7 +31567,7 @@ Use the attached image as context.
 			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
 			session.resetTurnState('turn-marked');
 			// NAP's event lists the questions the runtime answers, by tool call, before they are asked.
-			mockSession.fire('next_action_prediction.changed', { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1', 'call-2'], autoAnswerTimeoutMs: 60_000 });
+			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1', 'call-2'], autoAnswerTimeoutMs: 60_000 });
 
 			const unmarked = runtime.handleUserInputRequest({ question: 'Unmarked?', requestId: 'rt-0' }, { sessionId: 'test-session-1' });
 			mockSession.fire('user_input.requested', { requestId: 'rt-0', toolCallId: 'call-0', question: 'Unmarked?' });
@@ -31588,7 +31600,7 @@ Use the attached image as context.
 		test('a question the runtime answered is labeled the assistant\'s, and one still waiting at its deadline is answered as autopilot answers', async () => {
 			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
 			session.resetTurnState('turn-marked');
-			mockSession.fire('next_action_prediction.changed', { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 60_000 });
+			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 60_000 });
 			const answered = runtime.handleUserInputRequest({ question: 'Which color?', requestId: 'rt-1' }, { sessionId: 'test-session-1' });
 			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
 			await timeout(0);
@@ -31598,7 +31610,7 @@ Use the attached image as context.
 			assert.deepStrictEqual(relabeled, [false, true]);
 
 			signals.length = 0;
-			mockSession.fire('next_action_prediction.changed', { epoch: 1, revision: 2, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-2'], autoAnswerTimeoutMs: 10 });
+			fireNextActionPredictionChanged(mockSession, { epoch: 1, revision: 2, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-2'], autoAnswerTimeoutMs: 10 });
 			const waiting = runtime.handleUserInputRequest({ question: 'Which size?', requestId: 'rt-2' }, { sessionId: 'test-session-1' });
 			mockSession.fire('user_input.requested', { requestId: 'rt-2', toolCallId: 'call-2', question: 'Which size?' });
 			assert.deepStrictEqual(await waiting, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
