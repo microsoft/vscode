@@ -7,7 +7,7 @@ import { readFile } from 'fs/promises';
 import { isEqual } from '../../../base/common/extpath.js';
 import { basename, dirname, join, resolve } from '../../../base/common/path.js';
 import { isLinux } from '../../../base/common/platform.js';
-import { parse as parseYaml } from '../../../base/common/yaml.js';
+import { parse as parseYaml, YamlParseError } from '../../../base/common/yaml.js';
 import { discoverComposeFiles } from './devContainerSandbox.js';
 
 export const composeProjectLabel = 'com.docker.compose.project';
@@ -46,8 +46,14 @@ function toComposeProjectName(name: string): string {
 
 /** Reads the top-level name of a Compose file or configuration. */
 function getComposeName(source: string): string | undefined {
+	// Avoids parsing the whole document when it has a plain `name:` line, since the parser lacks, e.g., anchors and tags.
 	const line = /^name:[^\r\n]*/m.exec(source)?.[0];
-	const node = line !== undefined ? parseYaml(line) : undefined;
+	const errors: YamlParseError[] = [];
+	const node = parseYaml(line ?? source, errors);
+	if (line === undefined && errors.length) {
+		// Like the CLI, ignore documents it cannot parse.
+		return undefined;
+	}
 	const value = node?.type === 'map' ? node.properties.find(property => property.key.value === 'name')?.value : undefined;
 	return value?.type === 'scalar' && value.value ? value.value : undefined;
 }

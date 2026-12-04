@@ -875,9 +875,19 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			const engine = this._getConnectionEngine(connectionId);
 			const { idLabels, states: folderStates } = await this._getFolderContainerStates(folderContainer, engine, token);
 			let states = folderStates;
+			let composeLookupError: unknown;
 			if (!states.length && content.configuration.dockerComposeFile !== undefined) {
-				reason = 'composeContainer';
-				states = await this._listComposeContainerStates(workspaceFolder, output, engine, token);
+				try {
+					states = await this._listComposeContainerStates(workspaceFolder, output, engine, token);
+				} catch (error) {
+					if (isCancellationError(error) || token.isCancellationRequested) {
+						throw error;
+					}
+					// The CLI runs `initializeCommand` first, which may create the Compose files or their env files. Without the lookup, add the mount as before.
+					composeLookupError = error;
+					this._logService.info(`${LOG_PREFIX} Cannot look up an existing Compose container, adding the user state volume`, error);
+					this._reportOutput(connectionId, `Cannot look up an existing Compose container, adding the user state volume: ${getErrorMessage(error)}\n`);
+				}
 			}
 			keepExistingFolders = states.some(isDevContainerRunning);
 			if (states.length) {
@@ -887,7 +897,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			}
 			reason = 'volume';
 			await this._ensureUserStateVolume(idLabels, token, engine);
-			this._onDidReportUserState.fire({ connectionId, stage: 'mount', outcome: 'added', target });
+			this._onDidReportUserState.fire({ connectionId, stage: 'mount', outcome: 'added', target, ...composeLookupError ? { reason: 'composeContainer', errorMessage: sanitizeDevContainerStateErrorMessage([getErrorMessage(composeLookupError)]) } : {} });
 			return { args: ['--mount', getDevContainerStateMount(idLabels, mountTarget)], keepExistingFolders };
 		} catch (error) {
 			if (isCancellationError(error) || token.isCancellationRequested) {
@@ -1607,7 +1617,8 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			return [];
 		}
 		const project = await getDevContainerComposeProjectName(workspaceFolder, configPath, dockerComposeFile, await this._resolveShellEnvironment(), async (files, envFile) => {
-			const result = await this._runDocker(['compose', ...files.flatMap(file => ['-f', file]), ...envFile ? ['--env-file', envFile] : [], '--profile', '*', 'config'], token, engine);
+			// Like the CLI, from the workspace folder. The `docker compose` plugin is Compose v2+, which supports `--profile '*'`.
+			const result = await this._runDocker(['compose', ...files.flatMap(file => ['-f', file]), ...envFile ? ['--env-file', envFile] : [], '--profile', '*', 'config'], token, engine, workspaceFolder);
 			if (result.code !== 0) {
 				throw new Error(`Cannot read the Docker Compose configuration (exit ${result.code}): ${result.stderr}`);
 			}
@@ -1858,14 +1869,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/** Runs a Docker CLI command with the engine's CLI, see {@link toWslcCommand} for WSLc. */
-	protected async _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker'): Promise<{ stdout: string; stderr: string; code: number }> {
+	protected async _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
 		const executable = await this._getEngineExecutable(engine);
 		const environment = await this._resolveShellEnvironment();
 		if (engine === 'wslc') {
 			const command = toWslcCommand(args);
-			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token));
+			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token, cwd));
 		}
-		return this._runLocalCommand(executable, args, environment, token);
+		return this._runLocalCommand(executable, args, environment, token, cwd);
 	}
 
 	private _resolveDockerExecutable(): Promise<string | undefined> {

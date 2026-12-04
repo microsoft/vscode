@@ -66,4 +66,25 @@ suite('Dev Container Compose project', () => {
 			],
 		});
 	});
+
+	test('finds a Compose file that names the project with a JSON document or a quoted key', async () => {
+		const get = (dockerComposeFile: string) => getDevContainerComposeProjectName(workspaceFolder, configPath, dockerComposeFile, {}, async () => 'name: devcontainer\nservices: {}\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'compose.json'), '{\n  "name": "devcontainer",\n  "services": { "app": { "image": "image", "name": "other" } }\n}\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'quoted.yml'), '"name": devcontainer\nservices:\n  app:\n    image: image\n');
+		// Like the CLI, ignores files it cannot parse.
+		await writeFile(join(workspaceFolder, '.devcontainer', 'invalid.yml'), '"name": devcontainer\nservices: {\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'nested.yml'), 'services:\n  app:\n    "name": devcontainer\n');
+		const defaultName = `${basename(workspaceFolder).toLowerCase()}_devcontainer`;
+		assert.deepStrictEqual({
+			json: await get('compose.json'),
+			quoted: await get('quoted.yml'),
+			invalid: await get('invalid.yml'),
+			nested: await get('nested.yml'),
+		}, {
+			json: 'devcontainer',
+			quoted: 'devcontainer',
+			invalid: defaultName,
+			nested: defaultName,
+		});
+	});
 });

@@ -146,6 +146,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	composeContainers: readonly { readonly project: string; readonly service: string; readonly state: string }[] = [];
 	/** Output of `docker compose config`. */
 	composeConfigOutput = '';
+	/** Exit code of `docker compose config`. */
+	composeConfigExitCode = 0;
+	/** Working folders of `docker compose` commands. */
+	readonly composeConfigCwds: (string | undefined)[] = [];
 	/** If set, states of existing containers by their `devcontainer.local_folder` label instead. */
 	containerStatesByFolder: ReadonlyMap<string, readonly string[]> | undefined;
 	/** Exit code of listing the states of existing containers. */
@@ -236,12 +240,15 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		return engine === 'docker' ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
 	}
 
-	protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker'): Promise<{ stdout: string; stderr: string; code: number }> {
+	protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
 		if (args[0] === 'exec' && args[1] === '--user') {
 			return this._runLocalCommand(engine, args);
 		}
 		this.dockerCommands.push([...args]);
 		this.dockerEngines.push(engine);
+		if (args[0] === 'compose') {
+			this.composeConfigCwds.push(cwd);
+		}
 		if (args[0] === 'context') {
 			if (this.dockerContextError) {
 				return Promise.reject(this.dockerContextError);
@@ -271,7 +278,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 			return Promise.resolve({ stdout: [...this.volumes.keys()].map(name => `${name}\n`).join(''), stderr: '', code: 0 });
 		}
 		if (args[0] === 'compose') {
-			return Promise.resolve({ stdout: this.composeConfigOutput, stderr: '', code: 0 });
+			return Promise.resolve({ stdout: this.composeConfigExitCode ? '' : this.composeConfigOutput, stderr: this.composeConfigExitCode ? 'env file app.env not found' : '', code: this.composeConfigExitCode });
 		}
 		if (args[0] === 'volume' && args[1] === 'inspect') {
 			return Promise.resolve({ stdout: `${JSON.stringify(this.volumes.get(args.at(-1)!) ?? null)}\n`, stderr: '', code: 0 });
@@ -1640,24 +1647,26 @@ suite('Dev Container Agent Host Main Service', () => {
 	});
 
 	test('does not add the user state mount to a Compose container that the CLI reuses by its project and service', async () => {
-		const run = async (container?: { project: string; state: string }) => {
+		const run = async (container?: { project: string; state: string }, composeConfigExitCode = 0) => {
 			const service = store.add(new TestDevContainerAgentHostMainService());
 			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: { scheme: 'file', path: '/workspace/.devcontainer/devcontainer.json' }, dockerComposeFile: 'compose.yml', service: 'app' }, mergedConfiguration: { mounts: [] } });
 			service.composeConfigOutput = 'name: project\nservices:\n  app:\n    image: image\n';
+			service.composeConfigExitCode = composeConfigExitCode;
 			service.composeContainers = container ? [{ ...container, service: 'app' }] : [];
 			// Compose containers do not get the server cache mount.
 			service.cacheMountConfigured = true;
 			// Links state when the container already has a state volume, e.g., from an earlier connection.
 			service.containerMounts = [...service.containerMounts, { Type: 'volume', Source: '/volumes/state', Destination: '/.vscode-volume', Name: `vscode-state-project-${'0'.repeat(12)}` }];
 			service.linkStateResult = { stdout: 'vscode-state:step:folders\n', code: 0 };
-			const reports: string[] = [];
-			store.add(service.onDidReportUserState(report => reports.push(`${report.stage}:${report.outcome}`)));
+			const reports: IDevContainerAgentHostUserStateReport[] = [];
+			store.add(service.onDidReportUserState(report => reports.push(report)));
 			await service.connect({ connectionId: 'compose', workspaceFolder: '/workspace', name: 'Project', persistUserState: true });
 			const link = service.localCommands.find(command => command.args[2] === 'root' && !!command.args.at(-1)?.includes('link_state'));
 			return {
-				mount: reports[0],
+				mount: `${reports[0]?.outcome}:${reports[0]?.reason}`,
 				mounted: service.userStateUpArgs?.[0] === '--mount',
 				composeConfig: service.dockerCommands.filter(args => args[0] === 'compose').map(args => [args[0], basename(args[2]), ...args.slice(3)]),
+				composeConfigCwds: service.composeConfigCwds,
 				keepExisting: /^keep_existing=(.*)$/m.exec(link?.args.at(-1) ?? '')?.[1],
 			};
 		};
@@ -1667,11 +1676,14 @@ suite('Dev Container Agent Host Main Service', () => {
 			otherProject: await run({ project: 'other', state: 'running' }),
 			exited: await run({ project: 'project', state: 'exited' }),
 			running: await run({ project: 'project', state: 'running' }),
+			// E.g., before `initializeCommand` creates an env file, which `up` runs first.
+			configFails: await run({ project: 'project', state: 'running' }, 1),
 		}, {
-			none: { mount: 'mount:added', mounted: true, composeConfig: [], keepExisting: '' },
-			otherProject: { mount: 'mount:added', mounted: true, composeConfig: config, keepExisting: '' },
-			exited: { mount: 'mount:existingContainer', mounted: false, composeConfig: config, keepExisting: '' },
-			running: { mount: 'mount:existingContainer', mounted: false, composeConfig: config, keepExisting: '1' },
+			none: { mount: 'added:undefined', mounted: true, composeConfig: [], composeConfigCwds: [], keepExisting: '' },
+			otherProject: { mount: 'added:undefined', mounted: true, composeConfig: config, composeConfigCwds: ['/workspace'], keepExisting: '' },
+			exited: { mount: 'existingContainer:undefined', mounted: false, composeConfig: config, composeConfigCwds: ['/workspace'], keepExisting: '' },
+			running: { mount: 'existingContainer:undefined', mounted: false, composeConfig: config, composeConfigCwds: ['/workspace'], keepExisting: '1' },
+			configFails: { mount: 'added:composeContainer', mounted: true, composeConfig: config, composeConfigCwds: ['/workspace'], keepExisting: '' },
 		});
 	});
 
