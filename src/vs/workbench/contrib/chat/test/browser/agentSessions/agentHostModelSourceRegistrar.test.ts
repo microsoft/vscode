@@ -913,11 +913,14 @@ suite('AgentHostModelRouterRegistrar', () => {
 		const whileInvalid = await createRouterRegistrar({ storage });
 		await whileInvalid.write('daily.model-router.yaml', 'version: 2\n');
 		await whileInvalid.start();
-		// The host still has the router from another window.
+		// The host still has the router from another window, and is connected only once the folders were read.
 		const onceGone = await createRouterRegistrar({ storage });
 		await onceGone.fileService.del(joinPath(folder, 'daily.model-router.yaml'));
 		onceGone.root.apply({ type: ActionType.RootModelSourceSet, modelSource: first.root.value.modelSources![0] });
+		onceGone.setConnected(false);
 		await onceGone.start();
+		onceGone.setConnected(true);
+		await settle();
 		// No window has read the router since it was removed.
 		const afterwards = await createRouterRegistrar({ storage });
 		await afterwards.write('daily.model-router.yaml', 'version: 2\n');
@@ -930,7 +933,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 		});
 	}));
 
-	test('a window opened while a router\'s file has errors registers the newest version any window read, and only for a file in the folders it reads', () => runWithFakedTimers({ startTime: 0 }, async () => {
+	test('a window opened while a router\'s file has errors registers the newest version any window read of the files in its folders, and leaves the others kept', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const storage = store.add(new InMemoryStorageService());
 		const invalid = 'version: 2\n';
 		const copilotFolder = joinPath(home, '.copilot', 'model-routers');
@@ -951,8 +954,15 @@ suite('AgentHostModelRouterRegistrar', () => {
 		await next.write('daily.model-router.yaml', invalid);
 		await next.write('review.model-router.yaml', routerText('Review first.'), copilotFolder);
 		await next.start();
+		// The window after it reads the first Copilot home again, where the file has errors by now.
+		const back = await createRouterRegistrar({ storage });
+		await back.write('review.model-router.yaml', invalid, copilotFolder);
+		await back.start();
 
-		assert.deepStrictEqual(next.requests(), [`register ${DAILY_ID}: Plan again.`]);
+		assert.deepStrictEqual({ next: next.requests(), back: back.requests() }, {
+			next: [`register ${DAILY_ID}: Plan again.`],
+			back: ['register vscode.model-router/copilotcli/review: Review first.', `register ${DAILY_ID}: Plan first.`],
+		});
 	}));
 
 	test('a router whose file gives it another name is removed under the old name and registered under the new one', () => runWithFakedTimers({ startTime: 0 }, async () => {

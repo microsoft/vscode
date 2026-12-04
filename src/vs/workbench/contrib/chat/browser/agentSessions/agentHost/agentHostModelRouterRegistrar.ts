@@ -39,21 +39,22 @@ const RESCAN_DELAY_MS = 200;
 /** How long a removal waits for a registration that was under way when its router was removed. */
 const LATE_REMOVAL_MS = 60_000;
 
-/** Keeps each router as a window last read it, so that a window opened while a router's file has errors still registers it. */
-const LAST_READ_STORAGE_KEY = 'chat.agentHost.modelRouters.lastRead';
+/**
+ * Keeps each router as a window last read it, so that a window opened while a router's file has errors still
+ * registers it. Each file has a key of its own, this prefix and its URI: a window writes only the files it read,
+ * and leaves the ones of folders it does not read, as of another Copilot home, for a window that does.
+ */
+const LAST_READ_STORAGE_KEY_PREFIX = 'chat.agentHost.modelRouters.lastRead.';
 
-/** A router as {@link LAST_READ_STORAGE_KEY} keeps it: its name, the file it was read from, and that file's text. */
+/** A router as it is kept for its file: its name, and the file's text. */
 interface IStoredModelRouter {
 	readonly name: string;
-	readonly uri: string;
-	readonly fileName: string;
 	readonly content: string;
 }
 
 function isStoredModelRouter(value: unknown): value is IStoredModelRouter {
 	const candidate = value as Partial<IStoredModelRouter> | null;
-	return typeof candidate === 'object' && candidate !== null
-		&& typeof candidate.name === 'string' && typeof candidate.uri === 'string' && typeof candidate.fileName === 'string' && typeof candidate.content === 'string';
+	return typeof candidate === 'object' && candidate !== null && typeof candidate.name === 'string' && typeof candidate.content === 'string';
 }
 
 /** What the file that a router was read from holds, once the folders no longer list the router from it. */
@@ -356,69 +357,66 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		if (generation !== this._scanGeneration || this._store.isDisposed) {
 			return;
 		}
+		// The files that no longer hold their router: it is gone, or is read from another file now.
+		const replaced: URI[] = [];
 		for (const name of gone) {
+			const last = this._lastRead.get(name);
+			if (last) {
+				replaced.push(last.uri);
+			}
 			this._lastRead.delete(name);
 		}
 		for (const [name, entry] of read) {
+			const last = this._lastRead.get(name);
+			if (last && last.uri.toString() !== entry.uri.toString()) {
+				replaced.push(last.uri);
+			}
 			this._lastRead.set(name, entry);
 		}
-		this._saveLastRead(read, gone);
+		this._saveLastRead(read, replaced);
 		this._sources = [...sources.values()];
 		this._updateConnections(new Set(gone));
 	}
 
 	/** Starts from the routers an earlier window read, so that one whose file has errors now is still registered, and one whose file is gone is removed. */
 	private _restoreLastRead(): void {
-		for (const { entry, uri } of this._readStored()) {
-			// Read again: a version that this build does not read as that router is not registered.
-			const { router } = parseModelRouter(entry.content, entry.fileName);
-			const earlier = this._lastRead.get(entry.name);
-			if (router?.name === entry.name && (!earlier || this._comesBefore(uri, earlier.uri))) {
-				this._lastRead.set(entry.name, { source: toModelRouterModelSource(router, entry.fileName, entry.content), uri });
-			}
-		}
-	}
-
-	/** The routers that windows keep, of the files in the folders read now: one kept from other folders, as of another Copilot home, is not one of these routers. */
-	private _readStored(): { readonly entry: IStoredModelRouter; readonly uri: URI }[] {
-		let stored: unknown;
-		try {
-			stored = JSON.parse(this._storageService.get(LAST_READ_STORAGE_KEY, StorageScope.APPLICATION, '[]'));
-		} catch {
-			return [];
-		}
-		const result: { readonly entry: IStoredModelRouter; readonly uri: URI }[] = [];
-		for (const entry of Array.isArray(stored) ? stored : []) {
-			if (!isStoredModelRouter(entry)) {
+		for (const key of this._storageService.keys(StorageScope.APPLICATION, StorageTarget.MACHINE)) {
+			if (!key.startsWith(LAST_READ_STORAGE_KEY_PREFIX)) {
 				continue;
 			}
 			let uri: URI;
+			let stored: unknown;
 			try {
-				uri = URI.parse(entry.uri, true);
+				uri = URI.parse(key.substring(LAST_READ_STORAGE_KEY_PREFIX.length), true);
+				stored = JSON.parse(this._storageService.get(key, StorageScope.APPLICATION, ''));
 			} catch {
 				continue;
 			}
-			if (this._folders.some(folder => this._uriIdentityService.extUri.isEqual(this._uriIdentityService.extUri.dirname(uri), folder))) {
-				result.push({ entry, uri });
+			// A file of other folders, as of another Copilot home, is not one of the routers read now.
+			if (!isStoredModelRouter(stored) || !this._folders.some(folder => this._uriIdentityService.extUri.isEqual(this._uriIdentityService.extUri.dirname(uri), folder))) {
+				continue;
+			}
+			// Read again: a version that this build does not read as that router is not registered.
+			const fileName = basename(uri);
+			const { router } = parseModelRouter(stored.content, fileName);
+			const earlier = this._lastRead.get(stored.name);
+			if (router?.name === stored.name && (!earlier || this._comesBefore(uri, earlier.uri))) {
+				this._lastRead.set(stored.name, { source: toModelRouterModelSource(router, fileName, stored.content), uri });
 			}
 		}
-		return result;
 	}
 
 	/**
-	 * Keeps the routers this read found, and forgets the ones it found gone. A version this window only kept
-	 * from before is not written: another window may have read, and kept, a newer one.
+	 * Keeps the routers this read found, each for its file, and forgets the files in `replaced`. A version this
+	 * window only kept from before is not written: another window may have read, and kept, a newer one.
 	 */
-	private _saveLastRead(read: ReadonlyMap<string, { readonly source: IModelRouterModelSource; readonly uri: URI }>, gone: readonly string[]): void {
-		const changed = new Set([...read.keys(), ...gone]);
-		const stored = this._readStored().map(({ entry }) => entry).filter(entry => !changed.has(entry.name));
-		for (const [name, { source, uri }] of read) {
-			stored.push({ name, uri: uri.toString(), fileName: source.definition.fileName, content: source.definition.content });
+	private _saveLastRead(read: ReadonlyMap<string, { readonly source: IModelRouterModelSource; readonly uri: URI }>, replaced: readonly URI[]): void {
+		for (const uri of replaced) {
+			this._storageService.remove(LAST_READ_STORAGE_KEY_PREFIX + uri.toString(), StorageScope.APPLICATION);
 		}
-		if (stored.length) {
-			this._storageService.store(LAST_READ_STORAGE_KEY, JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
-		} else {
-			this._storageService.remove(LAST_READ_STORAGE_KEY, StorageScope.APPLICATION);
+		for (const [name, { source, uri }] of read) {
+			const stored: IStoredModelRouter = { name, content: source.definition.content };
+			this._storageService.store(LAST_READ_STORAGE_KEY_PREFIX + uri.toString(), JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		}
 	}
 
@@ -455,11 +453,15 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 			const info = infos.get(authority);
 			if (!info) {
 				this._connections.deleteAndDispose(authority);
-				this._removedWhileAway.delete(authority);
 			} else if (info.connection && info.connection !== registrar.connection) {
 				// The host is back as another connection, which is still told what the user removed meanwhile.
 				lateRemovals.set(authority, new Map(registrar.lateRemovals));
 				this._connections.deleteAndDispose(authority);
+			}
+		}
+		for (const authority of [...this._removedWhileAway.keys()]) {
+			if (!infos.has(authority)) {
+				this._removedWhileAway.delete(authority);
 			}
 		}
 		for (const [authority, { connection }] of infos) {
@@ -472,14 +474,13 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 				registrar = new ModelRouterConnectionRegistrar(connection, connection.rootState.onDidChange(() => this._onDidChangeRootState(authority)), this._logService, lateRemovals.get(authority));
 				this._connections.set(authority, registrar);
 			}
-			if (!registrar) {
-				continue;
+			if (registrar) {
+				registrar.takesRouters = takesModelRouters(registrar.connection);
 			}
-			registrar.takesRouters = takesModelRouters(registrar.connection);
-			// A host that is reconnecting has no connection for now, or has one that is not available.
-			if (!this._sources || !connection || connection.connectionAvailable?.get() === false || !registrar.takesRouters) {
+			// A host that is still connecting or is reconnecting has no connection for now, or has one that is not available.
+			if (!registrar || !this._sources || !connection || connection.connectionAvailable?.get() === false || !registrar.takesRouters) {
 				// Nothing is registered until the host can be told. It keeps what was registered, to tell what changed meanwhile.
-				registrar.update({ sources: undefined, removeAll: false });
+				registrar?.update({ sources: undefined, removeAll: false });
 				if (removed.size) {
 					this._removedWhileAway.set(authority, new Set([...this._removedWhileAway.get(authority) ?? [], ...removed]));
 				}
