@@ -193,75 +193,85 @@ suite('Dev Container Agent Host Connector', () => {
 		}, { override: true, failed: undefined });
 	});
 
-	test('keeps user state on a volume when the state volume treatment has not reached the configuration yet', async () => {
-		const configs: IDevContainerAgentHostConfig[] = [];
-		const treatments: string[] = [];
-		const events: Record<string, unknown>[] = [];
-		const userState = store.add(new Emitter<IDevContainerAgentHostUserStateReport>());
-		const service = new class extends mock<IDevContainerAgentHostMainService>() {
-			override readonly onDidOutput = Event.None;
-			override readonly onDidChangeSandboxSupport = Event.None;
-			override readonly onDidReportUserState = userState.event;
-			override readonly onDidFailConnect = Event.None;
-			override readonly onDidRelayMessage = Event.None;
-			override readonly onDidRelayActivity = Event.None;
-			override readonly onDidRelayClose = Event.None;
-			override readonly onDidCloseConnection = Event.None;
-			override async getEngines(): Promise<IDevContainerEngines> { return { available: ['docker'] }; }
-			override async connect(config: IDevContainerAgentHostConfig) {
-				configs.push(config);
-				userState.fire({ connectionId: config.connectionId, stage: 'mount', outcome: 'added' });
-				return { connectionId: config.connectionId, address: 'devcontainer:sample', name: config.name, remoteWorkspaceFolder: '/workspace' };
-			}
-			override async disconnect() { }
-		}();
-		const channel = createDevContainerAgentHostChannel(service, store.add(new DisposableStore()));
-		const connector = store.add(new DevContainerAgentHostConnector(
-			new class extends mock<ISharedProcessService>() {
-				override getChannel(): IChannel {
-					return {
-						listen: (event, arg) => channel.listen('', event, arg),
-						call: (command, arg) => channel.call('', command, arg),
-					};
+	for (const changedWhilePreparing of [false, true]) {
+		test(`follows the state volume treatment that has not reached the configuration yet, also when it changes while preparing (changed: ${changedWhilePreparing})`, async () => {
+			const configs: IDevContainerAgentHostConfig[] = [];
+			const treatments: string[] = [];
+			const events: Record<string, unknown>[] = [];
+			let treatment = true;
+			const userState = store.add(new Emitter<IDevContainerAgentHostUserStateReport>());
+			const service = new class extends mock<IDevContainerAgentHostMainService>() {
+				override readonly onDidOutput = Event.None;
+				override readonly onDidChangeSandboxSupport = Event.None;
+				override readonly onDidReportUserState = userState.event;
+				override readonly onDidFailConnect = Event.None;
+				override readonly onDidRelayMessage = Event.None;
+				override readonly onDidRelayActivity = Event.None;
+				override readonly onDidRelayClose = Event.None;
+				override readonly onDidCloseConnection = Event.None;
+				override async getEngines(): Promise<IDevContainerEngines> {
+					// Preparing resolves the engine.
+					if (changedWhilePreparing) {
+						treatment = false;
+					}
+					return { available: ['docker'] };
 				}
-			}(),
-			store.add(new TestInstantiationService()),
-			store.add(new NullLogService()),
-			new TestConfigurationService({ [DevContainerSamplesEnabledSettingId]: true, [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true }),
-			new class extends mock<IEnvironmentService>() { }(),
-			new class extends mock<IOutputService>() {
-				override getChannel() {
-					return new class extends mock<IOutputChannel>() { override append() { } }();
+				override async connect(config: IDevContainerAgentHostConfig) {
+					configs.push(config);
+					userState.fire({ connectionId: config.connectionId, stage: 'mount', outcome: 'added' });
+					return { connectionId: config.connectionId, address: 'devcontainer:sample', name: config.name, remoteWorkspaceFolder: '/workspace' };
 				}
-			}(),
-			new class extends mock<IFileService>() { }(),
-			new class extends mock<IRemoteAgentHostService>() { }(),
-			new class extends mock<ISessionsProvidersService>() { }(),
-			new class extends mock<IRequestService>() { }(),
-			new class extends mock<ITelemetryService>() {
-				override publicLog2(eventName: string, data?: ITelemetryData): void {
-					const { stateVolume, stateVolumeSource, enabled } = data as Record<string, unknown>;
-					events.push(eventName === 'vscodeAgents.devContainer/connect' ? { eventName, stateVolume, stateVolumeSource } : { eventName, enabled });
-				}
-			}(),
-			quickInputService,
-			new class extends mock<IWorkbenchAssignmentService>() {
-				override async getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>> {
-					treatments.push(name);
-					return { value: true as T, hasAssignment: Promise.resolve(true) };
-				}
-			}(),
-		));
-		store.add((await connector.createConnection(devContainerSampleUri(devContainerSamples[0]), 'devcontainer:sample', CancellationToken.None)).transportDisposable!);
-		assert.deepStrictEqual({ treatments, persistUserState: configs.map(config => config.persistUserState), events }, {
-			treatments: [`config.${DevContainerStateVolumeEnabledSettingId}`],
-			persistUserState: [true],
-			events: [
-				{ eventName: 'vscodeAgents.devContainer/stateVolume', enabled: true },
-				{ eventName: 'vscodeAgents.devContainer/connect', stateVolume: true, stateVolumeSource: 'assignment' },
-			],
+				override async disconnect() { }
+			}();
+			const channel = createDevContainerAgentHostChannel(service, store.add(new DisposableStore()));
+			const connector = store.add(new DevContainerAgentHostConnector(
+				new class extends mock<ISharedProcessService>() {
+					override getChannel(): IChannel {
+						return {
+							listen: (event, arg) => channel.listen('', event, arg),
+							call: (command, arg) => channel.call('', command, arg),
+						};
+					}
+				}(),
+				store.add(new TestInstantiationService()),
+				store.add(new NullLogService()),
+				new TestConfigurationService({ [DevContainerSamplesEnabledSettingId]: true, [DevContainerAgentHostEnabledSettingId]: true, [RemoteAgentHostsEnabledSettingId]: true }),
+				new class extends mock<IEnvironmentService>() { }(),
+				new class extends mock<IOutputService>() {
+					override getChannel() {
+						return new class extends mock<IOutputChannel>() { override append() { } }();
+					}
+				}(),
+				new class extends mock<IFileService>() { }(),
+				new class extends mock<IRemoteAgentHostService>() { }(),
+				new class extends mock<ISessionsProvidersService>() { }(),
+				new class extends mock<IRequestService>() { }(),
+				new class extends mock<ITelemetryService>() {
+					override publicLog2(eventName: string, data?: ITelemetryData): void {
+						const { stateVolume, stateVolumeSource, enabled } = data as Record<string, unknown>;
+						events.push(eventName === 'vscodeAgents.devContainer/connect' ? { eventName, stateVolume, stateVolumeSource } : { eventName, enabled });
+					}
+				}(),
+				quickInputService,
+				new class extends mock<IWorkbenchAssignmentService>() {
+					override async getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>> {
+						treatments.push(name);
+						return { value: treatment as T, hasAssignment: Promise.resolve(true) };
+					}
+				}(),
+			));
+			store.add((await connector.createConnection(devContainerSampleUri(devContainerSamples[0]), 'devcontainer:sample', CancellationToken.None)).transportDisposable!);
+			assert.deepStrictEqual({ treatments, persistUserState: configs.map(config => config.persistUserState), events }, {
+				// Requested before preparing, to load assignments meanwhile, and after, for the current treatment.
+				treatments: [`config.${DevContainerStateVolumeEnabledSettingId}`, `config.${DevContainerStateVolumeEnabledSettingId}`],
+				persistUserState: [changedWhilePreparing ? undefined : true],
+				events: [
+					{ eventName: 'vscodeAgents.devContainer/stateVolume', enabled: !changedWhilePreparing },
+					{ eventName: 'vscodeAgents.devContainer/connect', stateVolume: !changedWhilePreparing, stateVolumeSource: changedWhilePreparing ? 'configuration' : 'assignment' },
+				],
+			});
 		});
-	});
+	}
 
 	test('selects the engine of an existing container, else the requested or the setting\'s available engine, or asks', async () => {
 		const picks: (readonly DevContainerEngine[])[] = [];

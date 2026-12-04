@@ -839,8 +839,8 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		// The engine of the first connection, which reconnections keep, since the container holds the Agent Host's sessions.
 		let engine: DevContainerEngine = 'docker';
 		const connect = async (config: IDevContainerAgentHostConfig, reconnect: boolean, prepare?: () => Promise<void>) => {
-			// Requested before preparing, which overlaps waiting for it.
-			const stateVolumeTreatment = requestDevContainerStateVolumeTreatment(this._assignmentService);
+			// Requested before preparing, which overlaps loading assignments.
+			const stateVolumeAssignmentsLoaded = requestDevContainerStateVolumeTreatment(this._assignmentService);
 			let persistUserState = this._configurationService.getValue<boolean>(DevContainerStateVolumeEnabledSettingId) === true;
 			let stateVolumeSource: DevContainerStateVolumeSource | undefined;
 			connectionIds.set(config.connectionId, persistUserState);
@@ -872,7 +872,9 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 					// The duration of a successful preparation, which can include the user selecting the engine, does not count.
 					stopWatch.reset();
 				}
-				// Decided on every connect, so a container created on reconnect follows the current setting.
+				// Decided on every connect, so a container created on reconnect follows the current setting. Once loaded, the
+				// treatment is requested again, since assignments can change while preparing, e.g., while the user picks the engine.
+				const stateVolumeTreatment = stateVolumeAssignmentsLoaded.then(() => requestDevContainerStateVolumeTreatment(this._assignmentService));
 				const stateVolume = resolveDevContainerStateVolume(this._configurationService, stateVolumeTreatment, DevContainerStateVolumeAssignmentTimeoutMs);
 				({ enabled: persistUserState, source: stateVolumeSource } = await (reconnect ? stateVolume : raceCancellationError(stateVolume, token)));
 				connectionIds.set(config.connectionId, persistUserState);
