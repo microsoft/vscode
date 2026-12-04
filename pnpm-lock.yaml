@@ -1971,9 +1971,6 @@ importers:
 
   scripts:
     devDependencies:
-      '@novnc/novnc':
-        specifier: 1.7.0
-        version: 1.7.0
       '@playwright/test':
         specifier: ^1.61.1
         version: 1.61.1

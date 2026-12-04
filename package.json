@@ -91,7 +91,6 @@
     "watch-web": "pnpm run gulp watch-web",
     "watch-cli": "pnpm run gulp watch-cli",
     "mock-policy-server": "node --experimental-strip-types scripts/mock-policy-server/server.ts",
-    "desktop-preview": "node build/desktopPreview.mts",
     "oxlint": "node build/oxlint.ts",
     "stylelint": "node build/stylelint.ts",
     "playwright-install": "pnpm exec playwright install",
