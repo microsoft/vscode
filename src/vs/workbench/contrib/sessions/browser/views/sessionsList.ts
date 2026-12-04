@@ -1104,11 +1104,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			: undefined);
 		const sessionsWithFailingCI = derived(this, reader => {
 			const blocked = blockedSessions.read(reader);
-			return new Set(nestedStatusEnabled.read(reader)
-				? blocked?.failingCISessionsIncludingWorking.read(reader).map(session => session.sessionId)
-				: blocked?.blockedSessionsWithReasons.read(reader)
-					.filter(item => item.reason === BlockedSessionReason.FailingCI)
-					.map(item => item.session.sessionId));
+			if (blocked && nestedStatusEnabled.read(reader)) {
+				return blocked.failingCIIncludingWorking.read(reader).sessionIds;
+			}
+			return new Set(blocked?.blockedSessionsWithReasons.read(reader)
+				.filter(item => item.reason === BlockedSessionReason.FailingCI)
+				.map(item => item.session.sessionId));
 		});
 		this.nestedStatus = options.enableNestedStatus ? {
 			enabled: nestedStatusEnabled,
@@ -1123,6 +1124,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			revealNested: (session, chatResource) => this.revealNestedStatusChat(session, chatResource),
 			revealGroupMember: (groupId, sessionResource) => this.revealNestedStatusGroupMember(groupId, sessionResource),
 			failingCI: sessionsWithFailingCI,
+			mainChatFailingCI: derived(this, reader => blockedSessions.read(reader)?.failingCIIncludingWorking.read(reader).mainChatSessionIds),
 			registerRowHover: (element, row, factory) => this.registerNestedStatusRowHover(element, row, factory),
 		} : undefined;
 		const rowConfig: ISessionRowConfig = {

@@ -41,10 +41,10 @@ function dedupeByLink<T extends { readonly uri: URI }>(refs: readonly T[]): read
 	});
 }
 
-/** GitHub pull requests recorded as artifacts by any chat of `session`, whatever their repository, in recording order. */
-export function getSessionRecordedPullRequests(session: ISession | undefined, reader: IReader | undefined): readonly IGitHubPullRequestRef[] {
+/** GitHub pull requests recorded as artifacts, in recording order, optionally scoped to the chat that recorded them. */
+export function getSessionRecordedPullRequests(session: ISession | undefined, reader: IReader | undefined, chat?: IChat): readonly IGitHubPullRequestRef[] {
 	const pullRequests: IGitHubPullRequestRef[] = [];
-	for (const artifact of session?.artifacts?.read(reader) ?? []) {
+	for (const artifact of chat ? getChatSessionArtifacts(session, chat, reader) : session?.artifacts?.read(reader) ?? []) {
 		const parsed = artifact.kind === SessionArtifactKind.PullRequest && artifact.isArtifact ? parseGitHubArtifactLink(artifact) : undefined;
 		if (parsed && artifact.link) {
 			pullRequests.push({ ...parsed, uri: artifact.link, ...(artifact.label ? { title: artifact.label } : {}), recordedReferenceId: artifact.id, createdByThisSession: true });

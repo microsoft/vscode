@@ -41,7 +41,7 @@ import { isSessionChatItem, SessionsGrouping, SessionsSorting } from '../../../.
 import { SessionsListItemReference } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { couldShowSessionHeaderStatus, getChatStatusCategory, getEligibleNestedChats, getNestedStatusSummary, getSessionOwnStatusCategory, getSessionsAggregateStatus, NestedStatusCategory, SessionsListNestedStatusEnabledContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
 import { getSessionListItemId } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListModel.js';
-import { ChatInteractivity, ChatOriginKind, IChat, ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionArtifact, SessionArtifactKind, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
@@ -273,14 +273,16 @@ suite('Nested session status', () => {
 	test('uses failing CI of a working parent without changing blocked-session semantics', () => {
 		const fixture = buildTestSession({
 			id: 'working-ci', title: 'Working', workspace: 'project', repository: 'owner/repo',
-			status: SessionStatus.InProgress,
+			status: SessionStatus.InProgress, chats: [{ id: 'peer', title: 'Peer' }],
 		});
+		const artifacts = observableValue<readonly ISessionArtifact[]>('artifacts', []);
 		const workspace = fixture.session.workspace.get();
 		const folder = workspace?.folders[0];
 		const gitRepository = folder?.gitRepository;
 		assert.ok(workspace && folder && gitRepository);
 		const session: ISession = {
 			...fixture.session,
+			artifacts,
 			workspace: constObservable({
 				...workspace,
 				folders: [{
@@ -341,8 +343,23 @@ suite('Nested session status', () => {
 		const archived = snapshot();
 		fixture.isArchived.set(false, undefined);
 		fixture.status.set(SessionStatus.Completed, undefined);
+		fixture.mainChat.status.set(SessionStatus.Completed, undefined);
 		const completed = snapshot();
+		const attention = () => ({
+			parent: list.getItemRow({ session: session.resource })?.getAttribute('aria-label')?.includes('PR needs attention'),
+			header: getSessionsAggregateStatus([session], undefined, failingCI.get(), false) === NestedStatusCategory.PullRequestAttention,
+		});
+		const primary = attention();
+		const pr: ISessionArtifact = { id: 'pr', label: 'PR', kind: SessionArtifactKind.PullRequest, link: URI.parse('https://github.com/owner/repo/pull/7'), isGitHub: true, isArtifact: true };
+		const nested = { ...pr, chat: fixture.chats.get('peer')!.chat.resource };
+		artifacts.set([nested], undefined);
+		const peerOnly = attention();
+		artifacts.set([nested, { ...pr, id: 'main-pr' }], undefined);
+		const shared = attention();
 		harness.store.dispose();
+		assert.deepStrictEqual({ primary, peerOnly, shared }, {
+			primary: { parent: true, header: true }, peerOnly: { parent: false, header: true }, shared: { parent: true, header: true },
+		});
 		assert.deepStrictEqual({ failure, success, agentMerge, archived, completed, references }, {
 			failure: { nestedCI: ['working-ci'], blockedCI: [], blocked: [], aggregate: NestedStatusCategory.PullRequestAttention },
 			success: { nestedCI: [], blockedCI: [], blocked: [], aggregate: NestedStatusCategory.Working },

@@ -12,7 +12,8 @@ import { ISession, SessionStatus } from '../../../services/sessions/common/sessi
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IGitHubService } from './github/githubService.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState } from '../common/github/types.js';
-import { getSessionPullRequests } from '../common/github/sessionGitHubReferences.js';
+import { getSessionPullRequests, getSessionRecordedPullRequests } from '../common/github/sessionGitHubReferences.js';
+import { linkKey } from '../common/sessionLinks.js';
 
 const LOG_PREFIX = '[BlockedSessions]';
 
@@ -57,8 +58,8 @@ export class BlockedSessions extends Disposable {
 	/** Sessions with eligible CI failures, including sessions that also need input. */
 	readonly failingCISessions: IObservable<readonly ISession[]>;
 
-	/** Sessions with eligible CI failures, including sessions that are still working. */
-	readonly failingCISessionsIncludingWorking: IObservable<readonly ISession[]>;
+	/** Eligible failures, including working sessions, attributed separately to session headers and main chats. */
+	readonly failingCIIncludingWorking: IObservable<{ readonly sessionIds: ReadonlySet<string>; readonly mainChatSessionIds: ReadonlySet<string> }>;
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
@@ -109,8 +110,27 @@ export class BlockedSessions extends Disposable {
 
 		this.failingCISessions = derived(this, reader => this._allSessions.read(reader)
 			.filter(session => this._getFailingCISession(reader, session) !== undefined));
-		this.failingCISessionsIncludingWorking = derived(this, reader => this._allSessions.read(reader)
-			.filter(session => this._getFailingCISession(reader, session, true) !== undefined));
+		this.failingCIIncludingWorking = derived(this, reader => {
+			const sessionIds = new Set<string>();
+			const mainChatSessionIds = new Set<string>();
+			for (const session of this._allSessions.read(reader)) {
+				const failures = this._getFailingPullRequests(reader, session, true);
+				if (!failures.length) {
+					continue;
+				}
+				sessionIds.add(session.sessionId);
+				// An unrecorded folder PR belongs to the main chat. A recorded PR can belong to
+				// more than one chat, even when the provider also echoes it as the folder PR.
+				const nestedOnly = new Set(getSessionRecordedPullRequests(session, reader).map(pr => linkKey(pr.uri.toString())));
+				for (const pr of getSessionRecordedPullRequests(session, reader, session.mainChat.read(reader))) {
+					nestedOnly.delete(linkKey(pr.uri.toString()));
+				}
+				if (failures.some(pr => !nestedOnly.has(pr.key))) {
+					mainChatSessionIds.add(session.sessionId);
+				}
+			}
+			return { sessionIds, mainChatSessionIds };
+		});
 	}
 
 	private _getBlockedSession(reader: IReaderWithStore, session: ISession): IBlockedSession | undefined {
@@ -130,12 +150,21 @@ export class BlockedSessions extends Disposable {
 		return this._getFailingCISession(reader, session);
 	}
 
-	private _getFailingCISession(reader: IReaderWithStore, session: ISession, includeWorking = false): IBlockedSession | undefined {
+	private _getFailingCISession(reader: IReaderWithStore, session: ISession): IBlockedSession | undefined {
+		const failures = this._getFailingPullRequests(reader, session);
+		return failures.length ? {
+			session,
+			reason: BlockedSessionReason.FailingCI,
+			occurrenceId: `${BlockedSessionReason.FailingCI}:${failures.map(pr => pr.headSha).join(',')}`,
+		} : undefined;
+	}
+
+	private _getFailingPullRequests(reader: IReaderWithStore, session: ISession, includeWorking = false): { key: string; headSha: string }[] {
 		if (session.isArchived.read(reader) || (!includeWorking && session.status.read(reader) === SessionStatus.InProgress)) {
-			return undefined;
+			return [];
 		}
 
-		const failingHeadShas: string[] = [];
+		const failures: { key: string; headSha: string }[] = [];
 		for (const pullRequest of getSessionPullRequests(session, reader)) {
 			// `delayedStore` (released *after* the recompute) rather than `store`
 			// (released *before* it): these are ref-counted, shared models that are
@@ -151,17 +180,10 @@ export class BlockedSessions extends Disposable {
 
 			const ciRef = reader.delayedStore.add(this._gitHubService.createPullRequestCIModelReference(pullRequest.owner, pullRequest.repo, livePR.number, livePR.headSha));
 			if (ciRef.object.overallStatus.read(reader) === GitHubCIOverallStatus.Failure && !isPullRequestCIFixedByAgentMerge(session, pullRequest, this._sessionAgentMergeService, reader)) {
-				failingHeadShas.push(livePR.headSha);
+				failures.push({ key: linkKey(pullRequest.uri.toString()), headSha: livePR.headSha });
 			}
 		}
-		if (failingHeadShas.length === 0) {
-			return undefined;
-		}
-		return {
-			session,
-			reason: BlockedSessionReason.FailingCI,
-			occurrenceId: `${BlockedSessionReason.FailingCI}:${failingHeadShas.join(',')}`,
-		};
+		return failures;
 	}
 }
 

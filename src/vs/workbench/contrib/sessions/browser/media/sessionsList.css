@@ -1075,6 +1075,10 @@
 	padding-left: 0;
 }
 
+.monaco-list-row[aria-expanded] .session-item.nested-status-inline .session-main {
+	padding-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+}
+
 .session-chat-item.nested-status-inline .session-chat-folder-row {
 	margin-left: 0;
 }

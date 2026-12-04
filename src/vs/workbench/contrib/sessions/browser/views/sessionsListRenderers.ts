@@ -1684,8 +1684,14 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 						const nestedStatus = this.rowConfig.nestedStatus;
 						if (nestedStatus && DOM.isHTMLElement(hover.content)) {
 							const content = hover.content;
+							const renderedSection = store.add(new MutableDisposable<ReturnType<typeof appendNestedStatusHoverSection>>());
 							store.add(autorun(reader => {
+								const focusedId = renderedSection.value?.getFocusedPreview();
+								renderedSection.clear();
 								if (!nestedStatus.enabled.read(reader)) {
+									if (focusedId !== undefined) {
+										content.closest<HTMLElement>('.monaco-hover')?.focus();
+									}
 									return;
 								}
 								const summary = getNestedStatusSummary(nestedStatus.eligibleChats(element, reader), reader, nestedStatus.isAcknowledged);
@@ -1695,6 +1701,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 								let section: NestedStatusHoverSection | undefined;
 								if (this.rowConfig.compact() && summary.total > 0) {
 									const entries = summary.ranked.slice(0, 5).map(({ chat, category }) => ({
+										resource: chat.resource,
 										label: getChatTitle(chat, reader),
 										status: chat.status.read(reader),
 										isRead: chat.isRead.read(reader),
@@ -1719,9 +1726,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 									};
 								}
 								if (section) {
-									const sectionContainer = DOM.append(content, $('div'));
-									reader.store.add(toDisposable(() => sectionContainer.remove()));
-									reader.store.add(appendNestedStatusHoverSection(sectionContainer, section, this.instantiationService, () => { }));
+									renderedSection.value = appendNestedStatusHoverSection(content, section, this.instantiationService, () => { });
+								}
+								if (focusedId !== undefined && !renderedSection.value?.focusPreview(focusedId)) {
+									content.closest<HTMLElement>('.monaco-hover')?.focus();
 								}
 							}));
 						}
@@ -2017,7 +2025,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				template.detailsRow.appendChild(template.inlineStatusContainer);
 				if (summary && nestedStatus) {
 					if (inlineStatusVisible.read(reader)) {
-						const category = getSessionOwnStatusCategory(element, reader, nestedStatus.failingCI.read(reader));
+						const category = getSessionOwnStatusCategory(element, reader, nestedStatus.mainChatFailingCI.read(reader));
 						if (category !== NestedStatusCategory.Idle) {
 							DOM.append(template.detailsRow, $('span.session-own-status-label', undefined, getNestedStatusCategoryName(category)));
 						}
@@ -3770,7 +3778,7 @@ export class SessionsAccessibilityProvider {
 			const nestedEnabled = !!nestedStatus?.enabled.read(reader);
 			const status = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed);
 			if (nestedEnabled && !element.isArchived.read(reader) && status !== SessionStatus.Untitled) {
-				const ownCategory = getSessionOwnStatusCategory(element, reader, nestedStatus?.failingCI.read(reader));
+				const ownCategory = getSessionOwnStatusCategory(element, reader, nestedStatus?.mainChatFailingCI.read(reader));
 				if (ownCategory !== NestedStatusCategory.Idle) {
 					label = localize('sessionItemOwnStatusAria', "{0}, {1}", label, getNestedStatusCategoryName(ownCategory));
 				}

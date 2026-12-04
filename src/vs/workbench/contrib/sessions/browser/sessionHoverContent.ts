@@ -7,7 +7,7 @@ import * as dom from '../../../../base/browser/dom.js';
 import { IDelayedHoverOptions } from '../../../../base/browser/ui/hover/hover.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IReader } from '../../../../base/common/observable.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { dirname } from '../../../../base/common/resources.js';
@@ -28,6 +28,7 @@ import { SessionStatusIcon } from './sessionStatusIcon.js';
 import './media/sessionHoverContent.css';
 
 export interface INestedStatusHoverEntry {
+	readonly resource?: URI;
 	readonly label: string;
 	readonly status: SessionStatus;
 	readonly isRead: boolean;
@@ -41,9 +42,16 @@ export type NestedStatusHoverSection =
 	| { readonly kind: 'counts'; readonly heading: string; readonly rows: readonly { readonly status: SessionStatus; readonly isRead: boolean; readonly label: string }[] }
 	| { readonly kind: 'previews'; readonly heading: string; readonly entries: readonly INestedStatusHoverEntry[]; readonly more: { readonly label: string; readonly run: () => void } | undefined };
 
-export function appendNestedStatusHoverSection(container: HTMLElement, section: NestedStatusHoverSection, instantiationService: IInstantiationService, onDidRun: () => void): IDisposable {
+interface IRenderedNestedStatusHoverSection extends IDisposable {
+	getFocusedPreview(): string | undefined;
+	focusPreview(id: string): boolean;
+}
+
+export function appendNestedStatusHoverSection(container: HTMLElement, section: NestedStatusHoverSection, instantiationService: IInstantiationService, onDidRun: () => void): IRenderedNestedStatusHoverSection {
 	const store = new DisposableStore();
+	const previews = new Map<string, HTMLButtonElement>();
 	const sectionElement = dom.append(container, dom.$('.session-summary-hover-section.nested-status-hover-section'));
+	store.add(toDisposable(() => sectionElement.remove()));
 	dom.append(sectionElement, dom.$('.nested-status-hover-heading', undefined, section.heading));
 
 	const appendStatus = (row: HTMLElement, status: SessionStatus, isRead: boolean, isArchived: boolean, completedStateIcon?: ThemeIcon) => {
@@ -76,15 +84,34 @@ export function appendNestedStatusHoverSection(container: HTMLElement, section: 
 		};
 		for (const entry of section.entries) {
 			const button = appendButton(entry.run, localize('nestedStatusHover.entryAriaLabel', "{0}, {1}", entry.label, entry.categoryName));
+			if (entry.resource) {
+				previews.set(entry.resource.toString(), button);
+			}
 			appendStatus(button, entry.status, entry.isRead, entry.isArchived, entry.completedStateIcon);
 			dom.append(button, dom.$('span.session-summary-hover-text', undefined, entry.label));
 		}
 		if (section.more) {
 			const button = appendButton(section.more.run);
+			previews.set('more', button);
 			dom.append(button, dom.$('span.nested-status-hover-more', undefined, section.more.label));
 		}
 	}
-	return store;
+	return {
+		dispose: () => store.dispose(),
+		getFocusedPreview: () => {
+			for (const [id, button] of previews) {
+				if (dom.isActiveElement(button)) {
+					return id;
+				}
+			}
+			return undefined;
+		},
+		focusPreview: id => {
+			const target = previews.get(id) ?? previews.values().next().value;
+			target?.focus();
+			return !!target;
+		},
+	};
 }
 
 /** Shared session diff counts, omitting entries without line changes. */

@@ -95,6 +95,7 @@ export interface ISessionNestedStatusConfig {
 	/** `groupId` is the header's `getSessionListItemId` identity. */
 	readonly revealGroupMember: (groupId: string, sessionResource: URI) => void;
 	readonly failingCI: IObservable<ReadonlySet<string>>;
+	readonly mainChatFailingCI: IObservable<ReadonlySet<string> | undefined>;
 	readonly registerRowHover: (element: SessionListItem, row: HTMLElement, factory: () => IDelayedHoverOptions) => IDisposable;
 }
 
@@ -171,7 +172,7 @@ export function getSessionsAggregateStatus(sessions: readonly ISession[], reader
 		if (session.isArchived.read(reader)) {
 			continue;
 		}
-		let category = getSessionOwnStatusCategory(session, reader, failingCI);
+		let category = getChatStatusCategory(session.mainChat.read(reader), reader);
 		if (failingCI?.has(session.sessionId) && category > NestedStatusCategory.PullRequestAttention) {
 			category = NestedStatusCategory.PullRequestAttention;
 		}

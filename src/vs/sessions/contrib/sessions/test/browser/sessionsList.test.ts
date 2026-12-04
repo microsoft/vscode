@@ -46,6 +46,7 @@ import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../pl
 import { SessionGroupAppearancePicker } from '../../../../../workbench/contrib/sessions/browser/views/sessionGroupAppearancePicker.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -261,6 +262,19 @@ suite('Sessions - SessionsList', () => {
 			return { fixture, list, row, opened };
 		}
 
+		for (const compact of [false, true]) {
+			test(`keeps the disclosure clear of the parent title (compact: ${compact})`, () => {
+				const { row } = render(compact, true);
+				for (const size of [6, 12, 16]) {
+					row.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+				}
+				row.classList.add('hovered');
+				const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
+				const title = row.querySelector<HTMLElement>('.session-title')!;
+				assert.ok(twistie.offsetWidth > 0 && title.getBoundingClientRect().left > twistie.getBoundingClientRect().right);
+			});
+		}
+
 		test('default summary keeps own status and expands without opening the row', () => {
 			const { fixture, list, row, opened } = render(false, true);
 			const button = row.querySelector<HTMLButtonElement>('.session-nested-summary');
@@ -370,7 +384,7 @@ suite('Sessions - SessionsList', () => {
 				approvalModel: undefined,
 				approvalRowMaxLines: 0,
 				aggregateChatApprovals: false,
-				nestedStatus: { ...nestedStatus, failingCI: constObservable(new Set([fixture.session.sessionId])) },
+				nestedStatus: { ...nestedStatus, mainChatFailingCI: constObservable(new Set([fixture.session.sessionId])) },
 			});
 			const label = provider.getAriaLabel(fixture.session);
 			assert.ok(label && typeof label !== 'string');
@@ -451,6 +465,82 @@ suite('Sessions - SessionsList', () => {
 				hover.onDidHide?.();
 			});
 		}
+
+		function renderKeyboardHover() {
+			const fixture = buildTestSession({
+				id: 'sticky-hover', title: 'Parent', workspace: 'project',
+				chats: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }],
+			});
+			const harness = createListHarness(disposables, [fixture.session]);
+			const hoverService = harness.store.add(harness.instantiationService.createInstance(HoverService));
+			harness.instantiationService.stub(IHoverService, hoverService);
+			const container = harness.createContainer(400, 500);
+			const opened: string[] = [];
+			const list = harness.store.add(harness.instantiationService.createInstance(NestedStatusRendererTestList, container, {
+				enableNestedStatus: true, grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created,
+				compact: () => true, onSessionOpen: resource => { opened.push(resource.toString()); },
+			}));
+			list.layout(500, 400);
+			const hover = () => mainWindow.document.querySelector<HTMLElement>('.workbench-hover:has(.nested-status-hover-section)')!;
+			return { fixture, list, hover, opened, hoverService };
+		}
+
+		test('preserves keyboard focus by chat through reordered and removed previews', () => {
+			const { fixture, list, hover, hoverService } = renderKeyboardHover();
+			list.setFocusedItem({ session: fixture.session.resource });
+			list.showFocusedItemHover();
+			const focused = fixture.chats.get('two')!;
+			const widget = hover();
+			const buttons = () => [...widget.querySelectorAll<HTMLButtonElement>('.nested-status-hover-action')];
+			buttons().find(button => button.textContent === 'Two')!.focus();
+			focused.status.set(SessionStatus.NeedsInput, undefined);
+			const reordered = mainWindow.document.activeElement === buttons()[0] && buttons()[0].textContent === 'Two';
+			focused.isArchived.set(true, undefined);
+			const fallback = mainWindow.document.activeElement === buttons()[0] && buttons()[0].textContent === 'One';
+			fixture.chats.get('one')!.isArchived.set(true, undefined);
+			const empty = mainWindow.document.activeElement === widget;
+			hoverService.hideHover(true);
+			assert.deepStrictEqual({ reordered, fallback, empty }, { reordered: true, fallback: true, empty: true });
+		});
+
+		test('traps keyboard focus at both ends of a compact header hover', () => {
+			const { list, hover, hoverService } = renderKeyboardHover();
+			list.setFocusedItem({ section: 'workspace:project' });
+			list.showFocusedItemHover();
+			const widget = hover();
+			const last = widget.querySelector<HTMLButtonElement>('.nested-status-hover-action')!;
+			const wrap = (from: HTMLElement, backwards: boolean) => {
+				from.focus();
+				const tab = new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, shiftKey: backwards, bubbles: true, cancelable: true });
+				if (from.dispatchEvent(tab)) {
+					// Synthetic key events do not perform native Tab traversal. Focus its next tab stop.
+					const stop = backwards ? widget.parentElement?.firstElementChild : widget.parentElement?.lastElementChild;
+					if (stop instanceof HTMLElement && stop !== widget && stop.tabIndex === 0) {
+						stop.focus();
+						if (!mainWindow.document.hasFocus()) {
+							stop.dispatchEvent(new FocusEvent('focus'));
+						}
+					}
+				}
+				return mainWindow.document.activeElement;
+			};
+			const reverse = wrap(widget, true) === last;
+			const forward = wrap(last, false) === widget;
+			hoverService.hideHover(true);
+			assert.deepStrictEqual({ reverse, forward }, { reverse: true, forward: true });
+		});
+
+		test('restoring the cached header hover recreates one live action per member', () => {
+			const { fixture, list, hover, opened, hoverService } = renderKeyboardHover();
+			list.setFocusedItem({ section: 'workspace:project' });
+			list.showFocusedItemHover();
+			hoverService.hideHover(true);
+			hoverService.showAndFocusLastHover();
+			const buttons = hover().querySelectorAll<HTMLButtonElement>('.nested-status-hover-action');
+			buttons[0].click();
+			hoverService.hideHover(true);
+			assert.deepStrictEqual({ rows: buttons.length, opened }, { rows: 1, opened: [fixture.session.resource.toString()] });
+		});
 
 		test('compact hover creates preview icons only when shown, keeps them across a re-render and disposes them on hide or removal', async () => {
 			const fixture = buildTestSession({
