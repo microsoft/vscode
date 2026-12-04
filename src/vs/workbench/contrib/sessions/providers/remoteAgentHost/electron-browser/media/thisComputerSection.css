@@ -69,14 +69,25 @@
 
 /* At the end of the title line: what the chosen option is doing now, as a plain icon label. */
 .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--vscode-spacing-size40);
+	display: inline-grid;
 	font-size: 0.9em;
 	font-weight: var(--vscode-fontWeight-regular);
 	line-height: 18px;
 	white-space: nowrap;
 	color: var(--vscode-descriptionForeground);
+}
+
+/* All of an option's states share one cell, so the slot is as wide as the widest and only the current one shows. */
+.remotes-this-computer-option-state-variant {
+	grid-area: 1 / 1;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	visibility: hidden;
+}
+
+.remotes-this-computer-option-state-variant.active {
+	visibility: visible;
 }
 
 /* Next to the label: the neutral Preview tag, the same recipe as the Customizations editor's inline badge. */
@@ -104,10 +115,6 @@
 	margin-inline-start: calc(-1 * var(--vscode-spacing-size60));
 }
 
-.remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state[hidden] {
-	display: none;
-}
-
 /* The current state is the one thing on the line that changes, so it reads in the full foreground color. */
 .remotes-this-computer-options.monaco-custom-radio.segmented > .monaco-button > .remotes-this-computer-option-state:not([data-kind="none"]) {
 	color: var(--vscode-foreground);
@@ -119,7 +126,7 @@
 }
 
 /* The antenna uses the table's status blue while sharing; focusBorder blue is reserved for keyboard focus. */
-.remotes-this-computer-option-state[data-kind="sharing"] > .remotes-this-computer-option-indicator {
+.remotes-this-computer-option-state-variant[data-kind="sharing"] > .remotes-this-computer-option-indicator {
 	color: var(--vscode-charts-blue);
 }
 

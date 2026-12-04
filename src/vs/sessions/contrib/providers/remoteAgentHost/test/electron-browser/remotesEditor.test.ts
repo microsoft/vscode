@@ -265,10 +265,7 @@ suite('RemotesEditor', () => {
 			const actions = status.querySelector<HTMLElement>('.remotes-this-computer-status-actions')!;
 			return {
 				selected: options(container).find(button => button.getAttribute('aria-checked') === 'true')?.dataset.sharingMethod,
-				states: options(container).map(button => {
-					const state = button.querySelector<HTMLElement>('.remotes-this-computer-option-state')!;
-					return state.hidden ? '' : state.textContent;
-				}),
+				states: options(container).map(button => button.querySelector('.remotes-this-computer-option-state-variant.active')?.textContent ?? ''),
 				status: status.querySelector('.remotes-this-computer-status-text')?.textContent,
 				actions: actions.hidden ? undefined : [...actions.querySelectorAll('.monaco-link')].map(link => link.textContent),
 			};
@@ -355,6 +352,42 @@ suite('RemotesEditor', () => {
 					'Dev Tunnel, Sharing: VS Code and browser (selected)',
 					'Remote Tunnel Access is enabled via tunnel \'my-workstation\'. To connect, sign in with the same account on another device and choose this computer.',
 				].join('\n'),
+			});
+		});
+
+		test('reserves the wrapped state line so starting and sharing never change the height', async () => {
+			const { editor, container, input, instantiation, sharing } = createDescribedEditor();
+			const release = new DeferredPromise<void>();
+			instantiation.stub(ICommandService, {
+				executeCommand: async (id: string) => {
+					if (id === TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID) {
+						await release.p;
+						sharing.state.set('enabled', undefined);
+					}
+					return undefined;
+				},
+			});
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			container.style.width = '420px';
+			editor.layout(new dom.Dimension(420, 600));
+			const section = container.querySelector<HTMLElement>('.remotes-this-computer')!;
+			const github = option(container, 'githubEnvironment');
+			const state = github.querySelector<HTMLElement>('.remotes-this-computer-option-state')!;
+			const stateWraps = state.getBoundingClientRect().top >= github.querySelector('.remotes-this-computer-option-preview')!.getBoundingClientRect().bottom;
+			const heights = [section.offsetHeight];
+			github.click();
+			await timeout(0);
+			const starting = read(container).states;
+			heights.push(section.offsetHeight);
+			await release.complete();
+			await timeout(0);
+			heights.push(section.offsetHeight);
+			assert.deepStrictEqual({ stateWraps, starting, sharing: read(container).states, heights: heights.map(height => height === heights[0]) }, {
+				stateWraps: true,
+				starting: ['', 'Starting...', ''],
+				sharing: ['', 'Sharing', ''],
+				heights: [true, true, true],
 			});
 		});
 

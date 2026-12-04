@@ -67,6 +67,19 @@ interface IOptionState {
 	readonly kind: 'none' | 'progress' | 'sharing';
 }
 
+const idleOptionState: IOptionState = { kind: 'none', text: '' };
+
+/** Every state an option can show: stopping only ever shows in Off, and the other options start and share. */
+function getOptionStates(method: RemoteConnectionsMethod): readonly IOptionState[] {
+	return method === 'off'
+		? [{ icon: ThemeIcon.modify(Codicon.loadingCompact, 'spin'), kind: 'progress', text: localize('thisComputer.optionStopping', "Stopping...") }]
+		: [
+			{ icon: ThemeIcon.modify(Codicon.loadingCompact, 'spin'), kind: 'progress', text: localize('thisComputer.optionStarting', "Starting...") },
+			// Same antenna as the title bar's sharing toggle.
+			{ icon: Codicon.radioTower, kind: 'sharing', text: localize('thisComputer.optionSharing', "Sharing") },
+		];
+}
+
 /**
  * Shows how this computer is shared for remote connections above the table of other remote environments.
  * Choosing a method applies it immediately, and each option shows its own state, so the section never changes height.
@@ -242,7 +255,14 @@ export class ThisComputerSection extends Disposable {
 				// Sits at the end of the title line, so the description below never gives way to the state. The spacer pushes
 				// it to the end while it fits; when it wraps, the spacer stays behind and the state starts its own line.
 				dom.append(element, dom.$('span.remotes-this-computer-option-spacer', { 'aria-hidden': 'true' }));
+				// Every state the option can show is stacked in one cell and only the current one is visible, so the state keeps
+				// its size, and when it wraps its line is reserved even while idle and the options never change height.
 				const stateElement = dom.append(element, dom.$('span.remotes-this-computer-option-state'));
+				for (const optionState of getOptionStates(method)) {
+					dom.append(stateElement, dom.$('span.remotes-this-computer-option-state-variant', { 'data-kind': optionState.kind },
+						dom.$('span.remotes-this-computer-option-indicator', undefined, ...(optionState.icon ? [renderIcon(optionState.icon)] : [])),
+						dom.$('span', undefined, optionState.text)));
+				}
 				dom.append(element, dom.$('span.remotes-this-computer-option-detail', undefined, methodDescriptions[method]));
 				return stateElement;
 			});
@@ -255,26 +275,15 @@ export class ThisComputerSection extends Disposable {
 
 		// The chosen option names what this computer is doing in words, so it never relies on color alone.
 		this.optionStates = methods.map((method): IOptionState => {
-			const idle: IOptionState = { kind: 'none', text: '' };
-			if (method !== shown) {
-				return idle;
-			}
-			if (changing && method === 'off') {
-				return { icon: ThemeIcon.modify(Codicon.loadingCompact, 'spin'), kind: 'progress', text: localize('thisComputer.optionStopping', "Stopping...") };
-			}
-			if (starting) {
-				return { icon: ThemeIcon.modify(Codicon.loadingCompact, 'spin'), kind: 'progress', text: localize('thisComputer.optionStarting', "Starting...") };
-			}
-			return method === 'off'
-				? idle
-				// Same antenna as the title bar's sharing toggle.
-				: { icon: Codicon.radioTower, kind: 'sharing', text: localize('thisComputer.optionSharing', "Sharing") };
+			const kind = method !== shown ? 'none' : changing && method === 'off' || starting ? 'progress' : method === 'off' ? 'none' : 'sharing';
+			return getOptionStates(method).find(optionState => optionState.kind === kind) ?? idleOptionState;
 		});
 		for (const [index, stateElement] of this.optionStateElements.entries()) {
 			const optionState = this.optionStates[index];
-			dom.reset(stateElement, ...(optionState.icon ? [dom.$('span.remotes-this-computer-option-indicator', undefined, renderIcon(optionState.icon))] : []), ...(optionState.text ? [dom.$('span', undefined, optionState.text)] : []));
 			stateElement.dataset.kind = optionState.kind;
-			stateElement.hidden = optionState.kind === 'none';
+			for (const variant of stateElement.children) {
+				variant.classList.toggle('active', variant.getAttribute('data-kind') === optionState.kind);
+			}
 			this.radio.optionElements[index].setAttribute('aria-label', this.getOptionLabel(methods[index], optionState));
 		}
 		this.radio.setActiveItem(methods.indexOf(shown));
