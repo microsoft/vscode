@@ -29,6 +29,10 @@ The host-owned troubleshooting Markdown is defined in code and loaded through th
 
 ## Service boundary
 
+### `IActiveChatSessionService`
+
+The shared read-only service derives the current chat context from the window's owning UI model: the focused chat widget in editor windows, or the focused session host and its composer in the Agents Window. A composer without a bound session exposes available target metadata with no session resource; missing or unknown explicit targets never resolve to a different focused chat. Harness-specific untitled lookup URIs do not establish that a session exists.
+
 ### `IAICustomizationWorkspaceService`
 
 This service supplies per-window policy to the shared editor:
@@ -52,6 +56,8 @@ The service owns:
 - the active harness;
 - dynamic external harness registration;
 - harness-specific item and enablement providers.
+
+Default harness selection follows the shared current-chat context rather than imperative synchronization by commands or contributions. The customization editor owns a disposable explicit-session binding for the lifetime of its input, keeping its harness and workspace target pinned while focus changes. Closing the input releases that binding; explicitly reopening for another session replaces it.
 
 Core workbench registrations may expose Local, Copilot CLI, and Claude harnesses when their backing agents are available. The Agents Window exposes harnesses backed by registered session content providers and does not assume a Local fallback.
 

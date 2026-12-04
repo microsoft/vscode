@@ -167,9 +167,6 @@ suite('AICustomizationItemsModel', () => {
 				activeSessionResource,
 				activeHarness,
 				availableHarnesses,
-				setActiveSession: (sessionResource: URI) => {
-					activeSessionResource.set(sessionResource, undefined);
-				},
 				getActiveDescriptor: () => availableHarnesses.get().find(d => d.id === activeHarness.get())!,
 				findHarnessById: (id: string) => availableHarnesses.get().find(d => d.id === id),
 				registerExternalHarness: () => ({ dispose() { } }),
@@ -844,9 +841,6 @@ suite('AICustomizationItemsModel', () => {
 				activeSessionResource,
 				activeHarness,
 				availableHarnesses,
-				setActiveSession: (sessionResource: URI) => {
-					activeSessionResource.set(sessionResource, undefined);
-				},
 				getActiveDescriptor: () => availableHarnesses.get().find(d => d.id === activeHarness.get())!,
 				findHarnessById: (id: string) => availableHarnesses.get().find(d => d.id === id),
 				registerExternalHarness: () => ({ dispose() { } }),
@@ -1091,7 +1085,6 @@ suite('AICustomizationItemsModel', () => {
 				activeSessionResource,
 				activeHarness,
 				availableHarnesses,
-				setActiveSession: (next: URI) => activeSessionResource.set(next, undefined),
 				getActiveDescriptor: () => availableHarnesses.get().find(d => d.id === activeHarness.get())!,
 				findHarnessById: (id: string) => availableHarnesses.get().find(d => d.id === id),
 				registerExternalHarness: () => ({ dispose() { } }),
