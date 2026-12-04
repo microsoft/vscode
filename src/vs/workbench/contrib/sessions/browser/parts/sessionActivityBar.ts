@@ -130,7 +130,7 @@ export class SessionActivityBar extends Disposable {
 			const colorIds = [MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, 'modernActivityBar.hoverForeground', 'modernActivityBar.hoverBackground'];
 			// User and transient overrides keep the activity bar's paired palette; otherwise use the toolbar palette.
 			this.element.classList.toggle('custom-hover-colors', colorIds.some(id =>
-				!!theme.getColorCustomization(id) || !Color.equals(theme.getColor(id, false) ?? null, baseTheme.getColor(id, false) ?? null)
+				!!theme.getColorCustomization(id) || !Color.equals(theme.getColor(id) ?? null, baseTheme.getColor(id) ?? null)
 			));
 		};
 		updateHoverColors();

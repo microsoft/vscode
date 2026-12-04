@@ -59,7 +59,7 @@ import { LayoutModeContext } from '../../../workbench/common/contextkeys.js';
 import { IWindowCommandContext } from '../../../workbench/common/windowCommandContext.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
 import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
-import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND } from '../../../workbench/common/theme.js';
+import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND } from '../../../workbench/common/theme.js';
 
 interface ITestEntry {
 	readonly id: string;
@@ -283,6 +283,35 @@ suite('Sessions - Session Activity Bar', () => {
 			restored: ['#ffffff', '#dddddd'],
 		});
 	});
+
+	for (const themeId of ['vs', 'vs-dark', 'hc-black', 'hc-light']) {
+		test(`preserves inherited transient hover colors and restores the toolbar palette in ${themeId}`, () => {
+			const theme = ColorThemeData.createUnloadedTheme(themeId, {});
+			const themeService = new TestThemeService(theme);
+			const { root, activityBar } = createActivityBar(store, [changes], { themeService });
+			activityBar.setFloating(false);
+			root.style.setProperty('--vscode-toolbar-hoverBackground', '#dddddd');
+			const background = () => {
+				root.style.setProperty('--vscode-modernActivityBarItem-hoverBackground', theme.getColor(MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND)!.toString());
+				return mainWindow.getComputedStyle(activityBar.element).getPropertyValue('--menu-activity-bar-hover-background').trim();
+			};
+			const toolbar = background();
+			theme.setTransientColors({ [MODERN_TAB_HOVER_BACKGROUND]: Color.fromHex('#123456') });
+			themeService.fireThemeChange();
+			const inherited = background();
+			theme.setTransientColors({ [MODERN_TAB_HOVER_BACKGROUND]: Color.fromHex('#654321') });
+			themeService.fireThemeChange();
+			const replaced = background();
+			theme.setTransientColors(undefined);
+			themeService.fireThemeChange();
+			assert.deepStrictEqual({ toolbar, inherited, replaced, restored: background() }, {
+				toolbar: '#dddddd',
+				inherited: '#123456',
+				replaced: '#654321',
+				restored: '#dddddd',
+			});
+		});
+	}
 
 	test('does not subscribe to chat actions while the activity bar is disabled', () => {
 		const { activityBar, setEnabled } = createActivityBar(store, [browser]);
