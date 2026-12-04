@@ -6951,6 +6951,45 @@ suite('AgentHostProtocolClient', () => {
 			});
 		}
 
+		for (const scenario of ['sealed', 'missing-key', 'untrusted'] as const) {
+			test(`model source credentials cross a relay only sealed to a trusted key, bound to their source: ${scenario}`, async () => {
+				const sealed: IMissionControlCredentialSealingRequest[] = [];
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, scenario === 'untrusted' ? {} : {
+					sealAuthenticationToken: async request => {
+						sealed.push(request);
+						return 'copilot-sealed.v1.key.ciphertext';
+					},
+				}, undefined, AgentHostClientConnectionKind.MissionControl);
+				const challenge = 'a'.repeat(32);
+				const key = { keyId: 'key', publicKey: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' };
+				const connecting = client.connect();
+				await initializeAdvertised(transports[0], { 'copilot.encryptionKeys': scenario === 'missing-key' ? [] : [key] }, { 'copilot.authChallenge': { challenge } });
+				await connecting;
+				const resource = 'https://models.example.test';
+				const target = { kind: AuthenticateTargetKind.ModelSource as const, modelSourceId: 'source' };
+				const capable = client.canAuthenticateModelSources();
+				const authenticating = client.authenticate({ resource, token: 'api-key', target });
+				if (scenario === 'sealed') {
+					const request = await waitForRequestAtWithin(transports[0], 'authenticate', 0);
+					transports[0].fireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
+					const subscription = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
+					transports[0].fireMessage({ jsonrpc: '2.0', id: subscription.id, result: { snapshot: { resource: ROOT_STATE_URI, fromSeq: 0, state: client.rootState.value } } });
+					await authenticating;
+					const params = request.params as { token: string; target: unknown };
+					assert.deepStrictEqual({ capable, sealed, sent: { token: params.token, target: params.target } }, {
+						capable: true,
+						sealed: [{ token: 'api-key', resource, key: { key_id: 'key', public_key: 'public-key', algorithm: 'x25519-sealedbox', use: 'model-source-token' }, challenge, target }],
+						sent: { token: 'copilot-sealed.v1.key.ciphertext', target },
+					});
+				} else {
+					await assert.rejects(authenticating, /only sealed to an independently trusted host key/);
+					assert.deepStrictEqual({
+						capable, sealed, authenticationSent: transports[0].sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'authenticate'),
+					}, { capable: false, sealed: [], authenticationSent: false });
+				}
+			});
+		}
+
 		test('initial encryption failures do not publish a ready connection or release protected requests', async () => {
 			const { client, transports } = createFactoryClient(undefined, undefined, undefined, undefined, undefined, undefined, {
 				resolveAdvertisedAuthentication: async () => [{ resource: advertisedAgent.protectedResources[0].resource, token: 'must-not-leak' }],

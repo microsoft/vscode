@@ -1567,6 +1567,11 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	/** Registers a connection-scoped handler that supplies MCP authentication without prompting. */
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
 	authenticate(params: AuthenticateParams): Promise<AuthenticateResult>;
+	/**
+	 * Whether {@link authenticate} can deliver a model source's credential: over a direct connection, or through a relay
+	 * only sealed to a host key this client verified independently. Absent means only a direct connection can.
+	 */
+	canAuthenticateModelSources?(): boolean;
 	listSessions(): Promise<IAgentSessionMetadata[]>;
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI>;
 	/** Requires the Automation history capability; returns exact backend session URIs deleted by this request. */
