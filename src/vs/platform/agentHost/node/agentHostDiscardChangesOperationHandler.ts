@@ -263,7 +263,7 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 		if (!isUntracked) {
 			const emptyTree = await this._agentHostGitService.getEmptyTree(repositoryRoot);
 			if (!emptyTree) {
-				throw new Error(`Unable to resolve the empty tree of repository '${repositoryRoot.fsPath}'.`);
+				throw new Error(localize('agentHost.changeset.discardChanges.noEmptyTree', "Unable to resolve the empty tree of repository '{0}'.", repositoryRoot.fsPath));
 			}
 			this._throwIfCancelled(token);
 			await this._agentHostGitService.restore(repositoryRoot, [this._getRepositoryRelativePath(repositoryRoot, resource)], { staged: true, ref: emptyTree });
