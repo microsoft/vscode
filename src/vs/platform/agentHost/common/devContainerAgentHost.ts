@@ -106,7 +106,7 @@ export interface IDevContainerAgentHostUserStateReport {
 	 * homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
 	 */
 	readonly outcome: string;
-	/** Fixed identifier of what failed or why the stage was skipped. */
+	/** Fixed identifier of what failed or why the stage was skipped. `mount` with outcome added: `composeContainer` when looking up an existing Compose container failed. */
 	readonly reason?: string;
 	/** Cause of a failed `up` or `userCommands` that its failed command doesn't identify, see `getDevContainerUpErrorCause`. */
 	readonly errorCause?: string;
@@ -140,7 +140,7 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly usernsMode?: boolean;
 	readonly readonlyRootfs?: boolean;
 	readonly runtime?: string;
-	/** Sanitized error message of a failed stage, see `sanitizeDevContainerStateErrorMessage`. */
+	/** Sanitized error message of a failed stage or of the failed operation that `reason` names, see `sanitizeDevContainerStateErrorMessage`. */
 	readonly errorMessage?: string;
 }
 
