@@ -3047,6 +3047,33 @@ suite('AgentHostAutomationService', () => {
 		assert.deepStrictEqual({ whileBlocked, nextWake }, { whileBlocked: undefined, nextWake: undefined });
 	}));
 
+	for (const failure of ['storage load', 'invalid catalog']) {
+		test(`preserves background wake after ${failure} failure until explicit disable`, async () => {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+			if (failure === 'storage load') {
+				storageService = disposables.add(new class extends AgentHostStorageService {
+					override get loadError(): Error {
+						return new Error('storage could not be read');
+					}
+				}(undefined, new NullLogService()));
+			} else {
+				storageService.set('automations', { version: 1, catalog: { automations: 'invalid' } });
+			}
+			const published: (number | undefined)[] = [];
+			const service = createService(undefined, { publish: wake => published.push(wake), whenIdle: async () => { } });
+			await timeout(0);
+			service.handleAgentsChanged();
+			const beforeDisable = [...published];
+			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
+			await assert.rejects(service.handleConfigurationChanged(), /Automation storage is unavailable/);
+			assert.deepStrictEqual({ available: service.isAvailable, beforeDisable, published }, {
+				available: false,
+				beforeDisable: [],
+				published: [undefined],
+			});
+		});
+	}
+
 	test('drains queued catalog mutations before waiting for background wake publication', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const releasePublish = new DeferredPromise<void>();

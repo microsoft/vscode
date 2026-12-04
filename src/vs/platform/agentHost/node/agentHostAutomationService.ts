@@ -282,9 +282,6 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 					this._scheduleNext();
 				}
 			});
-		} else {
-			// Without a catalog nothing can run, so a wake published by an earlier process is stale.
-			this._nextWake?.publish(undefined);
 		}
 	}
 
@@ -934,7 +931,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	 */
 	private _publishNextWake(): void {
 		const enabled = this._isAutomationsEnabled() && this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true;
-		if (!enabled || this._nextWakeReady) {
+		if (!enabled || (this._nextWakeReady && this._catalog)) {
 			this._nextWake?.publish(getAgentHostNextWake(this._catalog, enabled, Date.now(), this._logService));
 		}
 	}
