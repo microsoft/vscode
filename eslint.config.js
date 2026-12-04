@@ -1538,6 +1538,7 @@ export default [
 						'http',
 						'https',
 						'inspector',
+						'koffi',
 						'minimist',
 						'node:module',
 						'node:url',

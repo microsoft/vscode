@@ -25,6 +25,9 @@ import { IInstantiationService } from '../../instantiation/common/instantiation.
 import { localize } from '../../../nls.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
+import { IBrowserWebSsoMainService } from '../common/browserWebSso.js';
+import { BrowserSessionSso } from './browserSessionSso.js';
+import { ILogService } from '../../log/common/log.js';
 
 /**
  * Holds an Electron session along with its storage scope and unique browser
@@ -327,6 +330,8 @@ export class BrowserSession {
 		@IAgentNetworkFilterService private readonly agentNetworkFilterService: IAgentNetworkFilterService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IProtocolMainService private readonly protocolMainService: IProtocolMainService,
+		@IBrowserWebSsoMainService private readonly webSsoService: IBrowserWebSsoMainService,
+		@ILogService logService: ILogService,
 	) {
 		this._trust = new BrowserSessionTrust(this);
 		this._history = new BrowserSessionHistory(this);
@@ -334,6 +339,9 @@ export class BrowserSession {
 		this._permissions = new BrowserSessionPermissions(this);
 		this.updateNetworkFilter();
 		this.configure();
+		if (this.webSsoService.enabled) {
+			new BrowserSessionSso(electronSession, webSsoService, () => this.isOsWebSsoEnabled, logService);
+		}
 		BrowserSession.knownSessions.add(electronSession);
 		BrowserSession._bySession.set(electronSession, this);
 		BrowserSession._byId.set(id, new WeakRef(this));
@@ -348,6 +356,10 @@ export class BrowserSession {
 	/** Whether the file system of this session's remote network distinguishes paths by case (strict if unknown), or `undefined` for the local network, which follows the client. */
 	get isPathCaseSensitive(): boolean | undefined {
 		return this._network && (BrowserSession._remoteFileAccess.get(this._network.authority)?.caseSensitive ?? true);
+	}
+
+	get isOsWebSsoEnabled(): boolean {
+		return this.webSsoService.enabled && !this.network;
 	}
 
 	/** The options that select this session. */

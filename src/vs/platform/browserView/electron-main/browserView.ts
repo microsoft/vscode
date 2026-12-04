@@ -32,6 +32,7 @@ import { BrowserViewFavicon } from './browserViewFavicon.js';
 import { BrowserViewDialogs } from './browserViewDialogs.js';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { getPermissionOrigin } from './browserSessionPermissions.js';
+import { IBrowserWebSsoMainService } from '../common/browserWebSso.js';
 
 enum NewPageLocation {
 	Foreground = 'foreground',
@@ -153,6 +154,7 @@ export class BrowserView extends Disposable {
 		@IAuxiliaryWindowsMainService private readonly auxiliaryWindowsMainService: IAuxiliaryWindowsMainService,
 		@ILogService private readonly logService: ILogService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@IBrowserWebSsoMainService webSsoService: IBrowserWebSsoMainService,
 	) {
 		super();
 		this._owner = owner;
@@ -179,6 +181,7 @@ export class BrowserView extends Disposable {
 			// Passing an `undefined` webContents triggers an error in Electron.
 			...(options?.webContents ? { webContents: options.webContents } : {})
 		});
+		this._register(webSsoService.registerView(this._view.webContents.id, () => !this._isDisposed && this.session.isOsWebSsoEnabled));
 		this._favicon = new BrowserViewFavicon(this._view.webContents.getURL(), favicon => this._onDidChangeFavicon.fire({ favicon }));
 		this._updateBackgroundThrottling();
 		this._register(this.onDidChangeAudiences(() => this._updateBackgroundThrottling()));

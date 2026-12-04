@@ -44,6 +44,9 @@ const FILES_TO_SKIP = [
 	// OS proxy resolver: universal app has separate x64 and arm64 packages
 	'**/node_modules/@vscode/os-proxy-resolver-darwin-*/**',
 	'**/node_modules.asar.unpacked/@vscode/os-proxy-resolver-darwin-*/**',
+	// Koffi: universal app has separate x64 and arm64 packages
+	'**/node_modules/@koromix/koffi-darwin-*/**',
+	'**/node_modules.asar.unpacked/@koromix/koffi-darwin-*/**',
 	// Copilot SDK tgrep prebuilds: single-arch binaries in per-platform directories
 	'**/node_modules/@github/copilot/tgrep/bin/darwin-*/**',
 	'**/node_modules.asar.unpacked/@github/copilot/tgrep/bin/darwin-*/**',

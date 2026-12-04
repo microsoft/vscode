@@ -334,6 +334,9 @@ importers:
       kerberos:
         specifier: 2.1.1
         version: 2.1.1
+      koffi:
+        specifier: 3.2.1
+        version: 3.2.1
       libsodium-wrappers:
         specifier: ^0.8.4
         version: 0.8.4
