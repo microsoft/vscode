@@ -10,7 +10,7 @@ import { AgentSandboxSettingId, type IAgentSandboxUserConfiguredPaths } from '..
 
 const settingsWrites = new Sequencer();
 
-/** Saves to local user settings, which the sandbox forwarder shares with connected hosts. */
+/** Saves to local user settings. */
 export function saveSandboxPathGrant(configurationService: IConfigurationService, grant: ISandboxPathGrant, isCurrent: () => boolean): Promise<void> {
 	return settingsWrites.queue(async () => {
 		if (!isCurrent()) {

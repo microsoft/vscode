@@ -91,6 +91,7 @@ import { IPreferencesService } from '../../../../../services/preferences/common/
 import { parsePermissionGrantOptionId, PermissionGrantScope } from '../../../../../../platform/agentHost/common/permissionRules.js';
 import { mirrorAgentHostGrants } from './agentHostPermissionMirror.js';
 import { SAVE_SANDBOX_PATH } from '../../../../../../platform/agentHost/common/sandboxPathGrant.js';
+import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { saveSandboxPathGrant } from './agentHostSandboxPathGrant.js';
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -4347,6 +4348,31 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}
 				if (!isCurrent()) {
 					return;
+				}
+				const grantTarget = this._requireChatURI(chatURI, ActionType.ChatToolCallConfirmed);
+				const sessionKey = session.toString();
+				const sessionSub = this._ensureSessionSubscription(sessionKey);
+				const chatSub = this._ensureChatSubscription(sessionKey, grantTarget);
+				if (sessionSub.verifiedValue && chatSub.verifiedValue) {
+					try {
+						await refreshAgentHostSandboxSettings(
+							this._config.connection,
+							() => sessionSub.verifiedValue,
+							grantTarget,
+							chatSub,
+							this._configurationService,
+							this._sandboxSettingsSource,
+							cancellationToken,
+							AgentSandboxSettingId.AgentSandboxUserConfiguredPaths,
+						);
+					} catch (error) {
+						if (!isCancellationError(error)) {
+							this._logService.warn(`[AgentHost] Failed to apply saved sandbox path grant to chat ${grantTarget}: ${getErrorMessage(error)}`);
+						}
+					}
+					if (!isCurrent()) {
+						return;
+					}
 				}
 				sandboxPathGrantSaved = true;
 			}

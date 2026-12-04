@@ -14674,6 +14674,75 @@ suite('AgentHostChatContribution', () => {
 			}));
 		}
 
+		test('sandbox path grant refreshes userConfiguredPaths on the requesting chat before confirming', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables, { provider: 'copilotcli' });
+			agentHostService.clientConnectionKind = AgentHostClientConnectionKind.Local;
+			agentHostService.setRootState({ agents: [] });
+			const config = instantiationService.invokeFunction(accessor => accessor.get(IConfigurationService));
+			const savedSettings = new Map<string, unknown>();
+			const inspectStub = sinon.stub(config, 'inspect').callsFake(id => {
+				const value = savedSettings.get(id);
+				return { value, userValue: value, userLocalValue: value };
+			});
+			const updateStub = sinon.stub(config, 'updateValue').callsFake(async (key, value) => {
+				savedSettings.set(key, value);
+			});
+			const confirmed: { channel: string; action: unknown }[] = [];
+			agentHostService.dispatchConfirmed = async (channel, _sub, action) => {
+				confirmed.push({ channel, action });
+				return { channel, serverSeq: 1, action, origin: undefined };
+			};
+			try {
+				const { turnPromise, collected, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { agentId: 'agent-host-copilot' });
+				const sessionUri = [...agentHostService.sessionStates.keys()][0];
+				const state = agentHostService.getSubscriptionUnmanaged(StateComponents.Session, URI.parse(sessionUri))!.verifiedValue!;
+				const defaultChat = state.defaultChat ?? session;
+				const chatSummary = createDefaultChatSummary({ resource: sessionUri, provider: 'copilotcli', title: '', status: SessionStatus.Idle, createdAt: '', modifiedAt: '' }, defaultChat);
+				Object.assign(state, {
+					provider: 'copilotcli',
+					defaultChat,
+					chats: [chatSummary],
+					config: { schema: { type: 'object', properties: { sandboxPreferences: sandboxPreferencesProperty.protocol } }, values: { sandboxPreferences: {} } },
+				});
+				fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'tc-grant-refresh', toolName: 'read_file', displayName: 'Read File' } as ChatAction);
+				fire({
+					type: 'chat/toolCallReady', session, turnId, toolCallId: 'tc-grant-refresh',
+					invocationMessage: 'Read /outside', confirmationTitle: 'Add to user sandbox settings and retry?',
+					_meta: { 'vscode.sandboxPathGrant': { path: '/outside', access: 'read' } },
+					options: [
+						{ id: SAVE_SANDBOX_PATH, label: 'Allow', kind: ConfirmationOptionKind.Approve },
+						{ id: 'skip', label: 'Skip', kind: ConfirmationOptionKind.Deny },
+					],
+				} as ChatAction);
+				await timeout(10);
+				const invocation = collected.flat().find(p => p.kind === 'toolInvocation');
+				assert.ok(invocation?.kind === 'toolInvocation');
+				IChatToolInvocation.confirmWith(invocation, { type: ToolConfirmKind.UserAction, selectedButton: SAVE_SANDBOX_PATH });
+				await timeout(10);
+				const update = (confirmed[0]?.action as { config?: { sandboxPreferences?: { update?: { source?: string; key?: string; rules?: unknown } } } })?.config?.sandboxPreferences?.update;
+				assert.deepStrictEqual({
+					channel: confirmed[0]?.channel,
+					actionType: (confirmed[0]?.action as { type?: string })?.type,
+					hasSource: typeof update?.source === 'string' && update.source.length > 0,
+					key: update?.key,
+					rules: update?.rules,
+					toolConfirmed: agentHostService.dispatchedActions.filter(a => a.action.type === 'chat/toolCallConfirmed').map(a => readAgentPermissionResponseMeta(a.action as IToolCallConfirmedAction).sandboxPathGrantSaved),
+				}, {
+					channel: defaultChat,
+					actionType: ActionType.ChatConfigChanged,
+					hasSource: true,
+					key: 'fileSystem.userConfiguredPaths',
+					rules: { 'fileSystem.userConfiguredPaths': { readonlyPaths: ['/outside'] } },
+					toolConfirmed: [true],
+				});
+				fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+				await turnPromise;
+			} finally {
+				inspectStub.restore();
+				updateStub.restore();
+			}
+		}));
+
 		for (const scenario of [
 			{ name: 'mirrors local host grants', mirrorsPermissionGrants: true, scope: PermissionGrantScope.Host, failSave: false },
 			{ name: 'does not mirror grants without local opt-in', mirrorsPermissionGrants: undefined, scope: PermissionGrantScope.Host, failSave: false },
