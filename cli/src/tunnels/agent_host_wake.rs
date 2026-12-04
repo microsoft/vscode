@@ -20,6 +20,9 @@
 //! module never runs Automations itself and never keeps a backend alive.
 //!
 //! The file contains one ISO-8601 timestamp and is absent when no work is scheduled.
+//! Both Automations and `automationsRunInBackground` must be explicitly enabled
+//! in the sibling `agent-host-config.json`. Missing or disabled configuration
+//! ignores even a stale deadline, without claiming wake ownership or holding idle.
 //!
 //! Supervisors started with `--new-instance` can share a server data
 //! directory; a sibling `agent-host-next-wake.lock` lets only one of them
@@ -59,6 +62,39 @@ pub fn next_wake_file(server_data_dir: &Path) -> PathBuf {
 		.join("User")
 		.join("globalStorage")
 		.join(NEXT_WAKE_FILE_NAME)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WakeConfiguration {
+	#[serde(default)]
+	automations_enabled: bool,
+	#[serde(default)]
+	automations_run_in_background: bool,
+}
+
+/// Reads intent only under the same persisted root opt-in used by the host.
+/// An old next-wake file alone must never enable background work.
+async fn read_next_wake(file: &Path) -> std::io::Result<Option<String>> {
+	let contents = match tokio::fs::read(file.with_file_name("agent-host-config.json")).await {
+		Ok(contents) => contents,
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+		Err(error) => return Err(error),
+	};
+	let config: WakeConfiguration = serde_json::from_slice(&contents).map_err(|_| {
+		std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			"Invalid agent host background Automation configuration",
+		)
+	})?;
+	if !config.automations_enabled || !config.automations_run_in_background {
+		return Ok(None);
+	}
+	match tokio::fs::read_to_string(file).await {
+		Ok(contents) => Ok(Some(contents)),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(error),
+	}
 }
 
 /// Parses the file contents into the deadline in epoch milliseconds.
@@ -297,6 +333,37 @@ pub async fn run_wake_loop(
 	let mut reported_unclaimed = false;
 	let mut state = WakeState::default();
 	loop {
+		let contents = match read_next_wake(&file).await {
+			Ok(contents) => contents,
+			Err(error) => {
+				warning!(
+					log,
+					"Failed to read agent host scheduled-wake intent: {}",
+					error
+				);
+				observer = None;
+				if let Some(pending) = &pending {
+					pending.send_replace(false);
+				}
+				sleeper.sleep(POLL_INTERVAL).await;
+				continue;
+			}
+		};
+		if contents.is_none() {
+			observer = None;
+			reported_unclaimed = false;
+			state = WakeState::default();
+			if let Some(pending) = &pending {
+				if pending.send_replace(false) {
+					info!(
+						log,
+						"Agent host scheduled wake no longer holds an idle timeout"
+					);
+				}
+			}
+			sleeper.sleep(POLL_INTERVAL).await;
+			continue;
+		}
 		if observer.is_none() {
 			observer = match try_acquire_observer(&file) {
 				Ok(observer) => observer,
@@ -330,18 +397,6 @@ pub async fn run_wake_loop(
 			}
 			info!(log, "Agent host scheduled wake watching {}", file.display());
 		}
-		let contents = match tokio::fs::read_to_string(&file).await {
-			Ok(contents) => Some(contents),
-			Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-			Err(error) => {
-				warning!(log, "Failed to read agent host next-wake file: {}", error);
-				if let Some(pending) = &pending {
-					pending.send_replace(false);
-				}
-				sleeper.sleep(POLL_INTERVAL).await;
-				continue;
-			}
-		};
 		if let Some(pending) = &pending {
 			let held = state.has_pending_work(contents.as_deref());
 			if pending.send_replace(held) != held {
@@ -424,6 +479,115 @@ mod tests {
 				.join("globalStorage")
 				.join("agent-host-next-wake")
 		);
+	}
+
+	#[tokio::test]
+	async fn stale_deadlines_require_explicit_background_and_automation_opt_in() {
+		let dir = tempfile::tempdir().unwrap();
+		let file = next_wake_file(dir.path());
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		let config = file.with_file_name("agent-host-config.json");
+		let mut results = Vec::new();
+		for deadline in [MINUTE, 10 * MINUTE] {
+			std::fs::write(&file, contents(deadline)).unwrap();
+			for value in [
+				None,
+				Some("{}"),
+				Some(r#"{"automationsEnabled":true}"#),
+				Some(r#"{"automationsEnabled":true,"automationsRunInBackground":false}"#),
+				Some(r#"{"automationsEnabled":true,"automationsRunInBackground":true}"#),
+				Some(r#"{"automationsEnabled":false,"automationsRunInBackground":true}"#),
+				Some(r#"{"automationsRunInBackground":true}"#),
+				None,
+			] {
+				match value {
+					Some(value) => std::fs::write(&config, value).unwrap(),
+					None if config.exists() => std::fs::remove_file(&config).unwrap(),
+					None => {}
+				}
+				let mut state = WakeState::default();
+				let intent = read_next_wake(&file).await.unwrap();
+				results.push((
+					state.has_pending_work(intent.as_deref()),
+					matches!(
+						decide(&mut state, intent.as_deref(), false, 9 * MINUTE, None),
+						WakeDecision::Wake(_)
+					),
+				));
+			}
+		}
+		assert_eq!(
+			results,
+			[
+				false, false, false, false, true, false, false, false, false, false, false, false,
+				true, false, false, false,
+			]
+			.map(|enabled| (enabled, enabled))
+		);
+	}
+
+	#[tokio::test]
+	async fn disabling_and_removing_the_gate_releases_pending_work_and_allows_later_opt_in() {
+		let dir = tempfile::tempdir().unwrap();
+		let file = next_wake_file(dir.path());
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		std::fs::write(&file, contents(MINUTE)).unwrap();
+		let config = file.with_file_name("agent-host-config.json");
+		let mut state = WakeState::default();
+		let mut results = Vec::new();
+		for enabled in [Some(true), Some(false), Some(true), None, Some(true)] {
+			std::fs::write(
+				&config,
+				match enabled {
+					Some(enabled) => format!(
+						r#"{{"automationsEnabled":true,"automationsRunInBackground":{enabled}}}"#
+					),
+					None => r#"{"automationsEnabled":true}"#.to_owned(),
+				},
+			)
+			.unwrap();
+			let intent = read_next_wake(&file).await.unwrap();
+			results.push((
+				state.has_pending_work(intent.as_deref()),
+				decide(&mut state, intent.as_deref(), false, 2 * MINUTE, None),
+			));
+			if enabled == Some(true) {
+				state.mark_woken(MINUTE, 2 * MINUTE);
+			}
+		}
+		assert_eq!(
+			results,
+			[true, false, true, false, true].map(|enabled| (
+				enabled,
+				if enabled {
+					WakeDecision::Wake(MINUTE)
+				} else {
+					WakeDecision::Wait(POLL_INTERVAL)
+				},
+			))
+		);
+	}
+
+	#[tokio::test]
+	async fn malformed_configuration_and_read_failures_are_reported_instead_of_enabling_wake() {
+		let dir = tempfile::tempdir().unwrap();
+		let file = next_wake_file(dir.path());
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		std::fs::write(&file, contents(MINUTE)).unwrap();
+		let config = file.with_file_name("agent-host-config.json");
+		for value in [
+			"{",
+			r#"{"automationsEnabled":true,"automationsRunInBackground":"true"}"#,
+		] {
+			std::fs::write(&config, value).unwrap();
+			assert_eq!(
+				read_next_wake(&file).await.unwrap_err().kind(),
+				std::io::ErrorKind::InvalidData
+			);
+		}
+		std::fs::remove_file(&config).unwrap();
+		std::fs::create_dir(&config).unwrap();
+		assert!(read_next_wake(&file).await.is_err());
 	}
 
 	#[test]

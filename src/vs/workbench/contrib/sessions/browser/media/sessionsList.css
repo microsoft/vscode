@@ -26,7 +26,7 @@
 
 	&.visible {
 		display: flex;
-		/* Last on the title row, so the row's actions appear to its left and it never moves. */
+		/* Keep the clock after the row's actions, even when they appear on hover. */
 		order: 1;
 		margin-left: auto;
 
@@ -747,6 +747,12 @@
 	.session-title-row {
 		line-height: 17px;
 		padding-bottom: 4px;
+	}
+
+	.session-high-priority {
+		order: 2;
+		flex-shrink: 0;
+		height: var(--vscode-spacing-size160);
 	}
 
 	.session-comparison-attempt-status {

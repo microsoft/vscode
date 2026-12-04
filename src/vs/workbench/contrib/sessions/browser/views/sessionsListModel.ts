@@ -291,6 +291,7 @@ export interface ISessionsListModelInput {
 	readonly inboxAttention: ReadonlyMap<string, IInboxSessionAttention>;
 	readonly getInboxState: (session: ISession) => SessionInboxState | undefined;
 	readonly inboxPriorityOrder: InboxPriorityOrder;
+	readonly highPrioritySessionIds?: ReadonlySet<string>;
 	readonly savedSectionCollapseState: ReadonlyMap<string, boolean>;
 	readonly collapsedSessionResources: ReadonlySet<string>;
 	readonly sessionGroupExpansion: ReadonlyMap<string, boolean>;
@@ -500,7 +501,14 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	const scope = (scoped || hasSessionScope || appliesScopeFilters)
 		? new Set(sessions.filter(isSessionInScope).map(session => session.sessionId))
 		: undefined;
-	const isComparisonInScope = (comparison: ISessionComparison) => !scope || getComparisonSessions(comparison, getSessionByResource).some(session => scope.has(session.sessionId));
+	const isComparisonVisible = (comparison: ISessionComparison, participants = getComparisonSessions(comparison, getSessionByResource)): boolean => {
+		if (!participants.length) {
+			// Active comparisons appear before their participants load in an unscoped list.
+			return !scope && comparison.archivedAt === undefined;
+		}
+		return participants.some(session =>
+			(!scope || scope.has(session.sessionId)) && (comparison.launching || !session.isArchived.get()));
+	};
 
 	const inboxPlacements = precomputedInbox
 		? precomputedInbox.inboxPlacements
@@ -607,7 +615,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 	if (grouping === SessionsGrouping.Date) {
 		const entries: SessionSortEntry[] = [
 			...forSections.filter(session => !session.isArchived.get() && !isSessionPinned(session) && !(groupExternalSessions && session.isExternal?.get()) && !(quickChatsInTimeGrouping && isQuickChatSession(session))),
-			...topLevelGroups.filter(group => comparisonsByGroupId.has(group.id) && isComparisonInScope(comparisonsByGroupId.get(group.id)!) && !(quickChatsInTimeGrouping && !comparisonsByGroupId.get(group.id)!.workspace)).map(group => comparisonSortEntry(group.id)),
+			...topLevelGroups.filter(group => comparisonsByGroupId.has(group.id) && isComparisonVisible(comparisonsByGroupId.get(group.id)!) && !(quickChatsInTimeGrouping && !comparisonsByGroupId.get(group.id)!.workspace)).map(group => comparisonSortEntry(group.id)),
 		];
 		const key = (entry: SessionSortEntry) => getSortKey(entry, sorting);
 		const [recent, older] = partitionByDate(entries.sort((a, b) => key(b) - key(a)), sorting, key, entry => entry.updatedAt.get().getTime(), now);
@@ -640,7 +648,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 			const comparisonSessions = appliesScopeBarPick && hasInboxScope
 				? sortedMembersByGroupId.get(group.id)!
 				: getComparisonSessions(comparison, getSessionByResource);
-			if ((appliesScopeBarPick && hasInboxScope && comparisonSessions.length === 0) || !isComparisonInScope(comparison)) {
+			if ((appliesScopeBarPick && hasInboxScope && comparisonSessions.length === 0) || !isComparisonVisible(comparison, comparisonSessions)) {
 				continue;
 			}
 			const environmentId = grouping === SessionsGrouping.Environment
@@ -1043,7 +1051,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				}
 				if (subgroup.comparison) {
 					const comparison = comparisonsByGroupId.get(id);
-					if (comparison && !isComparisonInScope(comparison)) {
+					if (comparison && !isComparisonVisible(comparison)) {
 						return [];
 					}
 					comparisonChildren.push(renderGroup(subgroup));
@@ -1363,7 +1371,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		: []);
 
 	return {
-		children: attachedChildren,
+		children: inbox && input.highPrioritySessionIds?.size ? prioritizeInboxSessions(attachedChildren, input.highPrioritySessionIds) : attachedChildren,
 		navigationSections,
 		filteredSessions: filtered,
 		snapshot: {
@@ -1444,6 +1452,24 @@ function partitionMoreFolders(
 		}
 	}
 	return moreFolderSectionIds;
+}
+
+/** Keeps the existing order within each priority tier, including when a section mixes sessions with comparisons or done chats. */
+function prioritizeInboxSessions(sections: IObjectTreeElement<SessionListItem>[], ids: ReadonlySet<string>): IObjectTreeElement<SessionListItem>[] {
+	return sections.map(section => {
+		if (!isSessionSection(section.element) || !section.children || !section.element.sessions.length) {
+			return section;
+		}
+		const high: IObjectTreeElement<SessionListItem>[] = [];
+		const other: IObjectTreeElement<SessionListItem>[] = [];
+		for (const row of section.children) {
+			const element = row.element;
+			const marked = isSessionItem(element) ? ids.has(element.sessionId)
+				: isSessionGroupItem(element) && element.sessions.some(session => ids.has(session.sessionId));
+			(marked ? high : other).push(row);
+		}
+		return { ...section, children: high.concat(other) };
+	});
 }
 
 /** The Done section's rows: its done sessions and standalone done chats, most recently updated first. */

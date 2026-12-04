@@ -428,7 +428,7 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 	// work pending, so the supervisor is still there to wake the backend.
 	let (wake_pending, wake_hold) = match idle_timeout_duration {
 		Some(_) => {
-			let (tx, rx) = watch::channel(true);
+			let (tx, rx) = watch::channel(false);
 			(Some(tx), Some(rx))
 		}
 		None => (None, None),
@@ -497,7 +497,8 @@ async fn run_supervisor(mut ctx: CommandContext, mut args: AgentHostArgs) -> Res
 /// clients, or `None` when it doesn't wake. GitHub environments keep their
 /// backend running. A supervisor with `--idle-timeout` (such as one an SSH or
 /// WSL client starts) also wakes; it outlives its idle timeout only while the
-/// file holds work it hasn't yet woken the backend for.
+/// persisted background opt-in is enabled and the file holds work it hasn't
+/// yet woken the backend for.
 fn scheduled_wake_file(args: &AgentHostArgs) -> Option<PathBuf> {
 	if args.github_environment {
 		return None;

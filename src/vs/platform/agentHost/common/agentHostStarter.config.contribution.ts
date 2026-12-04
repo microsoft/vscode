@@ -29,6 +29,7 @@ import {
 	AgentHostMarkdownPlanRichLinksEnabledSettingId,
 	AgentHostOverlapProviderPreparationSettingId,
 	AgentHostPrewarmSessionsSettingId,
+	AgentHostResumeSessionsAfterRestartSettingId,
 	AgentHostOTelCaptureContentSettingId,
 	AgentHostOTelCaptureIdentitySettingId,
 	AgentHostOTelDbSpanExporterEnabledSettingId,
@@ -60,9 +61,11 @@ import {
 	AgentHostMarkdownPlanRichLinksEnabledConfigKey,
 	AgentHostOverlapProviderPreparationConfigKey,
 	AgentHostPrewarmSessionsConfigKey,
+	AgentHostResumeSessionsAfterRestartConfigKey,
 	AgentHostKeepAwakeConfigKey,
 	AgentHostAuthenticationCachingConfigKey,
 	agentHostKeepAwakeConfiguration,
+	agentHostResumeSessionsConfiguration,
 	AgentHostSystemProxyEnabledConfigKey,
 	AgentHostWorkspaceSnapshotEnabledConfigKey,
 	AgentHostMcpSkillsEnabledConfigKey,
@@ -70,6 +73,7 @@ import {
 import { AgentMergeConfigKey, AgentMergeSettingId, AGENT_MERGE_SETTING_TAG } from './agentMerge.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from './agentHostChatProviders.js';
 import { artifactToolsConfigurationProperties } from './artifactToolsConfiguration.js';
+import { workPresentationConfigurationProperties } from './workPresentationConfiguration.js';
 import { computerUseConfigurationProperties } from './computerUseConfiguration.js';
 import { chatMoveConfigurationProperties } from './chatMoveConfiguration.js';
 import { titleGenerationConfigurationProperties } from './titleGenerationConfiguration.js';
@@ -257,6 +261,7 @@ configurationRegistry.registerConfiguration({
 			agentHost: { key: AgentHostAuthenticationCachingConfigKey },
 		},
 		...artifactToolsConfigurationProperties,
+		...workPresentationConfigurationProperties,
 		[CanvasesEnabledSettingId]: {
 			type: 'boolean',
 			markdownDescription: nls.localize('chat.canvases.enabled', "Controls whether Agent Host Copilot sessions can open Canvases with interactive content in the Agents Window and the Editor Window. Sessions on remote agent hosts also require `#{0}#`, so canvas pages load through the agent host's network. Running sessions pick up changes to this setting when they next send a request or open a canvas.", 'workbench.browser.enableRemoteProxy'),
@@ -338,6 +343,14 @@ configurationRegistry.registerConfiguration({
 			tags: ['experimental', 'advanced'],
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostPrewarmSessionsConfigKey },
+		},
+		[AgentHostResumeSessionsAfterRestartSettingId]: {
+			...agentHostResumeSessionsConfiguration,
+			markdownDescription: nls.localize('chat.agentHost.resumeSessionsAfterRestart', "Controls when local Copilot sessions that are working as VS Code shuts down continue automatically once it has started again. VS Code doesn't ask for confirmation before such a shutdown while only these sessions are working. Sessions waiting for your input, such as a confirmation or an answer, don't continue."),
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostResumeSessionsAfterRestartConfigKey, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[AgentHostMcpSkillsEnabledSettingId]: {
 			type: 'boolean',

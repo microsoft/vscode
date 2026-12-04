@@ -100,6 +100,8 @@ suite('TunnelAgentHostService discovery', () => {
 		instantiationService.stub(IEnvironmentService, new class extends mock<IEnvironmentService>() { }());
 		instantiationService.stub(IRemoteAgentHostLocationPreferenceService, new class extends mock<IRemoteAgentHostLocationPreferenceService>() {
 			override getPreference() { return undefined; }
+			override isEditorBound() { return false; }
+			override setEditorBound() { }
 		}());
 		instantiationService.stub(IDialogService, options?.dialogService ?? new class extends mock<IDialogService>() { }());
 		instantiationService.stub(INotificationService, new class extends mock<INotificationService>() { }());

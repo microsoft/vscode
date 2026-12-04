@@ -609,6 +609,17 @@ export class AgentHostStateManager extends Disposable {
 		return count;
 	}
 
+	/** The chats that currently have an active turn, with their owning sessions. */
+	getChatsWithActiveTurn(): { readonly session: string; readonly chat: string }[] {
+		const result: { readonly session: string; readonly chat: string }[] = [];
+		for (const [session, chats] of this._sessionsWithActiveTurn) {
+			for (const chat of chats) {
+				result.push({ session, chat });
+			}
+		}
+		return result;
+	}
+
 	/** The tool calls running in active turns. */
 	getRunningToolCalls(): ToolCallState[] {
 		const toolCalls: ToolCallState[] = [];
