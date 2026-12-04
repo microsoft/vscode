@@ -103,16 +103,22 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		this._register(this._connection.rootState.onDidChange(() => this._sync()));
 		// A snapshot follows connecting and every reconnect, when a client registers its sources again to be counted.
 		if (this._connection.rootState.onDidApplySnapshot) {
-			this._register(this._connection.rootState.onDidApplySnapshot(() => {
-				// A confirmed request whose source the snapshot lacks is registered again.
-				for (const id of this._contributed.keys()) {
-					this._inFlight.delete(id);
-				}
-				this._contributed.clear();
-				this._removedElsewhere.clear();
-				this._sync();
-			}));
+			this._register(this._connection.rootState.onDidApplySnapshot(() => this._resetContributions()));
 		}
+	}
+
+	/**
+	 * Registers every source again, to be counted as its contributor: after a reconnect, the host may no longer
+	 * count this window. A subclass calls this for a reconnect that brings no snapshot.
+	 */
+	protected _resetContributions(): void {
+		// A confirmed request whose source the host lacks is registered again.
+		for (const id of this._contributed.keys()) {
+			this._inFlight.delete(id);
+		}
+		this._contributed.clear();
+		this._removedElsewhere.clear();
+		this._sync();
 	}
 
 	update({ sources, removeAll, isRemoved }: IConnectionModelSourceUpdate<TSource>): void {
@@ -169,12 +175,13 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		}
 		for (const modelSource of root.modelSources ?? []) {
 			if (this._format.ownsId(modelSource.id) && isRemoved(modelSource.id)) {
-				this._remove(modelSource.id);
+				this._removeSource(modelSource.id);
 			}
 		}
 	}
 
-	private _remove(id: string): void {
+	/** Removes a source of this format from the host, for every client. */
+	protected _removeSource(id: string): void {
 		if (this._removing.has(id)) {
 			return;
 		}
@@ -212,7 +219,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 		if (this._removeAll) {
 			for (const id of current.keys()) {
 				if (this._format.ownsId(id)) {
-					this._remove(id);
+					this._removeSource(id);
 				}
 			}
 		}
