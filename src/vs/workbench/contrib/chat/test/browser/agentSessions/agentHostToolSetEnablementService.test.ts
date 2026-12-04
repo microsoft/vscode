@@ -9,6 +9,7 @@ import { autorun } from '../../../../../../base/common/observable.js';
 import { InMemoryStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
 import { AgentHostToolSetEnablementService, AGENT_HOST_COPILOT_CLI_SESSION_TYPE, countEnabledCustomizationTools, getToolSetTriState, isCopilotCliSessionType, isToolEnabledInSet } from '../../../browser/agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { COPILOT_CLI_BUILTIN_TOOL_SET_ID, getCopilotCliBuiltinToolSet, getCustomizationToolSets } from '../../../browser/agentSessions/agentHost/copilotCliBuiltinToolSet.js';
+import { COPILOT_AGENT_HOST_ONLY_TOOL_TAG } from '../../../browser/agentSessions/agentHost/agentHostToolUtils.js';
 import { TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { createTestProfile, createTestProfileService, SharedApplicationStorageDatabase, TestWindowStorageService } from '../../common/testSharedApplicationStorage.js';
 
@@ -88,7 +89,15 @@ suite('AgentHostToolSetEnablementService', () => {
 			{ id: SET, getTools: () => TOOLS.map(id => ({ id })) },
 			{ id: 'dep', deprecated: true, getTools: () => [{ id: 'x' }] },
 		];
-		assert.strictEqual(countEnabledCustomizationTools(toolSets, sut.getState(SESSION)), 1);
+		assert.strictEqual(countEnabledCustomizationTools(toolSets, sut.getState(SESSION), SESSION), 1);
+	});
+
+	test('countEnabledCustomizationTools counts Copilot-only tools for Copilot sessions only', () => {
+		const { sut } = createSut();
+		const toolSets = [{ id: SET, getTools: () => [{ id: 't1' }, { id: 'connector', tags: [COPILOT_AGENT_HOST_ONLY_TOOL_TAG] }] }];
+		assert.deepStrictEqual(
+			[SESSION, 'remote-devbox-copilotcli', 'agent-host-claude', 'remote-devbox-acphub'].map(sessionType => countEnabledCustomizationTools(toolSets, sut.getState(sessionType), sessionType)),
+			[2, 2, 1, 1]);
 	});
 
 	test('customization tool sets include the read-only Copilot built-ins in the enabled count for Copilot CLI only', () => {
@@ -98,7 +107,7 @@ suite('AgentHostToolSetEnablementService', () => {
 		const registered = [{ id: SET, getTools: () => TOOLS.map(id => ({ id })) }];
 		const toolSets = getCustomizationToolSets(registered, SESSION);
 		assert.deepStrictEqual(
-			{ ids: toolSets.map(ts => ts.id), count: countEnabledCustomizationTools(toolSets, sut.getState(SESSION)), claudeIds: getCustomizationToolSets(registered, 'agent-host-claude').map(ts => ts.id) },
+			{ ids: toolSets.map(ts => ts.id), count: countEnabledCustomizationTools(toolSets, sut.getState(SESSION), SESSION), claudeIds: getCustomizationToolSets(registered, 'agent-host-claude').map(ts => ts.id) },
 			{ ids: [SET, COPILOT_CLI_BUILTIN_TOOL_SET_ID], count: copilotToolCount, claudeIds: [SET] });
 	});
 

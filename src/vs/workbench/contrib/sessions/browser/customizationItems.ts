@@ -75,7 +75,7 @@ export function readCustomizationCount(
 	if (config.isTools) {
 		const sessionType = harnessService.activeHarness.read(reader);
 		const state = toolEnablementService.observe(sessionType).read(reader);
-		return countEnabledCustomizationTools(getCustomizationToolSets(toolsService.toolSets.read(reader), sessionType), state, reader);
+		return countEnabledCustomizationTools(getCustomizationToolSets(toolsService.toolSets.read(reader), sessionType), state, sessionType, reader);
 	}
 	return 0;
 }

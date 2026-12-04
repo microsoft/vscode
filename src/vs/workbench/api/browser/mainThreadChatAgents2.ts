@@ -827,7 +827,8 @@ export class MainThreadChatAgents2 extends Disposable implements MainThreadChatA
 
 		// Convert supportedTypes whitelist to hiddenSections blacklist.
 		// Sections not in the supported list are hidden. When supportedTypes
-		// is omitted, all sections are shown.
+		// is omitted, all of these sections are shown. Tools is always hidden:
+		// its switches choose the client tools that agent host sessions receive.
 		const typeToSection: Record<string, string> = {
 			'agent': AICustomizationManagementSection.Agents,
 			'skill': AICustomizationManagementSection.Skills,
@@ -836,7 +837,7 @@ export class MainThreadChatAgents2 extends Disposable implements MainThreadChatA
 			'hook': AICustomizationManagementSection.Hooks,
 			'plugins': AICustomizationManagementSection.Plugins,
 		};
-		let hiddenSections: string[] | undefined;
+		const hiddenSections: string[] = [AICustomizationManagementSection.Tools];
 		if (metadata.supportedTypes) {
 			const supportedSections = new Set<string>();
 			for (const t of metadata.supportedTypes) {
@@ -845,7 +846,7 @@ export class MainThreadChatAgents2 extends Disposable implements MainThreadChatA
 					supportedSections.add(section);
 				}
 			}
-			hiddenSections = Object.values(typeToSection).filter(section => !supportedSections.has(section));
+			hiddenSections.push(...Object.values(typeToSection).filter(section => !supportedSections.has(section)));
 		}
 
 		const descriptor: IHarnessDescriptor = {

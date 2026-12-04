@@ -48,6 +48,7 @@ import { matchesCustomizationSearchQuery } from '../../common/aiCustomizationSea
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { countEnabledCustomizationTools, getToolSetTriState, IAgentHostToolSetEnablementService, isToolEnabledInSet, IToolEnablementState } from '../agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { COPILOT_CLI_BUILTIN_TOOL_SET_ID, getCustomizationToolSets } from '../agentSessions/agentHost/copilotCliBuiltinToolSet.js';
+import { isClientToolForSessionType } from '../agentSessions/agentHost/agentHostToolUtils.js';
 import { IMcpService, IMcpWorkbenchService } from '../../../mcp/common/mcpTypes.js';
 import { IMcpRegistry } from '../../../mcp/common/mcpRegistryTypes.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
@@ -683,7 +684,8 @@ export class ToolsListWidget extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			// Badge counts enabled individual tools across all visible sets, ignoring the search filter.
-			const count = countEnabledCustomizationTools(getCustomizationToolSets(this._toolsService.toolSets.read(reader), this._sessionType.read(reader)), this._readState(reader), reader);
+			const sessionType = this._sessionType.read(reader);
+			const count = countEnabledCustomizationTools(getCustomizationToolSets(this._toolsService.toolSets.read(reader), sessionType), this._readState(reader), sessionType, reader);
 			if (count !== this._lastCount) {
 				this._lastCount = count;
 				this._onDidChangeItemCount.fire(count);
@@ -700,7 +702,7 @@ export class ToolsListWidget extends Disposable {
 		DOM.append(DOM.append(this._header, $('.section-title-row')), $('h2.section-title')).textContent = localize('toolsListTitle', "Tools");
 
 		const description = DOM.append(this._header, $('p.section-title-description'));
-		DOM.append(description, $('span.section-title-description-text')).textContent = localize('toolsListSubtitle', "Enable or disable the tools available to chat. Disabled tools are not advertised to the agent. Tools other than Copilot's built-in tools run on the client and require it to be connected.");
+		DOM.append(description, $('span.section-title-description-text')).textContent = localize('toolsListSubtitle', "Enable or disable the tools available to chat. Disabled tools are not advertised to the agent. Tools other than the agent's built-in tools run on the client and require it to be connected.");
 		// Whitespace node so the gap collapses when the link wraps.
 		description.appendChild(document.createTextNode(' '));
 
@@ -829,9 +831,10 @@ export class ToolsListWidget extends Disposable {
 			extensionsChanged.read(reader);
 			const query = this._searchQuery.read(reader).trim();
 
+			const sessionType = this._sessionType.read(reader);
 			const result: IToolSetViewModel[] = [];
-			for (const ts of getCustomizationToolSets(this._toolsService.toolSets.read(reader), this._sessionType.read(reader))) {
-				const vm = this._toViewModel(reader, ts, query);
+			for (const ts of getCustomizationToolSets(this._toolsService.toolSets.read(reader), sessionType)) {
+				const vm = this._toViewModel(reader, ts, query, sessionType);
 				if (vm) {
 					result.push(vm);
 				}
@@ -841,7 +844,7 @@ export class ToolsListWidget extends Disposable {
 		});
 	}
 
-	private _toViewModel(reader: IReader, ts: IToolSet, query: string): IToolSetViewModel | undefined {
+	private _toViewModel(reader: IReader, ts: IToolSet, query: string, sessionType: string): IToolSetViewModel | undefined {
 		if (ts.deprecated) {
 			return undefined;
 		}
@@ -853,7 +856,7 @@ export class ToolsListWidget extends Disposable {
 				return undefined;
 			}
 		}
-		const memberTools = Array.from(ts.getTools(reader));
+		const memberTools = Array.from(ts.getTools(reader)).filter(tool => isClientToolForSessionType(tool, sessionType));
 		if (memberTools.length === 0) {
 			return undefined;
 		}
