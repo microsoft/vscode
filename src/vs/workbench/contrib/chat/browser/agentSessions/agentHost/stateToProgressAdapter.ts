@@ -1146,14 +1146,12 @@ export function usageInfoToAutoModeResolution(usage: UsageInfo | undefined, reso
  * your request."; the row names it as the footer does instead. A sentence that does not hold the id is kept as written.
  */
 function nameModelInSelectionReason(reason: string, modelId: string, modelName: string): string {
-	// The sentence already names the model as the row does: by its id when it has no display name, or by a name that
-	// holds the id, such as `OpenAI/o3`, which must not be named twice.
-	if (reason.includes(modelName)) {
+	if (modelName === modelId) {
 		return reason;
 	}
-	// Only the whole id: `gpt-5` is not the model that `gpt-5-mini` or `gpt-5.4` names, though it may end a sentence.
-	const wholeModelId = new RegExp(`(?<![\\w.-])${escapeRegExpCharacters(modelId)}(?![\\w-]|\\.\\w)`, 'g');
-	return reason.replace(wholeModelId, () => modelName);
+	// Match existing display names first so IDs within them are not replaced again.
+	const modelReference = new RegExp(`${escapeRegExpCharacters(modelName)}|(?<![\\w.-])${escapeRegExpCharacters(modelId)}(?![\\w-]|\\.\\w)`, 'g');
+	return reason.replace(modelReference, () => modelName);
 }
 
 /** Appends the billed model id (e.g. `Auto (raptor-mini)`) when one is supplied. */
