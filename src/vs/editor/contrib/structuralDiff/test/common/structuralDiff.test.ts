@@ -14,7 +14,7 @@ import { CommandsRegistry } from '../../../../../platform/commands/common/comman
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { Range } from '../../../../common/core/range.js';
 import { IDocumentDiff, IDocumentDiffProviderOptions } from '../../../../common/diff/documentDiffProvider.js';
-import { linesDiffComputers } from '../../../../common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../common/diff/linesDiffComputers.js';
 import { StructuralDiff, StructuralDiffClassification, StructuralDiffContext, StructuralDiffItem, StructuralDiffNode, StructuralDiffResult, StructuralDiffTag, SymbolKind } from '../../../../common/languages.js';
 import { ITextModel } from '../../../../common/model.js';
 import { IEditorWorkerService } from '../../../../common/services/editorWorker.js';
@@ -59,7 +59,7 @@ suite('Structural diff', () => {
 					ignoreTrimWhitespace: false,
 					computeMoves: false,
 				}]);
-				const result = linesDiffComputers.getDefault().computeDiff(original.getLinesContent(), modified.getLinesContent(), options);
+				const result = await computeLinesDiff(original.getLinesContent(), modified.getLinesContent(), options);
 				return {
 					identical: original.getValue() === modified.getValue(),
 					quitEarly: result.hitTimeout,

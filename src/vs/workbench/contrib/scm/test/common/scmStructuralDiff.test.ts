@@ -18,7 +18,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { IDocumentDiff, IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { StructuralDiff, StructuralDiffClassification, StructuralDiffContext, StructuralDiffNode, StructuralDiffProvider, SymbolKind } from '../../../../../editor/common/languages.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -181,7 +181,7 @@ suite('SCM structural diff model', () => {
 		instantiationService.set(IEditorWorkerService, new class extends mock<IEditorWorkerService>() {
 			override async computeDiff(originalUri: URI, modifiedUri: URI, options: IDocumentDiffProviderOptions): Promise<IDocumentDiff> {
 				textDiffTimeBudgets.push(options.maxComputationTimeMs);
-				const result = linesDiffComputers.getDefault().computeDiff(resolver.getModel(originalUri).getLinesContent(), resolver.getModel(modifiedUri).getLinesContent(), options);
+				const result = await computeLinesDiff(resolver.getModel(originalUri).getLinesContent(), resolver.getModel(modifiedUri).getLinesContent(), options);
 				return { identical: false, quitEarly: textDiffTimedOut || result.hitTimeout, changes: result.changes, moves: result.moves };
 			}
 		});

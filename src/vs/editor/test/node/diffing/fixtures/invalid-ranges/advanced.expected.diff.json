@@ -9,8 +9,8 @@
 	},
 	"diffs": [
 		{
-			"originalRange": "[1,2)",
-			"modifiedRange": "[1,5)",
+			"originalRange": "[1,1)",
+			"modifiedRange": "[1,4)",
 			"innerChanges": [
 				{
 					"originalRange": "[1,1 -> 1,1 EOL]",

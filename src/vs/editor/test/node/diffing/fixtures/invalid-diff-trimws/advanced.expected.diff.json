@@ -13,7 +13,7 @@
 			"modifiedRange": "[742,751)",
 			"innerChanges": [
 				{
-					"originalRange": "[742,1 -> 742,1]",
+					"originalRange": "[742,1 -> 742,3]",
 					"modifiedRange": "[742,1 -> 743,8]"
 				},
 				{
@@ -33,8 +33,12 @@
 					"modifiedRange": "[745,4 -> 745,8]"
 				},
 				{
-					"originalRange": "[744,59 -> 745,6 EOL]",
+					"originalRange": "[744,59 -> 744,60 EOL]",
 					"modifiedRange": "[745,56 -> 745,59 EOL]"
+				},
+				{
+					"originalRange": "[745,3 -> 746,1]",
+					"modifiedRange": "[746,3 -> 746,3]"
 				},
 				{
 					"originalRange": "[746,24 -> 746,25]",
@@ -42,7 +46,7 @@
 				},
 				{
 					"originalRange": "[747,1 -> 747,1]",
-					"modifiedRange": "[747,4 -> 751,1]"
+					"modifiedRange": "[747,1 -> 751,1]"
 				}
 			]
 		},
@@ -52,7 +56,7 @@
 			"innerChanges": [
 				{
 					"originalRange": "[815,1 -> 815,1]",
-					"modifiedRange": "[819,2 -> 832,1]"
+					"modifiedRange": "[819,1 -> 832,1]"
 				}
 			]
 		}

@@ -17,7 +17,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { defaultBreadcrumbsWidgetStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { RangeMapping } from '../../../../../editor/common/diff/rangeMapping.js';
 import { IChatDebugEventModelTurnContent, IChatDebugMessageSection, IChatDebugModelTurnEvent, IChatDebugService, IChatDebugUserMessageEvent } from '../../common/chatDebugService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
@@ -1636,7 +1637,7 @@ export class ChatDebugCacheExplorerView extends Disposable {
 			return grid;
 		}
 
-		renderInlineDiff(aBody, bBody, aText, bText);
+		renderInlineDiff(aBody, bBody, aText, bText).catch(onUnexpectedError);
 		return grid;
 	}
 }
@@ -2197,7 +2198,7 @@ const DIFF_OPTIONS = {
 /**
  * Render a side-by-side line + character diff into the two body elements.
  *
- * Uses {@link linesDiffComputers.getDefault()} to compute a line-level diff
+ * Uses {@link computeLinesDiff} to compute a line-level diff
  * with inner character-level mappings, then walks the result to emit one
  * div per line. Lines belonging to a removed range are styled with the
  * "remove" class on the previous side; added ranges with the "add" class
@@ -2205,10 +2206,10 @@ const DIFF_OPTIONS = {
  * spans highlighted within. Identical lines are placed on both sides as
  * context.
  */
-function renderInlineDiff(prevHost: HTMLElement, currHost: HTMLElement, prev: string, curr: string): void {
+async function renderInlineDiff(prevHost: HTMLElement, currHost: HTMLElement, prev: string, curr: string): Promise<void> {
 	const prevLines = prev.split(/\r?\n/);
 	const currLines = curr.split(/\r?\n/);
-	const result = linesDiffComputers.getDefault().computeDiff(prevLines, currLines, DIFF_OPTIONS);
+	const result = await computeLinesDiff(prevLines, currLines, DIFF_OPTIONS);
 
 	let prevIdx = 0;
 	let currIdx = 0;

@@ -5,7 +5,7 @@
 
 import { basename } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { tokenizeToString } from '../../../../../editor/common/languages/textToHtmlTokenizer.js';
 
@@ -257,11 +257,11 @@ export interface IDiffHunk {
 
 const CONTEXT_LINES = 3;
 
-export function computeUnifiedDiff(original: string, modified: string): IDiffHunk[] {
+export async function computeUnifiedDiff(original: string, modified: string): Promise<IDiffHunk[]> {
 	const origLines = original.split(/\r?\n/);
 	const modLines = modified.split(/\r?\n/);
 
-	const result = linesDiffComputers.getDefault().computeDiff(origLines, modLines, {
+	const result = await computeLinesDiff(origLines, modLines, {
 		ignoreTrimWhitespace: false,
 		maxComputationTimeMs: 1000,
 		computeMoves: false,

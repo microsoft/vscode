@@ -120,42 +120,16 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 		}
 
 		const sw = StopWatch.create();
+		const diffAlgorithm = this.diffAlgorithm;
 		const verify = this._shouldVerify(original, modified);
-		const result = await this.editorWorkerService.computeDiff(original.uri, modified.uri, options, this.diffAlgorithm, verify);
-		const timeMs = sw.elapsed();
-
-		this.telemetryService.publicLog2<{
-			timeMs: number;
-			timedOut: boolean;
-			detectedMoves: number;
-			diffAlgorithm: string;
-			ignoreTrimWhitespace: boolean;
-			validity: string;
-			fallback: string;
-			diffBackend: string;
-		}, {
-			owner: 'hediet';
-
-			timeMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand if the new diff algorithm is slower/faster than the old one' };
-			timedOut: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand how often the new diff algorithm times out' };
-			detectedMoves: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand how often the new diff algorithm detects moves' };
-			diffAlgorithm: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The diff algorithm that was requested, to compare algorithms.' };
-			ignoreTrimWhitespace: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether leading/trailing whitespace changes were ignored.' };
-			validity: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the diff reproduces the modified text (valid, invalid, unverified, or notChecked if not sampled), to measure how often an algorithm produces incorrect diffs. Includes verification time in timeMs when checked. This is the validity of the shown diff, which was computed by diffBackend.' };
-			fallback: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether a fallback backend computed the shown diff instead of the preferred @vscode/diff backend, and why (none, load, compute, invalid), to measure how often a backend fails. Includes the time of the failed attempts in timeMs.' };
-			diffBackend: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The backend that computed the shown diff (wasm or ts for @vscode/diff, builtin if @vscode/diff could not be loaded at all, legacy, or unknown without a result), to measure how often each backend is used.' };
-
-			comment: 'This event gives insight about the performance of the new diff algorithm.';
-		}>('diffEditor.computeDiff', {
-			timeMs,
-			timedOut: result?.quitEarly ?? true,
-			detectedMoves: options.computeMoves ? (result?.moves.length ?? 0) : -1,
-			diffAlgorithm: this.diffAlgorithm,
-			ignoreTrimWhitespace: options.ignoreTrimWhitespace,
-			validity: result?.validity ?? 'notChecked',
-			fallback: result?.fallback ?? 'none',
-			diffBackend: result?.backend ?? 'unknown',
-		});
+		let result: IDocumentDiff | null = null;
+		let failed = true;
+		try {
+			result = await this.editorWorkerService.computeDiff(original.uri, modified.uri, options, diffAlgorithm, verify);
+			failed = false;
+		} finally {
+			this._logComputeDiff(diffAlgorithm, sw.elapsed(), options, result, failed);
+		}
 
 		if (cancellationToken.isCancellationRequested) {
 			// Text models might be disposed!
@@ -178,6 +152,41 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 
 		WorkerBasedDocumentDiffProvider.diffCache.set(uriKey, { result, context });
 		return result;
+	}
+
+	private _logComputeDiff(diffAlgorithm: DiffAlgorithmName, timeMs: number, options: IDocumentDiffProviderOptions, result: IDocumentDiff | null, failed: boolean): void {
+		this.telemetryService.publicLog2<{
+			timeMs: number;
+			timedOut: boolean;
+			detectedMoves: number;
+			diffAlgorithm: string;
+			ignoreTrimWhitespace: boolean;
+			validity: string;
+			fallback: string;
+			diffBackend: string;
+		}, {
+			owner: 'hediet';
+
+			timeMs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand if the new diff algorithm is slower/faster than the old one' };
+			timedOut: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand how often the new diff algorithm times out' };
+			detectedMoves: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'To understand how often the new diff algorithm detects moves' };
+			diffAlgorithm: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The diff algorithm that was requested, to compare algorithms.' };
+			ignoreTrimWhitespace: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether leading/trailing whitespace changes were ignored.' };
+			validity: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether the diff reproduces the modified text (valid, invalid, unverified, or notChecked if not sampled), to measure how often an algorithm produces incorrect diffs. Includes verification time in timeMs when checked. This is the validity of the shown diff, which was computed by diffBackend.' };
+			fallback: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Whether a fallback backend computed the shown diff instead of the preferred @vscode/diff backend, and why (none, load, compute, invalid), to measure how often a backend fails. failed means that no backend could compute a diff (diffBackend none). Includes the time of the failed attempts in timeMs.' };
+			diffBackend: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The backend that computed the shown diff (wasm or ts for @vscode/diff, or legacy), none if no backend could compute a diff (e.g. @vscode/diff could not be loaded), or unknown without a result, to measure how often each backend is used.' };
+
+			comment: 'This event gives insight about the performance of the new diff algorithm.';
+		}>('diffEditor.computeDiff', {
+			timeMs,
+			timedOut: result?.quitEarly ?? true,
+			detectedMoves: options.computeMoves ? (result?.moves.length ?? 0) : -1,
+			diffAlgorithm,
+			ignoreTrimWhitespace: options.ignoreTrimWhitespace,
+			validity: result?.validity ?? 'notChecked',
+			fallback: failed ? 'failed' : result?.fallback ?? 'none',
+			diffBackend: failed ? 'none' : result?.backend ?? 'unknown',
+		});
 	}
 
 	/**

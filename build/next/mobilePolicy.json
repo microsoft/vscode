@@ -193,7 +193,7 @@
 	"libraries": {
 		"@microsoft/1ds-core-js": ["bundle/ms.core.min.js"],
 		"@microsoft/1ds-post-js": ["bundle/ms.post.min.js"],
-		"@vscode/diff": ["dist/index.js"],
+		"@vscode/diff": ["dist/*.js", "dist/*.wasm"],
 		"@vscode/iconv-lite-umd": ["lib/iconv-lite-umd.js"],
 		"@vscode/tree-sitter-wasm": ["wasm/*.wasm", "wasm/tree-sitter.js"],
 		"@vscode/vscode-languagedetection": ["dist/lib/index.js", "model/*"],

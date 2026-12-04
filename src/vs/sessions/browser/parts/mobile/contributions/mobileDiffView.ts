@@ -15,7 +15,7 @@ import { localize } from '../../../../../nls.js';
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename } from '../../../../../base/common/resources.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { tokenizeToString } from '../../../../../editor/common/languages/textToHtmlTokenizer.js';
 import { TokenizationRegistry } from '../../../../../editor/common/languages.js';
@@ -382,7 +382,10 @@ export class MobileDiffView extends Disposable {
 			return;
 		}
 
-		const hunks = computeUnifiedDiff(originalText, modifiedText);
+		const hunks = await computeUnifiedDiff(originalText, modifiedText);
+		if (this.disposed || generation !== this.renderGeneration) {
+			return;
+		}
 		if (hunks.length === 0) {
 			DOM.clearNode(container);
 			const empty = DOM.append(container, $('div.mobile-diff-empty-state'));
@@ -747,11 +750,11 @@ interface IDiffHunk {
 
 const CONTEXT_LINES = 3;
 
-function computeUnifiedDiff(original: string, modified: string): IDiffHunk[] {
+async function computeUnifiedDiff(original: string, modified: string): Promise<IDiffHunk[]> {
 	const origLines = original.split(/\r?\n/);
 	const modLines = modified.split(/\r?\n/);
 
-	const result = linesDiffComputers.getDefault().computeDiff(origLines, modLines, {
+	const result = await computeLinesDiff(origLines, modLines, {
 		ignoreTrimWhitespace: false,
 		maxComputationTimeMs: 1000,
 		computeMoves: false,

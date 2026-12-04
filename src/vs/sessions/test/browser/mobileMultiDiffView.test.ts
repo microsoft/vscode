@@ -9,6 +9,7 @@ import { EventType as TouchEventType } from '../../../base/browser/touch.js';
 import { toDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { linesDiffComputers } from '../../../editor/common/diff/linesDiffComputers.js';
 import { IFileService } from '../../../platform/files/common/files.js';
 import { ILanguageService } from '../../../editor/common/languages/language.js';
 import { ITextFileService } from '../../../workbench/services/textfile/common/textfiles.js';
@@ -16,6 +17,9 @@ import { MobileMultiDiffView } from '../../browser/parts/mobile/contributions/mo
 import { IFileDiffViewData } from '../../browser/parts/mobile/contributions/mobileDiffView.js';
 
 suite('MobileMultiDiffView', () => {
+	// Diffs are computed with @vscode/diff, whose first load is real I/O. Load it up front so that the tests control
+	// when files finish loading. Remove once npm packages can be imported statically: https://github.com/microsoft/vscode/issues/349469
+	suiteSetup(() => linesDiffComputers.preloadPackage());
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('loads visible files incrementally instead of batching the initial viewport', async () => {

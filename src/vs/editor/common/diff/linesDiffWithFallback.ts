@@ -8,7 +8,6 @@ import { StopWatch } from '../../../base/common/stopwatch.js';
 import type { DiffAlgorithmName } from '../services/editorWorker.js';
 import { DiffBackend, DiffFallbackReason } from './documentDiffProvider.js';
 import { ILinesDiffComputer, ILinesDiffComputerOptions, LinesDiff } from './linesDiffComputer.js';
-import { linesDiffComputers } from './linesDiffComputers.js';
 import { LinesDiffValidity, verifyLinesDiff } from './verifyLinesDiff.js';
 
 export interface ILinesDiffWithFallback {
@@ -20,9 +19,6 @@ export interface ILinesDiffWithFallback {
 
 export type LinesDiffWithFallbackComputer = (originalLines: string[], modifiedLines: string[], options: ILinesDiffComputerOptions, verify: boolean) => ILinesDiffWithFallback;
 
-/** The backends that callers resolve. The built-in algorithm is only a last resort, see {@link resolveLinesDiffComputerWithFallback}. */
-export type ResolvableDiffBackend = Exclude<DiffBackend, 'builtin'>;
-
 /**
  * Resolves the requested diff algorithm. The returned function computes diffs synchronously, so callers must
  * read the documents only after this promise resolves: model updates can arrive while a backend loads.
@@ -31,11 +27,11 @@ export type ResolvableDiffBackend = Exclude<DiffBackend, 'builtin'>;
  * if wasm fails to load or throws, or if `verify` is set and the wasm diff turns out to be invalid.
  * Verification is linear in the document size, so it only happens for sampled diffs.
  * `advanced-external` uses the TypeScript backend only. The diff of the last backend is used as is: its errors propagate.
- * Only if `@vscode/diff` cannot be loaded at all, the built-in algorithm computes the diff. `legacy` is used as is.
+ * The returned promise rejects if `@vscode/diff` cannot be loaded at all. `legacy` is used as is.
  */
 export async function resolveLinesDiffComputerWithFallback(
 	algorithm: DiffAlgorithmName,
-	resolve: (backend: ResolvableDiffBackend) => ILinesDiffComputer | Promise<ILinesDiffComputer>,
+	resolve: (backend: DiffBackend) => ILinesDiffComputer | Promise<ILinesDiffComputer>,
 ): Promise<LinesDiffWithFallbackComputer> {
 	if (algorithm === 'legacy') {
 		const computer = await resolve('legacy');
@@ -45,24 +41,17 @@ export async function resolveLinesDiffComputerWithFallback(
 		};
 	}
 
-	const requested: ResolvableDiffBackend[] = algorithm === 'advanced-external' ? ['ts'] : ['wasm', 'ts'];
-	const loaded = (await Promise.all(requested.map(async backend => {
-		try {
-			return { backend, computer: await resolve(backend) };
-		} catch (e) {
-			reportLoadError(e);
-			return undefined;
-		}
-	}))).filter(b => b !== undefined);
+	const requested: DiffBackend[] = algorithm === 'advanced-external' ? ['ts'] : ['wasm', 'ts'];
+	const results = await Promise.allSettled(requested.map(async backend => ({ backend, computer: await resolve(backend) })));
+	const loaded = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+	const loadErrors = results.filter(r => r.status === 'rejected').map(r => r.reason);
+	if (loaded.length === 0) {
+		throw loadErrors[0];
+	}
+	loadErrors.forEach(reportLoadError);
 
 	return (originalLines, modifiedLines, options, verify) => {
 		const verifyDiff = (diff: LinesDiff) => verify ? verifyLinesDiff(diff, originalLines, modifiedLines, options.ignoreTrimWhitespace) : undefined;
-
-		if (loaded.length === 0) {
-			// TODO: remove the built-in algorithm once telemetry shows that `@vscode/diff` always loads.
-			const result = linesDiffComputers.getDefault().computeDiff(originalLines, modifiedLines, options);
-			return { result, validity: verifyDiff(result), fallback: 'load', backend: 'builtin' };
-		}
 
 		const stopWatch = StopWatch.create();
 		let fallback: DiffFallbackReason | undefined = loaded[0].backend === requested[0] ? undefined : 'load';

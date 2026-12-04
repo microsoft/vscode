@@ -13,7 +13,7 @@ import { DiffItemSource, IDocumentDiffItem, IMultiDiffEditorModel } from '../../
 import { RefCounted } from '../../../../../editor/browser/widget/diffEditor/utils.js';
 import { IDiffProviderFactoryService } from '../../../../../editor/browser/widget/diffEditor/diffProviderFactoryService.js';
 import { IDocumentDiff, IDocumentDiffProvider, IDocumentDiffProviderOptions } from '../../../../../editor/common/diff/documentDiffProvider.js';
-import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
+import { computeLinesDiff } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ComponentFixtureContext, createTextModel, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
 import { createMultiDiffEditorFixtureDocuments, createMultiDiffEditorFixtureServices, createMultiDiffEditorFixtureWidget } from './multiDiffEditorFixtureUtils.js';
@@ -41,7 +41,7 @@ class DelayedDocumentDiffProvider implements IDocumentDiffProvider {
 
 			});
 		}
-		const result = linesDiffComputers.getDefault().computeDiff(original.getLinesContent(), modified.getLinesContent(), options);
+		const result = await computeLinesDiff(original.getLinesContent(), modified.getLinesContent(), options);
 		return {
 			changes: result.changes,
 			quitEarly: result.hitTimeout,

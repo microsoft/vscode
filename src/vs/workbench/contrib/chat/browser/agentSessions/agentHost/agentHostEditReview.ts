@@ -991,7 +991,7 @@ async function getReviewedOriginal(file: IWorkingSetFile, live: string, eol: str
 	if (trackedOriginal === undefined || trackedOriginal === original) {
 		return original;
 	}
-	const [pending, adjustments] = await Promise.all([computeEdit(trackedOriginal, live, workerService, true), computeEdit(trackedOriginal, original, workerService, true)]);
+	const [pending, adjustments] = await Promise.all([computeEdit(trackedOriginal, live, workerService), computeEdit(trackedOriginal, original, workerService)]);
 	if (!pending || !adjustments) {
 		return undefined;
 	}
@@ -1059,11 +1059,11 @@ function toTextRange(lines: LineRange): TextRange {
 }
 
 /** The edit that turns `original` into `modified`, as their diff spells it out, or `undefined` if the diff times out. */
-async function computeEdit(original: string, modified: string, workerService: IEditorWorkerService, computeRawChanges = false): Promise<StringEdit | undefined> {
+async function computeEdit(original: string, modified: string, workerService: IEditorWorkerService): Promise<StringEdit | undefined> {
 	if (original === modified) {
 		return StringEdit.empty;
 	}
-	const diff = await workerService.computeStringEditFromDiffWithMetadata(original, modified, { maxComputationTimeMs: DIFF_TIMEOUT_MS, computeRawChanges }, 'advanced');
+	const diff = await workerService.computeStringEditFromDiffWithMetadata(original, modified, { maxComputationTimeMs: DIFF_TIMEOUT_MS }, 'advanced');
 	return diff.isCoarse ? undefined : diff.edit;
 }
 
