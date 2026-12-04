@@ -451,6 +451,24 @@ suite('MultiDiffEditorWidget', () => {
 		return { widget, resource, computeDiffs, documents };
 	}
 
+	test('keeps external focus when an empty multi diff repopulates', async () => {
+		const { widget, documents } = await showFileBelowAnother('before', 'after');
+		const viewModel = widget.viewModel.get()!;
+		const originalDocuments = documents.value;
+		const externalInput = document.createElement('input');
+		document.body.appendChild(externalInput);
+		disposables.add(toDisposable(() => externalInput.remove()));
+
+		externalInput.focus();
+		documents.value = [];
+		await waitForState(viewModel.items, items => items.length === 0);
+
+		documents.value = originalDocuments;
+		await waitForState(viewModel.activeDiffItem, item => item !== undefined);
+
+		assert.strictEqual(document.activeElement, externalInput);
+	});
+
 	/** Returns whether a position is in the visible part of an editor's content. */
 	function isVisible(editor: ICodeEditor, position: Position): boolean {
 		const left = editor.getOffsetForColumn(position.lineNumber, position.column);
