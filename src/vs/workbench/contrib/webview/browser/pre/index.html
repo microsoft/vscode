@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-97WXP4i2DCe9NvOvmdswZ6mW9H6FFmvxaldj0ljQcrs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-sIYY8k8vYqAI2A31Bj1pf4EkZz7DGqCY+c2zx11h7pA=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -830,6 +830,9 @@
 		};
 
 		function handleInnerDragStartEvent(/** @type {DragEvent} */ e) {
+			if (!e.isTrusted) {
+				return;
+			}
 			if (e.defaultPrevented) {
 				// Extension code has already handled this event
 				return;
@@ -847,6 +850,9 @@
 
 
 		function handleInnerDragEvent(/** @type {DragEvent} */ e) {
+			if (!e.isTrusted) {
+				return;
+			}
 			/**
 			 * To ensure that the drop event always fires as expected, you should always include a preventDefault() call in the part of your code which handles the dragover event.
 			 * source: https://developer.mozilla.org/en-US/docs/Web/API/HTMLElement/drop_event
@@ -868,7 +874,9 @@
 		}
 
 		function handleInnerDropEvent(/**@type {DragEvent} */e) {
-			e.preventDefault();
+			if (e.isTrusted) {
+				e.preventDefault();
+			}
 		}
 
 		/**
@@ -1314,6 +1322,92 @@
 				}
 
 			});
+
+			// #region Window drag forwarding
+			/** @type {Element | null} */
+			let windowDragTarget = null;
+			/** @type {number | undefined} */
+			let windowDragId;
+			/** @type {DataTransfer['dropEffect']} */
+			let windowDragDropEffect = 'none';
+			hostMessaging.onMessage('window-drag', (_event, data) => {
+				const frame = getActiveFrame();
+				const contentDocument = frame?.contentDocument;
+				if (!contentDocument) {
+					windowDragTarget = null;
+					windowDragId = undefined;
+					windowDragDropEffect = 'none';
+					return;
+				}
+				let target = data.type === 'dragleave' ? null : contentDocument.elementFromPoint(data.clientX, data.clientY);
+				while (target?.shadowRoot) {
+					const innerTarget = target.shadowRoot.elementFromPoint(data.clientX, data.clientY);
+					if (!innerTarget || innerTarget === target) {
+						break;
+					}
+					target = innerTarget;
+				}
+				if (data.type === 'drop' && (data.id !== windowDragId || windowDragTarget?.ownerDocument !== contentDocument)) {
+					target = null;
+				}
+				const { DragEvent: FrameDragEvent = DragEvent, DataTransfer: FrameDataTransfer = DataTransfer } = frame.contentWindow ?? {};
+				const createDataTransfer = (/** @type {DataTransfer['dropEffect']} */ dropEffect, includeValues = false) => {
+					const transfer = new FrameDataTransfer();
+					for (const [type, value] of data.data) {
+						transfer.setData(type, includeValues ? value : '');
+					}
+					// A constructed DataTransfer has no native drag operation. Track the target's
+					// dropEffect explicitly so its acceptance can be applied to the host drag.
+					Object.defineProperties(transfer, {
+						effectAllowed: { value: data.effectAllowed },
+						dropEffect: {
+							get: () => dropEffect,
+							set: value => { if (['none', 'copy', 'link', 'move'].includes(value)) { dropEffect = value; } },
+						},
+					});
+					return transfer;
+				};
+				// If the target changed since the last hover, verify it still accepts the
+				// drag before exposing values, even though the host has sent a drop.
+				const checkHover = data.type === 'dragover' || (data.type === 'drop' && target && target !== windowDragTarget);
+				const transfer = createDataTransfer(checkHover ? 'copy' : windowDragDropEffect);
+				/** @type {DragEventInit} */
+				const init = { ...data, dataTransfer: transfer, bubbles: true, cancelable: true, composed: true };
+				if (windowDragId !== data.id) {
+					windowDragTarget?.dispatchEvent(new FrameDragEvent('dragleave', { ...init, relatedTarget: null }));
+					windowDragTarget = null;
+					windowDragId = data.id;
+					windowDragDropEffect = 'none';
+				}
+				if (windowDragTarget !== target) {
+					target?.dispatchEvent(new FrameDragEvent('dragenter', { ...init, relatedTarget: windowDragTarget }));
+					windowDragTarget?.dispatchEvent(new FrameDragEvent('dragleave', { ...init, relatedTarget: target }));
+					windowDragTarget = target;
+					windowDragDropEffect = 'none';
+				}
+				if (checkHover && target) {
+					const event = new FrameDragEvent('dragover', init);
+					target.dispatchEvent(event);
+					windowDragDropEffect = event.defaultPrevented ? transfer.dropEffect : 'none';
+				}
+				if (data.type === 'drop' && target) {
+					if (windowDragDropEffect === 'none') {
+						target.dispatchEvent(new FrameDragEvent('dragleave', init));
+					} else {
+						// Keep the payload separate from any transfer seen by hover listeners.
+						target.dispatchEvent(new FrameDragEvent('drop', { ...init, dataTransfer: createDataTransfer(windowDragDropEffect, true) }));
+					}
+				}
+				if (data.type !== 'dragleave') {
+					hostMessaging.postMessage('did-window-drag', { id: data.id, dropEffect: windowDragDropEffect });
+				}
+				if (data.type !== 'dragover') {
+					windowDragTarget = null;
+					windowDragId = undefined;
+					windowDragDropEffect = 'none';
+				}
+			});
+			// #endregion Window drag forwarding
 
 			// propagate vscode-context-menu-visible class
 			hostMessaging.onMessage('set-context-menu-visible', (_event, data) => {
