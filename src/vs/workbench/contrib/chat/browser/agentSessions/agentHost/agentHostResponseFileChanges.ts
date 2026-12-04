@@ -8,7 +8,7 @@ import { Disposable, DisposableStore, toDisposable } from '../../../../../../bas
 import { LRUCache } from '../../../../../../base/common/map.js';
 import { constObservable, derived, derivedObservableWithCache, derivedOpts, IObservable, mapObservableArrayCached, observableFromEvent, observableSignal, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { getComparisonKey, isEqual, isEqualOrParent } from '../../../../../../base/common/resources.js';
-import { isDefined } from '../../../../../../base/common/types.js';
+import { hasKey, isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -482,7 +482,7 @@ export class AgentHostResponseFileChangesProvider extends Disposable implements 
 	}
 
 	private _createFileEditDiffsObservable(workspaceRoots: IObservable<readonly URI[]>, turn: IObservable<Turn | ActiveTurn | undefined>): IObservable<IResponseFileEdits> {
-		const responseParts = turn.map(turn => isHostNotice(turn) ? undefined : turn?.responseParts);
+		const responseParts = turn.map(turn => turn && hasKey(turn, { responseParts: true }) && !isHostNotice(turn) ? turn.responseParts : undefined);
 		const fileEdits = derivedOpts<readonly ISessionFileDiff[]>({ equalsFn: arrayEquals }, reader => {
 			const edits: ISessionFileDiff[] = [];
 			for (const part of responseParts.read(reader) ?? []) {

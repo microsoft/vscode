@@ -19,7 +19,7 @@ import { AgentHostCanvasesEnabledConfigKey, AgentHostWorkspaceTrustConfigKey } f
 import { hasKey } from '../../../../../base/common/types.js';
 import { ActionType, type ChatResponsePartAction, type ChatToolCallCompleteAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatTurnCompleteAction, type ChatTurnStartedAction } from '../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
-import { customizationId, CustomizationLoadStatus, CustomizationType, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, SessionStatus, ToolCallContributorKind, ToolResultContentType, type ClientPluginCustomization, type ISessionWithDefaultChat, type PluginCustomization, type RootState, type ToolDefinition, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { customizationId, CustomizationLoadStatus, CustomizationType, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, SessionStatus, ToolCallContributorKind, ToolResultContentType, type ClientPluginCustomization, type MaterializedTurn, type PluginCustomization, type RootState, type ToolDefinition, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
 import { ToolCallConfirmationReason } from '../../../common/state/protocol/channels-chat/state.js';
 import type { CanvasState } from '../../../common/state/protocol/channels-canvas/state.js';
 import type { SubscribeResult } from '../../../common/state/protocol/common/commands.js';
@@ -1143,7 +1143,7 @@ suite('Agent Host Provider Integration — Copilot Idle Release', function () {
 	test('releases an idle session and resumes it losslessly on re-subscribe (mock LLM)', async function () {
 		this.timeout(180_000);
 
-		const assistantMarkdown = (turns: ISessionWithDefaultChat['turns'], turnId: string): string =>
+		const assistantMarkdown = (turns: readonly MaterializedTurn[], turnId: string): string =>
 			turns.find(t => t.id === turnId)?.responseParts.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('\n') ?? '';
 		// Project each turn onto its durable transcript content: the user message
 		// and the assistant's rendered markdown. Live-only or reconstructed fields
@@ -1151,7 +1151,7 @@ suite('Agent Host Provider Integration — Copilot Idle Release', function () {
 		// from the SDK event log on restore, per-turn `usage` token telemetry that
 		// is not persisted) legitimately do not survive a restore-from-disk, so
 		// "lossless" is asserted over the transcript the user sees.
-		const transcript = (turns: ISessionWithDefaultChat['turns']) =>
+		const transcript = (turns: readonly MaterializedTurn[]) =>
 			turns.map(t => ({ message: t.message.text, markdown: assistantMarkdown(turns, t.id) }));
 
 		const workspaceDir = await mkdtemp(`${tmpdir()}/test-mock-release-resume`);

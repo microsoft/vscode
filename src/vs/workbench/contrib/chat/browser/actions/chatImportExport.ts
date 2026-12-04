@@ -4,13 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { CHAT_CATEGORY } from './chatActions.js';
+import { readChatTranscript } from './chatTranscript.js';
 import { ChatViewPaneTarget, IChatWidgetService } from '../chat.js';
 import { IChatEditorOptions } from '../widgetHosts/editor/chatEditor.js';
 import { ChatEditorInput } from '../widgetHosts/editor/chatEditorInput.js';
@@ -36,7 +39,8 @@ export interface ChatImportOptions {
 }
 
 export function registerChatExportActions() {
-	registerAction2(class ExportChatAction extends Action2 {
+	const store = new DisposableStore();
+	store.add(registerAction2(class ExportChatAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.export',
@@ -51,9 +55,10 @@ export function registerChatExportActions() {
 			const fileDialogService = accessor.get(IFileDialogService);
 			const fileService = accessor.get(IFileService);
 			const chatService = accessor.get(IChatService);
+			const progressService = accessor.get(IProgressService);
 
-			const widget = widgetService.lastFocusedWidget;
-			if (!widget || !widget.viewModel) {
+			const sessionResource = widgetService.lastFocusedWidget?.viewModel?.sessionResource;
+			if (!sessionResource) {
 				return;
 			}
 
@@ -69,18 +74,17 @@ export function registerChatExportActions() {
 				outputPath = result;
 			}
 
-			const model = chatService.getSession(widget.viewModel.sessionResource);
+			const model = chatService.getSession(sessionResource);
 			if (!model) {
 				return;
 			}
 
-			// Using toJSON on the model
-			const content = VSBuffer.fromString(JSON.stringify(model.toExport(), undefined, 2));
+			const content = await readChatTranscript(model, progressService, () => VSBuffer.fromString(JSON.stringify(model.toExport(), undefined, 2)));
 			await fileService.writeFile(outputPath, content);
 		}
-	});
+	}));
 
-	registerAction2(class ImportChatAction extends Action2 {
+	store.add(registerAction2(class ImportChatAction extends Action2 {
 		constructor() {
 			super({
 				id: 'workbench.action.chat.import',
@@ -138,5 +142,6 @@ export function registerChatExportActions() {
 				throw err;
 			}
 		}
-	});
+	}));
+	return store;
 }

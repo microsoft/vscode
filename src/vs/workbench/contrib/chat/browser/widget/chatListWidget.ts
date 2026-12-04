@@ -363,6 +363,7 @@ export interface IChatListWidgetOptions {
 interface IChatListRenderedState {
 	readonly viewModel: IChatViewModel;
 	readonly items: readonly ChatTreeItem[];
+	readonly hasDeferredResponses: boolean;
 	/** Diff identities computed by the refresh, keyed by element. */
 	readonly diffIds: ReadonlyMap<ChatTreeItem, string>;
 	readonly consecutiveRequestIds: ReadonlySet<string>;
@@ -842,30 +843,35 @@ export class ChatListWidget extends Disposable {
 		}));
 		this._register(dom.addDisposableListener(this._tree.getHTMLElement(), dom.EventType.WHEEL, e => {
 			this.cancelUserToggleScrollRestoration();
-			if (e.deltaY < 0 && !e.ctrlKey && !e.shiftKey) {
-				this.scheduleOlderHistory();
+			if (e.deltaY !== 0 && !e.ctrlKey && !e.shiftKey) {
+				this.scheduleHistory(e.deltaY < 0 ? 'up' : 'down');
 			}
 		}, { capture: true, passive: true }));
 		this._register(dom.addDisposableListener(this._tree.getHTMLElement(), TouchEventType.Change, e => {
-			if ((e as GestureEvent).translationY > 0) {
-				this.scheduleOlderHistory();
+			const delta = (e as GestureEvent).translationY;
+			if (delta) {
+				this.scheduleHistory(delta > 0 ? 'up' : 'down');
 			}
 		}, true));
 		this._register(dom.addDisposableListener(this._container, dom.EventType.POINTER_DOWN, e => {
 			this.cancelUserToggleScrollRestoration();
 			if (dom.isHTMLElement(e.target) && e.target.closest('.scrollbar.vertical')) {
-				this.scheduleOlderHistory(this.scrollTop);
+				this.scheduleHistory('scrollbar', this.scrollTop);
 			}
 		}, true));
 		this._register(dom.addDisposableListener(this._container, dom.EventType.POINTER_MOVE, e => {
-			if (e.buttons === 1 && e.movementY < 0 && dom.isHTMLElement(e.target) && e.target.closest('.scrollbar.vertical')) {
-				this.scheduleOlderHistory();
+			if (e.buttons === 1 && e.movementY !== 0 && dom.isHTMLElement(e.target) && e.target.closest('.scrollbar.vertical')) {
+				this.scheduleHistory(e.movementY < 0 ? 'up' : 'down');
 			}
 		}, true));
 		this._register(dom.addDisposableListener(this._container, dom.EventType.KEY_DOWN, e => {
 			const keyCode = new StandardKeyboardEvent(e).keyCode;
-			if (e.target === this._tree.getHTMLElement() && (keyCode === KeyCode.UpArrow || keyCode === KeyCode.PageUp || keyCode === KeyCode.Home)) {
-				this.scheduleOlderHistory();
+			if (e.target === this._tree.getHTMLElement()) {
+				if (keyCode === KeyCode.UpArrow || keyCode === KeyCode.PageUp || keyCode === KeyCode.Home) {
+					this.scheduleHistory('up', undefined, true);
+				} else if (keyCode === KeyCode.DownArrow || keyCode === KeyCode.PageDown || keyCode === KeyCode.End) {
+					this.scheduleHistory('down', undefined, true);
+				}
 			}
 			if (keyCode === KeyCode.UpArrow
 				|| keyCode === KeyCode.DownArrow
@@ -1183,7 +1189,10 @@ export class ChatListWidget extends Disposable {
 		const editing = this._viewModel.editing;
 		const diffIds = new Map<ChatTreeItem, string>();
 		const previousFirst = this._renderedState?.items[0];
-		const anchor = previousFirst && items[0] !== previousFirst && items.includes(previousFirst) ? this.getScrollAnchor() : undefined;
+		const rendered = this._renderedState;
+		const replacedReplies = rendered?.hasDeferredResponses && rendered.items !== items && rendered.items.some((old, i) => isResponseVM(old) && old.model.isDeferred && items[i] !== old);
+		const anchor = replacedReplies || (previousFirst && items[0] !== previousFirst && items.includes(previousFirst)) ? this.getScrollAnchor() : undefined;
+		const focused = replacedReplies ? this.getFocus()[0] : undefined;
 
 		const updateTree = () => {
 			this._tree.setChildren(null, treeItems, {
@@ -1206,10 +1215,18 @@ export class ChatListWidget extends Disposable {
 		} else {
 			this._withPersistedAutoScroll(updateTree);
 		}
+		if (isResponseVM(focused) && focused.model.isDeferred && !items.includes(focused)) {
+			const target = items.find(item => isResponseVM(item) && item.requestId === focused.requestId)
+				?? items.find(item => isRequestVM(item) && item.id === focused.requestId);
+			if (target) {
+				this.setFocus([target]);
+			}
+		}
 
 		this._renderedState = {
 			viewModel: this._viewModel,
 			items,
+			hasDeferredResponses: !!this._viewModel.model.deferredResponseIds?.get().size,
 			diffIds,
 			consecutiveRequestIds,
 			editing,
@@ -1403,30 +1420,40 @@ export class ChatListWidget extends Disposable {
 	delegateScrollFromMouseWheelEvent(event: IMouseWheelEvent): void {
 		this.cancelUserToggleScrollRestoration();
 		this._tree.delegateScrollFromMouseWheelEvent(event);
-		if (event.deltaY < 0 && !event.ctrlKey && !event.shiftKey) {
-			this.scheduleOlderHistory();
+		if (event.deltaY !== 0 && !event.ctrlKey && !event.shiftKey) {
+			this.scheduleHistory(event.deltaY < 0 ? 'up' : 'down');
 		}
 	}
 
-	private scheduleOlderHistory(beforeScrollbarClick?: number): void {
+	private scheduleHistory(direction: 'up' | 'down' | 'scrollbar', beforeScrollbarClick?: number, useFocus = false): void {
 		const viewModel = this._viewModel;
-		if (!viewModel?.model.loadOlderHistory || !this._visible || this._historyNavigationFrame.value || this._loadingHistoryFor === viewModel) {
+		if (!viewModel || !this._visible || this._historyNavigationFrame.value || this._loadingHistoryFor === viewModel
+			|| (!viewModel.model.deferredResponseIds?.get().size && (direction === 'down' || !viewModel.model.loadOlderHistory))) {
 			return;
 		}
 		// Check after native list navigation, including gestures at the edge that emit no scroll event.
 		this._historyNavigationFrame.value = dom.scheduleAtNextAnimationFrame(dom.getWindow(this._container), async () => {
 			this._historyNavigationFrame.clear();
-			if (!this._visible || this._viewModel !== viewModel || this.scrollTop > this.renderHeight / 2
-				|| (beforeScrollbarClick !== undefined && this.scrollTop >= beforeScrollbarClick)) {
+			if (!this._visible || this._viewModel !== viewModel || (beforeScrollbarClick !== undefined && this.scrollTop === beforeScrollbarClick)) {
+				return;
+			}
+			const upwards = direction === 'up' || (beforeScrollbarClick !== undefined && this.scrollTop < beforeScrollbarClick);
+			const deferred = viewModel.model.deferredResponseIds?.get();
+			const id = viewModel.model.loadDeferredResponse && deferred?.size ? this.getDeferredResponseAtViewport(deferred, upwards, useFocus) : undefined;
+			if (id === undefined && (!upwards || this.scrollTop > this.renderHeight / 2 || !viewModel.model.loadOlderHistory)) {
 				return;
 			}
 			this._loadingHistoryFor = viewModel;
 			try {
-				await viewModel.model.loadOlderHistory?.();
+				if (id !== undefined) {
+					await viewModel.model.loadDeferredResponse?.(id);
+				} else {
+					await viewModel.model.loadOlderHistory?.();
+				}
 			} catch (error) {
 				if (this._viewModel === viewModel && !this._store.isDisposed) {
-					this.logService.warn('Failed to load older chat history', error);
-					status(localize('chat.olderHistoryFailed', "Could not load earlier messages. Navigate up to retry."));
+					this.logService.warn('Failed to load chat history', error);
+					status(id === undefined ? localize('chat.olderHistoryFailed', "Could not load earlier messages. Navigate up to retry.") : localize('chat.deferredResponseFailed', "Could not load this reply. Navigate to it again to retry."));
 				}
 			} finally {
 				if (this._loadingHistoryFor === viewModel) {
@@ -1434,6 +1461,27 @@ export class ChatListWidget extends Disposable {
 				}
 			}
 		});
+	}
+
+	private getDeferredResponseAtViewport(deferred: ReadonlySet<string>, upwards: boolean, useFocus: boolean): string | undefined {
+		const deferredId = (item: ChatTreeItem | undefined) => {
+			const id = isRequestVM(item) ? item.id : isResponseVM(item) ? item.requestId : undefined;
+			return id !== undefined && deferred.has(id) ? id : undefined;
+		};
+		const focused = useFocus ? deferredId(this.getFocus()[0]) : undefined;
+		const first = this._tree.firstVisibleElement;
+		if (focused !== undefined || !first || upwards) {
+			return focused ?? deferredId(first ?? undefined);
+		}
+		const last = this._tree.lastVisibleElement;
+		const rows = this._tree.navigate(first);
+		for (let item = rows.current(); item; item = rows.next()) {
+			const id = deferredId(item);
+			if (id !== undefined || item === last) {
+				return id;
+			}
+		}
+		return undefined;
 	}
 
 	/**

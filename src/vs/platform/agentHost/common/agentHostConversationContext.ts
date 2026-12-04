@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ResponsePartKind, type ResponsePart, type Turn } from './state/sessionState.js';
+import { requireMaterializedTurn, ResponsePartKind, type ResponsePart, type Turn } from './state/sessionState.js';
 
 /**
  * Options for {@link buildConversationContext}.
@@ -63,7 +63,7 @@ export function buildConversationContext(turns: readonly Turn[], options: IConve
 	const blocks: string[] = [];
 	for (const turn of turns) {
 		const userText = turn.message.text.trim();
-		const responseText = renderResponseMarkdown(turn.responseParts);
+		const responseText = renderResponseMarkdown(requireMaterializedTurn(turn).responseParts);
 		if (!userText && !responseText) {
 			continue;
 		}

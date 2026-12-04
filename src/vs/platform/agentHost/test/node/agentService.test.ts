@@ -80,7 +80,7 @@ import { AgentMergeConfigKey, readAgentMergeSessionState } from '../../common/ag
 import { SessionDatabase, sessionDatabaseMigrations } from '../../node/sessionDatabase.js';
 import { ActionType, ActionEnvelope, isChatAction, NotificationType, type ChatAction, type ChatConfigChangedAction, type INotification, type SessionAction, type SessionSummaryChanges } from '../../common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
-import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type Turn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
+import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type MaterializedTurn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
 import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 import { BackgroundWorkKind, ChatInteractivity, McpServerStatus, PendingMessageKind, SessionOriginKind, type BackgroundWork, type Message, type MessageAttachment, TerminalClaimKind, type TerminalClaim, type SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
 import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
@@ -330,7 +330,7 @@ function catalogDataOf(row: { readonly payload: string } | undefined): AgentHost
 	return decoded.ok ? decoded.value.data : undefined;
 }
 
-function restoredSubagentTurn(parentSession: URI, toolCallId: string, title: string): Turn {
+function restoredSubagentTurn(parentSession: URI, toolCallId: string, title: string): MaterializedTurn {
 	return {
 		id: `turn-${toolCallId}`,
 		state: TurnState.Complete,
@@ -1683,7 +1683,7 @@ suite('AgentService (node dispatcher)', () => {
 
 		test('a cold compare-turns subscription resolves its restored peer chat with the observing credential', async () => {
 			const reads: (string | undefined)[] = [];
-			const turn = (id: string): Turn => ({ id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined });
+			const turn = (id: string): MaterializedTurn => ({ id, state: TurnState.Complete, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined });
 			class ScopedAgent extends MockAgent {
 				readonly supportsScopedCredentials = true;
 				override async createChat(_session: URI, chat: URI): Promise<IAgentCreateChatResult> {
@@ -5811,7 +5811,7 @@ suite('AgentService (node dispatcher)', () => {
 			const owner = AgentSession.uri('copilotcli', 'output-session');
 			const rootChat = URI.parse(buildDefaultChatUri(owner));
 			const peerChat = URI.parse(buildChatUri(owner, 'peer'));
-			const createTurn = (id: string, resource: string, preview: string, truncated: boolean): Turn => ({
+			const createTurn = (id: string, resource: string, preview: string, truncated: boolean): MaterializedTurn => ({
 				id,
 				state: TurnState.Complete,
 				usage: undefined,
@@ -5889,7 +5889,7 @@ suite('AgentService (node dispatcher)', () => {
 			const second = AgentSession.uri('copilotcli', 'terminal-second');
 			const peerChat = URI.parse(buildChatUri(first, 'peer'));
 			const subagentChat = URI.parse(buildSubagentChatUri(first.toString(), 'spawn-1'));
-			const terminalTurn = (id: string, resource: string): Turn => ({
+			const terminalTurn = (id: string, resource: string): MaterializedTurn => ({
 				id,
 				state: TurnState.Complete,
 				usage: undefined,
@@ -9450,7 +9450,7 @@ suite('AgentService (node dispatcher)', () => {
 					responseParts: [{ kind: ResponsePartKind.Markdown, id: 'imported-response', content: 'Saved answer.' }],
 					state: TurnState.Complete,
 					usage: undefined,
-				}] satisfies Turn[],
+				}] satisfies MaterializedTurn[],
 			};
 			const imported = await svc.createSession({ legacyChatUris: true, provider: 'copilot', importConversation });
 			await completeTitleGenerationTurn(svc, agent, imported, 'Continue the imported conversation');
@@ -9502,7 +9502,7 @@ suite('AgentService (node dispatcher)', () => {
 
 		test('starts the imported default chat on the imported session model, live and after a restart', async () => {
 			const { svc } = await setupTitleGeneration(new TestCopilotApiService());
-			const turn = (text: string, model: string): Turn => ({ id: text, message: { text, origin: { kind: MessageKind.User }, model: { id: model } }, responseParts: [], state: TurnState.Complete, usage: undefined });
+			const turn = (text: string, model: string): MaterializedTurn => ({ id: text, message: { text, origin: { kind: MessageKind.User }, model: { id: model } }, responseParts: [], state: TurnState.Complete, usage: undefined });
 			const withModel = await svc.createSession({
 				legacyChatUris: true, provider: 'copilot',
 				importConversation: { turns: [turn('first', 'claude-haiku-5.5'), turn('last', 'claude-opus-5.5')], model: { id: 'gpt-5.3-codex' } },
@@ -16887,9 +16887,9 @@ suite('AgentService (node dispatcher)', () => {
 		testWithExternalSessionClock('external turns added after opening a session update its subscribed transcript and survive reselection', async () => {
 			const svc = createExternalSessionService();
 			setExternalSessionsMode(svc, AgentHostExternalSessionsMode.Last30Days, 1);
-			const historyChanges = disposables.add(new Emitter<{ chat: URI; turns: readonly Turn[] }>());
+			const historyChanges = disposables.add(new Emitter<{ chat: URI; turns: readonly MaterializedTurn[] }>());
 			const agent = disposables.add(new class extends TimedExternalAgent { readonly onDidChangeChatHistory = historyChanges.event; }('codex'));
-			let turns: Turn[] = [{ id: 'first', state: TurnState.Complete, message: { text: 'First message', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined }];
+			let turns: MaterializedTurn[] = [{ id: 'first', state: TurnState.Complete, message: { text: 'First message', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined }];
 			agent.chats.getMessages = async () => turns;
 			registerTestAgentProvider(svc, agent);
 			await svc.listSessions();
@@ -16930,7 +16930,7 @@ suite('AgentService (node dispatcher)', () => {
 				setExternalSessionsMode(svc, AgentHostExternalSessionsMode.Last30Days, 1);
 				const historyChanges = disposables.add(new Emitter<IAgentChatHistoryChange>());
 				const agent = disposables.add(new class extends TimedExternalAgent { readonly onDidChangeChatHistory = historyChanges.event; }('codex'));
-				const turn = (id: string, text: string): Turn => ({ id, state: TurnState.Complete, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined });
+				const turn = (id: string, text: string): MaterializedTurn => ({ id, state: TurnState.Complete, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined });
 				agent.chats.getMessages = async () => [turn('first', 'First message')];
 				registerTestAgentProvider(svc, agent);
 				await svc.listSessions();
@@ -29931,7 +29931,7 @@ suite('AgentService (node dispatcher)', () => {
 					return super.getChatMetadata(chat, context);
 				}
 
-				override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 					this.getSessionMessagesCalls++;
 					return super.getSessionMessages(session);
 				}
@@ -29996,7 +29996,7 @@ suite('AgentService (node dispatcher)', () => {
 				shouldFailRestore = true;
 				getSessionMessagesCalls = 0;
 
-				override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 					this.getSessionMessagesCalls++;
 					if (this.shouldFailRestore) {
 						throw new Error('restore failed');
@@ -30144,7 +30144,7 @@ suite('AgentService (node dispatcher)', () => {
 			class LazySubagentMockAgent extends MockAgent {
 				readonly messageReads: string[] = [];
 				childTranscriptAvailable = false;
-				override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 					this.messageReads.push(session.toString());
 					if (parseChatUri(session)?.chatId.startsWith('subagent/') && !this.childTranscriptAvailable) {
 						return [];
@@ -30244,7 +30244,7 @@ suite('AgentService (node dispatcher)', () => {
 				};
 				class HistoricalSubagentAgent extends MockAgent {
 					readonly reads: string[] = [];
-					override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+					override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 						this.reads.push(session.toString());
 						return super.getSessionMessages(session);
 					}
@@ -30433,9 +30433,9 @@ suite('AgentService (node dispatcher)', () => {
 				interactivity: ChatInteractivity.ReadOnly,
 			});
 
-			await (svc as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })
+			await (svc as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })
 				._registerRestoredSubagentSummaries(agent, session, await agent.getSessionMessages(session), new Map());
-			await (svc as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })
+			await (svc as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })
 				._registerRestoredSubagentSummaries(agent, session, await agent.getSessionMessages(session), new Map());
 			await (svc as unknown as { _pinInheritedChatWorkingDirectories(session: URI, workingDirectories: readonly string[]): Promise<void> })
 				._pinInheritedChatWorkingDirectories(session, [URI.file('/workspace/original').toString()]);
@@ -30568,7 +30568,7 @@ suite('AgentService (node dispatcher)', () => {
 					mutation?: never,
 					catalogOverrideFactory?: () => Promise<object | undefined>,
 				): Promise<Awaited<ReturnType<IAgentHostDatabase['ensureChatCatalogV2']>> | undefined>;
-				_registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void>;
+				_registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void>;
 				_pinInheritedChatWorkingDirectories(session: URI, workingDirectories: readonly string[]): Promise<void>;
 			};
 			// The provider's background import races the simulated legacy source below; settle it first.
@@ -30721,8 +30721,8 @@ suite('AgentService (node dispatcher)', () => {
 			let attempts = 0;
 			const internals = svc as unknown as {
 				_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
-				_registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void>;
+				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
+				_registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void>;
 				_pinInheritedChatWorkingDirectories(session: URI, workingDirectories: readonly string[]): Promise<void>;
 			};
 			internals._registerRestoredSubagentSummaries = async () => {
@@ -30776,7 +30776,7 @@ suite('AgentService (node dispatcher)', () => {
 				modifiedAt: now,
 			}, [], creationTimeChatStorageResource);
 			restoreOwner('Old Owner');
-			const oldTurns: Turn[] = [{
+			const oldTurns: MaterializedTurn[] = [{
 				id: 'old-turn',
 				state: TurnState.Complete,
 				usage: undefined,
@@ -30802,7 +30802,7 @@ suite('AgentService (node dispatcher)', () => {
 				_catalogSyncSuppressedSessions: Set<string>;
 				_catalogReconciliationService: { runPass(): Promise<void> };
 				_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
+				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
 			};
 			internals._catalogSyncSuppressedSessions.add(sessionKey);
 			internals._catalogReconciliationService.runPass = async () => {
@@ -30877,7 +30877,7 @@ suite('AgentService (node dispatcher)', () => {
 				_catalogSyncSuppressedSessions: Set<string>;
 				_catalogReconciliationService: { runPass(): Promise<void> };
 				_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
+				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
 			};
 			internals._catalogSyncSuppressedSessions.add(sessionKey);
 			internals._catalogReconciliationService.runPass = async () => { };
@@ -30946,7 +30946,7 @@ suite('AgentService (node dispatcher)', () => {
 				_catalogSyncSuppressedSessions: Set<string>;
 				_catalogReconciliationService: { runPass(): Promise<void> };
 				_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
+				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
 			};
 			internals._catalogSyncSuppressedSessions.add(sessionKey);
 			internals._catalogReconciliationService.runPass = async () => { };
@@ -31081,7 +31081,7 @@ suite('AgentService (node dispatcher)', () => {
 					_catalogSyncSuppressedSessions: Set<string>;
 					_catalogReconciliationService: { runPass(): Promise<void> };
 					_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-					_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
+					_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
 				};
 				internals._catalogSyncSuppressedSessions.add(sessionKey);
 				const runReconciliation = internals._catalogReconciliationService.runPass.bind(internals._catalogReconciliationService);
@@ -31188,7 +31188,7 @@ suite('AgentService (node dispatcher)', () => {
 				_catalogSyncSuppressedSessions: Set<string>;
 				_catalogReconciliationService: { runPass(): Promise<void> };
 				_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
+				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
 			};
 			internals._catalogSyncSuppressedSessions.add(sessionKey);
 			internals._catalogReconciliationService.runPass = async () => { };
@@ -31265,7 +31265,7 @@ suite('AgentService (node dispatcher)', () => {
 				_catalogSyncSuppressedSessions: Set<string>;
 				_catalogReconciliationService: { runPass(): Promise<void> };
 				_restoredSubagentAdmissionRetries: Map<string, { run(): Promise<void> }>;
-				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void;
+				_queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void;
 			};
 			internals._catalogSyncSuppressedSessions.add(sessionKey);
 			internals._catalogReconciliationService.runPass = async () => { };
@@ -31352,7 +31352,7 @@ suite('AgentService (node dispatcher)', () => {
 				}
 
 				await assert.rejects(
-					(svc as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })
+					(svc as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })
 						._registerRestoredSubagentSummaries(agent, session, await agent.getSessionMessages(session), new Map()),
 					/Missing restored catalog source/,
 				);
@@ -31390,10 +31390,10 @@ suite('AgentService (node dispatcher)', () => {
 			];
 			const turns = await copilotAgent.getSessionMessages(parent);
 
-			await (service as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })._registerRestoredSubagentSummaries(copilotAgent, parent, turns, new Map());
+			await (service as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })._registerRestoredSubagentSummaries(copilotAgent, parent, turns, new Map());
 			const reconstructedTitle = getStateManager(service).getSessionState(parent.toString())?.chats.find(chat => chat.resource === childChat)?.title;
 			getStateManager(service).updateChatTitle(parent.toString(), childChat, 'My Custom Worker');
-			await (service as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })._registerRestoredSubagentSummaries(copilotAgent, parent, turns, new Map());
+			await (service as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })._registerRestoredSubagentSummaries(copilotAgent, parent, turns, new Map());
 
 			assert.deepStrictEqual({
 				reconstructedTitle,
@@ -31419,7 +31419,7 @@ suite('AgentService (node dispatcher)', () => {
 				{ type: 'tool_complete', session: parent, toolCallId: 'tc-sub', result: { success: true, pastTenseMessage: 'Delegated task', content: [] } },
 			];
 
-			await (localService as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })._registerRestoredSubagentSummaries(copilotAgent, parent, await copilotAgent.getSessionMessages(parent), new Map());
+			await (localService as unknown as { _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): Promise<void> })._registerRestoredSubagentSummaries(copilotAgent, parent, await copilotAgent.getSessionMessages(parent), new Map());
 
 			assert.strictEqual(getStateManager(localService).getSessionState(parent.toString())?.chats.find(chat => chat.resource === childChat)?.title, 'Persisted Worker');
 		});
@@ -32047,7 +32047,7 @@ suite('AgentService (node dispatcher)', () => {
 				readonly subagentGate = new DeferredPromise<void>();
 				subagentGetSessionMessagesCalls = 0;
 
-				override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 					if (parseSubagentSessionUri(session)) {
 						this.subagentGetSessionMessagesCalls++;
 						this.subagentReached.complete();
@@ -32462,7 +32462,7 @@ suite('AgentService (node dispatcher)', () => {
 			const session = await service.createSession({ legacyChatUris: true, provider: 'copilot' });
 
 			// Seed the source (default) chat with two turns and a title.
-			const sourceTurns: Turn[] = [
+			const sourceTurns: MaterializedTurn[] = [
 				{ id: 't1', state: TurnState.Complete, message: { text: 'first', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined },
 				{ id: 't2', state: TurnState.Complete, message: { text: 'second', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined },
 			];
@@ -32823,7 +32823,7 @@ suite('AgentService (node dispatcher)', () => {
 				token: 'gh-token',
 			});
 			const session = await localService.createSession({ legacyChatUris: true, provider: 'copilot' });
-			const sourceTurns: Turn[] = [
+			const sourceTurns: MaterializedTurn[] = [
 				{ id: 't1', state: TurnState.Complete, message: { text: 'first', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined },
 			];
 			const stateManager = getStateManager(localService);
@@ -33032,7 +33032,7 @@ suite('AgentService (node dispatcher)', () => {
 			registerTestAgentProvider(service, agent);
 			const session = await service.createSession({ legacyChatUris: true, provider: 'copilot' });
 
-			const sourceTurns: Turn[] = [
+			const sourceTurns: MaterializedTurn[] = [
 				{ id: 't1', state: TurnState.Complete, message: { text: 'first', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined },
 			];
 			getStateManager(service).seedDefaultChatTurns(session.toString(), sourceTurns);
@@ -33071,7 +33071,7 @@ suite('AgentService (node dispatcher)', () => {
 				{ type: 'message', session, role: 'user', messageId: 'real-1', content: 'Hello', toolRequests: [] },
 				{ type: 'message', session, role: 'assistant', messageId: 'real-1-a', content: 'Hi', toolRequests: [] },
 			];
-			const localTurn: Turn = { id: 'local-1', state: TurnState.Complete, message: { text: '!echo hi', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined };
+			const localTurn: MaterializedTurn = { id: 'local-1', state: TurnState.Complete, message: { text: '!echo hi', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined };
 			await db.insertPersistedTurn({ kind: 'local', turnId: 'local-1', chatUri: defaultChatUri, anchorTurnId: 'real-1', seq: 1, payload: JSON.stringify(localTurn) });
 
 			// Restore so the source chat interleaves [real-1, local-1] and the
@@ -34981,7 +34981,7 @@ suite('AgentService (node dispatcher)', () => {
 		class SideChatAgent extends MockAgent {
 			lastCreateOptions: IAgentCreateChatOptions | undefined;
 			createChatResult: IAgentCreateChatResult | undefined;
-			readonly chatMessages = new Map<string, readonly Turn[]>();
+			readonly chatMessages = new Map<string, readonly MaterializedTurn[]>();
 			materializeCalls = 0;
 			override async createChat(_session: URI, _chat: URI, options?: IAgentCreateChatOptions): Promise<IAgentCreateChatResult | void> {
 				this.lastCreateOptions = options;
@@ -34995,12 +34995,12 @@ suite('AgentService (node dispatcher)', () => {
 				}
 				this.materializeCalls++;
 			}
-			override async getSessionMessages(chat: URI): Promise<readonly Turn[]> {
+			override async getSessionMessages(chat: URI): Promise<readonly MaterializedTurn[]> {
 				return this.chatMessages.get(chat.toString()) ?? super.getSessionMessages(chat);
 			}
 		}
 
-		function completedTurn(id: string, userText = 'user text', assistantText = 'assistant text'): Turn {
+		function completedTurn(id: string, userText = 'user text', assistantText = 'assistant text'): MaterializedTurn {
 			return {
 				id,
 				state: TurnState.Complete,
@@ -35314,7 +35314,7 @@ suite('AgentService (node dispatcher)', () => {
 				{ type: 'message', session, role: 'user', messageId: 'real-1', content: 'first question', toolRequests: [] },
 				{ type: 'message', session, role: 'assistant', messageId: 'real-1-a', content: 'first answer', toolRequests: [] },
 			];
-			const localTurn: Turn = {
+			const localTurn: MaterializedTurn = {
 				id: 'local-1',
 				state: TurnState.Complete,
 				message: { text: '!command', origin: { kind: MessageKind.User } },
@@ -35426,7 +35426,7 @@ suite('AgentService (node dispatcher)', () => {
 				{ type: 'message', session, role: 'user', messageId: 'real-2', content: 'second question', toolRequests: [] },
 				{ type: 'message', session, role: 'assistant', messageId: 'real-2-a', content: 'second answer', toolRequests: [] },
 			];
-			const localTurn: Turn = {
+			const localTurn: MaterializedTurn = {
 				id: 'local-turn',
 				state: TurnState.Complete,
 				message: { text: '!command', origin: { kind: MessageKind.User } },
@@ -36078,7 +36078,7 @@ suite('AgentService (node dispatcher)', () => {
 			registerTestAgentProvider(service, agent);
 			const session = await service.createSession({ legacyChatUris: true, provider: 'copilot' });
 
-			const sourceTurns: Turn[] = [
+			const sourceTurns: MaterializedTurn[] = [
 				{ id: 't1', state: TurnState.Complete, message: { text: 'first', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined },
 			];
 			getStateManager(service).seedDefaultChatTurns(session.toString(), sourceTurns);
@@ -37618,7 +37618,7 @@ suite('AgentService (node dispatcher)', () => {
 					}
 					calls.push({ call: 'materialize', uri: chat.toString(), providerData });
 				}
-				override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 					if (parseChatUri(session)?.chatId === 'peer-1') {
 						calls.push({ call: 'getMessages', uri: session.toString() });
 						return [{
@@ -37706,7 +37706,7 @@ suite('AgentService (node dispatcher)', () => {
 			const turnStartedAt = new Date(30_000).toISOString();
 			const turnDuration = 2_000;
 			class MultiChatAgent extends MockAgent {
-				override async getSessionMessages(): Promise<readonly Turn[]> {
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> {
 					return [{
 						id: 'default-turn',
 						state: TurnState.Complete,
@@ -37790,7 +37790,7 @@ suite('AgentService (node dispatcher)', () => {
 					materializeCalls++;
 					await materialization.p;
 				}
-				override async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 					if (parseChatUri(session)?.chatId === 'peer-1') {
 						historyCalls++;
 					}
@@ -37843,7 +37843,7 @@ suite('AgentService (node dispatcher)', () => {
 					setServerToolHost(host: IAgentServerToolHost): void {
 						this.serverToolHost = host;
 					}
-					override async getSessionMessages(chat: URI): Promise<readonly Turn[]> {
+					override async getSessionMessages(chat: URI): Promise<readonly MaterializedTurn[]> {
 						const targetName = parseChatUri(chat)?.chatId === 'peer-context' ? 'peer' : 'default';
 						if (targetName === 'peer' && failPeerHistoryRead) {
 							throw new Error('Peer history unavailable');
@@ -37909,7 +37909,7 @@ suite('AgentService (node dispatcher)', () => {
 					}
 					materializeCalls++;
 				}
-				override async getSessionMessages(chat: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(chat: URI): Promise<readonly MaterializedTurn[]> {
 					if (parseChatUri(chat)?.chatId === 'peer-1') {
 						return [{
 							id: 'peer-turn-1',
@@ -38417,7 +38417,7 @@ suite('AgentService (node dispatcher)', () => {
 					setServerToolHost(host: IAgentServerToolHost): void {
 						this.serverToolHost = host;
 					}
-					override async getSessionMessages(chat: URI): Promise<readonly Turn[]> {
+					override async getSessionMessages(chat: URI): Promise<readonly MaterializedTurn[]> {
 						if (this.holdHistory) {
 							historyStarted.complete();
 							await releaseHistory.p;
@@ -38529,7 +38529,7 @@ suite('AgentService (node dispatcher)', () => {
 					providerForkTurnId = options?.fork?.turnId;
 					providerForkSource = options?.fork?.source.toString();
 				}
-				override async getSessionMessages(chat: URI): Promise<readonly Turn[]> {
+				override async getSessionMessages(chat: URI): Promise<readonly MaterializedTurn[]> {
 					return parseChatUri(chat)?.chatId === 'peer-source'
 						? [{
 							id: 'source-turn',
@@ -38592,7 +38592,7 @@ suite('AgentService (node dispatcher)', () => {
 					}
 					await gates.get(chat.toString())!.p;
 				}
-				override async getSessionMessages(): Promise<readonly Turn[]> { return []; }
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> { return []; }
 			}
 			const db = new TestSessionDatabase();
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
@@ -38633,7 +38633,7 @@ suite('AgentService (node dispatcher)', () => {
 						throw new Error('first materialization failed');
 					}
 				}
-				override async getSessionMessages(): Promise<readonly Turn[]> { return []; }
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> { return []; }
 			}
 			const db = new TestSessionDatabase();
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
@@ -38676,7 +38676,7 @@ suite('AgentService (node dispatcher)', () => {
 					materializeStarted.complete();
 					await materialization.p;
 				}
-				override async getSessionMessages(): Promise<readonly Turn[]> { return []; }
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> { return []; }
 			}
 			const db = new TestSessionDatabase();
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
@@ -38712,7 +38712,7 @@ suite('AgentService (node dispatcher)', () => {
 			const restoreStarted = new DeferredPromise<void>();
 			let restoreCalls = 0;
 			class RestoringAgent extends MockAgent {
-				override async getSessionMessages(): Promise<readonly Turn[]> {
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> {
 					restoreCalls++;
 					restoreStarted.complete();
 					await restoration.p;
@@ -38750,7 +38750,7 @@ suite('AgentService (node dispatcher)', () => {
 			const restoreStarted = new DeferredPromise<void>();
 			let restoreCalls = 0;
 			class RestoringAgent extends MockAgent {
-				override async getSessionMessages(): Promise<readonly Turn[]> {
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> {
 					restoreCalls++;
 					restoreStarted.complete();
 					await restoration.p;
@@ -38804,7 +38804,7 @@ suite('AgentService (node dispatcher)', () => {
 						await firstMaterialization.p;
 					}
 				}
-				override async getSessionMessages(): Promise<readonly Turn[]> { return []; }
+				override async getSessionMessages(): Promise<readonly MaterializedTurn[]> { return []; }
 			}
 			const db = new TestSessionDatabase();
 			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(db), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
@@ -43157,7 +43157,7 @@ suite('AgentService (node dispatcher)', () => {
 					for (const path of ['shot/screen.png', 'note/note.txt', 'unrelated/other.txt']) {
 						await fileService.writeFile(inSource(path), VSBuffer.fromString(`content of ${path}`));
 					}
-					const turns: Turn[] = ['shot/screen.png', 'note/note.txt'].map((path, index) => ({
+					const turns: MaterializedTurn[] = ['shot/screen.png', 'note/note.txt'].map((path, index) => ({
 						id: `turn-${index}`,
 						message: { text: 'See this', origin: { kind: MessageKind.User }, attachments: [{ type: MessageAttachmentKind.Resource, uri: inSource(path).toString(), label: path }] },
 						responseParts: [], usage: undefined, state: TurnState.Complete,
@@ -43589,7 +43589,7 @@ suite('AgentService (node dispatcher)', () => {
 				stateManager.dispatchServerAction(peer.toString(), chatTurnStarted('running', 'Working', new Date(0).toISOString()));
 				const internals = service as unknown as {
 					_postChatNotice: AgentService['_postChatNotice'];
-					_pendingChatHistories: Map<string, { readonly provider: IAgent; readonly chat: URI; readonly turns: readonly Turn[] }>;
+					_pendingChatHistories: Map<string, { readonly provider: IAgent; readonly chat: URI; readonly turns: readonly MaterializedTurn[] }>;
 					_refreshChatHistory(change: { readonly chat: URI }): Promise<void>;
 				};
 				internals._postChatNotice(peer.toString(), {
@@ -46147,7 +46147,7 @@ suite('AgentService (node dispatcher)', () => {
 				assert.ok(after, 'session restored on re-subscribe');
 				// Response-part ids are freshly generated on each reconstruction, so
 				// normalize them out before comparing the durable turn content.
-				const normalizeTurns = (turns: ISessionWithDefaultChat['turns']) =>
+				const normalizeTurns = (turns: ISessionWithDefaultChat<MaterializedTurn>['turns']) =>
 					turns.map(turn => ({ ...turn, responseParts: turn.responseParts.map(part => ({ ...part, id: undefined })) }));
 				assert.deepStrictEqual(normalizeTurns(after.turns), normalizeTurns(before.turns), 'restored turns match the pre-eviction state');
 			});
@@ -48497,7 +48497,7 @@ suite('AgentService (node dispatcher)', () => {
 		test('replaces the latest notice of an artifact with a merged notice until another turn follows', async () => {
 			const f = await createArtifactAutomation();
 			const turns = () => f.stateManager.getChatState(f.chat)!.turns;
-			const describe = (turn: Turn) => ({
+			const describe = (turn: MaterializedTurn) => ({
 				replaced: readMessageReplacedTurn(turn.message) !== undefined,
 				notice: turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? { ...readArtifactIntegrationNotice(part), heading: part.content && typeof part.content === 'string' ? part.content.split('\n')[0] : undefined } : part.kind),
 			});

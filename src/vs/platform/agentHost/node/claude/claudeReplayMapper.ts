@@ -20,7 +20,7 @@ import {
 	type ToolCallCompletedState,
 	type ToolCallResponsePart,
 	type ToolResultContent,
-	type Turn,
+	type MaterializedTurn,
 } from '../../common/state/protocol/state.js';
 import { buildSubagentSessionUri } from '../../common/state/sessionState.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
@@ -48,7 +48,7 @@ export function mapSessionMessagesToTurns(
 	messages: readonly SessionMessage[],
 	session: URI,
 	logService: ILogService,
-): readonly Turn[] {
+): readonly MaterializedTurn[] {
 	const builder = new ReplayBuilder(session, logService);
 	for (const msg of messages) {
 		const parsed = parseSessionMessage(msg);
@@ -255,7 +255,7 @@ interface InProgressTurn {
 }
 
 class ReplayBuilder {
-	private readonly _turns: Turn[] = [];
+	private readonly _turns: MaterializedTurn[] = [];
 	private _active: InProgressTurn | undefined;
 	/**
 	 * Cross-turn tool-use tracking. Keyed by `tool_use_id`:
@@ -319,7 +319,7 @@ class ReplayBuilder {
 		}
 	}
 
-	finish(): readonly Turn[] {
+	finish(): readonly MaterializedTurn[] {
 		this._closeActive();
 		// One summary line per replay instead of one warn per envelope: a
 		// truncated transcript produces these by the hundred, and the
@@ -500,7 +500,7 @@ class ReplayBuilder {
 		const duration = startedAt !== undefined && endedAt !== undefined && Number.isFinite(startedAt) && Number.isFinite(endedAt)
 			? Math.max(0, endedAt - startedAt)
 			: undefined;
-		const turn: Turn = {
+		const turn: MaterializedTurn = {
 			id: a.id,
 			startedAt: a.startedAt,
 			duration,

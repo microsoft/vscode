@@ -24,6 +24,7 @@ import { IAgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { dirname, join, parse } from '../../../../base/common/path.js';
 import { NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { supportsAgentHostTiming } from '../../common/meta/agentHostTimingMeta.js';
+import { DEFAULT_MAX_REASSEMBLY_BYTES } from '../../common/webPubSub/chunking.js';
 import { withCreateChatWorkspaceMeta } from '../../common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { AgentHostCreateSessionImportMetaKey, serializeCreateSessionImport, splitCreateSessionImportChunks, StageCreateSessionImportChunkExtensionMethod, supportsAgentHostCreateSessionImport, withCreateSessionImportMeta, withStagedCreateSessionImportMeta } from '../../common/meta/agentHostCreateSessionImportMeta.js';
 import { supportsAgentHostSessionImport } from '../../common/meta/agentHostSessionImportMeta.js';
@@ -77,7 +78,7 @@ import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.j
 import { isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
 import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
-import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive } from '../../common/state/protocol/state.js';
+import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive, type MaterializedTurn } from '../../common/state/protocol/state.js';
 import type { ChatInputRequestWithPlanReview } from '../../common/agentHostPlanReview.js';
 import type { SessionAddedParams, SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
 import { parseProtocolMessage, type IProtocolServer, type IProtocolTransport } from '../../common/state/sessionTransport.js';
@@ -4535,9 +4536,9 @@ suite('ProtocolServerHandler', () => {
 	suite('paged chat history', () => {
 		const channel = defaultChatUri;
 		let id = 100;
-		function seed(texts: string[]): Turn[] {
-			const turns = texts.map((text, i): Turn => ({ id: `turn-${i}`, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined }));
-			stateManager.createSession(makeSessionSummary());
+		function seed(texts: string[], provider = 'copilot'): MaterializedTurn[] {
+			const turns = texts.map((text, i): MaterializedTurn => ({ id: `turn-${i}`, message: { text, origin: { kind: MessageKind.User } }, responseParts: [], state: TurnState.Complete, usage: undefined }));
+			stateManager.createSession({ ...makeSessionSummary(), provider });
 			stateManager.seedDefaultChatTurns(sessionUri, turns);
 			return turns;
 		}
@@ -4556,6 +4557,220 @@ suite('ProtocolServerHandler', () => {
 
 		function actions(transport: MockProtocolTransport) {
 			return findNotifications(transport.sent, 'action').map(message => message.params as ActionEnvelope).filter(e => e.channel === channel);
+		}
+
+		async function deferredClient(clientId: string, initialSubscriptions?: string[], client = new MockProtocolTransport(AgentHostTransportKind.WebSocket, clientId, true)) {
+			if (client.relayClientId !== undefined) {
+				client.relayAuthenticated = true;
+			}
+			server.simulateConnection(client);
+			const initialized = await call(client, 'initialize', { clientId, protocolVersions: [PROTOCOL_VERSION], capabilities: { deferredTurns: {} }, initialSubscriptions });
+			assert.ok(hasKey(initialized, { result: true }));
+			return client;
+		}
+
+		test('materializes an inclusive range before acknowledging only the requesting, capable subscription', async () => {
+			const turns = seed(['a', 'b', 'c', 'd'], 'copilotcli');
+			turns[1].message.model = { id: 'm', config: { thinkingLevel: 'high' } };
+			turns[1].responseParts = [{ kind: ResponsePartKind.Markdown, id: 'm', content: 'original response' }];
+			turns[1].state = TurnState.Cancelled;
+			turns[1].usage = { outputTokens: 7 };
+			turns[1].startedAt = '2026-01-01T00:00:00Z';
+			turns[1].duration = 123;
+			const client = await deferredClient('deferred');
+			const peer = await deferredClient('deferred-peer');
+			const legacy = connectClient('legacy');
+			const [state, , old] = await Promise.all([subscribe(client, 1), subscribe(peer, 1), subscribe(legacy, 1)]);
+			const projected = { ...turns[1], message: { ...turns[1].message, model: { id: 'm', config: { reasoningEffort: 'high' } } } };
+			const { responseParts: _omitted, ...prompt } = projected;
+			assert.deepStrictEqual([state.turns.map(t => [t.id, !!t.isDeferred]), state.turns[1], state.turnsNextCursor, old.turns], [
+				turns.map((t, i) => [t.id, i < 3]), { ...prompt, isDeferred: true }, undefined, turns.slice(-1),
+			]);
+			for (const params of [{ turnId: 'missing' }, { turnId: 'turn-0', endTurnId: 'missing' }, { turnId: 'turn-2', endTurnId: 'turn-1' }]) {
+				const response = await call(client, 'fetchDeferredTurns', { channel, ...params });
+				assert.ok(hasKey(response, { error: true }) && response.error.code === JsonRpcErrorCodes.InvalidParams);
+			}
+			const unnegotiated = await call(legacy, 'fetchDeferredTurns', { channel, turnId: 'turn-0' });
+			client.sent.length = 0;
+			assert.ok(hasKey(await call(client, 'fetchDeferredTurns', { channel, turnId: 'turn-1', endTurnId: 'turn-3' }), { result: true }));
+			assert.ok(hasKey(await call(client, 'fetchDeferredTurns', { channel, turnId: 'turn-1' }), { result: true }));
+			assert.deepStrictEqual([actions(client).map(e => e.action), client.sent.map(isJsonRpcResponse), hasKey(unnegotiated, { error: true }), actions(peer), actions(legacy)], [
+				[{ type: ActionType.ChatTurnsMaterialized, turns: [projected, turns[2]] }], [false, true, true], true, [], [],
+			]);
+			const retained = stateManager.getChatState(channel)!.turns[1];
+			assert.ok(!retained.isDeferred && retained.responseParts.length === 1 && retained.message.model?.config?.thinkingLevel === 'high');
+		});
+
+		test('opens a chat larger than the relay limit and fetches only the selected neighbors', async () => {
+			const turns = seed(Array.from({ length: 200 }, (_, i) => `Prompt ${i}`));
+			const content = 'x'.repeat(230 * 1024);
+			for (const turn of turns) {
+				turn.responseParts = [{ kind: ResponsePartKind.Markdown, id: turn.id, content }];
+			}
+			assert.ok(turns.length * Buffer.byteLength(content) > DEFAULT_MAX_REASSEMBLY_BYTES);
+
+			const client = await deferredClient('large-history');
+			client.sent.length = 0;
+			const state = await subscribe(client, 10);
+			assert.deepStrictEqual(state.turns.map(t => [t.id, t.isDeferred === true]), turns.map((t, i) => [t.id, i < 190]));
+			assert.ok(client.sent.every(message => Buffer.byteLength(JSON.stringify(message)) < DEFAULT_MAX_REASSEMBLY_BYTES));
+
+			await call(client, 'fetchDeferredTurns', { channel, turnId: 'turn-44', endTurnId: 'turn-46' });
+			assert.deepStrictEqual(actions(client).map(({ action }) => action.type === ActionType.ChatTurnsMaterialized &&
+				action.turns.map(turn => [turn.id, turn.responseParts[0]?.kind === ResponsePartKind.Markdown && turn.responseParts[0].content === content])),
+				[[['turn-44', true], ['turn-45', true], ['turn-46', true]]]);
+		});
+
+		test('bounds each materialization by UTF-8 bytes and rechecks authorization between frames', async () => {
+			const turns = seed(['a', 'b', 'c', 'oversized', 'tail']);
+			const large = '界'.repeat(800_000);
+			for (const turn of turns) {
+				turn.responseParts = [{ kind: ResponsePartKind.Markdown, id: 'm', content: turn.id === 'turn-3' ? 'x'.repeat(32 * 1024 * 1024) : large }];
+			}
+			const client = await deferredClient('bytes');
+			await subscribe(client, 1);
+			const listener = disposables.add(client.onDidSend(message => {
+				if (isJsonRpcNotification(message) && message.method === 'action') {
+					client.relayAuthenticated = false;
+				}
+			}));
+			const denied = await call(client, 'fetchDeferredTurns', { channel, turnId: 'turn-0', endTurnId: 'turn-2' });
+			listener.dispose();
+			assert.ok(hasKey(denied, { error: true }) && denied.error.code === AHP_AUTH_REQUIRED);
+			client.relayAuthenticated = true;
+			await call(client, 'fetchDeferredTurns', { channel, turnId: 'turn-0', endTurnId: 'turn-2' });
+			const oversized = await call(client, 'fetchDeferredTurns', { channel, turnId: 'turn-3' });
+			assert.ok(hasKey(oversized, { error: true }) && oversized.error.code === JsonRpcErrorCodes.InvalidParams && !client.isDisposed);
+			assert.deepStrictEqual(actions(client).map(e => e.action.type === ActionType.ChatTurnsMaterialized && e.action.turns.map(t => t.id)), [['turn-0'], ['turn-1'], ['turn-2']]);
+		});
+
+		test('negotiates the offered direct window when even the prompts exceed the relay frame limit', async () => {
+			const large = '界'.repeat(Math.ceil(DEFAULT_MAX_REASSEMBLY_BYTES / 3));
+			seed([large, 'latest']);
+			const offer = { channel, flowControl: { receive: agentHostStateReceiveLimits } };
+			const relay = await deferredClient('oversized-relay');
+			const rejected = await call(relay, 'subscribe', offer);
+			assert.ok(hasKey(rejected, { error: true }) && rejected.error.code === JsonRpcErrorCodes.InternalError);
+
+			const direct = await deferredClient('oversized-direct', undefined, new MockProtocolTransport());
+			const fragments: string[] = [];
+			const complete = new DeferredPromise<void>();
+			let consumed = 0;
+			disposables.add(direct.onDidSend(message => {
+				if (isJsonRpcNotification(message) && message.method === 'channel/frame') {
+					fragments.push(message.params.data);
+					consumed += JSON.stringify(message).length * 2;
+					const credit = notification('channel/credit', { channel, consumedBytes: consumed });
+					queueMicrotask(() => direct.simulateMessage(parseProtocolMessage(JSON.stringify(credit))));
+					if (message.params.final) {
+						complete.complete();
+					}
+				}
+			}));
+			const reply = await call(direct, 'subscribe', offer);
+			assert.ok(hasKey(reply, { result: true }) && (reply.result as SubscribeResult).flowControl);
+			await complete.p;
+			const snapshot = parseProtocolMessage(fragments.join(''));
+			assert.ok(isJsonRpcNotification(snapshot) && snapshot.method === 'channel/snapshot' && hasKey(snapshot.params.snapshot.state, { turns: true }));
+			assert.ok(fragments.length > 1 && direct.sent.every(message => JSON.stringify(message).length * 2 <= agentHostStateReceiveLimits.maxFrameBytes));
+			assert.deepStrictEqual(snapshot.params.snapshot.state.turns.map(turn => [turn.id, turn.message.text.length, !!turn.isDeferred]), [
+				['turn-0', large.length, false], ['turn-1', 6, false],
+			]);
+			assert.ok(hasKey(await call(direct, 'fetchDeferredTurns', { channel, turnId: 'turn-0' }), { result: true }));
+			const invalid = await call(direct, 'fetchDeferredTurns', { channel, turnId: 'turn-1', endTurnId: 'turn-0' });
+			assert.ok(hasKey(invalid, { error: true }) && invalid.error.code === JsonRpcErrorCodes.InvalidParams);
+
+			const lastSeenServerSeq = stateManager.serverSeq;
+			direct.simulateClose();
+			stateManager.dispatchServerAction(channel, { type: ActionType.ChatTruncated });
+			const restored = new MockProtocolTransport();
+			server.simulateConnection(restored);
+			const reconnect = await call(restored, 'reconnect', { clientId: 'oversized-direct', subscriptions: [channel], lastSeenServerSeq, windows: { items: [offer] } });
+			assert.ok(hasKey(reconnect, { result: true }));
+			assert.deepStrictEqual((reconnect.result as ReconnectResult).windows?.items.map(w => [w.channel, w.recovery]), [[channel, 'snapshot']]);
+		});
+
+		test('materializes a deferred error before an observer applies a resume, preserving sequence and origin', async () => {
+			const turns = seed(['failed', 'later']);
+			turns[0].state = TurnState.Error;
+			turns[0].responseParts = [{ kind: ResponsePartKind.Error, resumable: true, error: { errorType: 'retry', message: 'Interrupted' } }];
+			const observer = await deferredClient('resume-observer');
+			const legacy = connectClient('resume-requester');
+			await Promise.all([subscribe(observer, 1), subscribe(legacy)]);
+			stateManager.dispatchServerAction(channel, { type: ActionType.ChatTruncated, turnId: turns[0].id });
+			const action = { type: ActionType.ChatTurnResume, turnId: turns[0].id } as const;
+			const origin = { clientId: 'resume-requester', clientSeq: 37 };
+			await call(legacy, 'dispatchAction', { channel, action, clientSeq: origin.clientSeq });
+			const [truncated, materialized, resume] = actions(observer);
+			assert.deepStrictEqual([materialized.action.type === ActionType.ChatTurnsMaterialized && materialized.action.turns[0].responseParts, resume.action, resume.origin,
+			truncated.serverSeq < materialized.serverSeq && materialized.serverSeq < resume.serverSeq, actions(legacy).map(e => e.action.type)],
+				[turns[0].responseParts, action, origin, true, [ActionType.ChatTruncated, ActionType.ChatTurnResume]]);
+		});
+
+		test('an oversized resumed turn closes only the affected observer and recovers its chat on reconnect', async () => {
+			const turns = seed(['failed', 'later']);
+			turns[0].state = TurnState.Error;
+			turns[0].responseParts = [{ kind: ResponsePartKind.Markdown, id: 'm', content: 'x'.repeat(DEFAULT_MAX_REASSEMBLY_BYTES) },
+			{ kind: ResponsePartKind.Error, resumable: true, error: { errorType: 'retry', message: 'Interrupted' } }];
+			const clientId = 'oversized-observer';
+			const observer = await deferredClient(clientId, undefined, new class extends MockProtocolTransport {
+				override dispose(): void {
+					if (!this.isDisposed) {
+						this.isDisposed = true;
+						this.simulateClose();
+					}
+					super.dispose();
+				}
+			}(AgentHostTransportKind.WebSocket, clientId, true));
+			const peer = connectClient('resume-peer');
+			await Promise.all([subscribe(observer, 1), subscribe(peer)]);
+			stateManager.dispatchServerAction(channel, { type: ActionType.ChatTruncated, turnId: turns[0].id });
+			const lastSeenServerSeq = stateManager.serverSeq;
+			const action = { type: ActionType.ChatTurnResume, turnId: turns[0].id };
+			await call(peer, 'dispatchAction', { channel, action, clientSeq: 13 });
+			assert.deepStrictEqual([observer.isDisposed, peer.isDisposed, actions(peer).at(-1)?.action], [true, false, action]);
+			const restored = new MockProtocolTransport(AgentHostTransportKind.WebSocket, clientId, true);
+			restored.relayAuthenticated = true;
+			server.simulateConnection(restored);
+			const reconnect = { clientId, subscriptions: [channel], lastSeenServerSeq };
+			const active = await call(restored, 'reconnect', reconnect);
+			assert.ok(hasKey(active, { error: true }) && active.error.code === JsonRpcErrorCodes.InternalError);
+			stateManager.dispatchServerAction(channel, chatTurnComplete(turns[0].id, 1000));
+			const reply = await call(restored, 'reconnect', reconnect);
+			assert.ok(hasKey(reply, { result: true }));
+			const result = reply.result as ReconnectResult;
+			assert.ok(result.type === 'snapshot' && hasKey(result.snapshots[0].state, { turns: true }));
+			assert.deepStrictEqual(result.snapshots[0].state.turns.map(t => [t.id, t.state, t.isDeferred]), [['turn-0', TurnState.Complete, true]]);
+		});
+
+		for (const received of [true, false]) {
+			test(`reconnect ${received ? 'preserves a received materialization on replay' : 'baselines a missed materialization'} without opting in again`, async () => {
+				const turns = seed(Array.from({ length: 12 }, (_, i) => `Prompt ${i}`));
+				const previous = await deferredClient('resume-deferred', [channel]);
+				const baselineSeq = stateManager.serverSeq;
+				await call(previous, 'fetchDeferredTurns', { channel, turnId: turns[1].id });
+				const [materialized] = actions(previous);
+				assert.strictEqual(materialized.action.type, ActionType.ChatTurnsMaterialized);
+				previous.simulateClose();
+				const start = chatTurnStarted('active', 'hi', '2026-01-01T00:00:00Z');
+				stateManager.dispatchServerAction(channel, start);
+				const transport = new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'resume-deferred', true);
+				transport.relayAuthenticated = true;
+				server.simulateConnection(transport);
+				const reply = await call(transport, 'reconnect', { clientId: 'resume-deferred', subscriptions: [channel], lastSeenServerSeq: received ? materialized.serverSeq : baselineSeq });
+				assert.ok(hasKey(reply, { result: true }));
+				const result = reply.result as ReconnectResult;
+				if (received) {
+					assert.ok(result.type === 'replay');
+					assert.deepStrictEqual(result.actions.map(e => e.action), [start]);
+				} else {
+					assert.ok(result.type === 'snapshot');
+					const state = result.snapshots[0].state as ChatState;
+					assert.deepStrictEqual([state.activeTurn?.id, state.turns.map(t => !!t.isDeferred)], ['active', turns.map((_, i) => i < 2)]);
+				}
+				assert.ok(hasKey(await call(transport, 'fetchDeferredTurns', { channel, turnId: turns[1].id }), { result: true }));
+				assert.deepStrictEqual(actions(transport).map(e => e.action), received ? [] : [{ type: ActionType.ChatTurnsMaterialized, turns: [turns[1]] }]);
+			});
 		}
 
 		test('pages the requesting subscription before acknowledging, without changing another view or shared history', async () => {

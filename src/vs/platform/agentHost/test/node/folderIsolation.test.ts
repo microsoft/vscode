@@ -8,11 +8,12 @@ import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
-import { MessageKind, PendingMessageKind, type ChatState, type Message, type ISessionWithDefaultChat, type PendingMessage } from '../../common/state/sessionState.js';
-import type { AgentHostStateManager, IChatRegistration } from '../../node/agentHostStateManager.js';
+import { MessageKind, PendingMessageKind, type ChatSummary, type ISessionWithDefaultChat, type MaterializedTurn, type Message, type PendingMessage } from '../../common/state/sessionState.js';
+import type { AgentHostStateManager, IChatRegistration, IRetainedChatState } from '../../node/agentHostStateManager.js';
 import type { IAgentHostTurnService } from '../../node/agentHostTurnService.js';
 import { FolderIsolationService } from '../../node/chatContributions/folderIsolation/folderIsolation.js';
 
@@ -40,8 +41,8 @@ suite('FolderIsolationService', () => {
 		const unregister = disposables.add(new Emitter<IChatRegistration>());
 		const stateManager: Partial<AgentHostStateManager> = {
 			getActiveTurnId: () => activeTurn,
-			getChatState: () => ({ queuedMessages: options.queuedMessages ?? [] }) as ChatState,
-			getSessionState: () => ({ chats: [{ resource: chat.toString() }] }) as unknown as ISessionWithDefaultChat,
+			getChatState: () => upcastPartial<IRetainedChatState>({ queuedMessages: options.queuedMessages ?? [] }),
+			getSessionState: () => upcastPartial<ISessionWithDefaultChat<MaterializedTurn>>({ chats: [upcastPartial<ChatSummary>({ resource: chat.toString() })] }),
 			onDidUnregisterChat: unregister.event,
 			holdChatAdmission: chats => {
 				admissions.push(`hold ${chats.join()}`);

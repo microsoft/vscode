@@ -56,7 +56,7 @@ import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } f
 import { AhpErrorCodes, AHP_SESSION_NOT_FOUND, AuthenticateTargetKind, ContentEncoding, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, ResourceChangeType, type CreateResourceWatchParams, type CreateResourceWatchResult, type ResourceCopyParams, type ResourceCopyResult, type ResourceDeleteParams, type ResourceDeleteResult, type ResourceListResult, type ResourceMkdirParams, type ResourceMkdirResult, type ResourceMoveParams, type ResourceMoveResult, type ResourceReadResult, type ResourceResolveParams, type ResourceResolveResult, type ResourceWatchState, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot } from '../common/state/sessionProtocol.js';
 import { ChangesSummary, ChatInteractivity, ChatOriginKind, MessageAttachmentKind, PendingMessageKind, TerminalClaimKind, TerminalLifecycleStatus, type Annotation, type AnnotationEntry, type AnnotationOrigin, type AnnotationsState, type ChatOrigin, type ChatState, type Customization, type Message, type MessageAttachment, type MessageResourceAttachment, type TerminalState, type TextRange, type ToolResultTerminalContent, type SystemNotificationResponsePart } from '../common/state/protocol/state.js';
 import type { ChatConfigChangedAction, ChatIsArchivedChangedAction, ChatIsReadChangedAction, ChatPendingMessageSetAction, ChatTurnStartedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
-import { getAgentHostChatId, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, ISessionGitState, MessageKind, ResponsePartKind, SESSION_META_GITHUB_KEY, SESSION_META_GIT_KEY, SESSION_META_MULTI_ROOT_KEY, SESSION_META_SOURCE_CONTROL_KEY, AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, readSessionCreationReference, readSessionComparisonMetadata, readSessionSpawnDepth, withSessionSpawnDepth, withSessionCreationReference, parseSessionCreationReference, SessionLifecycle, SessionStatus, ToolCallStatus, ToolResultContentType, TurnState, AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, buildResourceWatchChannelUri, buildSubagentSessionUriPrefix, getErrorResponsePart, getSessionChatResource, isAhpChatChannel, isChatInSessionReadAggregate, isChatReadOnly, isSessionChatArchived, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, needsSessionGitStateRefresh, parseResourceWatchChannelUri, parseSessionGitData, parseSessionMultiRootMetadata, parseSubagentSessionUri, readSessionExternal, readSessionGitHubState, readSessionGitState, readSessionMultiRootMetadata, readSessionSourceControlState, readSessionWorkspaceless, readSessionScratchFolders, withSessionScratchFolders, withSessionExternal, withSessionGitData, withSessionGitHubState, withSessionGitState, withSessionHasWorkspaceTransitions, withSessionMultiRootMetadata, withSessionSourceControlState, withSessionStatusFlag, withSessionWorkspaceless, withSessionEhcliAdopted, withSessionEhcliLastMigratedTurn, AH_META_EHCLI_LAST_TURN_DB_KEY, withSessionFolderPickerDecision, readSessionFolderPickerDecision, parseSessionFolderPickerDecision, SESSION_META_FOLDER_PICKER_KEY, getAllSessionRelatedPullRequestUrls, readSessionEhcliAdoptable, readSessionEhcliAdopted, readSessionGitHubData, readWorkingDirectoryKey, withSessionGitHubData, parseSessionGitHubData, parseSessionGitHubState, readSessionGitHubStateInput, withMigratedSessionGitHubState, withReplacedFolderGitHubState, withMostRecentRelatedSessionPullRequest, SESSION_META_GITHUB_DATA_KEY, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ISessionGitHubState, type ISessionSourceControlState, type ChatSummary, type ISessionWithDefaultChat, type ProjectInfo, type SessionConfigState, type SessionSummary, type SessionSummaryMeta, type ToolResultSubagentContent, type Turn } from '../common/state/sessionState.js';
+import { getAgentHostChatId, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, ISessionGitState, MessageKind, ResponsePartKind, SESSION_META_GITHUB_KEY, SESSION_META_GIT_KEY, SESSION_META_MULTI_ROOT_KEY, SESSION_META_SOURCE_CONTROL_KEY, AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, readSessionCreationReference, readSessionComparisonMetadata, readSessionSpawnDepth, withSessionSpawnDepth, withSessionCreationReference, parseSessionCreationReference, SessionLifecycle, SessionStatus, ToolCallStatus, ToolResultContentType, TurnState, AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, buildResourceWatchChannelUri, buildSubagentSessionUriPrefix, getErrorResponsePart, getSessionChatResource, isAhpChatChannel, isChatInSessionReadAggregate, isChatReadOnly, isSessionChatArchived, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, needsSessionGitStateRefresh, parseResourceWatchChannelUri, parseSessionGitData, parseSessionMultiRootMetadata, parseSubagentSessionUri, readSessionExternal, readSessionGitHubState, readSessionGitState, readSessionMultiRootMetadata, readSessionSourceControlState, readSessionWorkspaceless, readSessionScratchFolders, withSessionScratchFolders, withSessionExternal, withSessionGitData, withSessionGitHubState, withSessionGitState, withSessionHasWorkspaceTransitions, withSessionMultiRootMetadata, withSessionSourceControlState, withSessionStatusFlag, withSessionWorkspaceless, withSessionEhcliAdopted, withSessionEhcliLastMigratedTurn, AH_META_EHCLI_LAST_TURN_DB_KEY, withSessionFolderPickerDecision, readSessionFolderPickerDecision, parseSessionFolderPickerDecision, SESSION_META_FOLDER_PICKER_KEY, getAllSessionRelatedPullRequestUrls, readSessionEhcliAdoptable, readSessionEhcliAdopted, readSessionGitHubData, readWorkingDirectoryKey, withSessionGitHubData, parseSessionGitHubData, parseSessionGitHubState, readSessionGitHubStateInput, withMigratedSessionGitHubState, withReplacedFolderGitHubState, withMostRecentRelatedSessionPullRequest, SESSION_META_GITHUB_DATA_KEY, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ISessionGitHubState, type ISessionSourceControlState, type ChatSummary, type ISessionWithDefaultChat, type ProjectInfo, type SessionConfigState, type SessionSummary, type SessionSummaryMeta, type ToolResultSubagentContent, type MaterializedTurn } from '../common/state/sessionState.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../common/meta/agentSnapshotAttachmentMeta.js';
 import { readEphemeralSessionMeta, withEphemeralSessionMeta } from '../common/meta/agentEphemeralSessionMeta.js';
@@ -74,7 +74,7 @@ import { agentModelConfigurationReportKey } from '../common/agentModelConfigurat
 import { IAgentHostTerminalManager } from './agentHostTerminalManager.js';
 import { parseNonPtyShellTerminalUri, type INonPtyShellTerminalUri } from '../common/nonPtyShellTerminalUri.js';
 import { getWorkingDirectoryKey } from '../common/agentHostWorkingDirectories.js';
-import { AgentHostStateManager, ChatRemovalReason, creationTimeChatStorageResource } from './agentHostStateManager.js';
+import { AgentHostStateManager, ChatRemovalReason, creationTimeChatStorageResource, type IRetainedChatState } from './agentHostStateManager.js';
 import { IAgentHostSessionTitleController } from './agentHostSessionTitleController.js';
 import { AgentHostSessionPrewarmer } from './agentHostSessionPrewarmer.js';
 import { IAdditionalWorktreeLifecycleService } from './chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
@@ -340,7 +340,7 @@ interface IRecentLocalSessionUpdate {
 
 interface IListVisibleCatalogSource {
 	readonly summary: SessionSummary;
-	readonly state: ISessionWithDefaultChat;
+	readonly state: ISessionWithDefaultChat<MaterializedTurn>;
 }
 
 interface IBackgroundCatalogStateWrite {
@@ -879,7 +879,7 @@ type ChatNotice = SystemNotificationResponsePart & { readonly content: string };
 interface IPendingChatHistory {
 	readonly provider: IAgent;
 	readonly chat: URI;
-	readonly turns: readonly Turn[];
+	readonly turns: readonly MaterializedTurn[];
 	/** See {@link IAgentChatHistoryChange.replace}. */
 	readonly replace?: boolean;
 	/** The turn that was running when a replacing change arrived. It and later turns are kept. */
@@ -959,7 +959,7 @@ export interface IAgentServiceCore {
 	readonly callbackBinder: IAgentServiceCallbackBinder;
 }
 
-function findNonPtyTerminalContent(chat: ChatState, toolCallId: string, resource: URI): ToolResultTerminalContent | undefined {
+function findNonPtyTerminalContent(chat: IRetainedChatState, toolCallId: string, resource: URI): ToolResultTerminalContent | undefined {
 	const turns = chat.activeTurn ? [...chat.turns, chat.activeTurn] : chat.turns;
 	for (let turnIndex = turns.length - 1; turnIndex >= 0; turnIndex--) {
 		const parts = turns[turnIndex].responseParts;
@@ -2253,7 +2253,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 	}
 
-	private async _resolveChatAttachmentTurns(resource: string): Promise<readonly Turn[]> {
+	private async _resolveChatAttachmentTurns(resource: string): Promise<readonly MaterializedTurn[]> {
 		const readTurns = () => {
 			const state = this._stateManager.getChatState(resource) ?? this._stateManager.getDefaultChatState(resource);
 			return state?.turns;
@@ -8164,7 +8164,7 @@ export class AgentService extends Disposable implements IAgentService {
 		// mint fresh turn IDs for the new chat. The agent uses the mapping to
 		// remap per-turn data in the forked chat; the seeded turns make
 		// the new chat surface the forked history immediately.
-		let forkedTurns: Turn[] | undefined;
+		let forkedTurns: MaterializedTurn[] | undefined;
 		let forkedTitle: string | undefined;
 		let forkedSourceTitle: string | undefined;
 		let persistForkedLocalTurnsAfterDuplicateCheck: (() => void) | undefined;
@@ -11287,7 +11287,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * exactly that window; every other caller relies on the exhaustive origin
 	 * {@link _chatContext} stamps.
 	 */
-	private async _getChatMessages(provider: IAgent, chat: URI, session: URI, isDefaultChat: boolean, storage: URI, origin?: ChatOrigin, workspaceTransitionsPromise?: Promise<ReadonlyMap<string, string> | undefined>, credentials?: IAgentHostCredentialSource): Promise<readonly Turn[]> {
+	private async _getChatMessages(provider: IAgent, chat: URI, session: URI, isDefaultChat: boolean, storage: URI, origin?: ChatOrigin, workspaceTransitionsPromise?: Promise<ReadonlyMap<string, string> | undefined>, credentials?: IAgentHostCredentialSource): Promise<readonly MaterializedTurn[]> {
 		const context = { ...this._chatContext(session, chat, storage.toString()), ...(origin ? { origin } : {}), ...(credentials ? { credentials } : {}) };
 		const transitionsPromise = workspaceTransitionsPromise ?? this._loadWorkspaceTransitions(storage);
 		this._logService.trace(`[AgentService] getChatMessages start: chat=${chat.toString()}`);
@@ -11320,7 +11320,7 @@ export class AgentService extends Disposable implements IAgentService {
 		const storage = this._chatStorageResource(session, chat);
 		const hydrated = await this._chatContributions.hydrateTurns({ session: session.toString(), chat: chat.toString(), isDefaultChat: this._chatOwnership.isDefaultChat(session.toString(), chat.toString()), storageResource: storage, workspaceTransitions: await this._loadWorkspaceTransitions(URI.parse(storage)) }, providerTurns);
 		const turns = await this._interleaveLocalTurns(session.toString(), chat.toString(), hydrated);
-		let refreshed: Turn[];
+		let refreshed: MaterializedTurn[];
 		if (change.replace) {
 			const kept = change.keepFromTurnId === undefined ? -1 : previous.turns.findIndex(turn => turn.id === change.keepFromTurnId);
 			refreshed = kept === -1 ? turns : [...turns, ...previous.turns.slice(kept)];
@@ -11375,7 +11375,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * in-memory local-turn index so fork/truncate resolve correctly before the
 	 * next reload.
 	 */
-	private async _interleaveLocalTurns(sessionStr: string, chatUri: string, turns: readonly Turn[]): Promise<Turn[]> {
+	private async _interleaveLocalTurns(sessionStr: string, chatUri: string, turns: readonly MaterializedTurn[]): Promise<MaterializedTurn[]> {
 		const records = await this._localTurns.loadForChat(sessionStr, chatUri, new Set(turns.map(turn => turn.id)));
 		return interleaveLocalTurns(turns, records, this._logService);
 	}
@@ -11392,7 +11392,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * Shared by the {@link createSession} (default-chat) and {@link createChat}
 	 * (peer-chat) fork paths.
 	 */
-	private _persistForkedLocalTurns(persistSession: string, sourceChatUri: string, newChatUri: string, originalSlice: readonly Turn[], forkedTurns: readonly Turn[], mapping: ReadonlyMap<string, string>): void {
+	private _persistForkedLocalTurns(persistSession: string, sourceChatUri: string, newChatUri: string, originalSlice: readonly MaterializedTurn[], forkedTurns: readonly MaterializedTurn[], mapping: ReadonlyMap<string, string>): void {
 		for (let i = 0; i < originalSlice.length; i++) {
 			const original = originalSlice[i];
 			if (!this._localTurns.isLocal(sourceChatUri, original.id)) {
@@ -11502,7 +11502,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * but a neutral non-empty fallback is kept so the session still reads like a
 	 * normal chat when generation is unavailable or fails.
 	 */
-	private _buildImportedTitle(turns: readonly Turn[]): string {
+	private _buildImportedTitle(turns: readonly MaterializedTurn[]): string {
 		const firstText = turns.find(t => t.message?.text?.trim())?.message.text.trim();
 		if (!firstText) {
 			return localize('agentHost.importedSessionFallback', "New Session");
@@ -14794,7 +14794,7 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	/** Returns the latest errored turn of a chat if `chat/turnResume` may restart it, or why it may not. */
-	private _getResumableTurn(channel: string, sessionChannel: string, turnId: string): { readonly turn: Turn; readonly rejection?: undefined } | { readonly turn?: undefined; readonly rejection: string } {
+	private _getResumableTurn(channel: string, sessionChannel: string, turnId: string): { readonly turn: MaterializedTurn; readonly rejection?: undefined } | { readonly turn?: undefined; readonly rejection: string } {
 		if (!isAhpChatChannel(channel)) {
 			return { rejection: 'Turn resume requires a chat channel.' };
 		}
@@ -14869,7 +14869,7 @@ export class AgentService extends Disposable implements IAgentService {
 				action = { ...action, duration: resumedDuration };
 			}
 		}
-		let resumedTurn: Turn | undefined;
+		let resumedTurn: MaterializedTurn | undefined;
 		if (action.type === ActionType.ChatTurnResume) {
 			const { turn, rejection } = this._getResumableTurn(channel, sessionChannel, action.turnId);
 			if (rejection !== undefined) {
@@ -16010,7 +16010,7 @@ export class AgentService extends Disposable implements IAgentService {
 		defaultChatIsRead ??= isRead;
 
 		// Reading a conversation starts its agent's runtime (an SDK session resume, its MCP servers): a move needs none (C15).
-		let turns: readonly Turn[] = [];
+		let turns: readonly MaterializedTurn[] = [];
 		if (load.kind === 'full') {
 			try {
 				turns = await this._getChatMessages(agent, defaultChatUri, session, true, URI.parse(defaultChatStorage), undefined, workspaceTransitionsPromise, credentials);
@@ -16711,7 +16711,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * resolved (C15) resolves in its new session. The default chat of a session loaded for a move only is never
 	 * resolved there; once a move makes it a peer of another session, it resolves as one.
 	 */
-	private async _materializeRestoredPeerChat(chat: URI, providerData: string | undefined, storageResource: string, credentials?: IAgentHostCredentialSource): Promise<{ turns: Turn[]; draft?: Message }> {
+	private async _materializeRestoredPeerChat(chat: URI, providerData: string | undefined, storageResource: string, credentials?: IAgentHostCredentialSource): Promise<{ turns: MaterializedTurn[]; draft?: Message }> {
 		const chatKey = chat.toString();
 		const owner = this._chatOwnership.getChatOwner(chatKey);
 		if (owner === undefined) {
@@ -17552,8 +17552,8 @@ export class AgentService extends Disposable implements IAgentService {
 			return undefined;
 		}
 		const defaultChat = parentState.defaultChat ?? this._requireDefaultChat(parentSessionKey);
-		const candidates: { chat: string; turns: readonly Turn[]; activeTurn: Turn | undefined }[] = [
-			{ chat: defaultChat, turns: parentState.turns, activeTurn: parentState.activeTurn as Turn | undefined },
+		const candidates: { chat: string; turns: readonly MaterializedTurn[]; activeTurn: ChatState['activeTurn'] }[] = [
+			{ chat: defaultChat, turns: parentState.turns, activeTurn: parentState.activeTurn },
 		];
 		for (const chat of parentState.chats) {
 			if (chat.resource === defaultChat || chat.resource === subagentChatUri) {
@@ -17561,7 +17561,7 @@ export class AgentService extends Disposable implements IAgentService {
 			}
 			const chatState = this._stateManager.getChatState(chat.resource);
 			if (chatState) {
-				candidates.push({ chat: chat.resource, turns: chatState.turns, activeTurn: chatState.activeTurn as Turn | undefined });
+				candidates.push({ chat: chat.resource, turns: chatState.turns, activeTurn: chatState.activeTurn });
 			}
 		}
 		for (const candidate of candidates) {
@@ -17621,10 +17621,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 
 		// Search completed turns and active turn for the subagent content metadata
-		const allTurns = [...parentState.turns];
-		if (parentState.activeTurn) {
-			allTurns.push(parentState.activeTurn as Turn);
-		}
+		const allTurns = parentState.activeTurn ? [...parentState.turns, parentState.activeTurn] : parentState.turns;
 
 		let subagentContent: ToolResultSubagentContent | undefined;
 		for (const turn of allTurns) {
@@ -17653,7 +17650,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 		// Load the subagent's turns from the agent (which knows how to
 		// extract them from the parent session's event log).
-		let childTurns: readonly Turn[] = [];
+		let childTurns: readonly MaterializedTurn[] = [];
 		const agent = this._providerService.getProviderForChat(parentSession, subagentUri);
 		if (agent) {
 			try {
@@ -17703,7 +17700,7 @@ export class AgentService extends Disposable implements IAgentService {
 		this._logService.info(`[AgentService] Restored subagent session: ${subagentUri} with ${childTurns.length} turn(s)`);
 	}
 
-	private _queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>): void {
+	private _queueRestoredSubagentAdmissionRetry(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>): void {
 		const sessionKey = parentSession.toString();
 		const existing = this._restoredSubagentAdmissionRetries.get(sessionKey);
 		if (existing?.isCurrent()) {
@@ -17759,7 +17756,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * `recordedStorage` is the storage the restore's catalog snapshot records.
 	 * Admission only adds private rows without storage, so it stays current.
 	 */
-	private async _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly Turn[], recordedStorage: ReadonlyMap<string, string>, isCurrent: () => boolean = () => true): Promise<void> {
+	private async _registerRestoredSubagentSummaries(agent: IAgent, parentSession: URI, turns: readonly MaterializedTurn[], recordedStorage: ReadonlyMap<string, string>, isCurrent: () => boolean = () => true): Promise<void> {
 		const parentSessionStr = parentSession.toString();
 		const parentChat = this._defaultChat(parentSession);
 		if (parentChat === undefined) {
@@ -17925,7 +17922,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 	}
 
-	private async _resolveRestoredSubagentTurns(agent: IAgent, parentSession: URI, chatUri: string, origin: { readonly kind: ChatOriginKind.Tool; readonly chat: string; readonly toolCallId: string }, storageResource: string, credentials?: IAgentHostCredentialSource): Promise<readonly Turn[]> {
+	private async _resolveRestoredSubagentTurns(agent: IAgent, parentSession: URI, chatUri: string, origin: { readonly kind: ChatOriginKind.Tool; readonly chat: string; readonly toolCallId: string }, storageResource: string, credentials?: IAgentHostCredentialSource): Promise<readonly MaterializedTurn[]> {
 		const childTurns = await this._getChatMessages(agent, URI.parse(chatUri), parentSession, false, URI.parse(storageResource), origin, undefined, credentials);
 		if (childTurns.length === 0) {
 			throw new SubagentTranscriptUnavailableError(chatUri);

@@ -12,6 +12,7 @@ import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IMultiDiffEditorOptions } from '../../../../../editor/common/multiDiffEditor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { MultiDiffEditorInput } from '../../../multiDiffEditor/browser/multiDiffEditorInput.js';
@@ -256,6 +257,7 @@ export class PromptTimelineModel extends Disposable {
 		@IEditorService private readonly editorService: IEditorService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IFileService private readonly fileService: IFileService,
+		@INotificationService private readonly notificationService: INotificationService,
 	) {
 		super();
 		// Assigned here (not as a field initializer) because it reads `this.widget`,
@@ -517,10 +519,22 @@ export class PromptTimelineModel extends Disposable {
 
 	/** Reveals the request with the given id at the top of the transcript. */
 	reveal(requestId: string): void {
-		const items = this.widget.viewModel?.getItems();
+		const viewModel = this.widget.viewModel;
+		const items = viewModel?.getItems();
 		const index = items?.findIndex(i => isRequestVM(i) && i.id === requestId) ?? -1;
 		if (items && index >= 0) {
 			this.widget.reveal(items[index], 0);
+			if (viewModel?.model.deferredResponseIds?.get().has(requestId)) {
+				if (!viewModel.model.loadDeferredResponse) {
+					this.notificationService.warn(localize('promptTimeline.replyUnavailable', "This reply is not available."));
+					return;
+				}
+				void viewModel.model.loadDeferredResponse(requestId).catch(() => {
+					if (this.widget.viewModel === viewModel && !this._store.isDisposed) {
+						this.notificationService.warn(localize('promptTimeline.replyLoadFailed', "Could not load this reply. Select the prompt to try again."));
+					}
+				});
+			}
 		}
 		// Normalize to the owning tick's representative id so the active highlight
 		// works even when the id is a mid-bucket prompt (picker).

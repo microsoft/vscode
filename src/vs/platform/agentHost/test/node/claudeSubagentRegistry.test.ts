@@ -5,10 +5,10 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, type Turn } from '../../common/state/protocol/state.js';
+import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, type MaterializedTurn } from '../../common/state/protocol/state.js';
 import { scanTranscriptForAgentIds, SUBAGENT_ID_SUFFIX_REGEX, SubagentRegistry, SubagentSpawn } from '../../node/claude/claudeSubagentRegistry.js';
 
-function makeAgentToolCallTurn(toolCallId: string, opts: { suffixText?: string; toolName?: string; status?: ToolCallStatus }): Turn {
+function makeAgentToolCallTurn(toolCallId: string, opts: { suffixText?: string; toolName?: string; status?: ToolCallStatus }): MaterializedTurn {
 	return {
 		id: 'turn-' + toolCallId,
 		message: { text: '', origin: { kind: MessageKind.User } },
@@ -26,11 +26,11 @@ function makeAgentToolCallTurn(toolCallId: string, opts: { suffixText?: string; 
 				content: opts.suffixText !== undefined ? [{ type: ToolResultContentType.Text, text: opts.suffixText }] : undefined,
 			},
 		}],
-		state: 0 as unknown as Turn['state'],
+		state: 0 as unknown as MaterializedTurn['state'],
 		startedAt: '1970-01-01T00:00:00.001Z',
 		duration: 2,
 		usage: undefined,
-	} as Turn;
+	} as MaterializedTurn;
 }
 
 suite('SubagentSpawn', () => {
@@ -163,7 +163,7 @@ suite('SubagentRegistry', () => {
 
 	test('primeFromTranscript scans Task tool_result text blocks for agentId suffix and records each pair (idempotent against repeat calls)', () => {
 		const registry = r();
-		const transcript: readonly Turn[] = [
+		const transcript: readonly MaterializedTurn[] = [
 			makeAgentToolCallTurn('toolu_a', { suffixText: 'agentId: agentaaa\n(use SendMessage with to: \'agentaaa\')' }),
 			makeAgentToolCallTurn('toolu_b', { suffixText: 'no suffix here' }),
 			makeAgentToolCallTurn('toolu_c', { suffixText: 'agentId: agentccc' }),
@@ -231,7 +231,7 @@ suite('SUBAGENT_ID_SUFFIX_REGEX + scanTranscriptForAgentIds', () => {
 	});
 
 	test('scanTranscriptForAgentIds returns only the (toolCallId → agentId) pairs from terminal Task/Agent tool_result text blocks', () => {
-		const transcript: readonly Turn[] = [
+		const transcript: readonly MaterializedTurn[] = [
 			makeAgentToolCallTurn('toolu_match', { suffixText: 'agentId: agentmatch' }),
 			makeAgentToolCallTurn('toolu_streaming', { suffixText: 'agentId: agentstream', status: ToolCallStatus.Streaming }),
 			makeAgentToolCallTurn('toolu_no_suffix', { suffixText: 'just text' }),

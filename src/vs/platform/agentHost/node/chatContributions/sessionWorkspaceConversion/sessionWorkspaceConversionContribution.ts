@@ -9,7 +9,7 @@ import { localize } from '../../../../../nls.js';
 import type { IAgentHostChatContribution, IAgentHostChatContributionContext, IHydrationContext, IIncomingRequest, IncomingRequestDisposition, IRestoredChat, ITurnEnd } from '../../../common/agentHostChatContributionsService.js';
 import { parseAgentWorkspaceTransition, AgentSystemNotificationKind, readAgentSystemNotificationMeta, toAgentSystemNotificationMeta } from '../../../common/meta/agentSystemNotificationMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../common/meta/agentWorkspaceContinuationMeta.js';
-import { ResponsePartKind, type Turn } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { ISessionWorkspaceConversionService } from './sessionWorkspaceConversionService.js';
 
 /** Finalizes requested workspace conversions after a turn and blocks new turns while conversion is pending. */
@@ -55,13 +55,13 @@ export class SessionWorkspaceConversionContribution extends Disposable implement
 		return restored;
 	}
 
-	onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		return applySavedWorkspaceTransitions(turns, context.workspaceTransitions);
 	}
 }
 
 /** Projects saved workspace notices onto history without running a conversion. */
-export function applySavedWorkspaceTransitions(turns: readonly Turn[], transitions: ReadonlyMap<string, string> | undefined): readonly Turn[] {
+export function applySavedWorkspaceTransitions(turns: readonly MaterializedTurn[], transitions: ReadonlyMap<string, string> | undefined): readonly MaterializedTurn[] {
 	if (turns.length === 0 || !transitions?.size) {
 		return turns;
 	}

@@ -555,7 +555,7 @@ function shouldAdvertiseAgentMergeChangeset(ownerUri: URI, state: ISessionWithDe
 
 	return state.turns.some(turn =>
 		(turn.message.origin.kind === MessageKind.SystemNotification && isAgentMergeMessage(turn.message))
-		|| turn.responseParts.some(part =>
+		|| !turn.isDeferred && turn.responseParts.some(part =>
 			part.kind === ResponsePartKind.SystemNotification
 			&& readAgentSystemNotificationMeta(part).kind === AgentSystemNotificationKind.AgentMergeEnabled));
 }

@@ -9,7 +9,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, type Turn } from '../../common/state/protocol/state.js';
+import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, type MaterializedTurn } from '../../common/state/protocol/state.js';
 import { buildSubagentSessionUri } from '../../common/state/sessionState.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
 import { scanTranscriptForAgentIds, SUBAGENT_ID_SUFFIX_REGEX, SubagentRegistry } from '../../node/claude/claudeSubagentRegistry.js';
@@ -70,7 +70,7 @@ class FakeSdkService implements IClaudeAgentSdkService {
 	async tool(): Promise<never> { throw new Error('not implemented in test fake'); }
 }
 
-function makeAgentToolCallTurn(toolCallId: string, opts: { prompt?: string; suffixText?: string; toolName?: string; status?: ToolCallStatus.Completed }): Turn {
+function makeAgentToolCallTurn(toolCallId: string, opts: { prompt?: string; suffixText?: string; toolName?: string; status?: ToolCallStatus.Completed }): MaterializedTurn {
 	return {
 		id: 'turn-' + toolCallId,
 		message: { text: '', origin: { kind: MessageKind.User } },
@@ -89,11 +89,11 @@ function makeAgentToolCallTurn(toolCallId: string, opts: { prompt?: string; suff
 				content: opts.suffixText !== undefined ? [{ type: ToolResultContentType.Text, text: opts.suffixText }] : undefined,
 			},
 		}],
-		state: 0 as unknown as Turn['state'],
+		state: 0 as unknown as MaterializedTurn['state'],
 		startedAt: '1970-01-01T00:00:00.001Z',
 		duration: 2,
 		usage: undefined,
-	} as Turn;
+	} as MaterializedTurn;
 }
 
 suite('claudeSubagentResolver — SUBAGENT_ID_SUFFIX_REGEX', () => {
@@ -255,7 +255,7 @@ suite('claudeSubagentResolver — scanTranscriptForAgentIds', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('extracts every (toolCallId, agentId) pair in one pass; skips unrelated tools', () => {
-		const transcript: readonly Turn[] = [
+		const transcript: readonly MaterializedTurn[] = [
 			makeAgentToolCallTurn('toolu_a', { suffixText: 'agentId: agenta1' }),
 			makeAgentToolCallTurn('toolu_b', { suffixText: 'no marker' }),
 			makeAgentToolCallTurn('toolu_c', { suffixText: 'agentId: agentc1', toolName: 'Bash' }), // non-subagent tool
@@ -445,7 +445,7 @@ suite('claudeSubagentResolver — extractSpawningPromptFromTranscript', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('returns prompt for matching subagent tool; rejects malformed/streaming/wrong-tool', () => {
-		const transcript: readonly Turn[] = [
+		const transcript: readonly MaterializedTurn[] = [
 			makeAgentToolCallTurn('toolu_match', { prompt: 'do the thing' }),
 			makeAgentToolCallTurn('toolu_streaming', { prompt: 'unfinished', status: undefined }),
 			makeAgentToolCallTurn('toolu_wrong_tool', { prompt: 'p', toolName: 'Read' }),
@@ -485,7 +485,7 @@ suite('claudeSubagentResolver — fetchParentTurns', () => {
 			...overrides,
 		});
 
-		const cached: readonly Turn[] = [];
+		const cached: readonly MaterializedTurn[] = [];
 		const fromCache = await fetchParentTurns(sdk, log, baseCtx({ parentTranscript: cached }), 'L');
 		const fromSdk = await fetchParentTurns(sdk, log, baseCtx({}), 'L');
 		sdk.getSessionMessagesRejection = new Error('boom');

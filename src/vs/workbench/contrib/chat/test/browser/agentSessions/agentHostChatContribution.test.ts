@@ -102,7 +102,7 @@ import { ActionType, AuthRequiredReason, isSessionAction, isChatAction, Notifica
 import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
 import { AhpErrorCodes, AHP_AUTH_REQUIRED, AHP_NOT_FOUND, JsonRpcErrorCodes, ProtocolError, type DispatchActionParams, type IStateSnapshot, type JsonRpcRequest, type ProtocolMessage } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { BackgroundWorkKind, ChatInteractivity, ConfirmationOptionKind, CustomizationEnablementKind, CustomizationType, McpAuthRequiredReason, McpServerStatus, SessionInputRequestKind, SessionOriginKind, type AgentCustomization, type ChatInputAnswer, type ChatInputRequest, type ClientPluginCustomization, type ProtectedResourceMetadata, type SessionActiveClient, type ToolDefinition, type Turn, type UsageInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { requireMaterializedTurn, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ChatOriginKind, SessionLifecycle, SessionStatus, TurnState, ToolCallStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, createSessionState, createChatState, createDefaultChatSummary, createErrorResponsePart, buildChatUri, buildDefaultChatUri, parseChatUri, isAhpChatChannel, createActiveTurn, isAhpRootChannel, PolicyState, ResponsePartKind, ROOT_STATE_URI, StateComponents, buildSubagentChatUri, buildSubagentSessionUri, ToolResultContentType, MessageAttachmentKind, MessageKind, PendingMessageKind, withMessageRequestHiddenFromTranscript, withFolderScopeGitState, withSessionGitState, withSessionMultiRootMetadata, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_EHCLI_ADOPTED_KEY, type SessionState, type SessionSummary, type ChatState, type ISessionWithDefaultChat, RootState, type ToolCallState, type AgentInfo, type Message, type MessageAttachment, type MessageChatAttachment, type IModelRoutedInfo, type ResponsePart } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CompletionItemKind as AhpCompletionItemKind, type CompletionsParams, type CompletionsResult, type CreateChatParams, type InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { sessionReducer, chatReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -15000,7 +15000,7 @@ suite('AgentHostChatContribution', () => {
 					const chat = sandbox.agentHostService.chatStates.get(sandbox.chat)!;
 					if (outcome === 'failed turn') {
 						chat.turns[0].state = TurnState.Error;
-						chat.turns[0].responseParts = [createErrorResponsePart({ errorType: 'test', message: 'Earlier request failed' })];
+						requireMaterializedTurn(chat.turns[0]).responseParts = [createErrorResponsePart({ errorType: 'test', message: 'Earlier request failed' })];
 					} else {
 						chat.turns.length = 0;
 					}
@@ -16548,7 +16548,7 @@ suite('AgentHostChatContribution', () => {
 					assert.ok(state.turns);
 					state.activeTurn = {
 						...createActiveTurn('parent-turn', { text: 'Review', origin: { kind: MessageKind.User } }, modifiedAt),
-						responseParts: state.turns[0].responseParts,
+						responseParts: requireMaterializedTurn(state.turns[0]).responseParts,
 					};
 					state.turns = [];
 				}
@@ -16593,7 +16593,7 @@ suite('AgentHostChatContribution', () => {
 				const child = children[0].resource;
 				const grandchild = children[1].resource;
 				assert.ok(state.turns);
-				const nestedLaunch = state.turns[0].responseParts.pop();
+				const nestedLaunch = requireMaterializedTurn(state.turns[0]).responseParts.pop();
 				assert.ok(nestedLaunch);
 				state.chats = [children[0], { ...children[1], origin: { ...children[1].origin, chat: child } }];
 				const childState = agentHostService.chatStates.get(child);
@@ -16848,7 +16848,7 @@ suite('AgentHostChatContribution', () => {
 				const scenario = seed(1);
 				const { state, children, fire, agentHostService } = scenario;
 				const child = children[0].resource;
-				const launch = state.turns?.[0].responseParts[0];
+				const launch = requireMaterializedTurn(state.turns?.[0])?.responseParts[0];
 				assert.ok(launch?.kind === ResponsePartKind.ToolCall);
 				launch.toolCall._meta = { toolKind: 'subagent', subagentChatUri: child };
 				state.chats = [{ resource: scenario.parentChat, title: 'Parent', status: SessionStatus.Idle, modifiedAt: children[0].modifiedAt }];
@@ -22851,6 +22851,45 @@ suite('AgentHostChatContribution', () => {
 				initial: { prompt: 'newest', fetches: 0 }, calls: [[chat, 'first cursor'], [chat, 'first cursor'], [chat, 'second cursor']],
 				cursors: ['first cursor', 'second cursor', undefined], afterRetry: 2, requests: ['oldest', 'older', 'newest'], retained: true,
 			});
+		});
+
+		test('opens a deferred reply in place using the advertised chat, sharing reads and allowing an explicit retry', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const backend = AgentSession.uri('copilot', 'deferred');
+			const resource = URI.from({ scheme: 'agent-host-copilot', path: '/deferred' });
+			const chat = 'ahp-chat:/opaque/history-17';
+			const summary: SessionSummary = {
+				resource: backend.toString(), provider: 'copilot', title: 'History', status: SessionStatus.Idle,
+				createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+			};
+			const chatSummary = createDefaultChatSummary(summary, chat);
+			const deferred = (id: string) => ({ id, message: { text: id, origin: { kind: MessageKind.User } }, usage: undefined, state: TurnState.Complete, isDeferred: true } as const);
+			const full = (id: string) => ({ ...deferred(id), isDeferred: false as const, responseParts: [{ kind: ResponsePartKind.Markdown, id: 'result', content: `Reply ${id}` } as const] });
+			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: chat, chats: [chatSummary] });
+			agentHostService.chatStates.set(chat, { ...createChatState(chatSummary), turns: [deferred('44'), deferred('45'), full('46')] });
+			const calls: [string, string][] = [];
+			let read = new DeferredPromise<void>();
+			agentHostService.fetchDeferredTurns = (uri, id) => {
+				calls.push([uri.toString(), id]);
+				return read.p;
+			};
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+			const initial = [...calls];
+			const original = [...session.history];
+			const first = Promise.all([session.loadDeferredResponse!('45'), session.loadDeferredResponse!('45')]);
+			await read.error(new Error('offline'));
+			await assert.rejects(first, /offline/);
+			read = new DeferredPromise<void>();
+			const retry = session.loadDeferredResponse!('45');
+			agentHostService.fireAction({ channel: chat, action: { type: ActionType.ChatTurnsMaterialized, turns: [full('45')] }, serverSeq: 1, origin: undefined });
+			await read.complete();
+			await retry;
+			await session.loadDeferredResponse!('45');
+			assert.deepStrictEqual({
+				initial, calls,
+				rows: session.history.map(item => item.type === 'request' ? item.prompt : item.isDeferred ? 'deferred' : item.parts.map(p => p.kind === 'markdownContent' && p.content.value)),
+				unchanged: original.map((item, index) => session.history[index] === item),
+			}, { initial: [], calls: [[chat, '45'], [chat, '45']], rows: ['44', 'deferred', '45', ['Reply 45'], '46', ['Reply 46']], unchanged: [true, true, true, false, true, true] });
 		});
 
 		test('reconciles reconnect windows before the next turn and never prepends a replacement transcript', async () => {

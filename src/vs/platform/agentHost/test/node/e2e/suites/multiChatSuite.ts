@@ -12,7 +12,7 @@ import { ActionType, type ChatErrorAction, type ChatToolCallReadyAction, type Se
 import { ChatSourceKind, CompletionItemKind, type CompletionsResult, type ListSessionsResult, type SubscribeResult } from '../../../../common/state/protocol/commands.js';
 import { AhpErrorCodes } from '../../../../common/state/protocol/common/errors.js';
 import {
-	ChatOriginKind,
+	requireMaterializedTurn, ChatOriginKind,
 	isAhpChatChannel,
 	MessageAttachmentKind,
 	MessageKind,
@@ -753,7 +753,7 @@ export function defineMultiChatTests(context: IAgentHostE2ETestContext): void {
 			state = await chatState(peer);
 		}
 		const forkTurn = state.turns.find(turn => turn.message.text === 'What code word did I ask you to remember? Reply with only the code word.');
-		const response = forkTurn?.responseParts
+		const response = requireMaterializedTurn(forkTurn)?.responseParts
 			.filter(part => part.kind === ResponsePartKind.Markdown)
 			.map(part => part.content)
 			.join('') ?? '';
@@ -824,7 +824,7 @@ export function defineMultiChatTests(context: IAgentHostE2ETestContext): void {
 
 		await driveTurn(peer, 'peer-bang-failure', '!node -e "process.exit(7)"', 1);
 
-		const toolCalls = (await chatState(peer)).turns.flatMap(turn => turn.responseParts)
+		const toolCalls = (await chatState(peer)).turns.flatMap(turn => requireMaterializedTurn(turn).responseParts)
 			.filter(part => part.kind === ResponsePartKind.ToolCall)
 			.map(part => part.toolCall);
 		assert.ok(toolCalls.some(toolCall => toolCall.status === 'completed' && !toolCall.success));

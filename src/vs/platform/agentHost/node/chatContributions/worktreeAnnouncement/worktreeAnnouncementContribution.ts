@@ -9,7 +9,7 @@ import { generateUuid } from '../../../../../base/common/uuid.js';
 import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IHydrationContext, type IOutgoingTurn } from '../../../common/agentHostChatContributionsService.js';
 import { IAgentHostSessionStateStore } from '../../../common/agentHostSessionStateStore.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { ResponsePartKind, type Turn } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 import { IAgentHostChatOwnershipService } from '../../agentHostChatOwnershipService.js';
 import { readSessionAdditionalWorktrees, type ISessionAdditionalWorktree } from '../../shared/sessionAdditionalWorktrees.js';
@@ -33,7 +33,7 @@ export class WorktreeAnnouncementContribution extends Disposable implements IAge
 		super();
 	}
 
-	async onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		if (context.isDefaultChat) {
 			return this._worktreeIsolation.applyRestoreAnnouncement(URI.parse(context.session), turns);
 		}

@@ -12,7 +12,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { CopilotCliConfigKey } from '../../../../common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../../../common/sessionConfigKeys.js';
 import { parseSessionDbUri } from '../../../../common/sessionDbUri.js';
-import { getInlineToolInput, ResponsePartKind, ROOT_STATE_URI, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, type ChatState, type ToolResultFileEditContent } from '../../../../common/state/sessionState.js';
+import { requireMaterializedTurn, getInlineToolInput, ResponsePartKind, ROOT_STATE_URI, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, type ChatState, type ToolResultFileEditContent } from '../../../../common/state/sessionState.js';
 import type { StringOrMarkdown } from '../../../../common/state/protocol/state.js';
 import { ContentEncoding } from '../../../../common/state/protocol/common/commands.js';
 import type { ResourceReadResult, SubscribeResult } from '../../../../common/state/protocol/commands.js';
@@ -633,7 +633,7 @@ Use your file creation tool; do not run a shell command. Then reply exactly "don
 			const state = subscribed.snapshot!.state as ChatState;
 			const turn = state.turns.find(turn => turn.id === turnId);
 			assert.ok(turn, 'The completed turn should be retained in chat state');
-			const edit = turn.responseParts.flatMap(part =>
+			const edit = requireMaterializedTurn(turn).responseParts.flatMap(part =>
 				part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed ? part.toolCall.content ?? [] : [])
 				.find((content): content is ToolResultFileEditContent =>
 					content.type === ToolResultContentType.FileEdit

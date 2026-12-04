@@ -9,7 +9,7 @@ import {
 	ToolCallStatus,
 	ToolResultContentType,
 	type ResponsePart,
-	type Turn,
+	type MaterializedTurn,
 } from '../../common/state/protocol/state.js';
 
 /**
@@ -208,7 +208,7 @@ export class SubagentRegistry extends Disposable {
 	 * SDK's synthetic `agentId: <hex>` suffix on Task/Agent tool_result
 	 * text blocks and record each `(toolUseId, agentId)` pair. Idempotent.
 	 */
-	primeFromTranscript(transcript: readonly Turn[]): void {
+	primeFromTranscript(transcript: readonly MaterializedTurn[]): void {
 		for (const [toolCallId, agentId] of scanTranscriptForAgentIds(transcript)) {
 			this.recordSpawn(toolCallId, { agentId });
 		}
@@ -229,7 +229,7 @@ export class SubagentRegistry extends Disposable {
  * `TextSuffixStrategy` (which scans on demand) — registry priming
  * uses {@link SubagentRegistry.primeFromTranscript}.
  */
-export function scanTranscriptForAgentIds(transcript: readonly Turn[]): ReadonlyMap<string, string> {
+export function scanTranscriptForAgentIds(transcript: readonly MaterializedTurn[]): ReadonlyMap<string, string> {
 	const out = new Map<string, string>();
 	for (const turn of transcript) {
 		for (const part of turn.responseParts) {

@@ -60,7 +60,8 @@ export function resolveAgentHostToolResultImage(chat: Pick<ChatState, 'turns' | 
 		return active;
 	}
 	for (let index = chat.turns.length - 1; index >= 0; index--) {
-		const image = fromParts(chat.turns[index].responseParts);
+		const turn = chat.turns[index];
+		const image = !turn.isDeferred && fromParts(turn.responseParts);
 		if (image) {
 			return image;
 		}

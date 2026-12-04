@@ -47,7 +47,7 @@ import {
 } from '../../common/state/protocol/commands.js';
 import { ActionType, type ActionEnvelope } from '../../common/state/sessionActions.js';
 import type { SessionAddedParams } from '../../common/state/protocol/notifications.js';
-import { MessageKind, mergeSessionWithDefaultChat, type ChatState, type ISessionWithDefaultChat, type SessionState } from '../../common/state/sessionState.js';
+import { MessageKind, mergeSessionWithDefaultChat, requireMaterializedTurn, type ChatState, type ISessionWithDefaultChat, type MaterializedTurn, type SessionState } from '../../common/state/sessionState.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { AgentHostCodexAgentBinaryArgsEnvVar, AgentHostCodexAgentCodexHomeEnvVar, AgentHostCodexAgentEnabledEnvVar } from '../../common/agentService.js';
 import {
@@ -1321,21 +1321,22 @@ export function dispatchTurnStarted(c: TestProtocolClient, session: string, turn
  * requests) live on the session's default chat channel, so reading them
  * requires merging the session snapshot with its default chat snapshot.
  */
-export async function fetchSessionWithChat(c: TestProtocolClient, sessionUri: string, timeoutMs?: number): Promise<ISessionWithDefaultChat> {
+export async function fetchSessionWithChat(c: TestProtocolClient, sessionUri: string, timeoutMs?: number): Promise<ISessionWithDefaultChat<MaterializedTurn>> {
 	const sessionSnap = await c.call<SubscribeResult>('subscribe', { channel: sessionUri }, timeoutMs);
 	return fetchSessionWithGivenChat(c, sessionSnap, defaultChatChannel(sessionUri), timeoutMs);
 }
 
 /** Like {@link fetchSessionWithChat}, for a specific recorded chat of `sessionUri` (for example a subagent chat). */
-export async function fetchSessionWithRecordedChat(c: TestProtocolClient, sessionUri: string, chatUri: string, timeoutMs?: number): Promise<ISessionWithDefaultChat> {
+export async function fetchSessionWithRecordedChat(c: TestProtocolClient, sessionUri: string, chatUri: string, timeoutMs?: number): Promise<ISessionWithDefaultChat<MaterializedTurn>> {
 	const sessionSnap = await c.call<SubscribeResult>('subscribe', { channel: sessionUri }, timeoutMs);
 	return fetchSessionWithGivenChat(c, sessionSnap, chatUri, timeoutMs);
 }
 
-async function fetchSessionWithGivenChat(c: TestProtocolClient, sessionSnap: SubscribeResult, chatUri: string, timeoutMs: number | undefined): Promise<ISessionWithDefaultChat> {
+async function fetchSessionWithGivenChat(c: TestProtocolClient, sessionSnap: SubscribeResult, chatUri: string, timeoutMs: number | undefined): Promise<ISessionWithDefaultChat<MaterializedTurn>> {
 	const chatSnap = await c.call<SubscribeResult>('subscribe', { channel: chatUri }, timeoutMs);
+	const chat = chatSnap.snapshot?.state as ChatState | undefined;
 	return mergeSessionWithDefaultChat(
 		sessionSnap.snapshot!.state as SessionState,
-		chatSnap.snapshot?.state as ChatState | undefined,
+		chat && { ...chat, turns: chat.turns.map(turn => requireMaterializedTurn(turn)) },
 	);
 }

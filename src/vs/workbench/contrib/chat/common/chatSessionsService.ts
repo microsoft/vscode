@@ -351,6 +351,8 @@ export type IChatSessionHistoryItem = {
 	type: 'response';
 	parts: IChatProgress[];
 	participant: string;
+	/** The prompt is present, but the provider has not sent the reply yet. */
+	isDeferred?: true;
 	details?: string;
 	elapsedMs?: number;
 	completedAt?: number;
@@ -580,6 +582,8 @@ export interface IChatSession extends IDisposable {
 	readonly history: readonly IChatSessionHistoryItem[];
 	/** Requests one older page, if available. The resulting history is published through onDidChangeHistory. */
 	readonly loadOlderHistory?: () => Promise<void>;
+	/** Loads the reply to a known request, publishing it through onDidChangeHistory. */
+	readonly loadDeferredResponse?: (requestId: string) => Promise<void>;
 	/** The opaque cursor for the next older page, or undefined when no page is available. */
 	readonly olderHistoryCursor?: IObservable<string | undefined>;
 	/** The displayed history is known to be incomplete but the missing messages cannot currently be read. */

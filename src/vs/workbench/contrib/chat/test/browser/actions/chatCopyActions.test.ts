@@ -10,6 +10,8 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { ActionRunner, IAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { isCancellationError } from '../../../../../../base/common/errors.js';
+import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -18,16 +20,137 @@ import { MenuItemAction } from '../../../../../../platform/actions/common/action
 import { IAgentHostConnectionsService, IAgentHostSessionIdentity } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { parseOpenSessionLinkChatId, parseOpenSessionLinkConnectionAuthority, parseOpenSessionLinkUri } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { Context } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IListService } from '../../../../../../platform/list/browser/listService.js';
+import { IProgressService, Progress } from '../../../../../../platform/progress/common/progress.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
-import { ChatCopyActionViewItem, CopyChatSessionLinkAction } from '../../../browser/actions/chatCopyActions.js';
+import { ChatCopyActionViewItem, CopyChatSessionLinkAction, registerChatCopyActions } from '../../../browser/actions/chatCopyActions.js';
+import { registerChatExportActions } from '../../../browser/actions/chatImportExport.js';
+import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
 import { ChatEditorInput } from '../../../browser/widgetHosts/editor/chatEditorInput.js';
+import { IChatService } from '../../../common/chatService/chatService.js';
+import { ChatAgentLocation } from '../../../common/constants.js';
+import { ChatModel } from '../../../common/model/chatModel.js';
+import { ChatViewModel, isRequestVM, isResponseVM } from '../../../common/model/chatViewModel.js';
+import { IChatAgentNameService, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+
+suite('Deferred chat copy and export', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function setupChat() {
+		if (!CommandsRegistry.getCommand('workbench.action.chat.copyAll')) {
+			store.add(registerChatCopyActions());
+		}
+		if (!CommandsRegistry.getCommand('workbench.action.chat.export')) {
+			store.add(registerChatExportActions());
+		}
+		const services = workbenchInstantiationService(undefined, store);
+		services.stub(IChatAgentService, { getDefaultAgent: () => undefined });
+		services.stub(IChatAgentNameService, {});
+		const model = store.add(services.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: false, disableBackgroundKeepAlive: true }));
+		const add = (text: string, id?: string) => model.addRequest({ text, parts: [] }, { variables: [] }, 0, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, id);
+		const requests = [add('first'), add('second')];
+		for (const request of requests) {
+			request.response!.isDeferred = true;
+		}
+		model.deferredResponseIds.set(new Set(requests.map(request => request.id)), undefined);
+		const viewModel = store.add(services.createInstance(ChatViewModel, model, undefined));
+		const widget = upcastPartial<IChatWidget>({ viewModel });
+		services.stub(IChatWidgetService, { lastFocusedWidget: widget, getWidgetBySessionResource: () => widget });
+		services.stub(IChatService, { getSession: () => model });
+		services.stub(IFileDialogService, {});
+		const writeFile = sinon.stub();
+		services.stub(IFileService, { writeFile });
+		const clipboard: string[] = [];
+		services.stub(IClipboardService, { writeText: async text => { clipboard.push(text); } });
+		let cancel: (() => void) | undefined;
+		services.stub(IProgressService, { withProgress: (_options, task, onCancel) => { cancel = onCancel; return task(Progress.None); } });
+		const reconcile = (id: string, replace = false) => {
+			let request = requests.find(request => request.id === id)!;
+			if (replace) {
+				model.removeRequest(id);
+				request = add(request.message.text, id);
+			}
+			request.response!.isDeferred = false;
+			model.acceptResponseProgress(request, { kind: 'markdownContent', content: new MarkdownString(`${request.message.text} reply`) });
+			model.deferredResponseIds.set(new Set([...model.deferredResponseIds.get()].filter(other => other !== id)), undefined);
+		};
+		const run = async (command: string, ...args: unknown[]) => { await services.invokeFunction(CommandsRegistry.getCommand(`workbench.action.chat.${command}`)!.handler, ...args); };
+		return { model, viewModel, requests, reconcile, clipboard, writeFile, run, cancel: () => cancel!() };
+	}
+
+	for (const command of ['copyAll', 'export']) {
+		test(`${command} waits for each reply to be reconciled before writing`, async () => {
+			const { model, requests, reconcile, clipboard, writeFile, run } = setupChat();
+			const reached = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const calls: string[] = [];
+			model.loadDeferredResponse = async id => {
+				calls.push(id);
+				await reached.complete();
+				await release.p;
+				reconcile(id);
+			};
+			const writing = run(command, URI.file('/export.json'));
+			await reached.p;
+			assert.deepStrictEqual([calls.slice(), clipboard.slice(), writeFile.called], [[requests[0].id], [], false]);
+			await release.complete();
+			await writing;
+			assert.deepStrictEqual(calls, requests.map(request => request.id));
+			if (command === 'copyAll') {
+				assert.deepStrictEqual(clipboard, ['User: first\n\n: first reply\n\nUser: second\n\n: second reply']);
+			} else {
+				const requests = JSON.parse(writeFile.firstCall.args[1].toString()).requests as { response: { value: string }[] }[];
+				assert.deepStrictEqual(requests.map(request => request.response[0].value), ['first reply', 'second reply']);
+			}
+		});
+	}
+
+	test('copies a prompt immediately and only loads the selected reply, even when its row is replaced', async () => {
+		const { model, viewModel, requests, reconcile, clipboard, run } = setupChat();
+		const calls: string[] = [];
+		model.loadDeferredResponse = async id => { calls.push(id); reconcile(id, true); };
+		const [, second] = viewModel.getItems().filter(isResponseVM);
+		await run('copyItem', viewModel.getItems().find(isRequestVM));
+		await run('copyItem', second);
+		await run('copyFinalResponse', second);
+		assert.deepStrictEqual({ calls, clipboard }, { calls: [requests[1].id], clipboard: ['first', 'second reply', 'second reply'] });
+	});
+
+	test('cancelling an export stops before the next reply and does not create a file', async () => {
+		const { model, requests, writeFile, run, cancel } = setupChat();
+		const reached = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		const calls: string[] = [];
+		model.loadDeferredResponse = async id => { calls.push(id); await reached.complete(); await release.p; };
+		const exporting = run('export', URI.file('/export.json'));
+		await reached.p;
+		cancel();
+		await assert.rejects(exporting, isCancellationError);
+		await release.complete();
+		assert.deepStrictEqual([calls, writeFile.called], [[requests[0].id], false]);
+	});
+
+	test('Copy All rejects incomplete history instead of substituting an empty reply or looping a page cursor', async () => {
+		const { model, clipboard, run } = setupChat();
+		let pages = 0;
+		model.loadOlderHistory = async () => { pages++; };
+		await assert.rejects(run('copyAll'), /Couldn't load/);
+		model.loadDeferredResponse = async () => { };
+		await assert.rejects(run('copyAll'), /Couldn't load/);
+		model.olderHistoryCursor.set('cursor', undefined);
+		await assert.rejects(run('copyAll'), /Couldn't load/);
+		assert.deepStrictEqual([clipboard, pages], [[], 1]);
+	});
+});
 
 suite('Chat editor Copy Link', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

@@ -12,7 +12,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { SubscribeResult } from '../../../../common/state/protocol/commands.js';
 import { ActionType, type ChatToolCallCompleteAction, type ChatToolCallStartAction } from '../../../../common/state/sessionActions.js';
 import {
-	ResponsePartKind,
+	requireMaterializedTurn, ResponsePartKind,
 	MessageKind,
 	ROOT_STATE_URI,
 	ToolCallConfirmationReason,
@@ -78,7 +78,7 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 	}
 
 	function markdownText(state: Pick<ChatState, 'turns'> | undefined): string {
-		return state?.turns.flatMap(turn => turn.responseParts)
+		return state?.turns.flatMap(turn => requireMaterializedTurn(turn).responseParts)
 			.filter(part => part.kind === ResponsePartKind.Markdown)
 			.map(part => part.content)
 			.join('') ?? '';
@@ -109,7 +109,7 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 	}
 
 	function responsePartIds(turns: ISessionWithDefaultChat['turns']): string[] {
-		return turns.flatMap(turn => turn.responseParts.flatMap(part => {
+		return turns.flatMap(turn => requireMaterializedTurn(turn).responseParts.flatMap(part => {
 			const id = Reflect.get(part, 'id');
 			return typeof id === 'string' ? [id] : [];
 		}));
@@ -631,14 +631,14 @@ export function defineSubagentTests(context: IAgentHostE2ETestContext): void {
 		await approvalLoop;
 
 		const assistantText = (turns: ISessionWithDefaultChat['turns']): string =>
-			turns.map(t => t.responseParts.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('')).join('\n');
+			turns.map(t => requireMaterializedTurn(t).responseParts.map(p => p.kind === ResponsePartKind.Markdown ? p.content : '').join('')).join('\n');
 
 		const subagentSnapshot = await context.client.call<SubscribeResult>('subscribe', { channel: subagentChatUri });
 		const subagentState = subagentSnapshot.snapshot?.state as ChatState | undefined;
 		assert.ok(subagentState, 'subagent chat should be available after the parent turn completes');
 		const subagentTurns = [...subagentState.turns, ...(subagentState.activeTurn ? [subagentState.activeTurn] : [])];
 		const subagentToolCalls = subagentTurns.flatMap(turn =>
-			turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : []));
+			requireMaterializedTurn(turn).responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : []));
 
 		const liveParent = await fetchSessionWithChat(context.client, sessionUri);
 		assert.deepStrictEqual({

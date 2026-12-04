@@ -8,7 +8,7 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { MessageKind, TurnState, type Turn } from '../../common/state/sessionState.js';
+import { MessageKind, TurnState, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { AgentHostLocalTurns, interleaveLocalTurns } from '../../node/agentHostLocalTurns.js';
 import { TestSessionDatabase, createSessionDataService } from '../common/sessionTestHelpers.js';
 
@@ -18,7 +18,7 @@ suite('AgentHostLocalTurns', () => {
 
 	const session = 'mock:/session-1';
 
-	function turn(id: string): Turn {
+	function turn(id: string): MaterializedTurn {
 		return { id, message: { text: id, origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete };
 	}
 

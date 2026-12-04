@@ -8,15 +8,15 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { CompletionItemKind } from '../../common/state/protocol/commands.js';
-import { buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, createChatState, createSessionState, MessageAttachmentKind, MessageKind, mergeSessionWithDefaultChat, SessionStatus, TurnState, type ActiveTurn, type ChatOrigin, type ChatState, type ChatSummary, type ISessionWithDefaultChat, type SessionSummary, type Turn, type URI } from '../../common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, createChatState, createSessionState, MessageAttachmentKind, MessageKind, mergeSessionWithDefaultChat, SessionStatus, TurnState, type ActiveTurn, type ChatOrigin, type ChatSummary, type ISessionWithDefaultChat, type MaterializedTurn, type SessionSummary, type URI } from '../../common/state/sessionState.js';
 import { AgentHostCompletions, CompletionTriggerCharacter } from '../../node/agentHostCompletions.js';
 import { AgentHostChatCompletionProvider, extractChatToken } from '../../node/agentHostChatCompletionProvider.js';
-import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
+import { AgentHostStateManager, type IRetainedChatState } from '../../node/agentHostStateManager.js';
 
 const SESSION_URI = 'ahp-copilot://session-1';
 const DEFAULT_CHAT_URI = buildDefaultChatUri(SESSION_URI);
 
-function makeTurn(id: string): Turn {
+function makeTurn(id: string): MaterializedTurn {
 	return { id, message: { text: '', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete };
 }
 
@@ -37,11 +37,11 @@ function makeChatSummary(resource: string, title: string, opts?: { modifiedAt?: 
 
 /**
  * A fixture chat: its catalog summary plus the completed/active turns of its
- * {@link ChatState}.
+ * {@link IRetainedChatState}.
  */
 interface IFixtureChat {
 	readonly summary: ChatSummary;
-	readonly turns?: readonly Turn[];
+	readonly turns?: readonly MaterializedTurn[];
 	readonly activeTurn?: ActiveTurn;
 }
 
@@ -51,8 +51,8 @@ interface IFixtureChat {
  * is keyed by its resource in one map, so `getChatState` resolves them all.
  */
 class FakeStateManager extends AgentHostStateManager {
-	private readonly _session: ISessionWithDefaultChat;
-	private readonly _fixtureChatStates = new Map<string, ChatState>();
+	private readonly _session: ISessionWithDefaultChat<MaterializedTurn>;
+	private readonly _fixtureChatStates = new Map<string, IRetainedChatState>();
 
 	constructor(chats: readonly IFixtureChat[], defaultChat?: string, private readonly _defaultChat = DEFAULT_CHAT_URI) {
 		super(new NullLogService());
@@ -70,11 +70,11 @@ class FakeStateManager extends AgentHostStateManager {
 		}
 	}
 
-	override getSessionState(): ISessionWithDefaultChat | undefined {
+	override getSessionState(): ISessionWithDefaultChat<MaterializedTurn> | undefined {
 		return this._session;
 	}
 
-	override getChatState(chat: URI): ChatState | undefined {
+	override getChatState(chat: URI): IRetainedChatState | undefined {
 		return this._fixtureChatStates.get(chat);
 	}
 
@@ -82,7 +82,7 @@ class FakeStateManager extends AgentHostStateManager {
 		return this._fixtureChatStates.has(chat) || chat === DEFAULT_CHAT_URI ? SESSION_URI : undefined;
 	}
 
-	override getDefaultChatState(): ChatState | undefined {
+	override getDefaultChatState(): IRetainedChatState | undefined {
 		return this._fixtureChatStates.get(DEFAULT_CHAT_URI);
 	}
 

@@ -479,6 +479,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			}
 			if (isResponseVM(item) && index < this._items.length - 1
 				&& item.isComplete && !item.isCanceled && !item.errorDetails
+				&& !item.model.isDeferred
 				&& item.response.value.length === 0 && item.contentReferences.length === 0 && item.codeCitations.length === 0
 				&& !item.replyFollowups?.length && !item.result?.details) {
 				return false;

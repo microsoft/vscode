@@ -1013,6 +1013,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				protocolVersions: this._offeredProtocolVersions(),
 				clientId: this._clientId,
 				clientInfo: this._clientInfo,
+				capabilities: { deferredTurns: {} },
 				_meta: this._clientMeta(),
 				initialSubscriptions: [ROOT_STATE_URI],
 			}, { bypassInitializeQueue: true }));
@@ -1339,8 +1340,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					return;
 				}
 			}
-			if (resumeChat && result.type === ReconnectResultType.Snapshot && result.snapshots.some(s => s.resource === resumeChat.toString())) {
-				await this._verifyPendingPagedTurns(resumeChat);
+			if (result.type === ReconnectResultType.Snapshot) {
+				for (const snapshot of result.snapshots) {
+					await this._verifyPendingPagedTurns(URI.parse(snapshot.resource));
+				}
 				if (!await this._continueReconnectAfterResume(reconnect, attempt, transport)) {
 					return;
 				}
@@ -1490,6 +1493,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			protocolVersions: this._offeredProtocolVersions(),
 			clientId: this._clientId,
 			clientInfo: this._clientInfo,
+			capabilities: { deferredTurns: {} },
 			_meta: this._clientMeta(),
 			initialSubscriptions: subscriptions.filter(channel => !this._usesPagedChatHistory(URI.parse(channel))),
 		}, { bypassReconnectGate: true });
@@ -1552,10 +1556,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 						snapshot.resource,
 						snapshot.state,
 						snapshot.fromSeq,
-						this._usesPagedChatHistory(subscription.resource) ? 'turnStarts' : !windowSnapshot,
+						subscription.kind === StateComponents.Chat ? 'turnStarts' : !windowSnapshot,
 					);
 					this._serverSeq = Math.max(this._serverSeq, snapshot.fromSeq);
-					if (this._usesPagedChatHistory(subscription.resource)) {
+					if (subscription.kind === StateComponents.Chat) {
 						await this._verifyPendingPagedTurns(subscription.resource);
 					}
 					this._subscriptionsAwaitingRestore.delete(resource);
@@ -1583,9 +1587,6 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 
 	/** A short snapshot may omit an accepted turn. Look back only to the last turn known when it was sent. */
 	private async _verifyPendingPagedTurns(resource: URI): Promise<void> {
-		if (!this._usesPagedChatHistory(resource)) {
-			return;
-		}
 		const sub = this._subscriptionManager.getSubscriptionUnmanaged(resource);
 		if (!(sub instanceof ChatStateSubscription) || !sub.hasPendingActions) {
 			return;
@@ -1944,7 +1945,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			for (const hostSnapshot of result.snapshots) {
 				const snapshot = this._withOlderHostSnapshot(hostSnapshot);
 				this._subscriptionManager.applyReconnectSnapshot(snapshot.resource, snapshot.state, snapshot.fromSeq,
-					this._usesPagedChatHistory(URI.parse(snapshot.resource)) ? 'turnStarts' : preservePending);
+					this._subscriptionManager.getSubscriptionKind(URI.parse(snapshot.resource)) === StateComponents.Chat ? 'turnStarts' : preservePending);
 				// This snapshot came from the current host, so it settles any
 				// restore still owed for the channel.
 				this._subscriptionsAwaitingRestore.delete(snapshot.resource);
@@ -2029,6 +2030,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 
 	async fetchTurns(chat: URI, cursor: string): Promise<void> {
 		await this._sendRequest('fetchTurns', { channel: chat.toString(), cursor });
+	}
+
+	async fetchDeferredTurns(chat: URI, turnId: string, endTurnId?: string): Promise<void> {
+		await this._sendRequest('fetchDeferredTurns', { channel: chat.toString(), turnId, ...(endTurnId !== undefined ? { endTurnId } : {}) });
 	}
 
 	getInflightSessionCreate(resource: URI): Promise<unknown> | undefined {
@@ -2295,6 +2300,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const channel = resource.toString();
 		const receive = !isAhpRootChannel(channel) && !this._isWebPubSubRelay() ? agentHostStateReceiveLimits : undefined;
 		let pending: Promise<IStateSnapshot> | undefined;
+		// Older hosts ignore deferredTurns; keep their bounded relay snapshot until the host can advertise support.
 		const result = await this._subscribeWindowedChannel(channel, receive, flowControl => {
 			pending = this._acceptStateChannel(channel, flowControl);
 		}, { bypassReconnectGate, view: this._usesPagedChatHistory(resource) ? { turns: relayChatPageTurns } : undefined });
@@ -2302,7 +2308,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (!snapshot) {
 			throw new Error(`subscribe to ${channel} returned no snapshot`);
 		}
-		if (pending || this._usesPagedChatHistory(resource)) {
+		if (pending || this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat) {
 			this._serverSeq = Math.max(this._serverSeq, snapshot.fromSeq);
 		}
 		return this._withOlderHostSnapshot(snapshot);

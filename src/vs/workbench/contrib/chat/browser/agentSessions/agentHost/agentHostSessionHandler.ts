@@ -25,7 +25,7 @@ import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { AgentHostFirstResponseTiming, nextRendererRootInvocationOrdinal, type AgentHostFirstResponseClassification, type AgentHostFirstResponseOutcome, type IAgentHostFirstResponseEvent } from './agentHostFirstResponseTelemetry.js';
 import { AgentHostSteeringMessageHandoff } from './agentHostSteeringMessageHandoff.js';
 import { MicrotaskDelay } from '../../../../../../base/common/symbols.js';
-import { Mutable } from '../../../../../../base/common/types.js';
+import { hasKey, Mutable } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid, isUUID } from '../../../../../../base/common/uuid.js';
 import { getOlderHostSubagentChatUri } from '../../../../../../platform/agentHost/browser/agentHostOlderHostCompatibility.js';
@@ -832,6 +832,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 	get history(): readonly IChatSessionHistoryItem[] { return this._history; }
 
 	private _loadingOlderHistory: Promise<void> | undefined;
+	private readonly _loadingResponses = new Map<string, Promise<void>>();
 	readonly olderHistoryCursor = derived(this, reader =>
 		this._fetchTurns && !this._disposed.read(reader) ? this._chatState.read(reader).read(reader)?.turnsNextCursor : undefined);
 	readonly olderHistoryUnavailable = derived(this, reader =>
@@ -847,9 +848,29 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		await this._loadingOlderHistory;
 	}
 
+	async loadDeferredResponse(id: string): Promise<void> {
+		const chat = this._chatState.get().get();
+		if (!chat || this._store.isDisposed || !chat.turns.some(turn => turn.id === id && turn.isDeferred)) {
+			return;
+		}
+		if (!this._fetchDeferredTurns) {
+			throw new Error('The chat connection cannot load a deferred response');
+		}
+		let pending = this._loadingResponses.get(id);
+		if (!pending) {
+			pending = this._fetchDeferredTurns(URI.parse(chat.resource), id).then(() => {
+				if (this._chatState.get().get()?.turns.some(turn => turn.id === id && turn.isDeferred)) {
+					throw new Error('The chat response is still deferred');
+				}
+			}).finally(() => this._loadingResponses.delete(id));
+			this._loadingResponses.set(id, pending);
+		}
+		await pending;
+	}
+
 	readonly ownsHistoryRequestIds = true;
 
-	reconcileHistory(chat: ChatState, project: (turns: readonly Turn[]) => IChatSessionHistoryItem[], reason: HistoryWindowChange): readonly Turn[] | undefined {
+	reconcileHistory(chat: ChatState, project: (turns: readonly Turn[], materializing?: boolean) => IChatSessionHistoryItem[], reason: HistoryWindowChange): { turns: readonly Turn[]; materialized: ReadonlySet<string> } | undefined {
 		const previous = this._historyTurns;
 		const window = chat.turns;
 		if (previous === window && reason !== 'metadata') {
@@ -869,19 +890,35 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		const older = previousIds ? window.filter(turn => !previousIds.has(turn.id)) : [];
 		// turnsToHistory emits a request/response pair per completed turn, followed separately by the restored active pair.
 		const completed = this._history.slice(0, previous.length * 2);
-		if (reason === 'page' && added > 0 && older.length === added && previous.every((turn, i) => equals(turn, turns[i + added]))) {
+		const materialized = new Set<string>();
+		if (reason !== 'metadata' && added === 0 && previous.every((turn, i) => turn === turns[i] || (turn.isDeferred && !turns[i].isDeferred && turn.id === turns[i].id))) {
+			for (const [i, turn] of turns.entries()) {
+				if (turn !== previous[i]) {
+					const [, response] = project([turn], true);
+					completed[2 * i + 1] = response;
+					materialized.add(turn.id);
+				}
+			}
+			history = [...completed, ...active];
+		} else if (reason === 'page' && added > 0 && older.length === added && previous.every((turn, i) => equals(turn, turns[i + added]))) {
 			history = [...project(older), ...completed, ...active];
 		} else if (reason !== 'metadata' && added >= 0 && previous.every((turn, i) => equals(turn, turns[i]))) {
 			history = [...completed, ...project(turns.slice(previous.length)), ...active];
 		} else {
 			history = [...project(turns), ...active];
+			const deferred = new Set(previous.filter(turn => turn.isDeferred).map(turn => turn.id));
+			for (const turn of turns) {
+				if (!turn.isDeferred && deferred.has(turn.id)) {
+					materialized.add(turn.id);
+				}
+			}
 		}
 		this._historyTurns = turns;
 		if (history.length !== this._history.length || history.some((item, index) => item !== this._history[index])) {
 			this._history = history;
 			this._onDidChangeHistory.fire(history);
 		}
-		return turns.length !== previous.length || turns.some((turn, i) => turn.id !== previous[i].id) ? turns : undefined;
+		return materialized.size || turns.length !== previous.length || turns.some((turn, i) => turn.id !== previous[i].id) ? { turns, materialized } : undefined;
 	}
 
 	readonly interruptActiveResponseCallback: IChatSession['interruptActiveResponseCallback'];
@@ -911,6 +948,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		private readonly _promptCacheNotification: AgentHostPromptCacheNotification | undefined,
 		refreshChat: (() => Promise<void>) | undefined,
 		private readonly _fetchTurns: IAgentConnection['fetchTurns'],
+		private readonly _fetchDeferredTurns: IAgentConnection['fetchDeferredTurns'],
 		private readonly _forkSession: NonNullable<IChatSession['forkSession']>,
 		private readonly _renameSession: ((title: string, token: CancellationToken) => Promise<void>),
 		transferredState: IChatSession['transferredState'],
@@ -2129,6 +2167,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 					: undefined,
 				this._config.connection.fetchTurns ? (chat, cursor) => this._config.connection.fetchTurns!(chat, cursor) : undefined,
+				this._config.connection.fetchDeferredTurns ? (chat, id) => this._config.connection.fetchDeferredTurns!(chat, id) : undefined,
 				(request: IChatSessionRequestHistoryItem | undefined, token: CancellationToken, options?: IChatSessionForkOptions) => {
 					if (!this._getSessionState(resolvedSession.toString())) {
 						throw new Error('Cannot fork session before the initial request');
@@ -2877,7 +2916,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const owner = this._findChatOwner(target);
 			const state = owner ? this._getSessionState(owner, target) : undefined;
 			const turn = state?.activeTurn?.id === turnId ? state.activeTurn : state?.turns.find(turn => turn.id === turnId);
-			const part = turn?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId);
+			const part = turn && hasKey(turn, { responseParts: true }) ? turn.responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === toolCallId) : undefined;
 			const toolCall = part?.kind === ResponsePartKind.ToolCall ? part.toolCall : undefined;
 			// Confirmation metadata replaces the whole bag in the protocol reducer.
 			action = {
@@ -3120,14 +3159,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 			lastWindow = chat.turns;
 			const allowTurnResume = !this._isChatReadOnly(sessionStr, chatURI);
-			const historyTurns = chatSession.reconcileHistory(chat, turns => turnsToHistory(backendSession, turns, this._config.agentId, this._config.connectionAuthority,
+			const historyTurns = chatSession.reconcileHistory(chat, (turns, materializing) => turnsToHistory(backendSession, turns, this._config.agentId, this._config.connectionAuthority,
 				this._createTurnModelLookup(sessionResource, lastTurnModelSelection(state)?.id), this._chatErrorContext(sessionResource),
 				this._config.connection.initializeResult.get()?.terminalCommandPrefix, this._config.connection.resourceUris,
 				turn => this._getTurnErrorDetails(sessionResource, turn, allowTurnResume),
 				turns.at(-1) === chat.turns.at(-1) ? readAgentContextUsage(state, chat.turns.at(-1)?.usage) : undefined,
-				this._managedPluginRetryTarget(backendSession, chatURI), this._showHookFailures), reason);
+				this._managedPluginRetryTarget(backendSession, chatURI), this._showHookFailures, materializing ? previousModelRouted(chat.turns, turns[0].id) : undefined), reason);
 			if (historyTurns) {
-				this._syncHistoryCheckpoints(sessionResource, historyTurns);
+				this._syncHistoryCheckpoints(sessionResource, historyTurns.turns, historyTurns.materialized);
 			}
 		};
 		let previousContextUsage = currentState ? readAgentContextUsage(currentState, currentState.turns.at(-1)?.usage) : undefined;
@@ -4387,7 +4426,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				? state.activeTurn
 				: state.turns.find(t => t.id === opts.turnId);
 		});
-		const responseParts$ = derived(reader => turn$.read(reader)?.responseParts ?? []);
+		const responseParts$ = derived(reader => {
+			const turn = turn$.read(reader);
+			return turn && hasKey(turn, { responseParts: true }) ? turn.responseParts : [];
+		});
 		const usage$ = derived(reader => turn$.read(reader)?.usage);
 		const modelRouterDecisionChat$ = derived(reader => readModelRouterDecisionChat(responseParts$.read(reader)));
 		const routerPickSettled$ = derived(reader => isModelRouterPickSettled(mergedState$.read(reader)?.turns ?? [], opts.turnId, modelRouterNameFromModelId(turn$.read(reader)?.message.model?.id)));
@@ -6367,7 +6409,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const parentChatUri = this._getChatURI(sessionResource);
 		const parentToolCalls = new Map<string, ToolCallState>();
 		for (const turn of sessionState.turns) {
-			for (const responsePart of turn.responseParts) {
+			for (const responsePart of turn.isDeferred ? [] : turn.responseParts) {
 				if (responsePart.kind === ResponsePartKind.ToolCall) {
 					parentToolCalls.set(responsePart.toolCall.toolCallId, responsePart.toolCall);
 				}
@@ -6640,7 +6682,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			? [...childState.turns, childState.activeTurn]
 			: childState.turns;
 		for (const turn of turns) {
-			for (const responsePart of turn.responseParts) {
+			for (const responsePart of hasKey(turn, { responseParts: true }) ? turn.responseParts : []) {
 				if (responsePart.kind === ResponsePartKind.ToolCall) {
 					toolCalls.set(responsePart.toolCall.toolCallId, responsePart.toolCall);
 				}
@@ -6670,7 +6712,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			? [...childState.turns, childState.activeTurn]
 			: childState.turns;
 		for (const turn of turns) {
-			for (const rp of turn.responseParts) {
+			for (const rp of hasKey(turn, { responseParts: true }) ? turn.responseParts : []) {
 				if (rp.kind === ResponsePartKind.ToolCall) {
 					const tc = rp.toolCall;
 					if (tc.status === ToolCallStatus.Completed || tc.status === ToolCallStatus.Cancelled) {
@@ -7022,7 +7064,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 	}
 
-	private _syncHistoryCheckpoints(sessionResource: URI, history: readonly Turn[]): void {
+	private _syncHistoryCheckpoints(sessionResource: URI, history: readonly Turn[], materialized?: ReadonlySet<string>): void {
 		const controller = this._chatService.getSession(sessionResource)?.editingSession;
 		if (!(controller instanceof AgentHostSnapshotController)) {
 			this._pendingHistoryTurns.set(sessionResource, history);
@@ -7031,7 +7073,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		this._pendingHistoryTurns.delete(sessionResource);
 		const toHydrate = controller.reconcileHistoryCheckpoints(history.map(turn => turn.id));
 		for (const turn of history) {
-			if (!toHydrate.has(turn.id)) {
+			if (turn.isDeferred || (!toHydrate.has(turn.id) && !materialized?.has(turn.id))) {
 				continue;
 			}
 			for (const part of turn.responseParts) {

@@ -10,7 +10,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
-import { ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolCallCompletedState, type ToolResultTerminalContent, type Turn } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolCallCompletedState, type ToolResultTerminalContent, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { parseSpilledShellCompletion } from './copilotNonPtyShellTerminals.js';
 import { isShellTool } from './copilotToolDisplay.js';
 
@@ -61,7 +61,7 @@ export async function readCopilotSessionEvents(readPage: (cursor: string | undef
 
 /** The restored turns of one chat, either the parent chat or one of its subagent chats. */
 export interface IRestoredChatTurns {
-	readonly turns: readonly Turn[];
+	readonly turns: readonly MaterializedTurn[];
 	/** The chat that owns the turns, used to address each terminal resource. */
 	readonly chat: URI;
 }
@@ -102,7 +102,7 @@ export async function restoreStoredShellOutputs(chats: readonly IRestoredChatTur
 	}
 }
 
-function collectStoredShellOutputCandidates(turns: readonly Turn[], chat: URI, candidates: IStoredShellOutputCandidate[]): void {
+function collectStoredShellOutputCandidates(turns: readonly MaterializedTurn[], chat: URI, candidates: IStoredShellOutputCandidate[]): void {
 	for (const turn of turns) {
 		for (const part of turn.responseParts) {
 			if (part.kind !== ResponsePartKind.ToolCall

@@ -13,8 +13,10 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { INativeHostService } from '../../../../../platform/native/common/native.js';
 import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
+import { IProgressService } from '../../../../../platform/progress/common/progress.js';
 import { ChatEntitlementContextKeys } from '../../../../services/chat/common/chatEntitlementService.js';
 import { CHAT_CATEGORY } from '../../browser/actions/chatActions.js';
+import { readChatTranscript } from '../../browser/actions/chatTranscript.js';
 import { IChatWidgetService } from '../../browser/chat.js';
 import { captureRepoInfo } from '../../browser/chatRepoInfo.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
@@ -41,9 +43,10 @@ export function registerChatExportZipAction() {
 			const notificationService = accessor.get(INotificationService);
 			const scmService = accessor.get(ISCMService);
 			const fileService = accessor.get(IFileService);
+			const progressService = accessor.get(IProgressService);
 
-			const widget = widgetService.lastFocusedWidget;
-			if (!widget || !widget.viewModel) {
+			const sessionResource = widgetService.lastFocusedWidget?.viewModel?.sessionResource;
+			if (!sessionResource) {
 				return;
 			}
 
@@ -58,7 +61,7 @@ export function registerChatExportZipAction() {
 				return;
 			}
 
-			const model = chatService.getSession(widget.viewModel.sessionResource);
+			const model = chatService.getSession(sessionResource);
 			if (!model) {
 				return;
 			}
@@ -66,7 +69,7 @@ export function registerChatExportZipAction() {
 			const files: { path: string; contents: string }[] = [
 				{
 					path: 'chat.json',
-					contents: JSON.stringify(model.toExport(), undefined, 2)
+					contents: await readChatTranscript(model, progressService, () => JSON.stringify(model.toExport(), undefined, 2))
 				}
 			];
 

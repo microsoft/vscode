@@ -23,7 +23,7 @@ import {
 	type ToolCallCompletedState,
 	type ToolCallResponsePart,
 	type ToolResultContent,
-	type Turn,
+	type MaterializedTurn,
 	type MessageResourceAttachment,
 	type ModelSelection,
 } from '../../common/state/sessionState.js';
@@ -49,7 +49,7 @@ import type { ThreadItem } from './protocol/generated/v2/ThreadItem.js';
 import type { Turn as CodexTurn } from './protocol/generated/v2/Turn.js';
 
 /**
- * Reconstruct protocol {@link Turn}s from codex's `thread/read` response.
+ * Reconstruct protocol {@link MaterializedTurn}s from codex's `thread/read` response.
  *
  * Codex stores each conversation as a stream of {@link CodexTurn}, each
  * with an array of {@link ThreadItem}s. We collapse that into the agent
@@ -77,8 +77,8 @@ export function replayThreadToTurns(
 	modelsByTurnId?: ReadonlyMap<string, ModelSelection>,
 	_threadCoordinationByTurnId?: ReadonlyMap<string, readonly ICodexThreadCoordinationCall[]>,
 	commands?: ICodexReplayedCommand[],
-): Turn[] {
-	const turns: Turn[] = [];
+): MaterializedTurn[] {
+	const turns: MaterializedTurn[] = [];
 	for (const codexTurn of thread.turns ?? []) {
 		const turn = replayTurnToTurn(
 			codexTurn,
@@ -103,7 +103,7 @@ export interface ICodexReplayedCommand {
 	readonly exitCode: number | null;
 }
 
-function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefined, rolloutCoordination: readonly ICodexThreadCoordinationCall[] | undefined, commands: ICodexReplayedCommand[] | undefined): Turn | undefined {
+function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefined, rolloutCoordination: readonly ICodexThreadCoordinationCall[] | undefined, commands: ICodexReplayedCommand[] | undefined): MaterializedTurn | undefined {
 	let userText = '';
 	const userAttachments: MessageResourceAttachment[] = [];
 	const parts: ResponsePart[] = [];

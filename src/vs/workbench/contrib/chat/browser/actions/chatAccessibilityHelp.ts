@@ -144,7 +144,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 	}
 	if (type !== 'inlineChat' && type !== 'quickChat') {
 		content.push(getChatViewModeAccessibilityHelp());
-		content.push(localize('chat.olderHistory', "In an Agent Host conversation, focus the message list and use Up Arrow or Page Up near the top to load earlier messages. Focus stays on the current message."));
+		content.push(localize('chat.olderHistory', "In an Agent Host conversation, use the arrow keys or Page Up and Page Down in the message list to load replies as you read. On hosts that load earlier pages, navigate up near the top to load more."));
 		content.push(localize('chat.findOlderHistory', "Find searches loaded messages first. If there are no matches, or you move past the known matches, it checks earlier pages. Escape closes Find and stops the search."));
 		content.push(localize('chat.agentRequiredModels', "When the selected agent requires specific models, the model picker only offers those models. Its footer explains that the agent defines the models. Use Tab to reach the agent link, then Enter or Space to open its definition."));
 		content.push(localize('chat.manageToolApprovals', "Run Chat: Manage Tool Approval from the Command Palette to manage approval rules. Expand the terminal tool to change or delete user command rules, or choose Add Command Rule. Expand the fetch tool and choose Add URL Pattern to allow requests without approving responses. Enter accepts a new rule and Escape cancels. These settings also apply to local Agent Host sessions, not remote hosts."));
@@ -157,7 +157,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 		content.push(localize('chat.codexContinuation', "A ChatGPT limit suggestion may offer Continue with Copilot. If the eligible Codex session is not active, the guide highlights its row in the Sessions list. Activate Open Session in the guide or open the row using the list's usual keyboard shortcut: by default, Command+Down Arrow on macOS or Enter on Windows and Linux. The next step opens its model picker with a matching Copilot model in the search. Activate Use Copilot in the guide or use Up and Down Arrow and Enter in the picker to select the Copilot model. Use Tab or Shift+Tab to reach the guide's buttons and Enter or Space to activate them. An already-active eligible session goes directly to the picker. End Tour or Escape cancels the remaining guidance; it does not undo a model selection."));
 	}
 	if (isSessionsWindow) {
-		content.push(localize('chat.gutterOlderHistory', "At the top of the prompt gutter, activate Load Earlier Prompts to show the previous page. Or press Up Arrow on the first prompt to load earlier prompts without losing your place."));
+		content.push(localize('chat.gutterOlderHistory', "Select a prompt in the gutter to read its reply. If Load Earlier Prompts is available, activate it or press Up Arrow on the first prompt to show the previous page."));
 		content.push(localize('chat.missionControl.help', "Use Connect to Mission Control Environment to list existing hosts. Use Up and Down Arrow to choose a host and Enter to connect, or Escape to cancel."));
 		content.push(localize('chat.sessionPreparation', "While a session is being prepared, a progress message appears in the transcript. Use Tab or Shift+Tab to reach Show Log, when available, and press Enter or Space to open the output log. Use Stop to cancel preparation. The chat input and attachment controls are disabled until preparation finishes."));
 	}

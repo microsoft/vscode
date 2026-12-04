@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { DeferredPromise, RunOnceScheduler } from '../../../base/common/async.js';
+import { assert } from '../../../base/common/assert.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
@@ -20,7 +21,7 @@ import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
 import { parseChangesetUri } from '../common/changesetUri.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
 import { AgentHostChangesetStateCache, type IAgentHostChangesetStateRetentionOptions } from './agentHostChangesetStateCache.js';
-import { ChangesSummary, ChatInteractivity, type ChatOrigin, type SessionChatSummary } from '../common/state/protocol/state.js';
+import { ChangesSummary, ChatInteractivity, type ChatOrigin, type MaterializedTurn, type SessionChatSummary } from '../common/state/protocol/state.js';
 import { arrayEquals, structuralEquals } from '../../../base/common/equals.js';
 import { canvasReducer } from '../common/state/protocol/channels-canvas/reducer.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
@@ -183,6 +184,19 @@ export interface IChatOwnerChange {
 	readonly current: URI;
 }
 
+export interface IRetainedChatState extends ChatState {
+	turns: MaterializedTurn[];
+}
+
+function assertRetainedChatState(state: ChatState, previous?: IRetainedChatState): asserts state is IRetainedChatState {
+	assert(state.turns === previous?.turns || state.turns.every(turn => !turn.isDeferred), 'Deferred turns cannot be stored in host history');
+}
+
+function retainedTurns(turns: Turn[]): MaterializedTurn[] {
+	assert(turns.every(turn => !turn.isDeferred), 'Deferred turns cannot be stored in host history');
+	return turns;
+}
+
 interface IChatEntry {
 	/** Owning session, recorded from the registering session record; changed only by {@link AgentHostStateManager.reassignChatOwner}. */
 	session: string;
@@ -193,7 +207,7 @@ interface IChatEntry {
 	/** The chat's agent, recorded once at registration (its session's unless the chat has its own); `undefined` when unknown. */
 	readonly provider?: string;
 	summary: ChatSummary;
-	state?: ChatState;
+	state?: IRetainedChatState;
 	providerData?: string;
 	inheritedTurnId?: string;
 	draft?: Message;
@@ -205,7 +219,7 @@ interface IChatEntry {
 	 */
 	ownConfigSchema?: SessionConfigSchema;
 	resolver?: RestoredChatResolver;
-	inFlight?: Promise<ChatState | undefined>;
+	inFlight?: Promise<IRetainedChatState | undefined>;
 	/** The host only shows the chat: no agent runs in it and it is never saved. Recorded once at registration. */
 	readonly shownOnly?: boolean;
 	valid: boolean;
@@ -656,7 +670,7 @@ export class AgentHostStateManager extends Disposable {
 		return this._rootState;
 	}
 
-	getSessionState(sessionOrChat: URI): ISessionWithDefaultChat | undefined {
+	getSessionState(sessionOrChat: URI): ISessionWithDefaultChat<MaterializedTurn> | undefined {
 		// Accept either a session URI or one of its chat channel URIs. When a
 		// chat URI is given the conversation contents are taken from that chat,
 		// while the session summary/config come from the owning session.
@@ -818,7 +832,7 @@ export class AgentHostStateManager extends Disposable {
 	 * caller specifically needs conversation contents (turns, activeTurn,
 	 * pending/input state) rather than the session summary.
 	 */
-	getDefaultChatState(session: URI): ChatState | undefined {
+	getDefaultChatState(session: URI): IRetainedChatState | undefined {
 		const defaultChat = this.getDefaultChat(session);
 		return defaultChat === undefined ? undefined : this._chatEntries.get(defaultChat)?.state;
 	}
@@ -835,7 +849,7 @@ export class AgentHostStateManager extends Disposable {
 	}
 
 	/** Returns already-hydrated state without triggering resolution or I/O. */
-	getChatState(chat: URI): ChatState | undefined {
+	getChatState(chat: URI): IRetainedChatState | undefined {
 		return this._chatEntries.get(chat)?.state;
 	}
 
@@ -997,7 +1011,7 @@ export class AgentHostStateManager extends Disposable {
 	 * Concurrent calls for one entry share its resolver; a failed attempt can
 	 * be retried unless the entry was removed or replaced.
 	 */
-	resolveChatState(chat: URI, credentials?: IAgentHostCredentialSource): Promise<ChatState | undefined> {
+	resolveChatState(chat: URI, credentials?: IAgentHostCredentialSource): Promise<IRetainedChatState | undefined> {
 		const entry = this._chatEntries.get(chat);
 		if (!entry || !entry.valid) {
 			return Promise.resolve(undefined);
@@ -1018,7 +1032,7 @@ export class AgentHostStateManager extends Disposable {
 				throw new Error(`Restored chat was invalidated while resolving: ${chat}`);
 			}
 			if (!entry.state) {
-				entry.state = { ...createChatState(entry.summary), turns: restored.turns, draft: restored.draft ?? entry.draft, ...(entry.config ? { config: entry.config } : {}) };
+				entry.state = { ...createChatState(entry.summary), turns: retainedTurns(restored.turns), draft: restored.draft ?? entry.draft, ...(entry.config ? { config: entry.config } : {}) };
 				entry.resolver = undefined;
 				if (restored.turns.length > 0) {
 					this.markSessionUsed(entry.session);
@@ -1059,7 +1073,7 @@ export class AgentHostStateManager extends Disposable {
 	seedDefaultChatTurns(session: URI, turns: Turn[]): void {
 		const chatState = this.getDefaultChatState(session);
 		if (chatState) {
-			chatState.turns = turns;
+			chatState.turns = retainedTurns(turns);
 		}
 		if (turns.length > 0) {
 			this.markSessionUsed(session);
@@ -1763,7 +1777,7 @@ export class AgentHostStateManager extends Disposable {
 			parentChat: undefined,
 			provider: summary.provider,
 			summary: chatSummary,
-			state: { ...createChatState(chatSummary), turns: turns ?? [], draft, ...(config ? { config } : {}) },
+			state: { ...createChatState(chatSummary), turns: retainedTurns(turns ?? []), draft, ...(config ? { config } : {}) },
 			config,
 			valid: true,
 		});
@@ -1864,7 +1878,7 @@ export class AgentHostStateManager extends Disposable {
 			parentChat: registrationParentChat(options?.origin),
 			provider: chatProvider,
 			summary: chatSummary,
-			state: { ...createChatState(chatSummary), turns: options?.turns ?? [], ...(config ? { config } : {}) },
+			state: { ...createChatState(chatSummary), turns: retainedTurns(options?.turns ?? []), ...(config ? { config } : {}) },
 			config,
 			ownConfigSchema: options?.configSchema,
 			providerData: options?.providerData,
@@ -3107,6 +3121,7 @@ export class AgentHostStateManager extends Disposable {
 				if (chatAction.type === ActionType.ChatIsArchivedChanged && isSessionStatusArchived(chat.status) !== isSessionStatusArchived(newChat.status)) {
 					newChat = { ...newChat, modifiedAt: archivedModifiedAt(chat.modifiedAt) };
 				}
+				assertRetainedChatState(newChat, chat);
 				chatEntry.state = newChat;
 				if (chatAction.type === ActionType.ChatMoved) {
 					// Its values are unchanged; only the schema it publishes follows its new owner.
@@ -3597,7 +3612,7 @@ export class AgentHostStateManager extends Disposable {
  * Shared by the chat completion provider and the server-side chat-attachment
  * resolver so both derive a referenced chat's turns the same way.
  */
-export function resolveChatStateForUri(stateManager: AgentHostStateManager, chatUri: string): ChatState | undefined {
+export function resolveChatStateForUri(stateManager: AgentHostStateManager, chatUri: string): IRetainedChatState | undefined {
 	const peerState = stateManager.getChatState(chatUri);
 	if (peerState) {
 		return peerState;

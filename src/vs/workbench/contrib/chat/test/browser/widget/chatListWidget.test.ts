@@ -1691,6 +1691,35 @@ suite('ChatListWidget', () => {
 		});
 	});
 
+	test('a scroll in either direction reads the adjacent deferred reply, not the latest tail', async () => {
+		const { model, viewModel, container, widget } = createWidget();
+		const ids = ['43', '44', '45', '46', '47', 'latest'].map(text => {
+			const request = model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+			request.response!.isDeferred = text !== '45' && text !== 'latest';
+			request.response!.complete();
+			return request.id;
+		});
+		const deferred = new Set([ids[0], ids[1], ids[3], ids[4]]);
+		const reads: string[] = [];
+		model.deferredResponseIds.set(deferred, undefined);
+		model.loadDeferredResponse = async id => { reads.push(id); };
+		widget.layout(160, 500);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		const tree = container.querySelector<HTMLElement>('.monaco-list')!;
+		const wheelAt = async (id: string, deltaY: number) => {
+			const request = viewModel.getItems().find(item => item.id === id)!;
+			widget.reveal(request, 0);
+			widget.scrollTop = widget.getElementTop(request)! + 8;
+			tree.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+			await nextFrame();
+		};
+		await wheelAt(ids[1], -1);
+		await wheelAt(ids[2], 1);
+		await nextFrame();
+		assert.deepStrictEqual(reads, [ids[1], ids[3]]);
+	});
+
 	test('loads older history by wheel without losing the reading row or tree focus', async () => {
 		const { model, viewModel, widget, container } = createWidget();
 		const question = model.addRequest({ text: 'Recent', parts: [] }, { variables: [] }, 0);

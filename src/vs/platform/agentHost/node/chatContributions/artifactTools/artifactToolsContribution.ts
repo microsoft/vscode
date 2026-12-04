@@ -6,7 +6,7 @@
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, platformRootSchema } from '../../../common/agentHostSchema.js';
 import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IHydrationContext, type IOutgoingTurn, type ISendContribution } from '../../../common/agentHostChatContributionsService.js';
-import type { Turn } from '../../../common/state/sessionState.js';
+import type { MaterializedTurn } from '../../../common/state/sessionState.js';
 import { IAgentConfigurationService } from '../../agentConfigurationService.js';
 import { IAgentHostArtifactIntegrationDirectory } from '../../artifactIntegrations/agentHostArtifactIntegrationDirectory.js';
 import { createArtifactIntegrationsInstruction } from '../../shared/artifactIntegrationServerTools.js';
@@ -41,7 +41,7 @@ export class ArtifactToolsContribution extends Disposable implements IAgentHostC
 		return integrations ? { instructions: [integrations] } : undefined;
 	}
 
-	onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		if (turns.length > 0) {
 			this._context.memento(artifactToolsFirstTurnSeenMemento, context.chat).set(true, undefined);
 		}

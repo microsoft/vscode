@@ -580,6 +580,16 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().refreshSubscription(resource);
 	}
 
+	fetchTurns(chat: URI, cursor: string): Promise<void> {
+		this.startAgentHost();
+		return this._requireClient().fetchTurns(chat, cursor);
+	}
+
+	fetchDeferredTurns(chat: URI, turnId: string, endTurnId?: string): Promise<void> {
+		this.startAgentHost();
+		return this._requireClient().fetchDeferredTurns(chat, turnId, endTurnId);
+	}
+
 	async reportUserInteraction(timing: IChatUserInteractionTiming): Promise<void> {
 		if (!this._protocolClient) {
 			throw new Error('Agent Host is not connected; user interaction telemetry was not exported');

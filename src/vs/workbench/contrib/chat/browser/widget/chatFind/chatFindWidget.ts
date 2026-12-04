@@ -367,6 +367,9 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		if (shouldCaptureFocusBeforeShow(this.isVisible())) {
 			this._lastFocusedElement = this._targetWindow.document.activeElement as HTMLElement | undefined;
 			const model = this.host.activeModel?.get();
+			if (model?.deferredResponseIds) {
+				this._historyListeners.add(runOnChange(model.deferredResponseIds, () => this._scheduleRecompute()));
+			}
 			if (model?.olderHistoryCursor) {
 				this._historyListeners.add(runOnChange(model.olderHistoryCursor, () => {
 					this._historyReadFailed = false;
@@ -706,7 +709,8 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		const hasOlder = cursor?.get() !== undefined;
 		const unavailable = model?.olderHistoryUnavailable?.get();
 		const searching = !!this._historyInterest.value;
-		const incomplete = !!this._model.query && (searching || this._historyReadFailed || !!unavailable || hasOlder || (!!model?.loadOlderHistory && !cursor));
+		const hasDeferred = !!model?.deferredResponseIds?.get().size;
+		const incomplete = !!this._model.query && (searching || this._historyReadFailed || !!unavailable || hasOlder || hasDeferred || (!!model?.loadOlderHistory && !cursor));
 		const resultCount = this._model.matches.length;
 		let status: string | undefined;
 		if (searching) {

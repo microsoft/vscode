@@ -25,7 +25,7 @@ import {
 	type PluginCustomization,
 	type ClientPluginCustomization,
 	type ToolCallState,
-	type Turn,
+	type ResponsePart,
 } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { getSkillCustomizations } from '../../../../platform/agentHost/common/customizationEnablement.js';
 import { readCustomizationDiscoveryMeta } from '../../../../platform/agentHost/common/meta/customizationDiscoveryMeta.js';
@@ -181,7 +181,7 @@ function parseToolCall(toolCall: ToolCallState, refs: ICustomizationRef[], seen:
 }
 
 /** Extracts the customization references contained in a turn's response parts. */
-export function parseTurnCustomizationRefs(responseParts: Turn['responseParts']): readonly ICustomizationRef[] {
+export function parseTurnCustomizationRefs(responseParts: readonly ResponsePart[]): readonly ICustomizationRef[] {
 	const refs: ICustomizationRef[] = [];
 	const seen = new Set<string>();
 	for (const part of responseParts) {
@@ -193,8 +193,8 @@ export function parseTurnCustomizationRefs(responseParts: Turn['responseParts'])
 }
 
 export interface ICustomizationRefChatState {
-	readonly turns?: readonly { readonly id: string; readonly responseParts: Turn['responseParts'] }[];
-	readonly activeTurn?: { readonly id?: string; readonly responseParts: Turn['responseParts'] };
+	readonly turns?: readonly { readonly id: string; readonly responseParts?: readonly ResponsePart[] }[];
+	readonly activeTurn?: { readonly id?: string; readonly responseParts: readonly ResponsePart[] };
 }
 
 const kindByType: ReadonlyMap<CustomizationType, SessionCustomizationKind> = new Map([
@@ -486,7 +486,7 @@ export interface IProgressiveChatCustomizationsOptions {
 	readonly scope?: IObservable<unknown>;
 	readonly scheduler?: ICustomizationJobScheduler;
 	readonly sliceBudgetMs?: number;
-	readonly parseTurn?: (responseParts: Turn['responseParts']) => readonly ICustomizationRef[];
+	readonly parseTurn?: (responseParts: readonly ResponsePart[]) => readonly ICustomizationRef[];
 }
 
 interface ITurnCustomizations {
@@ -536,7 +536,7 @@ export function createProgressiveChatCustomizations(
 	});
 	const progress = observableSignalFromEvent(owner, onDidProgress.event);
 
-	const resolveTurn = (entry: ITurnCustomizations, responseParts: Turn['responseParts'], currentIndex: CustomizationIndex): readonly ISessionChatCustomization[] => {
+	const resolveTurn = (entry: ITurnCustomizations, responseParts: readonly ResponsePart[], currentIndex: CustomizationIndex): readonly ISessionChatCustomization[] => {
 		// An empty index resolves nothing, so the turn is not parsed until it has one.
 		if (currentIndex.isEmpty) {
 			return [];
@@ -559,7 +559,7 @@ export function createProgressiveChatCustomizations(
 		let changed = false;
 		for (const turn of turns) {
 			const entry = entries.get(turn.id);
-			if (!entry || entry.resolvedAgainst === currentIndex && entry.resolved) {
+			if (!turn.responseParts || !entry || entry.resolvedAgainst === currentIndex && entry.resolved) {
 				continue;
 			}
 			if (didWork && scheduler.now() >= deadline) {
@@ -633,6 +633,9 @@ export function createProgressiveChatCustomizations(
 		// (just completed) turn stays visible while older history resolves.
 		let needsWork = false;
 		for (const turn of turns) {
+			if (!turn.responseParts) {
+				continue;
+			}
 			const entry = entries.get(turn.id)!;
 			if (!entry.resolved) {
 				needsWork = true;

@@ -12,7 +12,7 @@ import { IFileService } from '../../../files/common/files.js';
 import { ILogService } from '../../../log/common/log.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { ISessionDataService, MAX_TERMINAL_OUTPUT_BYTES, type ISessionDatabase } from '../../common/sessionDataService.js';
-import { ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolResultTerminalContent, type Turn } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolCallStatus, ToolResultContentType, type ToolResultTerminalContent, type MaterializedTurn } from '../../common/state/sessionState.js';
 import type { ClaudeMapperState } from './claudeMapSessionEvents.js';
 import { getClaudeToolDisplayName } from './claudeToolDisplay.js';
 
@@ -114,7 +114,7 @@ export class ClaudeTerminalOutputs {
 	 * Attaches retained output to completed shell calls restored from Claude's
 	 * transcript, which records only the model-facing result.
 	 */
-	async restore(storage: URI, session: URI, chat: URI, turns: readonly Turn[]): Promise<void> {
+	async restore(storage: URI, session: URI, chat: URI, turns: readonly MaterializedTurn[]): Promise<void> {
 		const toolCalls = turns.flatMap(turn => turn.responseParts.flatMap(part =>
 			part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed && part.toolCall.toolName === CLAUDE_SHELL_TOOL_NAME ? [part.toolCall] : []));
 		if (toolCalls.length === 0) {

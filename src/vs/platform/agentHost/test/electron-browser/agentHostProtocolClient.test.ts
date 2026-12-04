@@ -58,7 +58,7 @@ import { chatReducer } from '../../common/state/sessionReducers.js';
 import { AuthenticateTargetKind, ClientProtocolError, ProtocolError, type AhpServerNotification, type JsonRpcNotification, type JsonRpcRequest, type JsonRpcResponse, type ProtocolMessage, type IStateSnapshot, isMcpServerAuthenticateTarget } from '../../common/state/sessionProtocol.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
+import { requireMaterializedTurn, AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, parseProtocolMessage, type IClientTransport, type IProtocolTransport, type ITransportCloseDetails } from '../../common/state/sessionTransport.js';
 import { TestConfigurationService, TestExperimentConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { LegacyDynamicAutoTiersConfigKey } from '../../common/copilotCliConfig.js';
@@ -6651,6 +6651,65 @@ suite('AgentHostProtocolClient', () => {
 			await connectPromise;
 		}
 
+		test('reads an explicitly selected deferred turn at the advertised chat URI', async () => {
+			const { client, transports } = createFactoryClient();
+			const connecting = client.connect();
+			const transport = transports[0];
+			await completeHandshake(transport, connecting);
+			const init = findRequest(transport, 'initialize')!;
+			assert.deepStrictEqual((init.params as InitializeParams).capabilities?.deferredTurns, {});
+			const chat = URI.parse('store://example/conversations/archive');
+			const channel = chat.toString();
+			const state = createChatState({ resource: channel, title: 'Archive', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+			const turn = { id: 'opaque turn', state: TurnState.Complete, message: { text: 'Question', origin: { kind: MessageKind.User } } };
+			const ref = disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+			const subscribe = await waitForRequestAtWithin(transport, 'subscribe', 0);
+			transport.fireWireMessage({ jsonrpc: '2.0', id: subscribe.id, result: { snapshot: { resource: channel, fromSeq: 5, state: { ...state, turns: [{ ...turn, isDeferred: true }] } } } });
+			await flushMicrotasks();
+			assert.strictEqual(findRequest(transport, 'fetchDeferredTurns'), undefined);
+			const loading = client.fetchDeferredTurns(chat, turn.id);
+			const request = await waitForRequestAtWithin(transport, 'fetchDeferredTurns', 0);
+			assert.deepStrictEqual(request.params, { channel, turnId: turn.id });
+			const reply = { ...turn, responseParts: [{ kind: ResponsePartKind.Markdown, id: 'reply', content: 'Answer' }] };
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 6, action: { type: ActionType.ChatTurnsMaterialized, turns: [reply] } } });
+			transport.fireWireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
+			await loading;
+			const loaded = ref.object.value;
+			assert.ok(loaded && !(loaded instanceof Error));
+			assert.deepStrictEqual(loaded.turns, [reply]);
+		});
+
+		for (const accepted of [true, false]) {
+			test(`reconnects a direct inline chat from its private sequence and ${accepted ? 'recognizes' : 'resends'} the pending prompt`, async () => {
+				const { client, transports } = createFactoryClient(undefined, undefined, undefined, { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 });
+				const connecting = client.connect();
+				await completeHandshake(transports[0], connecting);
+				const chat = URI.parse('store://example/conversations/archive');
+				const channel = chat.toString();
+				const state = createChatState({ resource: channel, title: 'Archive', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() });
+				disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, chat, 'test'));
+				const subscribe = await waitForRequestAtWithin(transports[0], 'subscribe', 0);
+				transports[0].fireWireMessage({ jsonrpc: '2.0', id: subscribe.id, result: { snapshot: { resource: channel, state, fromSeq: 6 } } });
+				await flushMicrotasks();
+				const start = chatTurnStarted('pending', 'Continue', '2026-01-02T00:00:00Z');
+				client.dispatch(channel, start);
+				const original = findDispatchAction(transports[0], ActionType.ChatTurnStarted)!;
+				const recovered = Event.toPromise(client.onDidReconnect);
+				transports[0].fireClose();
+				const transport = await waitForTransport(transports, 1);
+				transport.connectDeferred.complete();
+				const reconnect = await waitForRequestAtWithin(transport, 'reconnect', 0);
+				const turns = accepted ? [{ id: start.turnId, message: start.message, state: TurnState.Complete, isDeferred: true }] : [];
+				transport.fireWireMessage({ jsonrpc: '2.0', id: reconnect.id, result: { type: ReconnectResultType.Snapshot, snapshots: [{ resource: channel, fromSeq: 8, state: { ...state, turns } }] } });
+				await recovered;
+				assert.deepStrictEqual({
+					cursor: (reconnect.params as ReconnectParams).lastSeenServerSeq,
+					retries: transport.sentMessages.filter(m => hasKey(m, { method: true }) && m.method === 'dispatchAction'
+						&& (m.params as DispatchActionParams).channel === channel),
+				}, { cursor: 6, retries: accepted ? [] : [original] });
+			});
+		}
+
 		for (const recovery of ['fresh', 'oversize', 'replayLostRequest', 'replayLostEcho', 'snapshotHiddenEcho', 'snapshotLostRequest'] as const) {
 			test(`pages an opaque chat and reconciles its pending prompt on ${recovery}`, async () => {
 				const fresh = recovery === 'fresh';
@@ -10047,7 +10106,7 @@ suite('AgentHostProtocolClient', () => {
 					assert.deepStrictEqual({
 						state: client.connectionState, subscriptionErrors, resolutions,
 						dispatch: findDispatchAction(transport, ActionType.SessionTitleChanged)?.method,
-						response: state.turns.at(-1)?.responseParts, activeTurn: state.activeTurn,
+						response: requireMaterializedTurn(state.turns.at(-1))?.responseParts, activeTurn: state.activeTurn,
 					}, {
 						state: AgentHostClientState.Connected, subscriptionErrors: [], resolutions: credentials === 'resolved' ? 2 : 0,
 						dispatch: 'dispatchAction',

@@ -17,7 +17,7 @@ import { buildSubagentTurnsFromHistory, buildTurnsFromHistory, type IHistoryReco
 import { ProtectedResourceMetadata, ToolCallContributorKind, type AgentSelection, type MessageAttachment, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import type { ResolveSessionConfigResult, SessionConfigCompletionsResult } from '../../common/state/protocol/commands.js';
 import { ActionType, type AuthRequiredParams } from '../../common/state/sessionActions.js';
-import { ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, CustomizationLoadStatus, buildDefaultChatUri, createErrorResponsePart, isAhpChatChannel, parseChatUri, parseSubagentSessionUri, type ClientPluginCustomization, type Customization, type PendingMessage, type StringOrMarkdown, type ToolCallResult, type Turn, type UsageInfo } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, CustomizationLoadStatus, buildDefaultChatUri, createErrorResponsePart, isAhpChatChannel, parseChatUri, parseSubagentSessionUri, type ClientPluginCustomization, type Customization, type PendingMessage, type StringOrMarkdown, type ToolCallResult, type MaterializedTurn, type UsageInfo } from '../../common/state/sessionState.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { requireMintedTestChatOwner, isMintedTestDefaultChat } from '../common/mintedChatUri.js';
 
@@ -123,7 +123,7 @@ export class MockAgent implements IAgent {
 	/**
 	 * Configurable session history. Tests construct {@link IHistoryRecord}
 	 * entries (the agent-internal intermediate shape) and the mock converts
-	 * them to {@link Turn}s on demand. Subagent URIs are routed to filtered
+	 * them to {@link MaterializedTurn}s on demand. Subagent URIs are routed to filtered
 	 * subagent turns via {@link buildSubagentTurnsFromHistory}.
 	 */
 	sessionMessages: IHistoryRecord[] = [];
@@ -278,7 +278,7 @@ export class MockAgent implements IAgent {
 	/** Assign to model a provider that can withdraw steering it was already handed. */
 	withdrawSteeringMessage?: (chat: URI, messageId: string) => void;
 
-	async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+	async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 		const subagentInfo = parseSubagentSessionUri(session);
 		if (subagentInfo) {
 			return buildSubagentTurnsFromHistory(this.sessionMessages, subagentInfo.toolCallId, session.toString());
@@ -419,7 +419,7 @@ export class MockAgent implements IAgent {
 			const { session, chat } = this._resolveChatTarget(chatUri, context);
 			return this.changeAgent(session, agent, chat);
 		},
-		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> => {
+		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly MaterializedTurn[]> => {
 			this._recordContext('getMessages', chat, context);
 			return this.getSessionMessages(chat);
 		},
@@ -1110,7 +1110,7 @@ export class ScriptedMockAgent implements IAgent {
 		}
 	}
 
-	async getSessionMessages(session: URI): Promise<readonly Turn[]> {
+	async getSessionMessages(session: URI): Promise<readonly MaterializedTurn[]> {
 		const subagentInfo = parseSubagentSessionUri(session);
 		if (subagentInfo) {
 			return buildSubagentTurnsFromHistory(this._preExistingMessages, subagentInfo.toolCallId, session.toString());
@@ -1191,7 +1191,7 @@ export class ScriptedMockAgent implements IAgent {
 			resolveAgentChatContext(context, chat);
 			return Promise.resolve();
 		},
-		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly Turn[]> => {
+		getMessages: (chat: URI, context: URI | IAgentChatContext): Promise<readonly MaterializedTurn[]> => {
 			return this.getSessionMessages(this._resolveChatTarget(chat, context).session);
 		},
 	};

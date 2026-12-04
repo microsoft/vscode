@@ -318,6 +318,17 @@ suite('ChatFindWidget', () => {
 			assert.deepStrictEqual(reads, []);
 		});
 
+		test('does not report a final no-match while a known reply is deferred', async () => {
+			const { widget, activeModel, label, reads } = createPagedWidget();
+			const deferredResponseIds = observableValue<ReadonlySet<string>>('replies', new Set(['45']));
+			activeModel.set(upcastPartial<IChatModel>({ deferredResponseIds }), undefined);
+			widget.show('needle');
+			await label('Search incomplete');
+			deferredResponseIds.set(new Set(), undefined);
+			await label('No results');
+			assert.deepStrictEqual(reads, []);
+		});
+
 		test('counts a page before the tree refresh and reveals only the still-active occurrence afterward', async () => {
 			const { widget, notInTree, content, reveals, finish, label } = createPagedWidget();
 			notInTree.add('p1');
