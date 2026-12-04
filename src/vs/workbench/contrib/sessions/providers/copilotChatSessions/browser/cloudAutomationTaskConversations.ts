@@ -20,16 +20,33 @@ import { isRetryableMissionControlError, MISSION_CONTROL_RETRY_BUDGET_MS, missio
 import { GetTaskResponse, TaskEvent } from '../../../../../../platform/github/common/missionControl/tasks.js';
 import { RequestError } from '../../../../../../platform/github/common/types.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { ChatSessionStatus, IChatSession, IChatSessionContentProvider, IChatSessionHistoryItem, IChatSessionItem, IChatSessionItemController, IChatSessionItemsDelta, SessionType } from '../../../../chat/common/chatSessionsService.js';
 import { IChatProgress } from '../../../../chat/common/chatService/chatService.js';
 import { ICloudAutomationTaskAccess } from './githubCloudAutomationStore.js';
 
-const participant = SessionType.CopilotCloud;
 const caller = 'cloudAutomations';
 const pollInterval = 5_000;
 
-function taskIdOf(resource: URI): string | undefined {
-	if (resource.scheme !== participant || resource.authority || resource.query || resource.fragment) {
+type CloudTaskOperationEvent = {
+	handler: 'core';
+	taskOrigin: 'automation' | 'unknown';
+	entryPoint: 'automationHistory' | 'other';
+	operation: 'open' | 'reply';
+	outcome: 'attempted' | 'loaded' | 'accepted' | 'failed' | 'cancelled';
+};
+type CloudTaskOperationClassification = {
+	owner: 'osortega';
+	comment: 'Measures opening existing GitHub tasks and sending replies through the core automation provider.';
+	handler: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Implementation serving the conversation.' };
+	taskOrigin: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the existing task is known to be an automation run.' };
+	entryPoint: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Known opening surface, or other.' };
+	operation: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'History load or text reply.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Attempt, completed history load, acknowledged steer, cancellation, or failure.' };
+};
+
+export function cloudAutomationTaskId(resource: URI): string | undefined {
+	if ((resource.scheme !== SessionType.CopilotCloud && resource.scheme !== SessionType.CloudAutomationRun) || resource.authority || resource.query || resource.fragment) {
 		return undefined;
 	}
 	return /^\/task\/(?<id>[^/]+)$/.exec(resource.path)?.groups?.id;
@@ -77,7 +94,7 @@ function isTopLevelReply(event: TaskEvent): boolean {
 }
 
 /** Renders the run's opening from its recorded session, separately from the user messages that follow it. */
-function turnHistory({ task, events }: ITaskSnapshot, configuredPrompt: string | undefined): IChatSessionHistoryItem[] {
+function turnHistory({ task, events }: ITaskSnapshot, configuredPrompt: string | undefined, participant: string): IChatSessionHistoryItem[] {
 	const firstSession = task.sessions?.[0];
 	const opening = { id: firstSession?.id ?? task.id, prompt: (firstSession?.event_content?.trim() ? firstSession.event_content : configuredPrompt) ?? '', parts: [] as IChatProgress[] };
 	const turns = [opening];
@@ -149,7 +166,7 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 	readonly onDidChangeChatSessionItems = this.changed.event;
 	private readonly lifetime = new CancellationTokenSource();
 
-	constructor(private readonly access: ICloudAutomationTaskAccess, private readonly logService: ILogService) {
+	constructor(private readonly access: ICloudAutomationTaskAccess, private readonly logService: ILogService, private readonly telemetry: ITelemetryService) {
 		super();
 		this._register(toDisposable(() => this.lifetime.dispose(true)));
 	}
@@ -157,13 +174,22 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 	get items(): readonly IChatSessionItem[] { return [...this.opened.values()]; }
 	async refresh(): Promise<void> { }
 
+	private logOperation(resource: URI, operation: CloudTaskOperationEvent['operation'], outcome: CloudTaskOperationEvent['outcome']): void {
+		const id = cloudAutomationTaskId(resource);
+		this.telemetry.publicLog2<CloudTaskOperationEvent, CloudTaskOperationClassification>('copilotcloud.chat.taskOperation', {
+			handler: 'core', operation, outcome,
+			taskOrigin: id && (this.opened.has(id) || this.access.isKnownRun(id)) ? 'automation' : 'unknown',
+			entryPoint: resource.scheme === SessionType.CloudAutomationRun ? 'automationHistory' : 'other',
+		});
+	}
+
 	hasOpened(resource: URI): boolean {
-		const id = taskIdOf(resource);
+		const id = cloudAutomationTaskId(resource);
 		return !!id && this.opened.has(id);
 	}
 
 	private async task(resource: URI, token: CancellationToken): Promise<GetTaskResponse | undefined> {
-		const id = taskIdOf(resource);
+		const id = cloudAutomationTaskId(resource);
 		if (!id) {
 			return undefined;
 		}
@@ -232,6 +258,7 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 	}
 
 	async provideChatSessionContent(resource: URI, token: CancellationToken): Promise<IChatSession> {
+		this.logOperation(resource, 'open', 'attempted');
 		const scope = new DisposableStore();
 		const lifetime = new CancellationTokenSource(this.lifetime.token);
 		scope.add(toDisposable(() => lifetime.dispose(true)));
@@ -257,7 +284,7 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 				opening.dispose();
 			}
 			const disposed = scope.add(new Emitter<void>());
-			let history = turnHistory(snapshot, configuredPrompt);
+			let history = turnHistory(snapshot, configuredPrompt, resource.scheme);
 			const observation = new CancellationTokenSource(lifetime.token);
 			scope.add(toDisposable(() => observation.dispose(true)));
 			let pollFailures = 0;
@@ -268,7 +295,7 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 					CancellationToken.throwIfCanceled(observation.token);
 					snapshot = current;
 					pollFailures = 0;
-					history = turnHistory(current, configuredPrompt);
+					history = turnHistory(current, configuredPrompt, resource.scheme);
 					changed.fire(history);
 				} catch (error) {
 					if (isCancellationError(error)) {
@@ -285,29 +312,40 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 				onDidAddFirstListener: () => { if (!observation.token.isCancellationRequested && active(snapshot.task)) { refresh.schedule(); } },
 				onDidRemoveLastListener: () => refresh.cancel(),
 			}));
+			this.logOperation(resource, 'open', 'loaded');
 			return {
 				sessionResource: resource, title: snapshot.task.name, get history() { return history; },
 				onDidChangeHistory: changed.event, onWillDispose: disposed.event,
 				dispose: () => { disposed.fire(); scope.dispose(); },
 				requestHandler: async (request, progress, _history, requestToken) => {
-					if (!isEqual(request.sessionResource, resource) || !request.message.trim() || request.variables.variables.length) {
-						throw new Error(localize('cloudAutomationTask.text', "Send a text reply to this automation run without attachments."));
-					}
+					this.logOperation(resource, 'reply', 'attempted');
 					const send = new DisposableStore();
+					let accepted = false;
 					try {
+						if (!isEqual(request.sessionResource, resource) || !request.message.trim() || request.variables.variables.length) {
+							throw new Error(localize('cloudAutomationTask.text', "Send a text reply to this automation run without attachments."));
+						}
 						const combined = CancellationToken.any([requestToken, lifetime.token], send);
 						const baseline = await this.read(resource, combined);
 						// From here the chat service owns the local request bubble; publishing it again as history would duplicate it.
 						observation.cancel();
 						refresh.cancel();
 						await this.access.withTasks(combined, (tasks, token) => tasks.steer(baseline.task.id, { type: 'user_message', content: request.message }, token, { caller }));
-						history = turnHistory(await this.followReply(resource, request.message, baseline, progress, combined), configuredPrompt);
+						accepted = true;
+						this.logOperation(resource, 'reply', 'accepted');
+						history = turnHistory(await this.followReply(resource, request.message, baseline, progress, combined), configuredPrompt, resource.scheme);
+					} catch (error) {
+						if (!accepted) {
+							this.logOperation(resource, 'reply', isCancellationError(error) ? 'cancelled' : 'failed');
+						}
+						throw error;
 					} finally {
 						send.dispose();
 					}
 				},
 			};
 		} catch (error) {
+			this.logOperation(resource, 'open', isCancellationError(error) ? 'cancelled' : 'failed');
 			scope.dispose();
 			throw error;
 		}
