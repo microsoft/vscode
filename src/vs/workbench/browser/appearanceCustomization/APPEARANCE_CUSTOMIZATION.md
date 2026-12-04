@@ -14,7 +14,7 @@ While it is `false`, every entry point keeps its previous behavior:
 - Terminal tab and terminal editor tab menus, the terminal Change Color... and Change Icon... commands, and terminal accessibility help keep the quick picks and their previous wording.
 - The Workspace and Group editors offer the original six colors.
 
-The setting does not change stored values, and rendering does not depend on it: session groups and sections render any stored codicon, emoji, ANSI or hex value, and terminals render the bright ANSI colors, so items customized while it was `true` keep their appearance. A color the eight swatches offer but the original six do not, such as `terminal.ansiBrightRed`, shows as a custom color in the Workspace and Group editors while the setting is `false`.
+The setting does not change stored values, and rendering does not depend on it: session groups and sections render any stored codicon, emoji, ANSI or hex value, and terminals render the bright ANSI colors, so items customized while it was `true` keep their appearance. The Group editor also shows saved emoji in its icon preview and accessible label. An open Workspace or Group editor updates its swatches when the setting changes. A color the eight swatches offer but the original six do not, such as `terminal.ansiBrightRed`, shows as a custom color in the Workspace and Group editors while the setting is `false`.
 
 ## What opens
 
