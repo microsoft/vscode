@@ -530,7 +530,11 @@ suite('AgentHostClientTools', () => {
 	}
 
 	test('applies each harness\'s Tools switches to its local and remote sessions', async () => {
-		const enablement = disposables.add(new AgentHostToolSetEnablementService(disposables.add(new InMemoryStorageService()), new TestUserDataProfileService()));
+		const connections = new class extends mock<IAgentHostConnectionsService>() {
+			override readonly onDidChangeSessionResolution = Event.None;
+			override readonly connections = [{ authority: 'devbox', address: 'devbox', name: 'devbox', isAmbient: false, connection: undefined }];
+		}();
+		const enablement = disposables.add(new AgentHostToolSetEnablementService(disposables.add(new InMemoryStorageService()), new TestUserDataProfileService(), connections));
 		enablement.setToolEnabled(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, 'enabled', readFileTool.id, false);
 		enablement.setToolEnabled('agent-host-claude', 'enabled', createPullRequestTool.id, false);
 		const tools = [readFileTool, createPullRequestTool];
