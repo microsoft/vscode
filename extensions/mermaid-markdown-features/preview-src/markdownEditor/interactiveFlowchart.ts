@@ -653,7 +653,13 @@ export class InteractiveFlowchartController {
 		this._inlineEditor = input;
 		window.getSelection()?.removeAllRanges();
 		input.focus();
-		input.select();
+		// Defer select() out of the synchronous dblclick turn: in Chromium, calling select() synchronously
+		// during a dblclick inside a nested iframe causes the parent frame to steal focus and select the iframe.
+		requestAnimationFrame(() => {
+			if (this._inlineEditor === input) {
+				input.select();
+			}
+		});
 	}
 
 	private _closeInlineEditor(commit: boolean): void {
