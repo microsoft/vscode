@@ -31,10 +31,9 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { CONFIGURATION_KEY_HOST_NAME, CONFIGURATION_KEY_PREFIX, CONFIGURATION_KEY_PREVENT_SLEEP, ConnectionInfo, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, IRemoteTunnelSession, LOGGER_NAME, LOG_ID, MAX_TUNNEL_NAME_LENGTH, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService, isUntitledWorkspace } from '../../../../platform/workspace/common/workspace.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IOutputService } from '../../../services/output/common/output.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 
@@ -81,6 +80,8 @@ export const RemoteTunnelCommandIds = {
 	learnMore: 'workbench.remoteTunnel.actions.learnMore',
 } as const;
 
+export type RemoteTunnelStartResult = 'completed' | 'canceled';
+
 // name shown in nofications
 namespace RemoteTunnelCommandLabels {
 	export const turnOn = localize('remoteTunnel.actions.turnOn', 'Turn on Remote Tunnel Access...');
@@ -89,6 +90,19 @@ namespace RemoteTunnelCommandLabels {
 	export const configure = localize('remoteTunnel.actions.configure', 'Configure Tunnel Name...');
 	export const copyToClipboard = localize('remoteTunnel.actions.copyToClipboard', 'Copy Browser URI to Clipboard');
 	export const learnMore = localize('remoteTunnel.actions.learnMore', 'Get Started with Tunnels');
+}
+
+export function validateRemoteTunnelName(input: string): string | undefined {
+	if (input.length === 0) {
+		return undefined;
+	}
+	if (input.length > MAX_TUNNEL_NAME_LENGTH) {
+		return localize('renameTunnel.maxLength', "The name must not be longer than {0} characters.", MAX_TUNNEL_NAME_LENGTH);
+	}
+	if (!TUNNEL_NAME_REGEX.test(input) || input.startsWith('-')) {
+		return localize('renameTunnel.invalidName', "The name must only consist of letters, numbers, underscore and dash. It must not start with a dash.");
+	}
+	return undefined;
 }
 
 export async function promptToRenameRemoteTunnel(
@@ -101,18 +115,7 @@ export async function promptToRenameRemoteTunnel(
 		prompt: localize('renameTunnel.prompt', "Enter a name for this tunnel."),
 		value: currentName,
 		placeHolder: localize('renameTunnel.placeholder', "Leave blank to use this machine's host name."),
-		validateInput: async input => {
-			if (input.length === 0) {
-				return undefined;
-			}
-			if (input.length > MAX_TUNNEL_NAME_LENGTH) {
-				return localize('renameTunnel.maxLength', "The name must not be longer than {0} characters.", MAX_TUNNEL_NAME_LENGTH);
-			}
-			if (!TUNNEL_NAME_REGEX.test(input) || input.startsWith('-')) {
-				return localize('renameTunnel.invalidName', "The name must only consist of letters, numbers, underscore and dash. It must not start with a dash.");
-			}
-			return undefined;
-		},
+		validateInput: async input => validateRemoteTunnelName(input),
 	});
 
 	if (name !== undefined) {
@@ -122,6 +125,8 @@ export async function promptToRenameRemoteTunnel(
 
 
 export class RemoteTunnelWorkbenchContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.remoteTunnel.workbench';
 
 	private readonly connectionStateContext: IContextKey<CONTEXT_KEY_STATES>;
 	private readonly hasLinkContext: IContextKey<boolean>;
@@ -241,7 +246,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 							key: 'recommend.remoteExtension',
 							comment: ['{0} will be a tunnel name, {1} will the link address to the web UI, {6} an extension name. [label](command:commandId) is a markdown link. Only translate the label, do not modify the format']
 						},
-						"Tunnel '{0}' is avaiable for remote access. The {1} extension can be used to connect to it.",
+						"Tunnel '{0}' is available for remote access. The {1} extension can be used to connect to it.",
 						usedOnHost, remoteExtension.friendlyName
 					),
 				actions: {
@@ -331,7 +336,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		return session.session.accessToken || session.session.idToken;
 	}
 
-	private async startTunnel(asService: boolean, authenticationProviderId?: 'github'): Promise<ConnectionInfo | undefined> {
+	private async startTunnel(asService: boolean, authenticationProviderId?: 'github'): Promise<ConnectionInfo | 'canceled' | undefined> {
 		if (this.connectionInfo) {
 			return this.connectionInfo;
 		}
@@ -343,6 +348,10 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 			tokenProblems = false;
 
 			const authenticationSession = await this.getAuthenticationSession(authenticationProviderId);
+			if (authenticationSession === 'canceled') {
+				this.logger.info('Account selection canceled, not starting tunnel');
+				return 'canceled';
+			}
 			if (authenticationSession === undefined) {
 				this.logger.info('No authentication session available, not starting tunnel');
 				return undefined;
@@ -408,7 +417,8 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		return undefined;
 	}
 
-	private async getAuthenticationSession(authenticationProviderId?: 'github'): Promise<ExistingSessionItem | undefined> {
+	/** Resolves to `'canceled'` when the account picker is dismissed without choosing an account, or the user declines to sign in. */
+	private async getAuthenticationSession(authenticationProviderId?: 'github'): Promise<ExistingSessionItem | 'canceled' | undefined> {
 		if (authenticationProviderId) {
 			return this.getAuthenticationSessionForProvider(authenticationProviderId);
 		}
@@ -424,7 +434,8 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 
 		return new Promise((resolve, reject) => {
 			disposables.add(quickpick.onDidHide((e) => {
-				resolve(undefined);
+				// Accepting an item resolves first, so this only takes effect when the picker was dismissed.
+				resolve('canceled');
 				disposables.dispose();
 			}));
 
@@ -445,7 +456,8 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		});
 	}
 
-	private async getAuthenticationSessionForProvider(providerId: 'github'): Promise<ExistingSessionItem | undefined> {
+	/** Resolves to `'canceled'` when the user declines to sign in. */
+	private async getAuthenticationSessionForProvider(providerId: 'github'): Promise<ExistingSessionItem | 'canceled' | undefined> {
 		const provider = (await this.getAuthenticationProviders()).find(provider => provider.id === providerId);
 		if (!provider) {
 			return undefined;
@@ -456,10 +468,35 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 			return session;
 		}
 
+		if (!await this.confirmGitHubSignIn(provider)) {
+			return 'canceled';
+		}
+
 		return this.createExistingSessionItem(
 			await this.authenticationService.createSession(provider.id, provider.scopes),
 			provider.id
 		);
+	}
+
+	/**
+	 * Explains why sharing needs a GitHub sign-in before the browser opens for it, and resolves to
+	 * whether the user wants to continue.
+	 */
+	private async confirmGitHubSignIn(provider: IAuthenticationProvider): Promise<boolean> {
+		// Sessions with the tunnel scopes that `getAllSessions` skipped were rejected by the tunnel service.
+		const hasRejectedSession = (await this.authenticationService.getSessions(provider.id, provider.scopes)).length > 0;
+		const isSignedIn = !hasRejectedSession && (await this.authenticationService.getAccounts(provider.id)).length > 0;
+		const { confirmed } = await this.dialogService.confirm({
+			type: 'info',
+			message: localize('signIn.github.message', "Sign in with GitHub to share this computer?"),
+			detail: hasRejectedSession
+				? localize('signIn.github.rejected', "Dev tunnels use your GitHub account so that only you can connect to this computer. Your current sign-in no longer works for dev tunnels, so your browser will open for you to sign in again.")
+				: isSignedIn
+					? localize('signIn.github.permissions', "Dev tunnels use your GitHub account so that only you can connect to this computer. You're signed in, but dev tunnels also need permission to read your email address and organizations. Your browser will open for you to allow this.")
+					: localize('signIn.github.signIn', "Dev tunnels use your GitHub account so that only you can connect to this computer. Your browser will open for you to sign in."),
+			primaryButton: localize({ key: 'signIn.github.button', comment: ['&& denotes a mnemonic'] }, "&&Sign In"),
+		});
+		return confirmed;
 	}
 
 	private createExistingSessionItem(session: AuthenticationSession, providerId: string): ExistingSessionItem {
@@ -570,7 +607,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 				});
 			}
 
-			async run(accessor: ServicesAccessor, options?: IRemoteTunnelStartOptions) {
+			async run(accessor: ServicesAccessor, options?: IRemoteTunnelStartOptions): Promise<RemoteTunnelStartResult> {
 				const notificationService = accessor.get(INotificationService);
 				const clipboardService = accessor.get(IClipboardService);
 				const commandService = accessor.get(ICommandService);
@@ -586,7 +623,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 						primaryButton: localize({ key: 'enable', comment: ['&& denotes a mnemonic'] }, '&&Enable')
 					});
 					if (!confirmed) {
-						return;
+						return 'canceled';
 					}
 
 					storageService.store(REMOTE_TUNNEL_PROMPTED_PREVIEW_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
@@ -614,10 +651,13 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 					});
 
 				if (asService === undefined) {
-					return; // no-op
+					return 'canceled';
 				}
 
 				const connectionInfo = await that.startTunnel(/* installAsService= */ asService, options?.authenticationProviderId);
+				if (connectionInfo === 'canceled') {
+					return 'canceled';
+				}
 
 				if (connectionInfo) {
 					if (options?.showSuccessNotification !== false) {
@@ -673,6 +713,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 					});
 					await commandService.executeCommand(RemoteTunnelCommandIds.showLog);
 				}
+				return 'completed';
 			}
 
 		}));
@@ -911,8 +952,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 }
 
 
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(RemoteTunnelWorkbenchContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(RemoteTunnelWorkbenchContribution.ID, RemoteTunnelWorkbenchContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	type: 'object',

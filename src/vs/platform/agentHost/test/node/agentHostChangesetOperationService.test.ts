@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { captureCredentialSource, type IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, type IDisposable } from '../../../../base/common/lifecycle.js';
@@ -13,31 +13,35 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { mock } from '../../../../base/test/common/mock.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { NullLogService } from '../../../log/common/log.js';
+import { withSessionRepositories } from '../../common/meta/agentSessionRepositoriesMeta.js';
 import { AGENT_HOST_MERGE_CHANGESET_OPERATION_ID, type IChangesetOperationContribution, type IChangesetOperationContext, type IChangesetOperationHandler, type IChangesetOperationRegistry } from '../../common/agentHostChangesetOperationService.js';
-import { getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
+import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
 import { buildBranchChangesetUri, buildCompareTurnsChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildTurnChangesetUri, buildUncommittedChangesetUri, buildWorkingSetChangesetUri } from '../../common/changesetUri.js';
+import { LIST_BASE_BRANCHES_OPERATION_ID, SET_BASE_BRANCH_OPERATION_ID } from '../../common/meta/agentBaseBranchOperationMeta.js';
 import { PREPARE_PULL_REQUEST_OPERATION_ID } from '../../common/meta/agentPullRequestOperationMeta.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../../common/state/protocol/channels-changeset/commands.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { AhpErrorCodes, JsonRpcErrorCodes } from '../../common/state/sessionProtocol.js';
-import { ChangesetOperationScope, ChangesetOperationStatus, ISessionGitHubState, ISessionGitState, SessionStatus, buildChatUri, buildDefaultChatUri, type ChangesetOperation, type SessionSummary } from '../../common/state/sessionState.js';
+import { ChangesetOperationScope, ChangesetOperationStatus, ISessionGitHubState, ISessionGitState, SessionStatus, buildChatUri, buildDefaultChatUri, withFolderGitHubState, withFolderScopeGitState, withSessionGitState, type ChangesetOperation, type SessionSummary } from '../../common/state/sessionState.js';
 import { AgentHostChangesetOperationService } from '../../node/agentHostChangesetOperationService.js';
 import { AgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
 import { AgentHostAcceptChangesOperationContribution } from '../../node/agentHostAcceptChangesOperationProvider.js';
 import { AgentHostAuthenticationScope } from '../../node/agentHostAuthenticationScope.js';
 import { AgentHostDiscardChangesOperationContribution } from '../../node/agentHostDiscardChangesOperationProvider.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
-import type { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
+import type { IAgentHostGitStateService, IRefreshSessionGitStateOptions } from '../../common/agentHostGitStateService.js';
 import type { IAgentChatConfigurationTarget, IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostChangesetSubscriptionService } from '../../node/agentHostChangesetSubscriptionService.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
+import { isFolderOnlyScope, readSessionFolderScopeGitState, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource } from '../../node/agentHostBranchChangesetScope.js';
 
 const testOperationId = 'test-operation';
 
 class TestHandler implements IChangesetOperationHandler {
+	readonly changesGitState = false;
 	calls = 0;
 	private _resolve: ((value: InvokeChangesetOperationResult) => void) | undefined;
 	private _reject: ((reason?: unknown) => void) | undefined;
@@ -108,12 +112,12 @@ class TestGitStateService implements IAgentHostGitStateService {
 		return this._states.get(sessionKey);
 	}
 
-	async refreshSessionGitState(sessionKey: string, _workingDirectory?: URI): Promise<void> {
+	async refreshSessionGitState(sessionKey: string): Promise<void> {
 		this.refreshes.push(sessionKey);
 	}
 	getMaterializedWorktreeMeta(_sessionKey: string, _branchName: string): undefined { return undefined; }
 	async setFolderGitState(): Promise<void> { }
-	async resolveSessionBaseBranchName(): Promise<string | undefined> { return undefined; }
+	async resolveSessionBaseBranchRef(): Promise<string | undefined> { return undefined; }
 
 	async getSessionGitHubState(_sessionKey: string): Promise<ISessionGitHubState | undefined> {
 		return undefined;
@@ -133,6 +137,7 @@ class TestGitStateService implements IAgentHostGitStateService {
  */
 class TestConfigurationService implements IAgentConfigurationService {
 	declare readonly _serviceBrand: undefined;
+	readonly copilotM365EnabledAtStartup = false;
 
 	readonly onDidRootConfigChange = Event.None;
 	readonly onDidSessionConfigChange = Event.None;
@@ -203,6 +208,8 @@ class TestConfigurationService implements IAgentConfigurationService {
 	updateSessionConfig(): void { }
 	resolveConfigurationOwner(session: string): string { return session; }
 	getSessionSandboxPolicy(): undefined { return undefined; }
+	getSessionSandboxPaths(): undefined { return undefined; }
+	setSessionSandboxPaths(): void { }
 	setSessionSandboxPolicy(): void { }
 
 	getSessionConfigValues(): Record<string, unknown> | undefined {
@@ -275,6 +282,7 @@ suite('AgentHostChangesetOperationService', () => {
 			configurationService,
 			createTestChatOwnershipService(stateManager),
 			fileEditCoordinator,
+			new NullLogService(),
 		));
 	}
 
@@ -290,36 +298,165 @@ suite('AgentHostChangesetOperationService', () => {
 		disposables.add(service.registerContribution(new TestContribution(handler)));
 	});
 
-	test('refreshes chat-owned and aggregate Git state concurrently after a chat operation', async () => {
+	test('refreshes chat-owned and aggregate Git state concurrently with the operation credentials before a Git-changing chat operation returns', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const operationSource: IAgentHostCredentialSource = { getCredential: () => undefined };
 		const blockers = [new DeferredPromise<void>(), new DeferredPromise<void>()];
+		const refreshesStarted = new DeferredPromise<void>();
 		const gitStateService = new class extends TestGitStateService {
-			override async refreshSessionGitState(sessionKey: string): Promise<void> {
-				const index = this.refreshes.length;
-				this.refreshes.push(sessionKey);
+			readonly requests: { readonly sessionKey: string; readonly withOperationSource: boolean; readonly options: IRefreshSessionGitStateOptions | undefined }[] = [];
+			override async refreshSessionGitState(sessionKey: string, source?: IAgentHostCredentialSource, options?: IRefreshSessionGitStateOptions): Promise<void> {
+				const index = this.requests.length;
+				this.requests.push({ sessionKey, withOperationSource: source === operationSource, options });
+				if (this.requests.length === blockers.length) {
+					refreshesStarted.complete();
+				}
 				await blockers[index].p;
 			}
 		}();
 		const service = createService(stateManager, undefined, gitStateService);
-		const contribution = new RegistryCaptureContribution();
-		disposables.add(service.registerContribution(contribution));
+		disposables.add(service.registerContribution(new TestContribution({ changesGitState: true, invoke: async () => ({ message: { markdown: 'Committed' } }) })));
 		const sessionKey = 'agent:/session';
 		const chatKey = buildChatUri('agent:/named-by-uri', 'peer');
 		stateManager.createSession({ resource: sessionKey, provider: 'agent', title: 'Session', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(sessionKey) });
 		stateManager.addChat(sessionKey, chatKey, creationTimeChatStorageResource(sessionKey, chatKey, buildDefaultChatUri(sessionKey)));
+		const changeset = buildUncommittedChangesetUri(chatKey);
+		stateManager.registerChangeset(changeset);
+		stateManager.dispatchServerAction(changeset, { type: ActionType.ChangesetOperationsChanged, operations: [...sampleOperations] });
 
-		const refresh = contribution.registry?.refreshSessionGitState(chatKey);
-		await Promise.resolve();
-		const refreshesBeforeRelease = [...gitStateService.refreshes];
-		blockers.forEach(blocker => blocker.complete());
-		await refresh;
+		let settled = false;
+		const invocation = service.invokeChangesetOperation({ channel: changeset, operationId: testOperationId }, operationSource).finally(() => { settled = true; });
+		// Settles once both refreshes have started, or once an operation that does not wait for them returns.
+		await Promise.race([refreshesStarted.p, invocation]);
+		const requestsBeforeRelease = [...gitStateService.requests];
+		blockers[0].complete();
+		await timeout(0);
+		const settledAfterFirstRelease = settled;
+		blockers[1].complete();
+		const result = await invocation;
 
 		assert.deepStrictEqual({
-			refreshesBeforeRelease,
-			refreshes: gitStateService.refreshes,
+			requestsBeforeRelease,
+			settledAfterFirstRelease,
+			result,
 		}, {
-			refreshesBeforeRelease: [chatKey, sessionKey],
-			refreshes: [chatKey, sessionKey],
+			// The operation changed the checkout and waits for the result, so neither refresh waits out a cooldown.
+			requestsBeforeRelease: [
+				{ sessionKey: chatKey, withOperationSource: true, options: { force: true, immediate: true } },
+				{ sessionKey, withOperationSource: true, options: { force: true, immediate: true } },
+			],
+			settledAfterFirstRelease: false,
+			result: { message: { markdown: 'Committed' } },
+		});
+	});
+
+	test('does not refresh the Git state after a successful operation that does not change it', async () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const changeset = buildUncommittedChangesetUri('agent:/session');
+		stateManager.registerChangeset(changeset);
+		stateManager.dispatchServerAction(changeset, { type: ActionType.ChangesetOperationsChanged, operations: [...sampleOperations] });
+		const gitStateService = new TestGitStateService();
+		const service = createService(stateManager, undefined, gitStateService);
+		disposables.add(service.registerContribution(new TestContribution({ changesGitState: false, invoke: async () => ({ message: { markdown: 'Accepted' } }) })));
+
+		const result = await service.invokeChangesetOperation({ channel: changeset, operationId: testOperationId });
+
+		assert.deepStrictEqual({ result, refreshes: gitStateService.refreshes }, { result: { message: { markdown: 'Accepted' } }, refreshes: [] });
+	});
+
+	test('returns the result of a Git-changing operation when the Git state refresh after it fails', async () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const changeset = buildUncommittedChangesetUri('agent:/session');
+		stateManager.registerChangeset(changeset);
+		stateManager.dispatchServerAction(changeset, { type: ActionType.ChangesetOperationsChanged, operations: [...sampleOperations] });
+		const gitStateService = new class extends TestGitStateService {
+			override async refreshSessionGitState(sessionKey: string): Promise<void> {
+				this.refreshes.push(sessionKey);
+				throw new Error('Git state refresh failed');
+			}
+		}();
+		const service = createService(stateManager, undefined, gitStateService);
+		disposables.add(service.registerContribution(new TestContribution({ changesGitState: true, invoke: async () => ({ message: { markdown: 'Committed' } }) })));
+
+		const result = await service.invokeChangesetOperation({ channel: changeset, operationId: testOperationId });
+
+		assert.deepStrictEqual({
+			result,
+			refreshes: gitStateService.refreshes,
+			status: stateManager.getChangesetState(changeset)?.operations?.[0].status,
+		}, {
+			result: { message: { markdown: 'Committed' } },
+			refreshes: ['agent:/session'],
+			status: ChangesetOperationStatus.Idle,
+		});
+	});
+
+	test('a folder of the session on its own gets operations from its own Git and GitHub state', () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const sessionKey = 'agent:/project';
+		const app = 'file:///app';
+		const api = 'file:///api';
+		const apiGitState: ISessionGitState = { branchName: 'api-feature', baseBranchName: 'master', hasGitHubRemote: true };
+		const apiGitHubState: ISessionGitHubState = { owner: 'contoso', repo: 'api' };
+		stateManager.createSession({ resource: sessionKey, provider: 'agent', title: 'Project', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(sessionKey), workingDirectories: [app, api] });
+		stateManager.setSessionMeta(sessionKey, withFolderScopeGitState(
+			withFolderGitHubState(withSessionGitState(undefined, sampleGitState), getWorkingDirectoryKey(api), apiGitHubState, api),
+			getWorkingDirectoryScopeId([api]), apiGitState, [api]));
+		const service = createService(stateManager);
+		const contribution = new RecordingOperationsContribution(sampleOperations);
+		disposables.add(service.registerContribution(contribution));
+		const apiOwner = buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([api]));
+
+		// The caller passes the conversation folder's state, as the operation refresh does.
+		service.getOperations(sessionKey, buildBranchChangesetUri(apiOwner), sampleGitState);
+
+		const scope = resolveBranchChangesetScopeForOwner(stateManager, apiOwner);
+		assert.deepStrictEqual({
+			scope: scope && { workingDirectories: scope.workingDirectories, sourceUri: scope.sourceUri, folderOnly: isFolderOnlyScope(stateManager, scope) },
+			context: contribution.contexts.map(context => ({ ownerKey: context.ownerKey, gitState: context.gitState, gitHubState: context.gitHubState })),
+			unknownFolder: resolveBranchChangesetScopeForOwner(stateManager, buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId(['file:///elsewhere']))),
+		}, {
+			scope: { workingDirectories: [api], sourceUri: buildDefaultChatUri(sessionKey), folderOnly: true },
+			context: [{ ownerKey: apiOwner, gitState: apiGitState, gitHubState: apiGitHubState }],
+			unknownFolder: undefined,
+		});
+	});
+
+	test('folder-only scopes are derived from their folders and read their own Git state; chat scopes are unchanged', () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const sessionKey = 'agent:/project';
+		const app = 'file:///app';
+		const api = 'file:///api';
+		const apiGitState: ISessionGitState = { branchName: 'api-feature', baseBranchName: 'master', hasGitHubRemote: true };
+		const chatGitState: ISessionGitState = { branchName: 'chat-branch', baseBranchName: 'develop', hasGitHubRemote: true };
+		stateManager.createSession({ resource: sessionKey, provider: 'agent', title: 'Project', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(sessionKey), workingDirectories: [app, api] });
+		stateManager.setSessionMeta(sessionKey, withFolderScopeGitState(withSessionGitState(undefined, sampleGitState), getWorkingDirectoryScopeId([api]), apiGitState, [api]));
+		const service = createService(stateManager);
+		const contribution = new RecordingOperationsContribution(sampleOperations);
+		disposables.add(service.registerContribution(contribution));
+		const appOwner = buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([app]));
+		const apiOwner = buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([api]));
+		const chatScope = resolveBranchChangesetScopeForSource(stateManager, buildDefaultChatUri(sessionKey));
+
+		// Each caller passes the chat's state; only the chat's own scope uses it.
+		for (const owner of [appOwner, apiOwner, chatScope.ownerUri]) {
+			service.getOperations(sessionKey, buildBranchChangesetUri(owner), chatGitState);
+		}
+
+		const describe = (owner: string) => {
+			const scope = resolveBranchChangesetScopeForOwner(stateManager, owner)!;
+			return { folderOnly: isFolderOnlyScope(stateManager, scope), gitState: readSessionFolderScopeGitState(stateManager, scope) };
+		};
+		assert.deepStrictEqual({
+			firstFolder: describe(appOwner),
+			otherFolder: describe(apiOwner),
+			chat: { workingDirectories: chatScope.workingDirectories, folderOnly: isFolderOnlyScope(stateManager, chatScope) },
+			contextGitStates: contribution.contexts.map(context => context.gitState),
+		}, {
+			firstFolder: { folderOnly: true, gitState: sampleGitState },
+			otherFolder: { folderOnly: true, gitState: apiGitState },
+			chat: { workingDirectories: [app, api], folderOnly: false },
+			contextGitStates: [sampleGitState, apiGitState, chatGitState],
 		});
 	});
 
@@ -329,7 +466,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const service = createService(stateManager, new TestConfigurationService(['file:///a', 'file:///b']));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
 
-		const operations = service.getOperations(sessionKey, buildTurnChangesetUri(sessionKey, 'turn-1'), sampleGitState);
+		const operations = service.getOperations(sessionKey, buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1'), sampleGitState);
 
 		assert.deepStrictEqual(operations, []);
 	});
@@ -365,7 +502,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('multi-folder session dispatches empty operations for a turn changeset via updateOperations', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		const service = createService(stateManager, new TestConfigurationService(['file:///a', 'file:///b']));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
@@ -405,7 +542,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('single-folder session advertises turn operations via updateOperations', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		const service = createService(stateManager, new TestConfigurationService(['file:///a']));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
@@ -427,7 +564,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('does not dispatch unchanged operations', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		const service = createService(stateManager, new TestConfigurationService(['file:///a']));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
@@ -446,18 +583,19 @@ suite('AgentHostChangesetOperationService', () => {
 
 	test('coalesces a large burst of event-driven operation refreshes by owner', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
-		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const chatKey = buildDefaultChatUri('agent:/session');
+		const changesetUri = buildTurnChangesetUri(chatKey, 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		const subscriptions = disposables.add(new AgentHostChangesetSubscriptionService());
-		subscriptions.addSubscription(sessionKey, changesetUri);
+		subscriptions.addSubscription(chatKey, changesetUri);
 		const service = disposables.add(new AgentHostChangesetOperationService(
 			stateManager,
-			new TestGitStateService(new Map([[sessionKey, sampleGitState]])),
+			new TestGitStateService(new Map([[chatKey, sampleGitState]])),
 			subscriptions,
 			new TestConfigurationService(['file:///a']),
 			createTestChatOwnershipService(stateManager),
 			disposables.add(new AgentHostFileEditCoordinator()),
+			new NullLogService(),
 		));
 		const contribution = new RecordingOperationsContribution(sampleOperations);
 		disposables.add(service.registerContribution(contribution));
@@ -469,8 +607,8 @@ suite('AgentHostChangesetOperationService', () => {
 		}));
 
 		for (let i = 0; i < 196_000; i++) {
-			service.scheduleRelatedOperationsUpdate(sessionKey);
-			service.scheduleOwnerOperationsUpdate(sessionKey);
+			service.scheduleRelatedOperationsUpdate(chatKey);
+			service.scheduleOwnerOperationsUpdate(chatKey);
 		}
 		await Promise.resolve();
 
@@ -552,7 +690,7 @@ suite('AgentHostChangesetOperationService', () => {
 			const subscriptions = disposables.add(new AgentHostChangesetSubscriptionService());
 			subscriptions.addSubscription(sessionKey, sessionKey);
 			subscriptions.addSubscription(sessionKey, changesetUri);
-			const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService(['file:///a']), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator())));
+			const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService(['file:///a']), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator()), new NullLogService()));
 			disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
 			const channels: string[] = [];
 			disposables.add(stateManager.onDidEmitEnvelope(envelope => {
@@ -586,7 +724,7 @@ suite('AgentHostChangesetOperationService', () => {
 		stateManager.registerChangeset(changesetUri);
 		const subscriptions = disposables.add(new AgentHostChangesetSubscriptionService());
 		subscriptions.addSubscription(folderOwner, changesetUri);
-		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService(workingDirectories), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator())));
+		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService(workingDirectories), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator()), new NullLogService()));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
 
 		service.updateOperations(sessionKey, undefined, sampleGitState);
@@ -612,7 +750,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const subscriptions = disposables.add(new AgentHostChangesetSubscriptionService());
 		subscriptions.addSubscription(folderOwner, changesetUri);
 		const gitStateService = new TestGitStateService(new Map([[defaultChat, sampleGitState]]));
-		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, gitStateService, subscriptions, new TestConfigurationService(workingDirectories), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator())));
+		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, gitStateService, subscriptions, new TestConfigurationService(workingDirectories), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator()), new NullLogService()));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
 		const registryCapture = new RegistryCaptureContribution();
 		disposables.add(service.registerContribution(registryCapture));
@@ -637,7 +775,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const subscriptions = disposables.add(new AgentHostChangesetSubscriptionService());
 		subscriptions.addSubscription(sessionKey, changesetUri);
 		const gitStateService = new TestGitStateService(new Map([[sessionKey, sampleGitState]]));
-		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, gitStateService, subscriptions, new TestConfigurationService(['file:///workspace']), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator())));
+		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, gitStateService, subscriptions, new TestConfigurationService(['file:///workspace']), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator()), new NullLogService()));
 		const operations: readonly ChangesetOperation[] = [
 			{ id: PREPARE_PULL_REQUEST_OPERATION_ID, label: 'Create Pull Request', group: 'pull-request', scopes: [ChangesetOperationScope.Changeset], status: ChangesetOperationStatus.Idle },
 			{ id: AGENT_HOST_MERGE_CHANGESET_OPERATION_ID, label: 'Merge Changes', scopes: [ChangesetOperationScope.Changeset], status: ChangesetOperationStatus.Idle },
@@ -655,7 +793,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('multi-folder session clears turn operations even when git state is absent', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		const service = createService(stateManager, new TestConfigurationService(['file:///a', 'file:///b']));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
@@ -721,7 +859,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('turn changeset re-dispatches empty on entering multi-root and restores on returning to single-root', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		const configurationService = new TestConfigurationService(['file:///a']);
 		const service = createService(stateManager, configurationService);
@@ -752,7 +890,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const service = createService(stateManager, new TestConfigurationService(['file:///a']));
 		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
 
-		const turnOperations = service.getOperations(sessionKey, buildTurnChangesetUri(sessionKey, 'turn-1'), sampleGitState);
+		const turnOperations = service.getOperations(sessionKey, buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1'), sampleGitState);
 		const compareOperations = service.getOperations(sessionKey, buildCompareTurnsChangesetUri(sessionKey, 'turn-1', 'turn-2'), sampleGitState);
 
 		assert.deepStrictEqual(turnOperations, sampleOperations);
@@ -772,7 +910,7 @@ suite('AgentHostChangesetOperationService', () => {
 		assert.deepStrictEqual(uncommittedOperations, sampleOperations);
 	});
 
-	test('keeps Branch Changes operations present but disabled while a turn is active', () => {
+	test('keeps Branch Changes operations present but disabled while a turn is active, except the base branch operations', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
 		stateManager.createSession({
@@ -786,14 +924,16 @@ suite('AgentHostChangesetOperationService', () => {
 		});
 		stateManager.dispatchServerAction(buildDefaultChatUri(sessionKey), chatTurnStarted('turn-1', 'hi', '2025-01-01T00:00:00.000Z'));
 		const service = createService(stateManager);
-		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
+		const baseBranchOperations: ChangesetOperation[] = [LIST_BASE_BRANCHES_OPERATION_ID, SET_BASE_BRANCH_OPERATION_ID]
+			.map(id => ({ id, label: id, scopes: [ChangesetOperationScope.Changeset], status: ChangesetOperationStatus.Idle }));
+		disposables.add(service.registerContribution(new OperationsContribution([...sampleOperations, ...baseBranchOperations])));
 
 		const branchOperations = service.getOperations(sessionKey, buildBranchChangesetUri(sessionKey), sampleGitState);
 
 		assert.deepStrictEqual(branchOperations, [{
 			...sampleOperations[0],
 			status: ChangesetOperationStatus.Disabled,
-		}]);
+		}, ...baseBranchOperations]);
 	});
 
 	test('advertises Discard Changes on Session Changes and only on the last turn changeset as turns start and complete, with or without Git state', () => {
@@ -821,7 +961,7 @@ suite('AgentHostChangesetOperationService', () => {
 			const sessionUri = buildSessionChangesetUri(sessionKey);
 			stateManager.registerChangeset(sessionUri);
 			subscriptions.addSubscription(sessionKey, sessionUri);
-			const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService(['file:///a']), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator())));
+			const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService(['file:///a']), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator()), new NullLogService()));
 			// Only the advertising half of the contribution is under test; its handler needs file services.
 			const discard = disposables.add(new AgentHostDiscardChangesOperationContribution(stateManager, new (mock<IInstantiationService>())()));
 			disposables.add(service.registerContribution({ registerHandlers: () => Disposable.None, getOperations: context => discard.getOperations(context), dispose: () => { } }));
@@ -859,43 +999,45 @@ suite('AgentHostChangesetOperationService', () => {
 		});
 	});
 
-	test('offers only Accept Changes and Discard Changes on the Working Set, with or without Git state, and keeps them while a turn runs as far as the provider allows', () => {
-		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
-		const sessionKey = 'agent:/session';
-		const chat = buildDefaultChatUri(sessionKey);
-		stateManager.createSession({ resource: sessionKey, provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: chat });
-		const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
-		const service = createService(stateManager, undefined, undefined, fileEditCoordinator);
-		// Only the advertising halves of the contributions are under test; their handlers need more services.
-		const accept = disposables.add(new AgentHostAcceptChangesOperationContribution(new (mock<IInstantiationService>())()));
-		const discard = disposables.add(new AgentHostDiscardChangesOperationContribution(stateManager, new (mock<IInstantiationService>())()));
-		for (const contribution of [accept, discard]) {
-			disposables.add(service.registerContribution({ registerHandlers: () => Disposable.None, getOperations: context => contribution.getOperations(context), dispose: () => { } }));
-		}
-		// Stands in for repository workflows, like pull requests, that don't look at the changeset kind.
-		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
-		const workingSet = buildWorkingSetChangesetUri(sessionKey);
-		const describe = (changeset: string, gitState: ISessionGitState | undefined) => service.getOperations(sessionKey, changeset, gitState).map(operation => `${operation.id}:${operation.status}`);
+	for (const workingDirectories of [['file:///a'], ['file:///a', 'file:///b']]) {
+		test(`offers only Accept Changes and Discard Changes on the Working Set with ${workingDirectories.length} roots, with or without Git state, and keeps them while a turn runs as far as the provider allows`, () => {
+			const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const sessionKey = 'agent:/session';
+			const chat = buildDefaultChatUri(sessionKey);
+			stateManager.createSession({ resource: sessionKey, provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: chat, workingDirectories });
+			const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
+			const service = createService(stateManager, new TestConfigurationService(workingDirectories), undefined, fileEditCoordinator);
+			// Only the advertising halves of the contributions are under test; their handlers need more services.
+			const accept = disposables.add(new AgentHostAcceptChangesOperationContribution(new (mock<IInstantiationService>())()));
+			const discard = disposables.add(new AgentHostDiscardChangesOperationContribution(stateManager, new (mock<IInstantiationService>())()));
+			for (const contribution of [accept, discard]) {
+				disposables.add(service.registerContribution({ registerHandlers: () => Disposable.None, getOperations: context => contribution.getOperations(context), dispose: () => { } }));
+			}
+			// Stands in for repository workflows, like pull requests, that don't look at the changeset kind.
+			disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
+			const workingSet = buildWorkingSetChangesetUri(sessionKey);
+			const describe = (changeset: string, gitState: ISessionGitState | undefined) => service.getOperations(sessionKey, changeset, gitState).map(operation => `${operation.id}:${operation.status}`);
 
-		const idle = { withGit: describe(workingSet, sampleGitState), withoutGit: describe(workingSet, undefined), session: describe(buildSessionChangesetUri(sessionKey), sampleGitState) };
-		stateManager.dispatchServerAction(chat, chatTurnStarted('turn-1', 'hi', new Date(0).toISOString()));
-		const whileTurnRuns = { workingSet: describe(workingSet, sampleGitState), session: describe(buildSessionChangesetUri(sessionKey), sampleGitState) };
-		// The provider's edit tool calls wait for discards of their files, so its files' changes can be undone too.
-		disposables.add(fileEditCoordinator.registerCoordinatedProvider('copilot'));
+			const idle = { withGit: describe(workingSet, sampleGitState), withoutGit: describe(workingSet, undefined), session: describe(buildSessionChangesetUri(sessionKey), sampleGitState) };
+			stateManager.dispatchServerAction(chat, chatTurnStarted('turn-1', 'hi', new Date(0).toISOString()));
+			const whileTurnRuns = { workingSet: describe(workingSet, sampleGitState), session: describe(buildSessionChangesetUri(sessionKey), sampleGitState) };
+			// The provider's edit tool calls wait for discards of their files, so its files' changes can be undone too.
+			disposables.add(fileEditCoordinator.registerCoordinatedProvider('copilot'));
 
-		assert.deepStrictEqual({ idle, whileTurnRuns, whileCoordinatedTurnRuns: describe(workingSet, sampleGitState) }, {
-			idle: {
-				withGit: ['accept-changes:idle', 'discard-changes:idle'],
-				withoutGit: ['accept-changes:idle', 'discard-changes:idle'],
-				session: ['discard-changes:idle', `${testOperationId}:idle`],
-			},
-			whileTurnRuns: {
-				workingSet: ['accept-changes:idle', 'discard-changes:disabled'],
-				session: ['discard-changes:disabled', `${testOperationId}:disabled`],
-			},
-			whileCoordinatedTurnRuns: ['accept-changes:idle', 'discard-changes:idle'],
+			assert.deepStrictEqual({ idle, whileTurnRuns, whileCoordinatedTurnRuns: describe(workingSet, sampleGitState) }, {
+				idle: {
+					withGit: ['accept-changes:idle', 'discard-changes:idle'],
+					withoutGit: ['accept-changes:idle', 'discard-changes:idle'],
+					session: ['discard-changes:idle', `${testOperationId}:idle`],
+				},
+				whileTurnRuns: {
+					workingSet: ['accept-changes:idle', 'discard-changes:disabled'],
+					session: ['discard-changes:disabled', `${testOperationId}:disabled`],
+				},
+				whileCoordinatedTurnRuns: ['accept-changes:idle', 'discard-changes:idle'],
+			});
 		});
-	});
+	}
 
 	test('offers pull request workflows on every folder scope Branch and Uncommitted changeset and keeps merge with the default chat', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
@@ -947,6 +1089,62 @@ suite('AgentHostChangesetOperationService', () => {
 		});
 	});
 
+	test('a folder of the session on its own whose Git state is not read yet gets no operations that need Git state, not the first folder\'s', () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const sessionKey = 'agent:/project';
+		const api = 'file:///api';
+		stateManager.createSession({ resource: sessionKey, provider: 'agent', title: 'Project', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), defaultChat: buildDefaultChatUri(sessionKey), workingDirectories: ['file:///app', api] });
+		stateManager.setSessionMeta(sessionKey, withSessionGitState(undefined, sampleGitState));
+		const service = createService(stateManager);
+		const contribution = new RecordingOperationsContribution(sampleOperations);
+		disposables.add(service.registerContribution(contribution));
+
+		const operations = service.getOperations(sessionKey, buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId([api]))), sampleGitState);
+
+		assert.deepStrictEqual({ operations, contexts: contribution.contexts.length }, { operations: [], contexts: 0 });
+	});
+
+	test('keeps merge with the default chat\'s own folders, not a single folder of a session of several folders', () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const sessionKey = 'agent:/session';
+		const primaryFolder = 'file:///app';
+		const otherFolder = 'file:///api';
+		stateManager.createSession({
+			resource: sessionKey,
+			provider: 'copilot',
+			title: 'Session',
+			status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(),
+			modifiedAt: new Date(0).toISOString(),
+			workingDirectories: [primaryFolder, otherFolder],
+			defaultChat: buildDefaultChatUri(sessionKey),
+		});
+		// The primary folder on its own reads the session's Git state; another folder, and a repository found inside one, its own
+		const nestedRepository = 'file:///app/docs';
+		let meta = withFolderScopeGitState(withSessionGitState(stateManager.getSessionState(sessionKey)?._meta, sampleGitState), getWorkingDirectoryScopeId([otherFolder]), sampleGitState, [otherFolder]);
+		meta = withFolderScopeGitState(meta, getWorkingDirectoryScopeId([nestedRepository]), sampleGitState, [nestedRepository]);
+		stateManager.setSessionMeta(sessionKey, withSessionRepositories(meta, { [getWorkingDirectoryKey(primaryFolder)]: [{ root: primaryFolder, kind: 'folder' }, { root: nestedRepository, kind: 'nested' }] }));
+		const operations: readonly ChangesetOperation[] = [
+			{ id: testOperationId, label: 'Commit', scopes: [ChangesetOperationScope.Changeset], status: ChangesetOperationStatus.Idle },
+			{ id: AGENT_HOST_MERGE_CHANGESET_OPERATION_ID, label: 'Merge Changes', scopes: [ChangesetOperationScope.Changeset], status: ChangesetOperationStatus.Idle },
+		];
+		const service = createService(stateManager);
+		disposables.add(service.registerContribution(new OperationsContribution(operations)));
+		const branchOf = (folders: readonly string[]) => service.getOperations(sessionKey, buildBranchChangesetUri(buildFolderChangesetOwnerUri(sessionKey, getWorkingDirectoryScopeId(folders))), sampleGitState).map(operation => operation.id);
+
+		assert.deepStrictEqual({
+			defaultChat: branchOf([primaryFolder, otherFolder]),
+			primaryFolder: branchOf([primaryFolder]),
+			otherFolder: branchOf([otherFolder]),
+			nestedRepository: branchOf([nestedRepository]),
+		}, {
+			defaultChat: [testOperationId, AGENT_HOST_MERGE_CHANGESET_OPERATION_ID],
+			primaryFolder: [testOperationId],
+			otherFolder: [testOperationId],
+			nestedRepository: [testOperationId],
+		});
+	});
+
 	test('joins duplicate in-flight invocations for the same changeset operation', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
@@ -976,6 +1174,51 @@ suite('AgentHostChangesetOperationService', () => {
 		});
 	});
 
+	test('refreshes the Git state of the owner after an operation fails', async () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const sessionKey = 'agent:/session';
+		const changesetUri = buildUncommittedChangesetUri(sessionKey);
+		stateManager.registerChangeset(changesetUri);
+		stateManager.dispatchServerAction(changesetUri, {
+			type: ActionType.ChangesetOperationsChanged,
+			operations: [{ id: testOperationId, label: 'Commit', scopes: [ChangesetOperationScope.Changeset], status: ChangesetOperationStatus.Idle }],
+		});
+		const gitStateService = new TestGitStateService();
+		const service = createService(stateManager, undefined, gitStateService);
+		const handler = new TestHandler();
+		disposables.add(service.registerContribution(new TestContribution(handler)));
+
+		const invocation = service.invokeChangesetOperation({ channel: changesetUri, operationId: testOperationId });
+		const refreshesWhileRunning = gitStateService.refreshes.length;
+		handler.fail(new Error('Failed to commit changes'));
+		await assert.rejects(invocation, /Failed to commit changes/);
+
+		assert.deepStrictEqual({ refreshesWhileRunning, refreshes: gitStateService.refreshes }, { refreshesWhileRunning: 0, refreshes: [sessionKey] });
+	});
+
+	test('a failing Git state refresh after an operation fails does not replace the operation error', async () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const changesetUri = buildUncommittedChangesetUri('agent:/session');
+		stateManager.registerChangeset(changesetUri);
+		stateManager.dispatchServerAction(changesetUri, { type: ActionType.ChangesetOperationsChanged, operations: [...sampleOperations] });
+		const refreshed = new DeferredPromise<void>();
+		const gitStateService = new class extends TestGitStateService {
+			override async refreshSessionGitState(): Promise<void> {
+				refreshed.complete();
+				throw new Error('Git state refresh failed');
+			}
+		}();
+		const service = createService(stateManager, undefined, gitStateService);
+		const handler = new TestHandler();
+		disposables.add(service.registerContribution(new TestContribution(handler)));
+
+		const invocation = service.invokeChangesetOperation({ channel: changesetUri, operationId: testOperationId });
+		handler.fail(new Error('Failed to commit changes'));
+
+		await assert.rejects(invocation, /Failed to commit changes/);
+		await refreshed.p;
+	});
+
 	test('serializes identical operations from different credential sources without sharing results', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const changeset = buildUncommittedChangesetUri('agent:/session');
@@ -987,6 +1230,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const pending: DeferredPromise<InvokeChangesetOperationResult>[] = [];
 		const service = createService(stateManager);
 		disposables.add(service.registerContribution(new TestContribution({
+			changesGitState: false,
 			invoke: (_params, _token, source) => {
 				sources.push(source);
 				const result = new DeferredPromise<InvokeChangesetOperationResult>();
@@ -1018,6 +1262,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const tokens: (string | undefined)[] = [];
 		const service = createService(stateManager);
 		disposables.add(service.registerContribution(new TestContribution({
+			changesGitState: false,
 			captureCredentialSource: (_params, source) => source ? captureCredentialSource(source, [{ resource: 'repo', scopes_supported: ['repo'], required: false }]) : undefined,
 			invoke: (_params, _token, source) => {
 				tokens.push(source?.getCredential({ resource: 'repo', scopes: ['repo'] })?.token);
@@ -1048,6 +1293,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const tokens: (string | undefined)[] = [];
 		const service = createService(stateManager);
 		disposables.add(service.registerContribution(new TestContribution({
+			changesGitState: false,
 			captureCredentialSource: (_params, source) => source ? captureCredentialSource(source, [{ resource, scopes_supported: ['repo'] }]) : undefined,
 			invoke: (_params, _token, source) => {
 				tokens.push(source?.getCredential({ resource })?.token);
@@ -1093,6 +1339,7 @@ suite('AgentHostChangesetOperationService', () => {
 		let calls = 0;
 		const service = createService(stateManager);
 		disposables.add(service.registerContribution(new TestContribution({
+			changesGitState: false,
 			captureCredentialSource: (_params, source) => source ? captureCredentialSource(source, [{ resource }]) : undefined,
 			invoke: () => { calls++; return pending.p; },
 		})));
@@ -1118,6 +1365,7 @@ suite('AgentHostChangesetOperationService', () => {
 		const pending: DeferredPromise<InvokeChangesetOperationResult>[] = [];
 		const metadata: (Record<string, unknown> | undefined)[] = [];
 		const handler: IChangesetOperationHandler = {
+			changesGitState: false,
 			invoke: params => {
 				metadata.push(params._meta);
 				const result = new DeferredPromise<InvokeChangesetOperationResult>();
@@ -1228,7 +1476,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('rejects invocation of a stale turn operation once the session is multi-root', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		// A stale operation advertised while the session was single-root.
 		stateManager.dispatchServerAction(changesetUri, {
@@ -1252,7 +1500,7 @@ suite('AgentHostChangesetOperationService', () => {
 	test('allows invocation of a turn operation in a single-root session', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';
-		const changesetUri = buildTurnChangesetUri(sessionKey, 'turn-1');
+		const changesetUri = buildTurnChangesetUri(buildDefaultChatUri(sessionKey), 'turn-1');
 		stateManager.registerChangeset(changesetUri);
 		stateManager.dispatchServerAction(changesetUri, {
 			type: ActionType.ChangesetOperationsChanged,

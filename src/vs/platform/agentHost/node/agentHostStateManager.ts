@@ -10,21 +10,22 @@ import { equals } from '../../../base/common/objects.js';
 import { ILogService } from '../../log/common/log.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { TelemetryLevel } from '../../telemetry/common/telemetry.js';
-import { ActionType, ActionEnvelope, ActionOrigin, INotification, IRootConfigChangedAction, SessionAction, ChatAction, RootAction, StateAction, TerminalAction, ChangesetAction, ClientChangesetAction, AnnotationsAction, ClientAnnotationsAction, isRootAction, isSessionAction, isChatAction, isChangesetAction, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isPassiveSessionMetadataAction, type AuthRequiredParams, type ChatConfigChangedAction, type ClientAutomationAction, type ClientAutomationRunAction, type ProgressParams, type SessionSummaryChangedParams, type SessionSummaryChanges } from '../common/state/sessionActions.js';
+import { ActionType, ActionEnvelope, ActionOrigin, INotification, IRootConfigChangedAction, SessionAction, ChatAction, RootAction, StateAction, TerminalAction, ChangesetAction, ClientChangesetAction, AnnotationsAction, ClientAnnotationsAction, isRootAction, isSessionAction, isChatAction, isChangesetAction, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isPassiveSessionMetadataAction, type AuthRequiredParams, type ChatConfigChangedAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientModelSourceAction, type ProgressParams, type SessionSummaryChangedParams, type SessionSummaryChanges } from '../common/state/sessionActions.js';
 import { ProtocolError, type IStateSnapshot } from '../common/state/sessionProtocol.js';
 import { rootReducer, sessionReducer, chatReducer, changesetReducer, annotationsReducer, automationReducer, automationRunReducer } from '../common/state/sessionReducers.js';
-import { createRootState, createSessionState, createChatState, createDefaultChatSummary, chatSummaryFromState, parseSubagentSessionUri, isAhpChatChannel, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isChatInSessionReadAggregate, isSessionStatusArchived, isSessionStatusRead, mergeSessionWithDefaultChat, isAhpRootChannel, readSessionExternal, SessionLifecycle, withHostBuildInfo, withSessionStatusFlag, type AutomationState, type AutomationRunState, type Changeset, type ChangesetState, type AnnotationsState, type ChatConfigState, type ChatState, type ChatSummary, type Customization, type ISessionWithDefaultChat, type Message, type RootState, type SessionConfigState, type SessionMeta, type SessionState, type SessionSummary, type Turn, type URI, ROOT_STATE_URI, ChangesetStatus, ChatOriginKind, IHostBuildInfo, SessionStatus, ResponsePartKind, ToolCallStatus } from '../common/state/sessionState.js';
+import { createRootState, createSessionState, createChatState, createDefaultChatSummary, chatSummaryFromState, parseSubagentSessionUri, isAhpChatChannel, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isChatInSessionReadAggregate, isSessionStatusArchived, isSessionStatusRead, mergeSessionWithDefaultChat, isAhpRootChannel, readSessionExternal, SessionLifecycle, withHostBuildInfo, withSessionStatusFlag, type AutomationState, type AutomationRunState, type Changeset, type ChangesetState, type AnnotationsState, type ChatConfigState, type ChatState, type ChatSummary, type Customization, type ISessionWithDefaultChat, type Message, type RootState, type SessionConfigState, type SessionMeta, type SessionState, type SessionSummary, type ToolCallState, type Turn, type URI, ROOT_STATE_URI, ChangesetStatus, ChatOriginKind, IHostBuildInfo, SessionStatus, ResponsePartKind, ToolCallStatus } from '../common/state/sessionState.js';
 import { AgentHostTelemetryLevelConfigKey, IPermissionsValue, platformRootSchema, telemetryLevelToAgentHostConfigValue } from '../common/agentHostSchema.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
 import { parseChangesetUri } from '../common/changesetUri.js';
-import { buildAnnotationsUri, isAnnotationsUri, parseAnnotationsUri } from '../common/annotationsUri.js';
+import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
 import { AgentHostChangesetStateCache, type IAgentHostChangesetStateRetentionOptions } from './agentHostChangesetStateCache.js';
 import { ChangesSummary, ChatInteractivity, type ChatOrigin, type SessionChatSummary } from '../common/state/protocol/state.js';
 import { arrayEquals, structuralEquals } from '../../../base/common/equals.js';
 import { canvasReducer } from '../common/state/protocol/channels-canvas/reducer.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
 import type { CanvasState } from '../common/state/protocol/channels-canvas/state.js';
+import { withLegacyCanvasState } from '../common/agentHostProtocolTransition.js';
 import { parseCanvasChatUri } from '../common/canvasUri.js';
 import { URI as ResourceURI } from '../../../base/common/uri.js';
 import { preserveProviderBackedRootConfigValues } from '../common/agentCustomizationSettings.js';
@@ -36,6 +37,7 @@ import { withAgentHostResources } from '../common/meta/agentHostResources.js';
 import { withRemoteSessionsCapability } from '../common/meta/agentRemoteSessionMeta.js';
 import { withAgentSessionGitHubReferences } from '../common/meta/agentSessionGitHubReferences.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
+import { getSystemTurnActivity } from '../common/systemTurnActivity.js';
 import { collectAgentHostResources } from './agentHostResources.js';
 
 export interface IAgentHostStateManagerOptions {
@@ -131,6 +133,15 @@ function ownChatProvider(sessionProvider: string | undefined, provider: string |
 	return provider !== undefined && provider !== sessionProvider ? provider : undefined;
 }
 
+/**
+ * The `modifiedAt` of a session or chat that was just archived or unarchived: now, never before `current`.
+ * Archiving counts as an update, so lists ordered by update time order archived items by when they were archived.
+ */
+function archivedModifiedAt(current: string): string {
+	const currentTime = Date.parse(current);
+	return new Date(Number.isFinite(currentTime) ? Math.max(Date.now(), currentTime) : Date.now()).toISOString();
+}
+
 interface IRestoredChatState {
 	readonly turns: Turn[];
 	readonly draft?: Message;
@@ -195,6 +206,8 @@ interface IChatEntry {
 	ownConfigSchema?: SessionConfigSchema;
 	resolver?: RestoredChatResolver;
 	inFlight?: Promise<ChatState | undefined>;
+	/** The host only shows the chat: no agent runs in it and it is never saved. Recorded once at registration. */
+	readonly shownOnly?: boolean;
 	valid: boolean;
 }
 
@@ -325,6 +338,7 @@ class SessionSummaryNotifier extends Disposable {
 		if (current.modifiedAt !== lastNotified.modifiedAt) { changes.modifiedAt = current.modifiedAt; }
 		if (current.project !== lastNotified.project) { changes.project = current.project; }
 		if (current.changes !== lastNotified.changes) { changes.changes = current.changes; }
+		if (!structuralEquals(current.annotations, lastNotified.annotations)) { changes.annotations = current.annotations; }
 		if (current.workingDirectories !== lastNotified.workingDirectories) { changes.workingDirectories = current.workingDirectories; }
 		if (!equals(current.chats, lastNotified.chats)) { changes.chats = current.chats; }
 		if (current.defaultChat !== lastNotified.defaultChat) {
@@ -407,14 +421,14 @@ export class AgentHostStateManager extends Disposable {
 	private readonly _changesets: AgentHostChangesetStateCache;
 
 	/**
-	 * Per-channel annotation states for the `<session>/annotations` channel.
+	 * Per-channel annotation states for each session's annotations channel.
 	 * Unlike changesets (server-owned), annotation actions are
 	 * client-dispatchable and lazily create their state on first write.
 	 */
 	private readonly _annotations = new Map<string, AnnotationsState>();
 	private _automationCatalog: AutomationState | undefined;
 	private readonly _automationRuns = new Map<string, AutomationRunState>();
-	private readonly _canvases = new Map<string, { readonly chat: string; state: CanvasState }>();
+	private readonly _canvases = new Map<string, { readonly chat: string; readonly source: CanvasState; state: CanvasState }>();
 
 	/**
 	 * Active turns per session, keyed by session URI string with the value
@@ -573,6 +587,59 @@ export class AgentHostStateManager extends Disposable {
 		return this._sessionsWithActiveTurn.size > 0;
 	}
 
+	/** True while a live chat is working, excluding chats blocked on user input. */
+	get hasRunningChats(): boolean {
+		for (const chats of this._sessionsWithActiveTurn.values()) {
+			for (const chat of chats) {
+				const state = this.getChatState(chat);
+				if (state && (chatSummaryFromState(state).status & SessionStatus.InputNeeded) === SessionStatus.InProgress) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** The number of chats that currently have an active turn. */
+	get activeTurnCount(): number {
+		let count = 0;
+		for (const chats of this._sessionsWithActiveTurn.values()) {
+			count += chats.size;
+		}
+		return count;
+	}
+
+	/** The chats that currently have an active turn, with their owning sessions. */
+	getChatsWithActiveTurn(): { readonly session: string; readonly chat: string }[] {
+		const result: { readonly session: string; readonly chat: string }[] = [];
+		for (const [session, chats] of this._sessionsWithActiveTurn) {
+			for (const chat of chats) {
+				result.push({ session, chat });
+			}
+		}
+		return result;
+	}
+
+	/** The tool calls running in active turns. */
+	getRunningToolCalls(): ToolCallState[] {
+		const toolCalls: ToolCallState[] = [];
+		for (const chats of this._sessionsWithActiveTurn.values()) {
+			for (const chat of chats) {
+				for (const part of this.getChatState(chat)?.activeTurn?.responseParts ?? []) {
+					if (part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Running) {
+						toolCalls.push(part.toolCall);
+					}
+				}
+			}
+		}
+		return toolCalls;
+	}
+
+	/** The number of sessions loaded in memory. */
+	get loadedSessionCount(): number {
+		return this._sessionStates.size;
+	}
+
 	/**
 	 * Whether the given session currently has an active turn — i.e. a request is
 	 * in progress on any of its chats. Stays `true` while at least one chat is
@@ -624,7 +691,7 @@ export class AgentHostStateManager extends Disposable {
 	}
 
 	/** Permanently marks a session as used, so it is never auto-collected. */
-	private _markSessionUsed(session: URI): void {
+	markSessionUsed(session: URI): void {
 		const entry = this._sessionStates.get(session);
 		if (entry) {
 			entry.use = SessionUse.Used;
@@ -770,6 +837,11 @@ export class AgentHostStateManager extends Disposable {
 	/** Returns already-hydrated state without triggering resolution or I/O. */
 	getChatState(chat: URI): ChatState | undefined {
 		return this._chatEntries.get(chat)?.state;
+	}
+
+	/** Whether the host only shows a registered chat, such as a model router's decisions: no agent runs in it and it is never saved. */
+	isShownOnlyChat(chat: URI): boolean {
+		return this._chatEntries.get(chat)?.shownOnly === true;
 	}
 
 	/** Returns the session that owns a registered chat, or `undefined` when the chat is not registered. */
@@ -949,7 +1021,7 @@ export class AgentHostStateManager extends Disposable {
 				entry.state = { ...createChatState(entry.summary), turns: restored.turns, draft: restored.draft ?? entry.draft, ...(entry.config ? { config: entry.config } : {}) };
 				entry.resolver = undefined;
 				if (restored.turns.length > 0) {
-					this._markSessionUsed(entry.session);
+					this.markSessionUsed(entry.session);
 				}
 				this._onDidResolveChatState.fire(chat);
 			}
@@ -990,7 +1062,7 @@ export class AgentHostStateManager extends Disposable {
 			chatState.turns = turns;
 		}
 		if (turns.length > 0) {
-			this._markSessionUsed(session);
+			this.markSessionUsed(session);
 		}
 	}
 
@@ -1147,13 +1219,15 @@ export class AgentHostStateManager extends Disposable {
 			};
 		}
 
-		// Annotation URIs are nested under their session URI as well. They are
-		// client-dispatchable and lazily created, so return an empty state for
-		// a well-formed annotations URI even before the first write.
-		if (isAnnotationsUri(resource)) {
+		// Annotations are lazily created, including when subscribed before the first write.
+		if (isAhpAnnotationsChannel(resource)) {
+			const annotations = parseAnnotationsUri(resource);
+			if (!annotations) {
+				return undefined;
+			}
 			return {
 				resource,
-				state: this._annotations.get(resource) ?? { annotations: [] },
+				state: this._annotations.get(buildAnnotationsUri(annotations.sessionUri)) ?? { annotations: [] },
 				fromSeq: this._serverSeq,
 			};
 		}
@@ -1199,11 +1273,12 @@ export class AgentHostStateManager extends Disposable {
 			throw new Error(`Canvas channel does not belong to chat: ${resource}`);
 		}
 		const previous = this._canvases.get(resource);
-		if (previous?.state === state) {
+		if (previous?.source === state) {
 			return;
 		}
-		this._canvases.set(resource, { chat, state });
-		this.dispatchServerAction(resource, { type: ActionType.CanvasStateChanged, canvas: state });
+		const canvas = withLegacyCanvasState(state);
+		this._canvases.set(resource, { chat, source: state, state: canvas });
+		this.dispatchServerAction(resource, { type: ActionType.CanvasStateChanged, canvas });
 	}
 
 	private _pruneChatCanvases(chat: string, resources: ReadonlySet<string>): void {
@@ -1222,6 +1297,14 @@ export class AgentHostStateManager extends Disposable {
 	/** Whether the cached changeset has produced a complete file list, including an empty one. */
 	hasCompletedChangesetResult(changeset: URI): boolean {
 		return this._changesets.hasCompletedResult(changeset);
+	}
+
+	/**
+	 * Forgets that the cached changeset has produced a complete file list, so it reports `Computing` rather than
+	 * `Recomputing` until its next `Ready`. Its files stay for clients to show meanwhile.
+	 */
+	forgetCompletedChangesetResult(changeset: URI): void {
+		this._changesets.forgetCompletedResult(changeset);
 	}
 
 	/** Reconsiders changeset state retention after subscribers or computes release their pins. */
@@ -1277,6 +1360,7 @@ export class AgentHostStateManager extends Disposable {
 	/** Builds the authoritative {@link ISessionEntry} for a freshly seeded state. */
 	private _newEntry(state: SessionState, defaultChat: URI, summary: SessionSummary, use: SessionUse): ISessionEntry {
 		this._evictedDefaultChatUris.delete(summary.resource);
+		state.annotations = this.getAnnotationsSummary(summary.resource);
 		return { state, defaultChatUri: defaultChat, createdAt: summary.createdAt, modifiedAt: summary.modifiedAt, project: summary.project, changes: summary.changes, use };
 	}
 
@@ -1409,7 +1493,8 @@ export class AgentHostStateManager extends Disposable {
 	 * without subscribing to every session.
 	 *
 	 * No-ops for a live session (the reducer owns that), one never announced, or
-	 * a flag already in the requested position.
+	 * a flag already in the requested position. Changing {@link SessionStatus.IsArchived}
+	 * advances its `modifiedAt`, as archiving a live session does.
 	 */
 	setSurfacedSessionStatusFlag(session: string, flag: SessionStatus, set: boolean): void {
 		if (this._sessionStates.has(session)) {
@@ -1423,15 +1508,23 @@ export class AgentHostStateManager extends Disposable {
 		if (status === announced.status) {
 			return;
 		}
-		this._summaryNotifier.applyAnnouncedChanges(session, { status });
+		this._summaryNotifier.applyAnnouncedChanges(session, {
+			status,
+			...(flag === SessionStatus.IsArchived ? { modifiedAt: archivedModifiedAt(announced.modifiedAt) } : {}),
+		});
 	}
 
-	/** Updates passive status metadata and optional exact chat read state for an unloaded session. */
-	setSurfacedSessionStatusAndChats(session: string, status: SessionStatus, chats?: SessionSummary['chats']): void {
-		if (!this._sessionStates.has(session) && this._summaryNotifier.getAnnounced(session)) {
+	/**
+	 * Updates passive status metadata and optional exact chat read state for an unloaded session. `archivedChanged`
+	 * advances its `modifiedAt`, as archiving a live session or chat does.
+	 */
+	setSurfacedSessionStatusAndChats(session: string, status: SessionStatus, chats?: SessionSummary['chats'], archivedChanged = false): void {
+		const announced = this._summaryNotifier.getAnnounced(session);
+		if (!this._sessionStates.has(session) && announced) {
 			this._summaryNotifier.applyAnnouncedChanges(session, {
 				status,
 				...(chats ? { chats } : {}),
+				...(archivedChanged ? { modifiedAt: archivedModifiedAt(announced.modifiedAt) } : {}),
 			});
 		}
 	}
@@ -1572,6 +1665,8 @@ export class AgentHostStateManager extends Disposable {
 		this._dataOnlySessions.add(summary.resource);
 		const restoredState = this._registerRestoredSession(summary, chatStorageResource, (key, chat, storageResource) => {
 			const chatSummary = this._defaultChatSummary(chat, summary, defaultChat.title, defaultChat.modifiedAt, defaultChat.workingDirectories, defaultChat.isRead);
+			// List the chat in state.chats before firing onDidRegisterChat: its listeners may dispatch session actions, which drop unlisted chats
+			this._setDefaultChatSummary(key, chat, chatSummary);
 			this._setChatEntry(chat, {
 				session: key,
 				storageResource,
@@ -1584,7 +1679,6 @@ export class AgentHostStateManager extends Disposable {
 				resolver: defaultChat.resolver,
 				valid: true,
 			});
-			this._setDefaultChatSummary(key, chat, chatSummary);
 		});
 		this._logService.trace(`[AgentHostStateManager] Restored the data of session ${summary.resource} for a move`);
 		return restoredState;
@@ -1661,6 +1755,8 @@ export class AgentHostStateManager extends Disposable {
 	 */
 	private _ensureDefaultChat(sessionKey: string, chatUri: URI, summary: SessionSummary, storageResource: string, turns?: Turn[], draft?: Message, defaultChatTitle?: string, modifiedAt?: string, workingDirectories?: readonly string[], isRead?: boolean, config?: ChatConfigState): void {
 		const chatSummary = this._defaultChatSummary(chatUri, summary, defaultChatTitle, modifiedAt, workingDirectories, isRead);
+		// List the chat in state.chats before firing onDidRegisterChat: its listeners may dispatch session actions, which drop unlisted chats
+		this._setDefaultChatSummary(sessionKey, chatUri, chatSummary);
 		this._setChatEntry(chatUri, {
 			session: sessionKey,
 			storageResource,
@@ -1671,7 +1767,6 @@ export class AgentHostStateManager extends Disposable {
 			config,
 			valid: true,
 		});
-		this._setDefaultChatSummary(sessionKey, chatUri, chatSummary);
 	}
 
 	private _defaultChatSummary(chatUri: URI, summary: SessionSummary, defaultChatTitle: string | undefined, modifiedAt: string | undefined, workingDirectories: readonly string[] | undefined, isRead: boolean | undefined): ChatSummary {
@@ -1726,8 +1821,13 @@ export class AgentHostStateManager extends Disposable {
 	 * `storageResource` is recorded once as the resource the chat's persisted
 	 * data is keyed by; a caller creating a new chat applies the creation-time
 	 * rule ({@link creationTimeChatStorageResource}).
+	 *
+	 * `options.shownOnly` marks a chat the host adds to show something, such as
+	 * a model router's decisions: no agent runs in it and it is never saved, so
+	 * a pass that saves something for each of a session's chats leaves it out
+	 * ({@link isShownOnlyChat}).
 	 */
-	addChat(session: URI, chatUri: URI, storageResource: string, options?: { readonly title?: string; readonly turns?: Turn[]; readonly origin?: ChatOrigin; readonly providerData?: string; readonly inheritedTurnId?: string; readonly interactivity?: ChatInteractivity; readonly workingDirectories?: readonly string[]; readonly config?: ChatConfigState; readonly configSchema?: SessionConfigSchema; readonly provider?: string }): ChatSummary | undefined {
+	addChat(session: URI, chatUri: URI, storageResource: string, options?: { readonly title?: string; readonly turns?: Turn[]; readonly origin?: ChatOrigin; readonly providerData?: string; readonly inheritedTurnId?: string; readonly interactivity?: ChatInteractivity; readonly workingDirectories?: readonly string[]; readonly config?: ChatConfigState; readonly configSchema?: SessionConfigSchema; readonly provider?: string; readonly shownOnly?: boolean }): ChatSummary | undefined {
 		const entry = this._sessionStates.get(session);
 		if (!entry) {
 			this._logService.warn(`[AgentHostStateManager] addChat for unknown session: ${session}`);
@@ -1769,6 +1869,7 @@ export class AgentHostStateManager extends Disposable {
 			ownConfigSchema: options?.configSchema,
 			providerData: options?.providerData,
 			inheritedTurnId: options?.inheritedTurnId,
+			...(options?.shownOnly ? { shownOnly: true } : {}),
 			valid: true,
 		});
 		this.dispatchServerAction(session, { type: ActionType.SessionChatAdded, summary: chatSummary });
@@ -2689,12 +2790,7 @@ export class AgentHostStateManager extends Disposable {
 		}
 	}
 
-	/**
-	 * Drops the annotation state nested under `session` (i.e. the
-	 * `<session>/annotations` channel). Used to cascade cleanup when a
-	 * session itself is removed. Subscriptions are released via the
-	 * forthcoming `sessionRemoved` notification.
-	 */
+	/** Drops this session's and its subagents' annotations when the session is removed. */
 	disposeSessionAnnotations(session: URI): void {
 		for (const resource of this._annotations.keys()) {
 			const annotations = parseAnnotationsUri(resource);
@@ -2708,6 +2804,25 @@ export class AgentHostStateManager extends Disposable {
 	/** Restores a session's annotations before serving its first snapshot. */
 	restoreAnnotations(session: URI, state: AnnotationsState): void {
 		this._annotations.set(buildAnnotationsUri(session), state);
+		this._updateAnnotationsSummary(session);
+	}
+
+	/** Describes the local annotations channel without loading the session's conversation. */
+	getAnnotationsSummary(session: URI): NonNullable<SessionSummary['annotations']> {
+		const resource = buildAnnotationsUri(session);
+		const annotations = this._annotations.get(resource)?.annotations ?? [];
+		return { resource, annotationCount: annotations.length, entryCount: annotations.reduce((count, annotation) => count + annotation.entries.length, 0) };
+	}
+
+	private _updateAnnotationsSummary(session: URI): void {
+		const annotations = this.getAnnotationsSummary(session);
+		const entry = this._sessionStates.get(session);
+		if (entry) {
+			entry.state = { ...entry.state, annotations };
+			this._summaryNotifier.markDirty(session);
+		} else if (!structuralEquals(this._summaryNotifier.getAnnounced(session)?.annotations, annotations)) {
+			this._summaryNotifier.applyAnnouncedChanges(session, { annotations });
+		}
 	}
 
 	/** Returns the current annotations state for a channel, when materialized. */
@@ -2734,6 +2849,11 @@ export class AgentHostStateManager extends Disposable {
 		return { channel, action, serverSeq: ++this._serverSeq, origin: undefined };
 	}
 
+	/** Distinguishes two subscription baselines even if no shared state changed between them. */
+	allocateSnapshotSequence(): number {
+		return ++this._serverSeq;
+	}
+
 	/**
 	 * Dispatch a server-originated action (from the agent backend).
 	 * The action is applied to state via the reducer and emitted as an
@@ -2756,7 +2876,7 @@ export class AgentHostStateManager extends Disposable {
 	 * The action is applied to state and emitted with the client's origin
 	 * so the originating client can reconcile.
 	 */
-	dispatchClientAction(channel: URI, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction, origin: ActionOrigin, clientContext?: IAgentHostClientTelemetryContext): unknown {
+	dispatchClientAction(channel: URI, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | ClientAutomationAction | ClientAutomationRunAction | IRootConfigChangedAction | ClientModelSourceAction, origin: ActionOrigin, clientContext?: IAgentHostClientTelemetryContext): unknown {
 		return this._applyAndEmit(channel, action, origin, clientContext);
 	}
 
@@ -2856,6 +2976,13 @@ export class AgentHostStateManager extends Disposable {
 	}
 
 	private _applyAndEmit(channel: URI, action: StateAction, origin: ActionOrigin | undefined, clientContext?: IAgentHostClientTelemetryContext, credentials?: IAgentHostCredentialSource): unknown {
+		if (isAnnotationsAction(action) && (!isAhpAnnotationsChannel(channel) || !parseAnnotationsUri(channel))) {
+			this._logService.warn(`[AgentHostStateManager] Annotations action for another channel: ${channel}`);
+			if (origin) {
+				this.rejectClientAction(channel, action, origin, 'Annotations actions require an annotations channel.');
+			}
+			return undefined;
+		}
 		if (action.type === ActionType.RootConfigChanged) {
 			try {
 				// Invalid sandbox values must not replace the last valid containment configuration.
@@ -2929,6 +3056,11 @@ export class AgentHostStateManager extends Disposable {
 				const newState = sessionReducer(previousState, sessionAction, this._log);
 				const summaryChanged = !this._summaryFieldsEqual(previousState, newState);
 				entry.state = newState;
+				const archivedChanged = sessionAction.type === ActionType.SessionIsArchivedChanged
+					&& isSessionStatusArchived(previousState.status) !== isSessionStatusArchived(newState.status);
+				if (archivedChanged) {
+					entry.modifiedAt = archivedModifiedAt(entry.modifiedAt);
+				}
 				this._synchronizeChatEntries(key, newState.chats);
 				const aggregateChats = newState.chats.filter(chat => isChatInSessionReadAggregate(chat.resource, chat.origin, chat.interactivity));
 				if (sessionAction.type === ActionType.SessionIsReadChanged && !sessionAction.isRead && aggregateChats.length === 1) {
@@ -2948,7 +3080,7 @@ export class AgentHostStateManager extends Disposable {
 
 				// When the reducer touched a summary-relevant field, notify
 				// root-channel clients of the derived-summary delta.
-				if (summaryChanged) {
+				if (summaryChanged || archivedChanged) {
 					this._summaryNotifier.markDirty(key);
 				}
 
@@ -2971,7 +3103,10 @@ export class AgentHostStateManager extends Disposable {
 			const chat = chatEntry?.state;
 			let readTransition: { readonly wasRead: boolean; readonly isRead: boolean } | undefined;
 			if (chat && chatEntry && sessionKey !== undefined) {
-				const newChat = chatReducer(chat, chatAction, this._log);
+				let newChat = chatReducer(chat, chatAction, this._log);
+				if (chatAction.type === ActionType.ChatIsArchivedChanged && isSessionStatusArchived(chat.status) !== isSessionStatusArchived(newChat.status)) {
+					newChat = { ...newChat, modifiedAt: archivedModifiedAt(chat.modifiedAt) };
+				}
 				chatEntry.state = newChat;
 				if (chatAction.type === ActionType.ChatMoved) {
 					// Its values are unchanged; only the schema it publishes follows its new owner.
@@ -3002,7 +3137,8 @@ export class AgentHostStateManager extends Disposable {
 				const status = chatAction.type === ActionType.ChatIsReadChanged
 					? withSessionStatusFlag(summary.status, SessionStatus.IsRead, chatAction.isRead)
 					: withSessionStatusFlag(summary.status, SessionStatus.IsArchived, chatAction.isArchived);
-				this._onChatSummaryChanged(sessionKey, channel, { ...summary, status });
+				const archivedChanged = isSessionStatusArchived(summary.status) !== isSessionStatusArchived(status);
+				this._onChatSummaryChanged(sessionKey, channel, { ...summary, status, ...(archivedChanged ? { modifiedAt: archivedModifiedAt(summary.modifiedAt) } : {}) });
 				if (chatAction.type === ActionType.ChatIsReadChanged) {
 					readTransition = { wasRead: isSessionStatusRead(summary.status), isRead: isSessionStatusRead(status) };
 				}
@@ -3060,13 +3196,15 @@ export class AgentHostStateManager extends Disposable {
 
 		if (isAnnotationsAction(action)) {
 			const annotationsAction = action as AnnotationsAction;
-			const key = channel;
+			const owner = parseAnnotationsUri(channel)!.sessionUri;
+			const key = buildAnnotationsUri(owner);
 			// Annotations are client-dispatchable and lazily created: seed an
 			// empty state on first write rather than dropping the action.
 			const state = this._annotations.get(key) ?? { annotations: [] };
 			const newState = annotationsReducer(state, annotationsAction, this._log);
 			if (newState !== state) {
 				this._annotations.set(key, newState);
+				this._updateAnnotationsSummary(owner);
 			}
 			resultingState = newState;
 		}
@@ -3266,7 +3404,7 @@ export class AgentHostStateManager extends Disposable {
 		// Any turn activity permanently retires the session's unused-draft
 		// status, so a later truncate-to-zero cannot make it look collectable.
 		if (next.turns.length > 0 || next.activeTurn) {
-			this._markSessionUsed(sessionKey);
+			this.markSessionUsed(sessionKey);
 		}
 		// Active turn tracking — derive from the reducer's view of state,
 		// never from raw action turn-ids, so out-of-order lifecycle actions
@@ -3361,7 +3499,9 @@ export class AgentHostStateManager extends Disposable {
 	 * Aggregates a session's chat catalog into the derived session-summary
 	 * fields, promoting `InputNeeded` before `InProgress` over the default chat's
 	 * status (else the most recently modified chat's). Activity follows the
-	 * driving chat; `modifiedAt` is the max across chats.
+	 * driving chat; while that chat runs a turn the host sent for Agent Merge or
+	 * an artifact action and reports no activity of its own, it describes that
+	 * turn. `modifiedAt` is the max across chats.
 	 */
 	private _aggregateChatSummaries(chats: readonly ChatSummary[], defaultChat: URI | undefined): { status?: SessionStatus; activity?: string; modifiedAt?: number } {
 		if (chats.length === 0) {
@@ -3384,7 +3524,15 @@ export class AgentHostStateManager extends Disposable {
 			driver = inProgressChat;
 		}
 		const modifiedAt = chats.reduce((max, c) => Math.max(max, Date.parse(c.modifiedAt)), 0);
-		return { status, activity: driver.activity, modifiedAt };
+		// Derived here rather than set as the chat's own activity, which `session/chatUpdated` could not clear again
+		// once forwarded to the chat catalog.
+		const activity = driver.activity ?? (status === SessionStatus.InProgress ? this._getSystemTurnActivity(driver.resource) : undefined);
+		return { status, activity, modifiedAt };
+	}
+
+	private _getSystemTurnActivity(chat: URI): string | undefined {
+		const message = this._chatEntries.get(chat)?.state?.activeTurn?.message;
+		return message && getSystemTurnActivity(message);
 	}
 
 	/**

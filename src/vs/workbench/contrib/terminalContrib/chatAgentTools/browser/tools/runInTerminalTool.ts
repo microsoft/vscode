@@ -963,6 +963,11 @@ export class RunInTerminalTool extends Disposable implements IToolImpl {
 			this._osBackend,
 			this._profileFetcher.getCopilotShell(),
 			(async () => {
+				// In a terminal that signs its cwd reports, don't use a cwd from an unsigned report
+				const cwdDetection = instance?.capabilities.get(TerminalCapability.CwdDetection);
+				if (cwdDetection?.hasVerifiedCwd && !cwdDetection.isTrusted) {
+					return undefined;
+				}
 				let cwd = await instance?.getCwdResource();
 				if (!cwd) {
 					// Prefer the session's working directory (agents window) over the

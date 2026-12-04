@@ -52,12 +52,14 @@ import { ISessionChangesService } from '../../../../workbench/contrib/sessionCha
 import { IChangesViewService } from '../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { EmptyFileEditorInput } from '../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
 import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { IChat, ISession, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { ChatLayoutOwnerKeyRegistry } from './chatLayoutOwnerKeys.js';
-import { ISessionEditorWorkingSetOwner, ISessionEditorWorkingSetService } from '../common/sessionEditorWorkingSet.js';
+import { ISessionEditorWorkingSetOwner, ISessionEditorWorkingSetService, IStashedSessionEditors } from '../common/sessionEditorWorkingSet.js';
 import { IShownChat } from '../../../../workbench/services/sessions/common/sessionPane.js';
+import { SessionWorktreeCleanupEditorInput } from '../../../../workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 
 const secondarySidebarToggleClosedIcon = registerIcon('agent-secondary-sidebar-toggle-closed', Codicon.layoutSidebarRightOff, localize('agentSecondarySidebarToggleClosedIcon', "Icon for the sessions secondary sidebar when closed."));
 const secondarySidebarToggleOpenIcon = registerIcon('agent-secondary-sidebar-toggle-open', Codicon.layoutSidebarRight, localize('agentSecondarySidebarToggleOpenIcon', "Icon for the sessions secondary sidebar when open."));
@@ -160,6 +162,9 @@ export abstract class BaseLayoutController extends Disposable {
 	protected readonly _panelViewBySession = new ResourceMap<string>();
 	protected readonly _viewStateBySession = new ResourceMap<ISessionViewState>();
 	protected readonly _workingSets = new ResourceMap<IEditorWorkingSet>();
+	private readonly _stashLeases = new Set<{ key: URI | undefined }>();
+	private readonly _unappliedWorkingSets = new ResourceSet();
+	private _currentWorkingSetTarget: IEditorWorkingSetTarget | undefined;
 	private readonly _legacyReferencedWorkingSetIds = new Set<string>();
 	/**
 	 * [B2] Whether the editor part was hidden (e.g. the user closed the Side
@@ -330,6 +335,8 @@ export abstract class BaseLayoutController extends Disposable {
 			? this._register(new ChatLayoutContext(this._layoutService.chatLayoutPresentation, this._mainWindowSession, this._mainWindowChat))
 			: undefined;
 
+		this._register(this._editorWorkingSetService.registerStashedEditorsProvider((session, chatResource) => this._takeStashedEditors(session, chatResource)));
+
 		// [B3] Restore persisted state (with one-time legacy migration).
 		this._loadState();
 
@@ -451,6 +458,16 @@ export abstract class BaseLayoutController extends Disposable {
 			this._syncPanelView(shown ? this._ownerKeyFor(shown, reader) : undefined);
 		}));
 		this._register(this._layoutService.onDidChangePartVisibility(e => {
+			if (e.partId === Parts.CUSTOM_VIEW_GRID_PART && !e.visible) {
+				const shown = this._shownByMainWindow();
+				if (this._isPanelVisibilityPerSession) {
+					this._syncPanelVisibility(shown ? this._panelVisibilityKeyFor(shown) : undefined);
+				}
+				if (this._isPanelViewPerSession) {
+					this._syncPanelView(shown ? this._ownerKeyFor(shown) : undefined);
+				}
+				return;
+			}
 			if (!this._isPanelViewPerSession || e.partId !== Parts.PANEL_PART || !e.visible) {
 				return;
 			}
@@ -495,6 +512,8 @@ export abstract class BaseLayoutController extends Disposable {
 		const workspaceFoldersObs = observableFromEvent(
 			this._workspaceContextService.onDidChangeWorkspaceFolders,
 			() => this._workspaceContextService.getWorkspace().folders);
+		const cleanupActive = observableFromEvent(this._editorService.onDidActiveEditorChange,
+			() => this._editorService.activeEditor instanceof SessionWorktreeCleanupEditorInput);
 
 		// Publish the intended working-set owner immediately, before workspace
 		// hydration allows its working set to apply. This prevents live editors
@@ -517,6 +536,10 @@ export abstract class BaseLayoutController extends Disposable {
 		const activeSessionForWorkingSet = derivedObservableWithCache<IEditorWorkingSetTarget>(this, (reader, lastValue) => {
 			const workspaceFolders = workspaceFoldersObs.read(reader);
 			const target = activeEditorWorkingSetTarget.read(reader);
+			// Keep the window-wide cleanup tool alive without treating the incoming owner's editors as restored.
+			if (cleanupActive.read(reader)) {
+				return lastValue ?? { shown: undefined, key: undefined, owner: undefined };
+			}
 			// The target keeps its owner while the session switches between chats that share it; readiness follows the chat
 			// the main window shows of that session now, whose workspace the folders sync to.
 			const live = this._shownByMainWindow(reader);
@@ -538,6 +561,7 @@ export abstract class BaseLayoutController extends Disposable {
 		});
 		let currentWorkingSetTarget = activeSessionForWorkingSet.get();
 		this._settledEditorWorkingSetKey = activeEditorWorkingSetTarget.get().key;
+		this._currentWorkingSetTarget = activeEditorWorkingSetTarget.get();
 		this._editorWorkingSetService.setCurrentOwner(activeEditorWorkingSetTarget.get().owner);
 
 		// Working sets are always active: browser editors dock in the shared grid
@@ -570,6 +594,7 @@ export abstract class BaseLayoutController extends Disposable {
 		}));
 
 		this._register(runOnChange(activeEditorWorkingSetTarget, (current, previous) => {
+			this._currentWorkingSetTarget = current;
 			const shouldApply = !!previous.shown || (!!current.key && this._workingSets.has(current.key));
 			if (!shouldApply) {
 				const previousPending = this._pendingEditorWorkingSetRestore;
@@ -591,7 +616,7 @@ export abstract class BaseLayoutController extends Disposable {
 			if (previous.shown && isEqual(current.key, currentWorkingSetTarget.key)) {
 				const immediate = this._takePendingEditorWorkingSetRestore(current.key);
 				if (immediate) {
-					if (isEqual(current.key, this._settledEditorWorkingSetKey)) {
+					if (isEqual(current.key, this._settledEditorWorkingSetKey) && !cleanupActive.get()) {
 						this._applyPendingEditorWorkingSetRestore(immediate);
 					} else {
 						immediate.restore.dispose();
@@ -624,6 +649,7 @@ export abstract class BaseLayoutController extends Disposable {
 		this._register(this._sessionManagementService.onDidChangeSessions(e => {
 			const archivedSessions = e.changed.filter(session => session.isArchived.read(undefined));
 			for (const session of [...e.removed, ...archivedSessions]) {
+				this._forgetStashLeases(session.resource);
 				this._deleteWorkingSet(session.resource);
 				this._viewStateBySession.delete(session.resource);
 				this._editorPartHiddenBySession.delete(session.resource);
@@ -847,7 +873,7 @@ export abstract class BaseLayoutController extends Disposable {
 		// so the incoming session inherits the outgoing draft's on-screen layout.
 		const activeSession = this._mainWindowSession.get();
 		const replacedSessionIsActive = isEqual(activeSession?.resource, from.resource) || isEqual(activeSession?.resource, to.resource);
-		if (!isEqual(from.resource, to.resource)) {
+		if (!isEqual(from.resource, to.resource) && isEqual(this._mainWindowShown.get()?.session.resource, from.resource)) {
 			this._replacedSessionResources.add(from.resource);
 		}
 
@@ -899,11 +925,19 @@ export abstract class BaseLayoutController extends Disposable {
 		if (isEqual(oldKey, newKey)) {
 			return;
 		}
+		for (const lease of this._stashLeases) {
+			if (lease.key && isEqual(lease.key, oldKey)) {
+				lease.key = newKey;
+			}
+		}
 		const workingSet = this._workingSets.get(oldKey);
 		if (workingSet) {
 			const previousAtNewKey = this._workingSets.get(newKey);
 			this._workingSets.set(newKey, workingSet);
 			this._workingSets.delete(oldKey);
+			if (this._unappliedWorkingSets.delete(oldKey)) {
+				this._unappliedWorkingSets.add(newKey);
+			}
 			if (previousAtNewKey && previousAtNewKey.id !== workingSet.id) {
 				this._releaseWorkingSetReference(previousAtNewKey);
 			}
@@ -933,6 +967,7 @@ export abstract class BaseLayoutController extends Disposable {
 
 	private _forgetPeerChatState(keys: readonly URI[]): void {
 		for (const key of keys) {
+			this._forgetStashLeases(key);
 			this._deleteWorkingSet(key);
 			this._viewStateBySession.delete(key);
 			this._editorPartHiddenBySession.delete(key);
@@ -1063,6 +1098,7 @@ export abstract class BaseLayoutController extends Disposable {
 			const resource = URI.parse(entry.sessionResource);
 			if (entry.editorWorkingSet) {
 				this._workingSets.set(resource, entry.editorWorkingSet);
+				this._unappliedWorkingSets.add(resource);
 			}
 			if (this._isEditorPartVisibilityPerSession && entry.editorPartHidden !== undefined) {
 				this._editorPartHiddenBySession.set(resource, entry.editorPartHidden);
@@ -1157,6 +1193,7 @@ export abstract class BaseLayoutController extends Disposable {
 					const resource = URI.parse(entry.sessionResource);
 					if (entry.editorWorkingSet) {
 						this._workingSets.set(resource, entry.editorWorkingSet);
+						this._unappliedWorkingSets.add(resource);
 					}
 					if (entry.auxiliaryBarState) {
 						this._viewStateBySession.set(resource, {
@@ -1232,6 +1269,9 @@ export abstract class BaseLayoutController extends Disposable {
 	// --- Panel [B1] ---
 
 	private _syncPanelVisibility(sessionResource: URI | undefined): void {
+		if (this._isCustomViewVisible()) {
+			return;
+		}
 		if (!sessionResource) {
 			this._layoutService.setPartHidden(true, Parts.PANEL_PART);
 			return;
@@ -1250,7 +1290,7 @@ export abstract class BaseLayoutController extends Disposable {
 	 * otherwise reveal the panel, whose visibility is governed elsewhere.
 	 */
 	private _syncPanelView(sessionResource: URI | undefined): void {
-		if (!sessionResource || !this._layoutService.isVisible(Parts.PANEL_PART)) {
+		if (this._isCustomViewVisible() || !sessionResource || !this._layoutService.isVisible(Parts.PANEL_PART)) {
 			return;
 		}
 		const viewContainerId = this._panelViewBySession.get(sessionResource) ?? TERMINAL_VIEW_ID;
@@ -1281,6 +1321,9 @@ export abstract class BaseLayoutController extends Disposable {
 		return this._workingSetSequencer.queue(async () => {
 			if (isStaleChatOwner() || !this._editorWorkingSetService.beginApply(owner)) {
 				return;
+			}
+			if (sessionResource) {
+				this._unappliedWorkingSets.delete(sessionResource);
 			}
 			if (workingSet === 'empty' && sessionResource && isEqual(sessionResource, this._workingSetAdoptingReplacement)) {
 				this._workingSetAdoptingReplacement = undefined;
@@ -1396,6 +1439,14 @@ export abstract class BaseLayoutController extends Disposable {
 	}
 
 	private _saveWorkingSet(sessionResource: URI): void {
+		if (this._pendingEditorWorkingSetRestore && isEqual(this._pendingEditorWorkingSetRestore.key, sessionResource)
+			&& !isEqual(this._settledEditorWorkingSetKey, sessionResource)) {
+			return;
+		}
+		const mainEditors = this._editorGroupsService.mainPart.groups.flatMap(group => group.editors);
+		if (this._workingSets.has(sessionResource) && this._unappliedWorkingSets.has(sessionResource) && mainEditors.length > 0 && mainEditors.every(editor => editor instanceof EmptyFileEditorInput)) {
+			return;
+		}
 		this._deleteWorkingSet(sessionResource);
 
 		// Note: the editor part's hidden state is captured eagerly by the [B2]
@@ -1407,6 +1458,75 @@ export abstract class BaseLayoutController extends Disposable {
 			const workingSetName = `session-working-set:${sessionResource.toString()}`;
 			const workingSet = this._editorGroupsService.saveWorkingSet(workingSetName);
 			this._workingSets.set(sessionResource, workingSet);
+			this._unappliedWorkingSets.add(sessionResource);
+		}
+	}
+
+	private _takeStashedEditors(session: ISession, chatResource: URI): IStashedSessionEditors | undefined {
+		const key = this._ownerKeyForChat(session.resource, chatResource, session.mainChat.get().resource);
+		const workingSet = key && this._workingSets.get(key);
+		if (!key || !workingSet) {
+			return undefined;
+		}
+		const resolved = this._editorGroupsService.resolveWorkingSet(workingSet);
+		if (!resolved) {
+			return undefined;
+		}
+
+		this._workingSets.delete(key);
+		const lease: { key: URI | undefined } = { key };
+		this._stashLeases.add(lease);
+		let settled = false;
+		return {
+			editors: resolved.editors,
+			activeEditor: resolved.activeEditor,
+			accept: () => {
+				if (!settled) {
+					settled = true;
+					this._stashLeases.delete(lease);
+					resolved.dispose();
+					this._releaseWorkingSetReference(workingSet);
+				}
+			},
+			dispose: () => {
+				if (settled) {
+					return;
+				}
+				settled = true;
+				this._stashLeases.delete(lease);
+				resolved.dispose();
+				if (!lease.key || this._workingSets.has(lease.key)) {
+					this._releaseWorkingSetReference(workingSet);
+				} else {
+					this._workingSets.set(lease.key, workingSet);
+					this._reapplyRolledBackWorkingSet(lease.key);
+				}
+			}
+		};
+	}
+
+	private _reapplyRolledBackWorkingSet(key: URI): void {
+		const target = this._currentWorkingSetTarget;
+		if (!target?.owner || !isEqual(target.key, key)) {
+			return;
+		}
+		const mainEditors = this._editorGroupsService.mainPart.groups.flatMap(group => group.editors);
+		if (mainEditors.some(editor => !(editor instanceof EmptyFileEditorInput))) {
+			return;
+		}
+		this._applyPendingEditorWorkingSetRestore({
+			key,
+			owner: target.owner,
+			isInitialRestore: false,
+			restore: this._editorWorkingSetService.beginRestore(target.owner),
+		});
+	}
+
+	private _forgetStashLeases(key: URI): void {
+		for (const lease of this._stashLeases) {
+			if (lease.key && isEqual(lease.key, key)) {
+				lease.key = undefined;
+			}
 		}
 	}
 

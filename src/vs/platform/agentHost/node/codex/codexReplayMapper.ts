@@ -5,6 +5,7 @@
 
 import { getMediaMime } from '../../../../base/common/mime.js';
 import { basename } from '../../../../base/common/path.js';
+import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { toAgentMessageDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
@@ -39,6 +40,7 @@ import {
 	webSearchPastTenseMessage,
 } from './codexMapAppServerEvents.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
+import { CodexItemToolName } from './codexToolNames.js';
 import { parseCodexDelegation } from './codexDelegation.js';
 import { buildCodexThreadOpenLink, extractCodexCreatedThreadDirectives, getCodexThreadCoordinationCall, type ICodexThreadCoordinationCall } from './codexThreadCoordination.js';
 import { getServerToolDisplay } from '../shared/serverToolGroups.js';
@@ -344,7 +346,7 @@ function shellToolCall(item: CommandExecutionItem, command: string, toolCallId: 
 	return {
 		status: ToolCallStatus.Completed,
 		toolCallId,
-		toolName: 'shell',
+		toolName: CodexItemToolName.Shell,
 		displayName: 'Run shell command',
 		_meta: toToolCallMeta({ toolKind: 'terminal' }),
 		invocationMessage: command,
@@ -364,7 +366,7 @@ function webSearchToolCallPart(item: Extract<ThreadItem, { type: 'webSearch' }>)
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'web_search',
+			toolName: CodexItemToolName.WebSearch,
 			displayName: 'Web search',
 			_meta: toToolCallMeta({ toolKind: 'search' }),
 			invocationMessage: webSearchInvocationMessage(query),
@@ -377,21 +379,22 @@ function webSearchToolCallPart(item: Extract<ThreadItem, { type: 'webSearch' }>)
 }
 
 function imageGenerationToolCallPart(item: Extract<ThreadItem, { type: 'imageGeneration' }>): ToolCallResponsePart {
-	const success = item.status === 'completed' && item.result.length > 0;
+	const imageData = hasKey(item, { result: true }) ? item.result : undefined;
+	const success = item.status === 'completed' && !!(hasKey(item, { result: true }) ? item.result : item.fileId);
 	const labels = codexImageGenerationLabels(item.status);
 	return {
 		kind: ResponsePartKind.ToolCall,
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'image_gen.imagegen',
+			toolName: CodexItemToolName.ImageGeneration,
 			displayName: labels.displayName,
 			invocationMessage: labels.invocationMessage,
 			toolInput: codexImageGenerationToolInput(item.revisedPrompt),
 			confirmed: ToolCallConfirmationReason.NotNeeded,
 			success,
 			pastTenseMessage: success ? labels.pastTenseMessage : labels.failedMessage,
-			content: success ? [{ type: ToolResultContentType.EmbeddedResource, data: item.result, contentType: 'image/png' }] : undefined,
+			content: success && imageData ? [{ type: ToolResultContentType.EmbeddedResource, data: imageData, contentType: 'image/png' }] : undefined,
 			error: success ? undefined : { message: labels.errorMessage },
 		},
 	};
@@ -406,7 +409,7 @@ function fileChangeToolCallPart(item: Extract<ThreadItem, { type: 'fileChange' }
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'file_edit',
+			toolName: CodexItemToolName.FileEdit,
 			displayName: 'Apply file changes',
 			invocationMessage: summary,
 			confirmed: ToolCallConfirmationReason.NotNeeded,
@@ -425,7 +428,7 @@ function compactionToolCallPart(): ToolCallResponsePart {
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'compact',
+			toolName: CodexItemToolName.Compact,
 			displayName: labels.displayName,
 			invocationMessage: labels.invocationMessage,
 			confirmed: ToolCallConfirmationReason.NotNeeded,

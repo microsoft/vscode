@@ -116,6 +116,12 @@ export class ClaudeSdkPipeline extends Disposable {
 		return { commands, agents, mcpServers, plugins: this._initPlugins };
 	}
 
+	/** Returns the original configured names of the live session's MCP servers. */
+	async getMcpServerNames(): Promise<readonly string[]> {
+		const query = await this._ensureQueryBound();
+		return (await query.mcpServerStatus()).map(server => server.name);
+	}
+
 	async startMcpServer(serverName: string): Promise<boolean> {
 		const query = await this._ensureQueryBound();
 		return this._applyMcpServerEnablement(query, serverName, true);
@@ -220,6 +226,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	private _currentModel: string | undefined;
 	private _currentEffort: ClaudeRuntimeEffortLevel | undefined;
 	private _currentPermissionMode: PermissionMode | undefined;
+	private _permissionModeWrite: { readonly query: Query; done: Promise<void> } | undefined;
 
 	private _rematerializer: IRematerializer | undefined;
 
@@ -434,6 +441,12 @@ export class ClaudeSdkPipeline extends Disposable {
 			this._bindWarmQuery();
 			await this._replayCurrentConfig();
 		}
+		// The replay only logs failures. Queue the prompt only once the current query has
+		// acknowledged the latest requested permission mode. A downgrade can be requested
+		// while this waits, for example right as an earlier elevated write is acknowledged.
+		while (this._query && !this._needsRebind && (this._permissionModeWrite?.query === this._query || (this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode))) {
+			await this._applyCurrentPermissionMode();
+		}
 		this._ensureConsumerLoop();
 		const entry: IPendingSdkMessage = {
 			sdkMessage: prompt,
@@ -535,12 +548,49 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * bound; the value is also remembered so it's re-applied after a
 	 * rebind. Permission mode is whole-session (not per-entry).
 	 */
-	async setPermissionMode(mode: PermissionMode): Promise<void> {
+	setPermissionMode(mode: PermissionMode): Promise<void> {
 		this._currentPermissionMode = mode;
-		if (this._query && !this._needsRebind && mode !== this._appliedPermissionMode) {
-			await this._query.setPermissionMode(mode);
-			this._appliedPermissionMode = mode;
+		return this._applyCurrentPermissionMode();
+	}
+
+	/**
+	 * Applies {@link _currentPermissionMode} to the bound query. At most one
+	 * write is in flight per query, and it re-checks the latest requested mode
+	 * after each acknowledgement. A request made while a write is in flight, such
+	 * as a policy downgrade, is therefore applied instead of being compared
+	 * against a mode the SDK has not acknowledged yet.
+	 */
+	private _applyCurrentPermissionMode(): Promise<void> {
+		const query = this._query;
+		if (!query || this._needsRebind) {
+			return Promise.resolve();
 		}
+		if (this._permissionModeWrite?.query === query) {
+			return this._permissionModeWrite.done;
+		}
+		if (this._currentPermissionMode === undefined || this._currentPermissionMode === this._appliedPermissionMode) {
+			return Promise.resolve();
+		}
+		const write = { query, done: Promise.resolve() };
+		this._permissionModeWrite = write;
+		write.done = (async () => {
+			try {
+				while (this._query === query && !this._needsRebind && this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode) {
+					const mode = this._currentPermissionMode;
+					await query.setPermissionMode(mode);
+					if (this._query === query) {
+						this._appliedPermissionMode = mode;
+					}
+				}
+			} finally {
+				// Release the write in the continuation that ends the loop, so a request made
+				// after the last check starts a new write instead of joining a finished one.
+				if (this._permissionModeWrite === write) {
+					this._permissionModeWrite = undefined;
+				}
+			}
+		})();
+		return write.done;
 	}
 
 	private _bindAbortController(controller: AbortController): void {
@@ -586,7 +636,8 @@ export class ClaudeSdkPipeline extends Disposable {
 	/**
 	 * Push the current model / effort / permissionMode to the SDK if they
 	 * diverge from what was last applied. Called after binding a fresh
-	 * Query (initial first-send and after rebind). Failures are logged.
+	 * Query (initial first-send and after rebind). Failures are logged;
+	 * {@link send} re-applies the permission mode before queueing a prompt.
 	 */
 	private async _replayCurrentConfig(): Promise<void> {
 		try {
@@ -599,8 +650,7 @@ export class ClaudeSdkPipeline extends Disposable {
 				this._appliedEffort = this._currentEffort;
 			}
 			if (this._currentPermissionMode !== undefined && this._currentPermissionMode !== this._appliedPermissionMode) {
-				await this._query?.setPermissionMode(this._currentPermissionMode);
-				this._appliedPermissionMode = this._currentPermissionMode;
+				await this._applyCurrentPermissionMode();
 			}
 		} catch (err) {
 			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] _replayCurrentConfig failed: ${err}`);
@@ -721,7 +771,8 @@ export class ClaudeSdkPipeline extends Disposable {
 					this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] router threw, skipping: ${handlerErr}`);
 				}
 				if (message.type === 'result' && !signal.aborted && !this._needsRebind && this._query === query) {
-					const completed = this._queue.settleHead();
+					const consumedUuids = message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : undefined);
+					const completed = this._queue.settleResult(consumedUuids);
 					this._logService.info(`[Claude:${this.sessionId}] result for sdkUuid=${completed?.sdkUuid}`);
 					// Final result: queue fully drained → protocol turn done.
 					// Intermediate result (still pending entries from a

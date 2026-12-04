@@ -3,6 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+.monaco-workbench .agent-sessions-viewpane :is(.agent-sessions-header-actions, .mobile-session-list-actions) .monaco-action-bar .action-item .action-label:not(.disabled) {
+	&.checked {
+		background-color: var(--vscode-toolbar-activeBackground);
+
+		&:not(:focus-visible, .focus-visible) {
+			outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder, transparent);
+			outline-offset: calc(-1 * var(--vscode-strokeThickness));
+		}
+	}
+
+	&:is(:focus-visible, .focus-visible) {
+		outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+		outline-offset: calc(-1 * var(--vscode-strokeThickness));
+	}
+}
+
 .agent-sessions-viewpane {
 
 	.agent-sessions-container {
@@ -129,14 +145,86 @@
 		display: flex;
 		align-items: center;
 		margin-left: auto;
-		flex-shrink: 0;
+		min-width: 0;
+	}
+
+	.agent-sessions-header-actions :is(.monaco-toolbar, .monaco-action-bar, .actions-container) {
+		min-width: 0;
 	}
 
 	.agent-sessions-header-actions .actions-container {
 		gap: 4px;
 	}
 
-	/* Inline search input — replaces label + actions when active */
+	/* When the actions don't fit, only the primary part of the New split button gives way: it clips its own content, so every action stays visible and reachable. */
+	.agent-sessions-header-actions .action-item {
+		flex-shrink: 0;
+	}
+
+	.agent-sessions-header-actions .action-item.new-split-button {
+		flex-shrink: 1;
+		min-width: 0;
+	}
+
+	.agent-sessions-header-actions .action-item.new-split-button > .action-label {
+		min-width: 0;
+		overflow: hidden;
+	}
+
+	.sessions-inbox-scope {
+		display: flex;
+		flex-wrap: wrap;
+		flex-shrink: 0;
+		gap: var(--vscode-spacing-size40);
+		padding: 0 var(--vscode-spacing-size80) var(--vscode-spacing-size40);
+
+		&[hidden],
+		[hidden] {
+			display: none;
+		}
+
+		.scope-picker {
+			flex: 1 1 120px;
+			min-width: 0;
+		}
+
+		.monaco-action-bar,
+		.actions-container,
+		.action-item {
+			width: 100%;
+			min-width: 0;
+		}
+
+		.action-label {
+			display: flex;
+			align-items: center;
+			gap: var(--vscode-spacing-size40);
+			min-height: 24px;
+			min-width: 0;
+			padding: 0 var(--vscode-spacing-size40);
+			border-radius: var(--vscode-cornerRadius-small);
+			font-size: var(--vscode-fontSize-label1);
+			color: var(--vscode-foreground);
+		}
+
+		.scope-label {
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
+			min-width: 0;
+			flex: 1;
+		}
+
+		.codicon {
+			flex-shrink: 0;
+			font-size: var(--vscode-codiconFontSize-compact);
+		}
+	}
+
+	.sessions-inbox-scope .scope-chevron {
+		display: none;
+	}
+
 	.agent-sessions-find-widget-container {
 		flex: 1;
 		min-width: 0;
@@ -182,7 +270,7 @@
 		justify-content: center;
 	}
 
-	/* Compact "New" button in header — styled in media/newSessionActionViewItem.css so the same widget can also render in the titlebar. */
+	/* "New" split button in header — styled in newSplitButton/media/newSplitButton.css, as in the Chat view's sessions list. */
 
 	.agent-sessions-control-container {
 		flex: 1;
@@ -327,4 +415,14 @@
 	.monaco-list-row:hover .agent-session-show-more:hover {
 		color: var(--vscode-foreground);
 	}
+}
+
+/* Toggle Inbox in a host's title, such as the Chat view's, looks pressed while checked; the focus outline stays apart from it */
+.monaco-action-bar .action-item.sessions-inbox-toggle > .action-label.checked {
+	background: var(--vscode-actionBar-toggledBackground);
+}
+
+.hc-black .monaco-action-bar .action-item.sessions-inbox-toggle > .action-label.checked,
+.hc-light .monaco-action-bar .action-item.sessions-inbox-toggle > .action-label.checked {
+	box-shadow: inset 0 0 0 1px var(--vscode-contrastActiveBorder);
 }

@@ -6,11 +6,16 @@ parameters:
   - name: VSCODE_POOL_NAME
     type: string
     default: 1es-windows-2022-x64
+  - name: VSCODE_BUILD_WEB_MOBILE
+    type: boolean
+    default: false
 
 jobs:
   - job: PublishBuild
     displayName: Publish Build
-    timeoutInMinutes: 180
+    # Publish starts with the build and waits for every stage, then for the releases to finish, so it needs the
+    # slowest legitimate build plus a slow release. macOS Sign alone may take up to 240 minutes.
+    timeoutInMinutes: 300
     pool:
       name: ${{ parameters.VSCODE_POOL_NAME }}
       os: windows
@@ -124,6 +129,7 @@ jobs:
 
       - pwsh: node build/azure-pipelines/common/publish.ts
         env:
+          VSCODE_BUILD_STAGE_MOBILE: ${{ parameters.VSCODE_BUILD_WEB_MOBILE }}
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           PUBLISH_AUTH_TOKENS: "$(PUBLISH_AUTH_TOKENS)"
           RELEASE_TENANT_ID: "$(ESRP_TENANT_ID)"

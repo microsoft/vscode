@@ -18,7 +18,6 @@ export class CopilotAgentStartupConfig {
 		readonly enterpriseHost: string | undefined,
 		readonly systemProxy: boolean,
 		readonly githubMcpServer: boolean,
-		readonly copilotConnectors: boolean,
 		readonly managedSettingsPermissions: IAgentHostManagedSettingsPermissions,
 		readonly localIndexEnabled: boolean,
 		readonly legacyApprovalRestricted = false,
@@ -30,6 +29,8 @@ export class CopilotAgentStartupConfig {
 		/** `chat.agentHost.computerUse.enabled`: built-in plugins can only be registered before any session exists. */
 		readonly computerUse = false,
 		readonly policyHelper: string | undefined = undefined,
+		/** `chat.agentHost.browserUse.enabled`: built-in plugins can only be registered before any session exists. */
+		readonly browserUse = false,
 		/** `chat.copilot.modelRouter.enabled`: routers ask a decision model, which needs the runtime's DECISIONS_API flag. */
 		readonly decisionsApi = false,
 	) { }

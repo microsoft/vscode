@@ -6,7 +6,7 @@
 import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
 import { assertNever } from '../../../../../base/common/assert.js';
 import { RunOnceScheduler, timeout } from '../../../../../base/common/async.js';
-import { encodeBase64 } from '../../../../../base/common/buffer.js';
+import { encodeBase64, encodeHex, VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { arrayEqualsC } from '../../../../../base/common/equals.js';
@@ -17,7 +17,7 @@ import { createMarkdownCommandLink, MarkdownString } from '../../../../../base/c
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { combinedDisposable, Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getMediaMime } from '../../../../../base/common/mime.js';
-import { derived, derivedOpts, IObservable, IReader, observableFromEventOpts, ObservableSet, observableSignal, transaction } from '../../../../../base/common/observable.js';
+import { derived, derivedOpts, IObservable, IReader, observableFromEvent, observableFromEventOpts, ObservableSet, observableSignal, transaction } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import Severity from '../../../../../base/common/severity.js';
 import { StopWatch } from '../../../../../base/common/stopwatch.js';
@@ -34,6 +34,7 @@ import type { LanguageModelToolApprovalClassification, LanguageModelToolInvokedC
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import * as JSONContributionRegistry from '../../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { mcpAccessConfig, McpAccessValue } from '../../../../../platform/mcp/common/mcpManagement.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -53,6 +54,7 @@ import { HookType } from '../../common/promptSyntax/hookTypes.js';
 import { CopilotChatSettingId, CopilotToolId } from '../../common/tools/copilotToolIds.js';
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
 import { TerminalToolId } from '../../common/tools/terminalToolIds.js';
+import { CopilotConnectorToolId } from '../../common/tools/copilotConnectorToolIds.js';
 import { CountTokensCallback, createToolSchemaUri, IBeginToolCallOptions, IExternalPreToolUseHookResult, ILanguageModelToolsService, IPreparedToolInvocation, isToolSet, IToolData, IToolImpl, IToolInvocation, IToolInvokedEvent, IToolResult, IToolResultInputOutputDetails, IToolSet, SpecedToolAliases, stringifyPromptTsxPart, ToolAndToolSetEnablementMap, ToolDataSource, ToolInvocationPresentation, toolMatchesModel, ToolSet, ToolSetForModel, VSCodeToolReference } from '../../common/tools/languageModelToolsService.js';
 import { IToolResultCompressor } from '../../common/tools/toolResultCompressor.js';
 import { getToolConfirmationAlert } from '../accessibility/chatAccessibilityProvider.js';
@@ -90,8 +92,11 @@ const toolIdsThatCannotBeAutoApproved = new Set([
 	'vscode_get_modified_files_confirmation',
 ]);
 
+// Always require confirmation, even when the session or the agent host auto-approves tool calls.
+// A connector suggestion is a choice that only the user can make, so it is never approved on their behalf.
 const toolIdsThatAlwaysRequireConfirmation: ReadonlySet<string> = new Set([
 	TerminalToolId.CreateAndRunTask,
+	CopilotConnectorToolId.Suggest,
 ]);
 
 // Fetch uses two tools: the model-facing 'copilot_fetchWebPage' and the internal
@@ -140,12 +145,13 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	private readonly _callsByRequestId = new Map<string, ITrackedCall[]>();
 
 	/** Pending tool calls in the streaming phase, keyed by toolCallId */
-	private readonly _pendingToolCalls = new Map<string, { readonly invocation: ChatToolInvocation; readonly toolSessionResource: URI | undefined }>();
+	private readonly _pendingToolCalls = new Map<string, { readonly invocation: ChatToolInvocation; readonly toolSessionResource: URI | undefined; readonly sessionResource: URI | undefined }>();
 
 	/** Deduplicates _checkGlobalAutoApprove calls within this window */
 	private _pendingGlobalAutoApproveCheck: Promise<boolean> | undefined;
 
 	private readonly _isAgentModeEnabled: IObservable<boolean>;
+	private readonly _isMcpDisabledByPolicy: IObservable<boolean>;
 
 	constructor(
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -168,6 +174,10 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		super();
 
 		this._isAgentModeEnabled = observableConfigValue(ChatConfiguration.AgentEnabled, true, this._configurationService);
+		this._isMcpDisabledByPolicy = observableFromEvent(this,
+			Event.filter(this._configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(mcpAccessConfig)),
+			() => this._configurationService.inspect<string>(mcpAccessConfig).policyValue === McpAccessValue.None)
+			.recomputeInitiallyAndOnChange(this._store);
 
 		this._register(this._contextKeyService.onDidChangeContext(e => {
 			if (e.affectsSome(this._toolContextKeys)) {
@@ -177,7 +187,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		}));
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ChatConfiguration.ExtensionToolsEnabled) || e.affectsConfiguration(ChatConfiguration.AgentEnabled) || e.affectsConfiguration(CopilotChatSettingId.Gpt55ReadFileToolEnabled)) {
+			if (e.affectsConfiguration(ChatConfiguration.ExtensionToolsEnabled) || e.affectsConfiguration(ChatConfiguration.AgentEnabled) || e.affectsConfiguration(CopilotChatSettingId.Gpt55ReadFileToolEnabled) || e.affectsConfiguration(mcpAccessConfig)) {
 				this._onDidChangeToolsScheduler.schedule();
 			}
 		}));
@@ -254,12 +264,16 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return true;
 	}
 
-	/**
-	 * Returns if the given tool or toolset is permitted in the current context.
-	 * When agent mode is enabled, all tools are permitted (no restriction)
-	 * When agent mode is disabled only a subset of read-only tools are permitted in agentic-loop contexts.
-	 */
+	private isAllowedByPolicy(toolOrToolSet: IToolData | IToolSet, reader?: IReader): boolean {
+		return toolOrToolSet.source.type !== 'extension' || !this._isMcpDisabledByPolicy.read(reader);
+	}
+
+	/** Applies enterprise policy and restricts agentic-loop tools to a read-only subset when agent mode is disabled. */
 	private isPermitted(toolOrToolSet: IToolData | ToolSet, reader?: IReader): boolean {
+		if (!this.isAllowedByPolicy(toolOrToolSet, reader)) {
+			return false;
+		}
+
 		const agentModeEnabled = this._isAgentModeEnabled.read(reader);
 		if (agentModeEnabled !== false) {
 			return true;
@@ -491,15 +505,30 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return undefined;
 	}
 
-	private _validateToolSession(toolData: IToolData | undefined, toolSessionResource: URI | undefined): void {
+	private _validateToolAccess(toolData: IToolData | undefined, toolSessionResource: URI | undefined, dto?: IToolInvocation): void {
 		if (toolData?.sessionResource && !isEqual(toolData.sessionResource, toolSessionResource)) {
 			throw new Error(localize('toolSessionMismatch', "Tool \"{0}\" is not available in this session.", toolData.id));
+		}
+
+		if (toolData && !this.isAllowedByPolicy(toolData)) {
+			const reason = localize('extensionToolDisabledByPolicy', "Tool \"{0}\" is disabled because your organization has disabled MCP and third-party extension tools.", toolData.id);
+			if (dto) {
+				const key = this._pendingToolCalls.has(dto.callId) ? dto.callId : dto.chatStreamToolCallId;
+				const pending = key !== undefined ? this._pendingToolCalls.get(key) : undefined;
+				if (key !== undefined && pending && pending.invocation.toolId === dto.toolId
+					&& isEqual(pending.toolSessionResource, dto.toolSessionResource)
+					&& isEqual(pending.sessionResource, dto.context?.sessionResource)) {
+					this._pendingToolCalls.delete(key);
+					pending.invocation.cancelFromStreaming({ type: ToolConfirmKind.Denied }, reason);
+				}
+			}
+			throw new Error(reason);
 		}
 	}
 
 	async invokeTool(dto: IToolInvocation, countTokens: CountTokensCallback, token: CancellationToken): Promise<IToolResult> {
 		const toolData = this._tools.get(dto.toolId)?.data;
-		this._validateToolSession(toolData, dto.toolSessionResource);
+		this._validateToolAccess(toolData, dto.toolSessionResource, dto);
 		this._logService.trace(`[LanguageModelToolsService#invokeTool] Invoking tool ${dto.toolId} with parameters ${JSON.stringify(dto.parameters)}`);
 		let model: IChatModel | undefined;
 		let request: IChatRequestModel | undefined;
@@ -576,7 +605,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 		let tool = this._tools.get(dto.toolId);
 		try {
-			this._validateToolSession(tool?.data, dto.toolSessionResource);
+			this._validateToolAccess(tool?.data, dto.toolSessionResource, dto);
 
 			// Fire the event to notify listeners that a tool is being invoked
 			this._onDidInvokeTool.fire({
@@ -591,14 +620,14 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			if (!tool) {
 				throw new Error(`Tool ${dto.toolId} was not contributed`);
 			}
-			this._validateToolSession(tool.data, dto.toolSessionResource);
+			this._validateToolAccess(tool.data, dto.toolSessionResource, dto);
 
 			if (!tool.impl) {
 				await this._extensionService.activateByEvent(`onLanguageModelTool:${dto.toolId}`);
 
 				// Extension should activate and register the tool implementation
 				tool = this._tools.get(dto.toolId);
-				this._validateToolSession(tool?.data, dto.toolSessionResource);
+				this._validateToolAccess(tool?.data, dto.toolSessionResource, dto);
 				if (!tool?.impl) {
 					throw new Error(`Tool ${dto.toolId} does not have an implementation registered.`);
 				}
@@ -680,7 +709,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				// suppresses its own confirmation under Autopilot and never reaches it. The tool
 				// is not run, and an info note explains why.
 				if (riskSkipExplanation) {
-					this._logToolApprovalTelemetry(tool, dto, { type: ToolConfirmKind.Skipped, source: 'riskAssessment' });
+					await this._logToolApprovalTelemetry(tool, dto, { type: ToolConfirmKind.Skipped, source: 'riskAssessment' });
 					// Terminal and edit tools hide their invocation part once complete, so show the
 					// reason as a separate info note.
 					this._chatService.appendProgress(request, {
@@ -700,7 +729,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 						this.playAccessibilitySignal([toolInvocation], dto.context?.sessionResource);
 					}
 					const userConfirmed = await IChatToolInvocation.awaitConfirmation(toolInvocation, token);
-					this._logToolApprovalTelemetry(tool, dto, userConfirmed);
+					await this._logToolApprovalTelemetry(tool, dto, userConfirmed);
 					if (userConfirmed.type === ToolConfirmKind.Denied) {
 						throw new CancellationError();
 					}
@@ -722,7 +751,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 						dto.toolSpecificData = undefined;
 					}
 				} else {
-					this._logToolApprovalTelemetry(tool, dto, autoConfirmed ?? { type: ToolConfirmKind.ConfirmationNotNeeded });
+					await this._logToolApprovalTelemetry(tool, dto, autoConfirmed ?? { type: ToolConfirmKind.ConfirmationNotNeeded });
 				}
 			} else {
 				prepareTimeWatch = StopWatch.create(true);
@@ -752,7 +781,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			if (!currentTool) {
 				throw new Error(`Tool ${dto.toolId} was not contributed`);
 			}
-			this._validateToolSession(currentTool.data, dto.toolSessionResource);
+			this._validateToolAccess(currentTool.data, dto.toolSessionResource, dto);
 			if (!currentTool.impl) {
 				throw new Error(`Tool ${dto.toolId} does not have an implementation registered.`);
 			}
@@ -795,7 +824,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				{
 					result: 'success',
 					chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-					toolId: activeTool.data.id,
+					toolId: await this.getTelemetryToolId(activeTool.data),
 					toolExtensionId: activeTool.data.source.type === 'extension' ? activeTool.data.source.extensionId.value : undefined,
 					toolSourceKind: activeTool.data.source.type,
 					prepareTimeMs: prepareTimeWatch?.elapsed(),
@@ -809,7 +838,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				{
 					result,
 					chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-					toolId: activeTool.data.id,
+					toolId: await this.getTelemetryToolId(activeTool.data),
 					toolExtensionId: activeTool.data.source.type === 'extension' ? activeTool.data.source.extensionId.value : undefined,
 					toolSourceKind: activeTool.data.source.type,
 					prepareTimeMs: prepareTimeWatch?.elapsed(),
@@ -845,7 +874,24 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		return this.prepareToolInvocation(tool, dto, forceConfirmationReason, token);
 	}
 
-	private _logToolApprovalTelemetry(tool: IToolEntry, dto: IToolInvocation, reason: ConfirmedReason): void {
+	protected async hashToolId(id: string): Promise<string> {
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+		return `sha256:${encodeHex(VSBuffer.wrap(new Uint8Array(digest)))}`;
+	}
+
+	private async getTelemetryToolId({ id, source }: IToolData): Promise<string> {
+		if (source.type === 'internal') {
+			return id;
+		}
+		try {
+			return await this.hashToolId(id);
+		} catch {
+			this._logService.warn('Unable to hash tool ID for telemetry; reporting a redacted ID.');
+			return 'redacted';
+		}
+	}
+
+	private async _logToolApprovalTelemetry(tool: IToolEntry, dto: IToolInvocation, reason: ConfirmedReason): Promise<void> {
 		const confirmKindNames: Record<ToolConfirmKind, string> = {
 			[ToolConfirmKind.Denied]: 'denied',
 			[ToolConfirmKind.ConfirmationNotNeeded]: 'confirmationNotNeeded',
@@ -873,7 +919,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				sandboxWrapped: terminalData?.commandLine.isSandboxWrapped,
 				requestUnsandboxedExecution: terminalData?.requestUnsandboxedExecution,
 				chatSessionId: dto.context?.sessionResource ? chatSessionResourceToId(dto.context.sessionResource) : undefined,
-				toolId: tool.data.id,
+				toolId: await this.getTelemetryToolId(tool.data),
 				toolExtensionId: tool.data.source.type === 'extension' ? tool.data.source.extensionId.value : undefined,
 				toolSourceKind: tool.data.source.type,
 			});
@@ -1138,7 +1184,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		if (!toolEntry) {
 			return undefined;
 		}
-		this._validateToolSession(toolEntry.data, options.toolSessionResource);
+		this._validateToolAccess(toolEntry.data, options.toolSessionResource);
 
 		// Don't create a streaming invocation for tools that don't implement handleToolStream.
 		// These tools will have their invocation created directly in invokeToolInternal.
@@ -1157,7 +1203,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		});
 
 		// Track the pending tool call
-		this._pendingToolCalls.set(options.toolCallId, { invocation, toolSessionResource: options.toolSessionResource });
+		this._pendingToolCalls.set(options.toolCallId, { invocation, toolSessionResource: options.toolSessionResource, sessionResource: options.sessionResource });
 
 		// If we have a session, append the invocation to the chat as progress
 		if (options.sessionResource) {
@@ -1206,7 +1252,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 		const { invocation, toolSessionResource } = pendingToolCall;
 		const toolEntry = this._tools.get(invocation.toolId);
-		this._validateToolSession(toolEntry?.data, toolSessionResource);
+		this._validateToolAccess(toolEntry?.data, toolSessionResource);
 
 		// Update the partial input on the invocation
 		invocation.updatePartialInput(partialInput);
@@ -1381,6 +1427,11 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		const fullReferenceName = this.getEligibleForAutoApprovalSpecialCase(toolData) ?? getToolFullReferenceName(toolData);
 		if (toolData.id === 'copilot_fetchWebPage') {
 			// Special case, this fetch will call an internal tool 'vscode_fetchWebPage_internal'
+			return true;
+		}
+		if (toolData.id === CopilotConnectorToolId.Suggest) {
+			// Connecting needs the user's own choice on the card and is never auto-approved, so restricting
+			// auto-approval would only add a generic prompt to the calls that show no card.
 			return true;
 		}
 		if (toolIdsThatCannotBeAutoApproved.has(toolData.id)) {
@@ -1651,15 +1702,16 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 
 	/**
 	 * Create a map that contains all tools and toolsets with their enablement state.
-	 * @param fullReferenceNames A list of tool or toolset by their full reference names that are enabled.
+	 * @param fullReferenceNames Enabled tool or toolset full reference names, or `['*']` to enable all available tools.
 	 * @returns A map of tool or toolset instances to their enablement state.
 	 */
 	toToolAndToolSetEnablementMap(fullReferenceNames: readonly string[], model: ILanguageModelChatMetadata | undefined): ToolAndToolSetEnablementMap {
 		const toolOrToolSetNames = new Set(fullReferenceNames);
+		const enableAll = toolOrToolSetNames.has('*');
 		const result = new Map<IToolSet | IToolData, boolean>();
 		for (const [tool, fullReferenceName] of this.toolsWithFullReferenceName.get()) {
 			if (isToolSet(tool)) {
-				const enabled = toolOrToolSetNames.has(fullReferenceName) || Iterable.some(this.getToolSetAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name));
+				const enabled = enableAll || toolOrToolSetNames.has(fullReferenceName) || Iterable.some(this.getToolSetAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name));
 				const scoped = model ? new ToolSetForModel(tool, model) : tool;
 				result.set(scoped, enabled);
 				if (enabled) {
@@ -1673,7 +1725,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				}
 
 				if (!result.has(tool)) { // already set via an enabled toolset
-					const enabled = toolOrToolSetNames.has(fullReferenceName)
+					const enabled = enableAll || toolOrToolSetNames.has(fullReferenceName)
 						|| Iterable.some(this.getToolAliases(tool, fullReferenceName), name => toolOrToolSetNames.has(name))
 						|| !!tool.legacyToolReferenceFullNames?.some(toolFullName => {
 							// enable tool if just the legacy tool set name is present
@@ -1799,6 +1851,10 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		referenceName = this.getSpecedToolSetName(referenceName);
 
 		const result = new class extends ToolSet implements IDisposable {
+			override getTools(reader?: IReader): Iterable<IToolData> {
+				return Iterable.filter(super.getTools(reader), tool => that.isAllowedByPolicy(tool, reader));
+			}
+
 			dispose(): void {
 				if (that._toolSets.has(result)) {
 					this._tools.clear();
@@ -1824,7 +1880,7 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 		for (const toolSet of this.toolSets.read(reader)) {
 			if (toolSet.source.type !== 'user') {
 				result.push([toolSet, getToolSetFullReferenceName(toolSet)]);
-				for (const tool of toolSet.getTools()) {
+				for (const tool of toolSet.getTools(reader)) {
 					result.push([tool, getToolFullReferenceName(tool, toolSet)]);
 					coveredByToolSets.add(tool);
 				}
@@ -1922,16 +1978,19 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 	}
 
 	getFullReferenceName(tool: IToolData | IToolSet, toolSet?: IToolSet): string {
+		return this.createFullReferenceNameResolver()(tool, toolSet);
+	}
+
+	createFullReferenceNameResolver(): (tool: IToolData | IToolSet, toolSet?: IToolSet) => string {
+		const fullReferenceNames = new Map<IToolData | IToolSet, string>();
 		for (const [item, toolFullReferenceName] of this.toolsWithFullReferenceName.get()) {
-			if (item === tool) {
-				return toolFullReferenceName;
+			// A tool in several tool sets is named after the first one.
+			if (!fullReferenceNames.has(item)) {
+				fullReferenceNames.set(item, toolFullReferenceName);
 			}
 		}
 
-		if (isToolSet(tool)) {
-			return getToolSetFullReferenceName(tool);
-		}
-		return getToolFullReferenceName(tool, toolSet);
+		return (tool, toolSet) => fullReferenceNames.get(tool) ?? (isToolSet(tool) ? getToolSetFullReferenceName(tool) : getToolFullReferenceName(tool, toolSet));
 	}
 
 	getFullReferenceNameMap(): Map<IToolData | IToolSet, string> {
