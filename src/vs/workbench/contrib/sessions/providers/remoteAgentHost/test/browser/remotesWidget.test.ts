@@ -1784,8 +1784,12 @@ suite('RemotesWidget', () => {
 		row.classList.remove('selected');
 		widget.setGrouping('status');
 		const groupBackgrounds = [...parent.querySelectorAll<HTMLElement>('.remotes-group-row')].map(row => dom.getWindow(row).getComputedStyle(row).backgroundColor);
-		assert.deepStrictEqual({ idle, selected, groupBackgrounds, oddGroup: !!parent.querySelector('.monaco-list-row[data-parity="odd"] .remotes-group-row') }, {
-			idle: 'rgb(40, 50, 60)', selected: 'rgba(0, 0, 0, 0)', groupBackgrounds: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], oddGroup: true,
+		const oddGroup = parent.querySelector<HTMLElement>('.monaco-list-row[data-parity="odd"] .remotes-group-row')!;
+		// The list keeps a focused row after keyboard focus leaves the table.
+		oddGroup.closest('.monaco-list-row')!.classList.add('focused');
+		const focusedGroupBackground = dom.getWindow(oddGroup).getComputedStyle(oddGroup).backgroundColor;
+		assert.deepStrictEqual({ idle, selected, groupBackgrounds, focusedGroupBackground }, {
+			idle: 'rgb(40, 50, 60)', selected: 'rgba(0, 0, 0, 0)', groupBackgrounds: ['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'], focusedGroupBackground: 'rgba(0, 0, 0, 0)',
 		});
 	});
 

@@ -417,8 +417,11 @@
 	cursor: default;
 }
 
-/* Group headings and empty states are not data rows, so they skip the default odd-row stripe. */
-.remotes-widget .monaco-table .monaco-list .monaco-list-row[data-parity=odd] .monaco-table-tr.monaco-table-tr:is(.remotes-group-row, .remotes-empty-row) {
+/*
+ * Group headings and empty states are not data rows, so they skip the default odd-row stripe. The states mirror the
+ * table's stripe rules, including a focused row in an unfocused list, and the repeated class keeps this rule ahead of them.
+ */
+.remotes-widget .monaco-table .monaco-list .monaco-list-row[data-parity=odd]:not(.selected):not(:hover) .monaco-table-tr.monaco-table-tr:is(.remotes-group-row, .remotes-empty-row) {
 	background-color: transparent;
 }
 
