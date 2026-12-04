@@ -16,10 +16,10 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { FocusMode } from '../../../../../platform/native/common/native.js';
 import { IChatWidget, IChatWidgetService } from '../../browser/chat.js';
 import { ChatWindowNotifier } from '../../browser/chatWindowNotifier.js';
-import { IChatQuestionCarousel, IChatResponseErrorDetails, IChatService } from '../../common/chatService/chatService.js';
+import { IChatQuestionCarousel, IChatResponseErrorDetails, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, ChatNotificationMode } from '../../common/constants.js';
 import { setChatNotificationResource } from '../../common/chatNotification.js';
-import { IChatModel, IChatPendingRequest, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
+import { IChatModel, IChatPendingRequest, IChatProgressResponseContent, IChatRequestModel, IChatRequestNeedsInputInfo, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
 import { IChatAgentResult } from '../../common/participants/chatAgents.js';
 import { IHostService, IToastOptions, IToastResult } from '../../../../services/host/browser/host.js';
 
@@ -61,7 +61,7 @@ class TestChatWidgetService extends mock<IChatWidgetService>() {
 	}
 }
 
-function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean; parts?: IChatQuestionCarousel[] } = {}): {
+function createModel(store: Pick<DisposableStore, 'add'>, id: string, options: { requestInProgress?: boolean; hasRequest?: boolean; parts?: IChatProgressResponseContent[] } = {}): {
 	model: IChatModel;
 	requestInProgress: ReturnType<typeof observableValue<boolean>>;
 	requestNeedsInput: ReturnType<typeof observableValue<IChatRequestNeedsInputInfo | undefined>>;
@@ -247,7 +247,10 @@ suite('ChatWindowNotifier', () => {
 		const asked = createModel(store, 'asked', { parts: [carousel()] });
 		const answered = createModel(store, 'answered', { parts: [carousel(true)] });
 		const mixed = createModel(store, 'mixed', { parts: [carousel(true), carousel()] });
-		const hosts = [asked, answered, mixed].map(({ model, requestNeedsInput, requestInProgress }) => {
+		const toolApproval = { kind: 'toolInvocation', state: observableValue('state', { type: IChatToolInvocation.StateKind.WaitingForConfirmation }) } as unknown as IChatToolInvocation;
+		const withTool = createModel(store, 'tool', { parts: [carousel(true), toolApproval] });
+		const withPlan = createModel(store, 'plan', { parts: [carousel(true), { kind: 'planReview', isUsed: false } as unknown as IChatProgressResponseContent] });
+		const hosts = [asked, answered, mixed, withTool, withPlan].map(({ model, requestNeedsInput, requestInProgress }) => {
 			const host = createNotifier(model);
 			requestNeedsInput.set({ title: model.title }, undefined);
 			requestInProgress.set(false, undefined);
@@ -259,6 +262,8 @@ suite('ChatWindowNotifier', () => {
 			['chat-session:test:/asked:needsInput'],
 			[],
 			['chat-session:test:/mixed:needsInput'],
+			['chat-session:test:/tool:needsInput'],
+			['chat-session:test:/plan:needsInput'],
 		]);
 	});
 });

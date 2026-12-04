@@ -15,9 +15,9 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { FocusMode } from '../../../../platform/native/common/native.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IHostService } from '../../../services/host/browser/host.js';
-import { IChatModel, IChatRequestNeedsInputInfo } from '../common/model/chatModel.js';
+import { IChatModel, IChatProgressResponseContent, IChatRequestNeedsInputInfo } from '../common/model/chatModel.js';
 import { observeChatModelIsIdle } from '../common/model/chatModelIdle.js';
-import { IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
+import { ElicitationState, IChatService, IChatToolInvocation, ToolConfirmKind } from '../common/chatService/chatService.js';
 import { migrateLegacyTerminalToolSpecificData } from '../common/chat.js';
 import { ChatNotificationKind, getChatNotificationDedupeKey, getChatNotificationResource } from '../common/chatNotification.js';
 import { ChatConfiguration, ChatNotificationMode } from '../common/constants.js';
@@ -293,7 +293,7 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 	/** Whether the only input pending is questions the assistant answers itself, so the user isn't needed. */
 	private _isAnsweredByAssistant(sessionResource: URI): boolean {
-		const pending = this._chatService.getSession(sessionResource)?.lastRequest?.response?.response.value.filter(part => part.kind === 'questionCarousel' && !part.isUsed) ?? [];
+		const pending = this._chatService.getSession(sessionResource)?.lastRequest?.response?.response.value.filter(isPendingConfirmation) ?? [];
 		return pending.length > 0 && pending.every(part => part.kind === 'questionCarousel' && part.assistantAnswers);
 	}
 
@@ -303,5 +303,25 @@ export class ChatWindowNotifier extends Disposable implements IWorkbenchContribu
 
 	private _clearNotification(sessionResource: URI): void {
 		this._activeNotifications.deleteAndDispose(sessionResource);
+	}
+}
+
+/** Whether a response part waits on the user, as the response model counts its pending confirmations. */
+function isPendingConfirmation(part: IChatProgressResponseContent): boolean {
+	switch (part.kind) {
+		case 'toolInvocation': {
+			const state = part.state.get().type;
+			return state === IChatToolInvocation.StateKind.WaitingForConfirmation
+				|| state === IChatToolInvocation.StateKind.WaitingForPostApproval
+				|| state === IChatToolInvocation.StateKind.WaitingForAuthentication;
+		}
+		case 'elicitation2':
+			return part.state.get() === ElicitationState.Pending;
+		case 'confirmation':
+		case 'questionCarousel':
+		case 'planReview':
+			return !part.isUsed;
+		default:
+			return false;
 	}
 }
