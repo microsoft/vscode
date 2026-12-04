@@ -19,7 +19,7 @@ import { IEditorService } from '../../../../../workbench/services/editor/common/
 import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../browser/automationsEditorInput.js';
 import '../../../sessions/browser/views/sessionsViewActions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -69,10 +69,10 @@ suite('Automations Contribution', () => {
 			{ id: 'chat.automations.cloud.enabled', default: true, scope: ConfigurationScope.MACHINE, tags: ['preview', 'onExP'], experiment: { mode: 'auto' } });
 	});
 
-	test('GitHub environment Automation opt-in defaults off with automatic config treatment', () => {
+	test('GitHub environment Automation opt-in defaults off with automatic config treatment and mirrors only to the local host', () => {
 		const property = configurationRegistry.getConfigurationProperties()['chat.automations.githubEnvironments.enabled'];
-		assert.deepStrictEqual(property && { default: property.default, scope: property.scope, tags: property.tags, experiment: property.experiment },
-			{ default: false, scope: ConfigurationScope.MACHINE, tags: ['experimental', 'onExP'], experiment: { mode: 'auto' } });
+		assert.deepStrictEqual(property && { default: property.default, scope: property.scope, tags: property.tags, experiment: property.experiment, agentHost: property.agentHost },
+			{ default: false, scope: ConfigurationScope.MACHINE, tags: ['experimental', 'onExP'], experiment: { mode: 'auto' }, agentHost: { key: 'githubEnvironmentAutomationsEnabled', scope: AgentHostConfigurationSyncScope.Local } });
 	});
 
 	suite('Run Automation', () => {

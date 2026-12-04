@@ -5,8 +5,8 @@
 
 import { observableFromPromise } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../../../../../platform/agentHost/common/automationConfig.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../../../../../platform/agentHost/common/automationConfig.js';
+import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
@@ -40,9 +40,10 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.MACHINE,
-			description: localize('chat.automations.githubEnvironments.enabled', "Enables managing automations on computers shared through GitHub Environments when the host advertises compatible Automation support. Requires Automations to be enabled. This setting does not grant execution credentials or stop schedules already running on the host when disabled."),
+			description: localize('chat.automations.githubEnvironments.enabled', "Enables managing automations on computers shared through GitHub Environments when the host advertises compatible Automation support. On a computer that shares its Agent Host, this setting also controls whether clients connected through GitHub Environments may manage automations there. Requires Automations to be enabled. This setting does not grant execution credentials or stop schedules already running on the host when disabled."),
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
+			agentHost: { key: AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY, scope: AgentHostConfigurationSyncScope.Local },
 		},
 		[CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING]: {
 			type: 'boolean',

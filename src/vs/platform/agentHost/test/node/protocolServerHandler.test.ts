@@ -122,6 +122,7 @@ import { AutomationTargetKind, type AutomationState } from '../../common/state/p
 import { AutomationRunOriginKind, AutomationRunStatus } from '../../common/state/protocol/channels-automation-run/state.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey, supportsAgentHostSessionUris } from '../../common/meta/agentHostSessionUrisMeta.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
+import { AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY, automationRootConfigSchema } from '../../common/automationConfig.js';
 import { AgentHostChatOwnershipService, IAgentHostChatOwnershipService, type IChatOwnerResolution } from '../../node/agentHostChatOwnershipService.js';
 import { EmptyOwnershipDatabase, createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestAgentService, getTestAgentServiceComposition, ProxyEnvironmentIsolatedAgentHostProxyResolver } from './agentServiceTestUtils.js';
@@ -599,6 +600,14 @@ function request(id: number, method: string, params?: unknown): ProtocolMessage 
 
 function findNotifications(sent: ProtocolMessage[], method: string): AhpNotification[] {
 	return sent.filter(message => isJsonRpcNotification(message) && message.method === method) as AhpNotification[];
+}
+
+/** Publishes the host's own opt-in for Automations managed from GitHub Environments; `undefined` leaves it unset. */
+function setGitHubEnvironmentAutomations(stateManager: AgentHostStateManager, enabled: boolean | undefined): void {
+	stateManager.rootState.config = {
+		schema: automationRootConfigSchema.toProtocol(),
+		values: enabled === undefined ? {} : { [AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY]: enabled },
+	};
 }
 
 function findResponse(sent: ProtocolMessage[], id: number): ProtocolMessage | undefined {
@@ -2500,6 +2509,7 @@ suite('ProtocolServerHandler', () => {
 	});
 
 	test('scoped relay owners manage Automations within granted directories when runs use host credentials', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
 		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
 		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
 		const granted = join(process.cwd(), 'src');
@@ -2617,20 +2627,96 @@ suite('ProtocolServerHandler', () => {
 				history: supportsAgentHostAutomationHistory(result),
 			};
 		};
+		const scopedHostCredentials = { scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {} } satisfies IProtocolServerConfig;
+		setGitHubEnvironmentAutomations(stateManager, undefined);
+		const hostOptInAbsent = await initialize(scopedHostCredentials);
+		setGitHubEnvironmentAutomations(stateManager, false);
+		const hostOptInOff = await initialize(scopedHostCredentials);
+		const directOptInOff = await initialize(undefined);
+		setGitHubEnvironmentAutomations(stateManager, true);
 		assert.deepStrictEqual({
 			direct: await initialize(undefined),
+			directOptInOff,
 			scopedClientCredentials: await initialize({ scopedRelayCredentials: true, relayRootMeta: {} }),
-			scopedHostCredentials: await initialize({ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {} }),
+			hostOptInAbsent,
+			hostOptInOff,
+			scopedHostCredentials: await initialize(scopedHostCredentials),
 			rootOnlyHostCredentials: await initialize({ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRoots: [process.cwd()] }),
 		}, {
 			direct: { automations: true, autonomous: true, history: true },
+			directOptInOff: { automations: true, autonomous: true, history: true },
 			scopedClientCredentials: { automations: false, autonomous: false, history: false },
+			hostOptInAbsent: { automations: false, autonomous: false, history: false },
+			hostOptInOff: { automations: false, autonomous: false, history: false },
 			scopedHostCredentials: { automations: true, autonomous: true, history: true },
 			rootOnlyHostCredentials: { automations: false, autonomous: false, history: false },
 		});
 	});
 
+	test('a host turning off GitHub Environments Automations denies further relay requests, and relays cannot turn it on', async () => {
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		stateManager.setAutomationCatalogState({
+			entries: [{
+				resource: 'ahp-automation:/granted',
+				definition: { title: 'Daily summary', message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } }, session: { workingDirectories: [URI.file(join(granted, 'vs')).toString()] }, enabled: true, triggers: [] },
+				runs: [], operations: [], createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+			}],
+		});
+		setGitHubEnvironmentAutomations(stateManager, true);
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {}, relayResourceRoots: () => [granted] },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new class extends MockProtocolTransport {
+			override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+				return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+			}
+		}(AgentHostTransportKind.WebSocket, 'relay-owner', false));
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'relay-owner', protocolVersions: [PROTOCOL_VERSION] }));
+		await handler.whenIdle();
+		const run = async (id: number) => {
+			transport.simulateMessage(request(id, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: `run-${id}` }));
+			await handler.whenIdle();
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.message : 'ok';
+		};
+
+		const enabled = await run(10);
+		setGitHubEnvironmentAutomations(stateManager, false);
+		const disabled = await run(11);
+		transport.simulateMessage(notification('dispatchAction', {
+			channel: ROOT_STATE_URI, clientSeq: 1,
+			action: { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY]: true } },
+		}));
+		await handler.whenIdle();
+		const disabledAfterRelayWrite = await run(12);
+		setGitHubEnvironmentAutomations(stateManager, true);
+		const reenabled = await run(13);
+
+		assert.deepStrictEqual({
+			enabled, disabled, disabledAfterRelayWrite, reenabled,
+			relayConfigWrites: agentService.handledActions.filter(action => action.type === ActionType.RootConfigChanged).length,
+			runs: agentService.automationRunRequests.length,
+		}, {
+			enabled: 'ok',
+			disabled: 'Automations from GitHub Environments are not enabled on this host',
+			disabledAfterRelayWrite: 'Automations from GitHub Environments are not enabled on this host',
+			reenabled: 'ok',
+			relayConfigWrites: 0,
+			runs: 2,
+		});
+	});
+
 	test('scoped relays reject Automation changes that leave the grants or use client credentials', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
 		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
 		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
 		const granted = join(process.cwd(), 'src');
@@ -2690,6 +2776,7 @@ suite('ProtocolServerHandler', () => {
 	});
 
 	test('scoped relays authorize every Automation route and keep Automation configuration host-native', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
 		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {}, targets: { previousSession: {} } };
 		const granted = join(process.cwd(), 'src');
 		const inside = URI.file(join(granted, 'vs')).toString();
@@ -2783,6 +2870,7 @@ suite('ProtocolServerHandler', () => {
 	});
 
 	test('scoped relay Automation runs and deletions recheck relay authorization after grant checks', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
 		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
 		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
 		const granted = join(process.cwd(), 'src');

@@ -55,6 +55,7 @@ import { AGENT_HOST_CREATE_SESSION_IMPORT_CHUNK_CHARS, AGENT_HOST_CREATE_SESSION
 import { AgentHostAutomationHistoryCapabilityMetaKey, AgentHostAutomationHistoryDeletionStateCapabilityMetaKey, AgentHostAutomationHistoryReceiptsCapabilityMetaKey, AgentHostAutonomousAutomationsCapabilityMetaKey, AgentHostScheduledChatExistingConversationCapabilityMetaKey, getAgentHostScheduledChat } from '../common/meta/agentHostAutomationsMeta.js';
 import { requestsAgentHostMultipleChatProviders } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { ChatProvidersConfigKey } from '../common/agentHostChatProviders.js';
+import { AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../common/automationConfig.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, readClientConnectionKind, readClientDevDeviceId, readClientMachineId, readClientTelemetryLevel, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
 import { AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentModelInfo, type IAgentSessionMetadata, type IMcpNotification } from '../common/agent.js';
 import type { IAgentHostAuthenticationScope, IAgentHostCredentialPrincipal, IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
@@ -3704,9 +3705,17 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return check;
 	}
 
-	/** Whether this connection may manage Automations; scoped relays need host-owned execution credentials. */
+	/**
+	 * Whether this connection may manage Automations. Scoped relays need host-owned execution credentials and this
+	 * machine's own opt-in; the opt-in is read on every check so turning it off denies further relay requests.
+	 */
 	private _supportsAutomations(passive: boolean | undefined): boolean {
-		return !passive && !this._config.relayRoots && (!this._config.scopedRelayCredentials || this._config.relayAutomationsUseHostCredentials === true);
+		return !passive && !this._config.relayRoots && (!this._config.scopedRelayCredentials
+			|| (this._config.relayAutomationsUseHostCredentials === true && this._isGitHubEnvironmentAutomationsEnabled()));
+	}
+
+	private _isGitHubEnvironmentAutomationsEnabled(): boolean {
+		return this._stateManager.rootState.config?.values[AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY] === true;
 	}
 
 	/** Scoped relays may only create new sessions, so they are not offered previous-session targets. */
@@ -3724,7 +3733,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return;
 		}
 		if (!this._supportsAutomations(client.transport.relayPassive)) {
-			throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Automations do not support client-owned credentials');
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, this._config.relayAutomationsUseHostCredentials === true && !this._isGitHubEnvironmentAutomationsEnabled()
+				? 'Automations from GitHub Environments are not enabled on this host'
+				: 'Automations do not support client-owned credentials');
 		}
 		if (client.transport.relayAuthentication?.authenticated !== true || !client.transport.relayAuthentication.owner) {
 			throw new ProtocolError(AHP_AUTH_REQUIRED, 'Automations require a validated relay owner');
