@@ -7750,9 +7750,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				})).sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range) || a.id.localeCompare(b.id)),
 			};
 		};
+		// The model that a draft with a model that was not chosen keeps: the one the channel holds, or the one a chat
+		// with history is meant to run on, when the input shows another in its place until that model is offered again.
+		const keptModel = (state: IChatModelInputState | undefined): ModelSelection | undefined => {
+			if (draftState.remoteModel) {
+				return draftState.remoteModel;
+			}
+			const intended = inputModel.intendedModel;
+			return intended && intended.modelId !== state?.selectedModel?.identifier && chatModel.getRequests().length
+				? this._createModelSelection(intended.modelId, intended.configuration)
+				: undefined;
+		};
 		let initialDraft = hasLocalDraft ? this._inputStateToDraft(sessionResource, initialInputState) : undefined;
-		if (initialDraft && draftState.remoteModel && !isInConversationModelChoice(initialInputState?.selectedModelReason)) {
-			initialDraft = { ...initialDraft, model: draftState.remoteModel };
+		const initialModel = initialDraft && !isInConversationModelChoice(initialInputState?.selectedModelReason) ? keptModel(initialInputState) : undefined;
+		if (initialDraft && initialModel) {
+			initialDraft = { ...initialDraft, model: initialModel };
 		}
 		let syncedInputState = !hasLocalDraft || equals(draftState.synced, initialDraft)
 			? inputModel.state.get()
@@ -7770,9 +7782,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			let draft = this._inputStateToDraft(sessionResource, state);
 			syncedInputState = state;
 			const chosen = isInConversationModelChoice(state?.selectedModelReason);
-			// Don't overwrite the channel's model with one we only fell back to.
-			if (draft && draftState.remoteModel && !chosen) {
-				draft = { ...draft, model: draftState.remoteModel };
+			// Don't overwrite the channel's model, or the one the chat is meant to run on, with one we only fell back to.
+			const model = draft && !chosen ? keptModel(state) : undefined;
+			if (draft && model) {
+				draft = { ...draft, model };
 			}
 			if (!draftState.shouldPublish(draft, chosen)) {
 				return;
@@ -7857,6 +7870,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (state.selectedModel) {
 			partialState.selectedModel = state.selectedModel;
 			partialState.modelConfiguration = state.modelConfiguration;
+		} else {
+			// The draft names a model that is not offered for now. When it is the model the chat is meant to run on, the
+			// input is told so, and keeps waiting for it: told nothing, it takes the model it shows meanwhile for the draft's.
+			const intended = inputModel.intendedModel;
+			if (intended?.model && intended.modelId === this._toLanguageModelId(sessionResource, draft.model?.id)) {
+				partialState.selectedModel = intended.model;
+				partialState.modelConfiguration = intended.configuration;
+			}
 		}
 		inputModel.setState(partialState);
 	}
