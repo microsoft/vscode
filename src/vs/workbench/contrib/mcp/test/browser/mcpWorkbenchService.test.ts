@@ -1892,7 +1892,7 @@ suite('McpWorkbenchService', () => {
 		}, { collectionId: 'mcp.config.ws0', servers: [{ id: legacy.id, gallery: false, version: '1.0.0' }] });
 	});
 
-	test('mcp/serverInstall telemetry preserves gallery names and hashes local names', async () => {
+	test('mcp/serverInstall telemetry preserves gallery names, hashes local names, categorizes errors, and flips install state synchronously', async () => {
 		const { service, galleryService, managementService, openedEditors, telemetryEvents } = await createFixture([]);
 		const gallery = createGallery('io.example/public-server');
 		galleryService.queryItems = [gallery];
@@ -1906,22 +1906,25 @@ suite('McpWorkbenchService', () => {
 		await service.handleURL(installUri);
 		const localCandidate = openedEditors.at(-1)!.mcpServer;
 		managementService.installResult = createLocal(localName);
-		await service.install(localCandidate);
+		const localInstallPromise = service.install(localCandidate);
+		// Local install must enter the Installing state synchronously before telemetry hashing resolves.
+		assert.strictEqual(localCandidate.installState, McpServerInstallState.Installing);
+		await localInstallPromise;
 
 		await service.handleURL(installUri);
 		const failingLocal = openedEditors.at(-1)!.mcpServer;
-		const installStub = sinon.stub(managementService, 'install').rejects(new Error('install failed'));
+		const thrownError = new Error(`Failed to install MCP server: ${localName}`);
+		const installStub = sinon.stub(managementService, 'install').rejects(thrownError);
 		store.add(toDisposable(() => installStub.restore()));
-		await assert.rejects(service.install(failingLocal), Error);
+		await assert.rejects(service.install(failingLocal), /Failed to install MCP server: acme-private-local/);
 
 		const hashedLocal = 'sha256:fbe2d31726a779f7fe959e6bb8f17475fbdb907bcdaded4f75943da67447127a';
-		assert.deepStrictEqual(
-			telemetryEvents.filter(e => e.eventName === 'mcp/serverInstall').map(e => e.data),
-			[
-				{ serverName: gallery.name, source: 'gallery', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
-				{ serverName: hashedLocal, source: 'local', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
-				{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'install failed', hasInputs: false },
-			],
-		);
+		const installEvents = telemetryEvents.filter(e => e.eventName === 'mcp/serverInstall').map(e => e.data);
+		assert.strictEqual(JSON.stringify(installEvents).includes(localName), false);
+		assert.deepStrictEqual(installEvents, [
+			{ serverName: gallery.name, source: 'gallery', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+			{ serverName: hashedLocal, source: 'local', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+			{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'installFailed', hasInputs: false },
+		]);
 	});
 });

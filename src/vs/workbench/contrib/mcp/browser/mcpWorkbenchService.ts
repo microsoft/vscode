@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { createCommandUri, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -16,7 +17,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { FileOperationError, FileOperationResult, IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -53,7 +54,56 @@ import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.
 import { autorun } from '../../../../base/common/observable.js';
 import Severity from '../../../../base/common/severity.js';
 import { ThrottledDelayer } from '../../../../base/common/async.js';
-import { McpGalleryServerUrlError } from '../../../../platform/mcp/common/mcpGalleryService.js';
+import { McpGalleryServerUrlError, UnsupportedMcpGalleryPackageError } from '../../../../platform/mcp/common/mcpGalleryService.js';
+
+function getMcpServerInstallErrorCategory(error: unknown): string {
+	if (isCancellationError(error)) {
+		return 'canceled';
+	}
+	if (error instanceof FileOperationError) {
+		switch (error.fileOperationResult) {
+			case FileOperationResult.FILE_PERMISSION_DENIED: return 'filePermissionDenied';
+			case FileOperationResult.FILE_WRITE_LOCKED: return 'fileReadOnly';
+			case FileOperationResult.FILE_MODIFIED_SINCE: return 'fileModifiedSince';
+			case FileOperationResult.FILE_NOT_FOUND: return 'fileNotFound';
+			default: return 'fileSystemError';
+		}
+	}
+	if (error instanceof McpGalleryServerUrlError) {
+		return 'galleryServerUrlError';
+	}
+	if (error instanceof UnsupportedMcpGalleryPackageError) {
+		return 'unsupportedGalleryPackage';
+	}
+	if (error instanceof TypeError) {
+		return 'typeError';
+	}
+	if (error instanceof Error) {
+		const message = error.message;
+		if (message.startsWith('Failed to parse scanned MCP servers:')) {
+			return 'parseError';
+		}
+		if (message === 'No server package found') {
+			return 'noServerPackage';
+		}
+		if (message === 'Not supported' || message === 'Method not supported.') {
+			return 'notSupported';
+		}
+		if (message.startsWith('Invalid MCP server location')) {
+			return 'invalidLocation';
+		}
+		if (message.startsWith('Failed to install MCP server')) {
+			return 'installFailed';
+		}
+		if (message.startsWith('Unsupported MCP server package registry type:')) {
+			return 'unsupportedPackageRegistry';
+		}
+		if (message.startsWith('ENOPRO:')) {
+			return 'noFileSystemProvider';
+		}
+	}
+	return 'unknown';
+}
 
 interface IMcpServerStateProvider<T> {
 	(mcpWorkbenchServer: McpWorkbenchServer): T;
@@ -885,7 +935,7 @@ export class McpWorkbenchService extends Disposable implements IMcpWorkbenchServ
 
 	private async doInstall(server: McpWorkbenchServer, installTask: () => Promise<IWorkbenchLocalMcpServer>): Promise<IWorkbenchMcpServer> {
 		const source = server.gallery ? 'gallery' : 'local';
-		const serverName = server.gallery ? server.gallery.name : await hashMcpTelemetryValue(server.name);
+		const serverNamePromise = server.gallery ? Promise.resolve(server.gallery.name) : hashMcpTelemetryValue(server.name);
 		// Check for inputs in installable config or if it comes from handleURL with inputs
 		const hasInputs = !!(server.installable?.inputs && server.installable.inputs.length > 0);
 
@@ -912,7 +962,7 @@ export class McpWorkbenchService extends Disposable implements IMcpWorkbenchServ
 
 			// Track successful installation
 			this.telemetryService.publicLog2<McpServerInstallData, McpServerInstallClassification>('mcp/serverInstall', {
-				serverName,
+				serverName: await serverNamePromise,
 				source,
 				scope: result.local?.scope ?? 'unknown',
 				success: true,
@@ -923,11 +973,11 @@ export class McpWorkbenchService extends Disposable implements IMcpWorkbenchServ
 		} catch (error) {
 			// Track failed installation
 			this.telemetryService.publicLog2<McpServerInstallData, McpServerInstallClassification>('mcp/serverInstall', {
-				serverName,
+				serverName: await serverNamePromise,
 				source,
 				scope: 'unknown',
 				success: false,
-				error: error instanceof Error ? error.message : String(error),
+				error: getMcpServerInstallErrorCategory(error),
 				hasInputs
 			});
 
