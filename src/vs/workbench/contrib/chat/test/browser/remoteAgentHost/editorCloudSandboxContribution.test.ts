@@ -11,7 +11,7 @@ import { IDefaultAccount, IEntitlementsData } from '../../../../../../base/commo
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -234,7 +234,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly workspaceFolders?: readonly URI[];
 	readonly repositories?: readonly IGitRepository[];
 	readonly scmRepositories?: readonly IGitRepository[];
-	readonly openRepository?: (root: URI) => Promise<IGitRepository | undefined>;
+	readonly openRepository?: (root: URI, token?: CancellationToken) => Promise<IGitRepository | undefined>;
 	readonly connect?: (options: ICloudSandboxConnectOptions, token: CancellationToken) => Promise<void>;
 	readonly getSessionHistory?: (token: CancellationToken) => Promise<IReplayedTaskHistory>;
 	readonly deleteTask?: (taskId: string, token: CancellationToken) => Promise<void>;
@@ -650,8 +650,8 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	}());
 	instantiationService.stub(IGitService, new class extends mock<IGitService>() {
 		override get repositories() { return options?.openRepository ? [] : state.repositories; }
-		override async openRepository(root: URI) {
-			return options?.openRepository ? options.openRepository(root) : state.repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.rootUri, root));
+		override async openRepository(root: URI, token?: CancellationToken) {
+			return options?.openRepository ? options.openRepository(root, token) : state.repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.rootUri, root));
 		}
 	}());
 	instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
@@ -1345,6 +1345,31 @@ suite('Editor cloud sandbox discovery', () => {
 		}, {
 			connectedAddress: address, network: [], created: 0,
 			connected: [{ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name }],
+		});
+	});
+
+	test('maps task and runtime chats to their sandbox environment as tasks come and go', async () => {
+		const h = createHarness(store, { chatVisible: false });
+		const runtimeResource = URI.from({ scheme: sessionType, path: `/${discovered.sessionId}` });
+		const unknownTask = cloudSandboxTaskResource('unknown-task');
+		const lookup = () => [resource, runtimeResource, unknownTask].map(candidate => h.contribution.getChatEnvironmentId(candidate, undefined));
+		const taskEnvironment = derived(reader => h.contribution.getChatEnvironmentId(resource, reader));
+		const observed: (string | undefined)[] = [];
+		store.add(autorun(reader => { observed.push(taskEnvironment.read(reader)); }));
+
+		const before = lookup();
+		await h.setChatVisible(true);
+		await h.contribution.connect({ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name });
+		const listed = lookup();
+		h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [discovered.taskId] };
+		await h.refresh();
+		const removed = lookup();
+
+		assert.deepStrictEqual({ before, listed, removed, observed }, {
+			before: [undefined, undefined, undefined],
+			listed: [discovered.environmentId, discovered.environmentId, undefined],
+			removed: [undefined, discovered.environmentId, undefined],
+			observed: [undefined, discovered.environmentId, undefined],
 		});
 	});
 
@@ -3275,6 +3300,28 @@ suite('Editor cloud sandbox discovery', () => {
 			snapshots.push(h.items().map(item => item.resource.path));
 		}
 		assert.deepStrictEqual(snapshots, [[], [], ['/original-task'], []]);
+	});
+
+	test('cancels queued per-folder repository lookups once SCM registers the repository containing them', async () => {
+		const folders = [workspaceFolder, URI.joinPath(workspaceFolder, 'src'), URI.joinPath(workspaceFolder, 'test')];
+		const lookups: { readonly root: string; readonly token: CancellationToken | undefined }[] = [];
+		const h = createHarness(store, {
+			workspaceFolders: folders,
+			repositories: [],
+			scmRepositories: [],
+			openRepository: (root, token) => {
+				lookups.push({ root: root.path, token });
+				return new DeferredPromise<IGitRepository | undefined>().p;
+			},
+		});
+		await h.refresh();
+		h.addRepository(repository(['https://github.com/example/project.git']));
+		assert.deepStrictEqual(lookups.map(({ root, token }) => ({ root, cancelled: token?.isCancellationRequested })), [
+			{ root: '/local/project', cancelled: true },
+			{ root: '/local/project/src', cancelled: true },
+			{ root: '/local/project/test', cancelled: true },
+			{ root: '/local/project', cancelled: false },
+		]);
 	});
 
 	test('a repository lookup completing after a workspace change does not restore unrelated rows', async () => {

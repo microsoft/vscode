@@ -136,10 +136,16 @@
 		padding: 8px 16px 0;
 	}
 
-	.chat-question-message + .chat-question-answers,
-	.chat-question-detailed-message + .chat-question-answers,
 	.chat-question-note + .chat-question-answers {
 		padding-top: 0;
+	}
+
+	.chat-question-carousel-message + :is(.chat-question-message, .chat-question-description, .chat-question-detailed-message, .chat-question-note, .chat-question-answers) {
+		margin: var(--vscode-spacing-size120) var(--vscode-spacing-size160) 0;
+		padding-top: var(--vscode-spacing-size120);
+		padding-right: 0;
+		padding-left: 0;
+		border-top: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 	}
 
 	/* some hackiness to get the focus looking right */
@@ -397,14 +403,64 @@
 /* carousel-level message (e.g. from MCP elicitation) */
 .interactive-session .chat-question-carousel-container .chat-question-carousel-message {
 	padding: 8px 16px 0;
-	font-size: var(--vscode-chat-font-size-body-s);
-	color: var(--vscode-descriptionForeground);
 	flex-shrink: 0;
 	user-select: text;
 	-webkit-user-select: text;
+}
 
-	.rendered-markdown p {
+/* Question text reads like chat text, with spacing tightened to fit the card. Tables come from chat.css. */
+.interactive-session .chat-question-carousel-container :is(.chat-question-carousel-message, .chat-question-message, .chat-question-detailed-message) .rendered-markdown {
+	font-size: var(--vscode-chat-font-size-body-m);
+	line-height: 1.5em;
+	overflow-wrap: break-word;
+
+	p {
 		margin: 0;
+	}
+
+	> p,
+	> ul,
+	> ol,
+	> blockquote,
+	> .rendered-markdown-table-scroll-wrapper {
+		margin: 0 0 var(--vscode-spacing-size80);
+	}
+
+	ul,
+	ol {
+		padding-inline-start: 20px;
+	}
+
+	li {
+		margin: 2px 0;
+	}
+
+	li > p {
+		margin: 0;
+	}
+
+	h1,
+	h2,
+	h3,
+	h4,
+	h5,
+	h6 {
+		margin: 0 0 4px;
+		font-size: var(--vscode-chat-font-size-body-m);
+		font-weight: var(--vscode-fontWeight-semiBold);
+		line-height: 1.5em;
+	}
+
+	strong {
+		font-weight: var(--vscode-fontWeight-semiBold);
+	}
+
+	hr {
+		margin: var(--vscode-spacing-size80) 0;
+	}
+
+	> :last-child {
+		margin-bottom: 0;
 	}
 }
 
@@ -486,7 +542,7 @@
 }
 
 .interactive-session .chat-question-carousel-container.chat-question-carousel-conversation.chat-question-carousel-used {
-	margin: 0 0 var(--vscode-spacing-size160);
+	margin: 0 0 var(--vscode-spacing-size80);
 	max-height: none;
 	overflow: visible;
 	border: none;

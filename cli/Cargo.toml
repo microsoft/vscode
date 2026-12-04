@@ -14,7 +14,6 @@ name = "code"
 [dependencies]
 futures = "0.3.28"
 clap = { version = "4.3.0", features = ["derive", "env"] }
-open = "4.1.0"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 tokio = { version = "1.52", features = ["fs", "io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.8", features = ["compat", "codec"] }
@@ -32,7 +31,6 @@ serde_bytes = "0.11.9"
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 http = "1"
 gethostname = "0.4.3"
-libc = "0.2.144"
 tunnels = { git = "https://github.com/microsoft/dev-tunnels", rev = "b73b0eb774b86a5b519c300f2f41c9072a66f663", default-features = false, features = ["connections"] }
 keyring = { version = "2.0.3", default-features = false, features = ["linux-secret-service-rt-tokio-crypto-openssl", "platform-windows", "platform-macos", "linux-keyutils"] }
 dialoguer = "0.10.4"
@@ -48,10 +46,8 @@ log = "0.4.18"
 const_format = "0.2.31"
 sha2 = "0.10.6"
 base64 = "0.22"
-shell-escape = "0.1.5"
 thiserror = "2"
 cfg-if = "1.0.0"
-pin-project = "1.1.0"
 console = "0.15.7"
 bytes = "1.11.1"
 tar = "0.4.46"
@@ -67,7 +63,12 @@ winresource = "0.1"
 [dev-dependencies]
 regex = { version = "1.8.3", default-features = false, features = ["std", "unicode-perl"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.144"
+
 [target.'cfg(windows)'.dependencies]
+pin-project = "1.1.0"
+shell-escape = "0.1.5"
 winreg = "0.56"
 winapi = "0.3.9"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse"] }

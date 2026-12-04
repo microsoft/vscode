@@ -8,6 +8,7 @@ import { once } from 'events';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { CopilotClient, CopilotRequestHandler, RuntimeConnection, type CopilotSession } from '@microsoft/copilot-sdk';
+import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { join } from '../../../../../base/common/path.js';
 import { isLinux } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -135,7 +136,7 @@ suite('Copilot account context native SDK', () => {
 			}();
 			const discovery: AuthenticateParams = {
 				resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'synthetic-identity-token',
-				accountId,
+				accountId, idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			};
 			const challenged = waitForState(accounts.authentication!.authenticationRequired, requirement => requirement?.resource.resource === copilotEntraResources.get(copilotEntraM365Audience));
 			const discovering = authentication.authenticate(discovery, [provider]);
@@ -148,9 +149,9 @@ suite('Copilot account context native SDK', () => {
 			const context = accounts.requireReady();
 			const setup = await accounts.getSession(context, Promise.resolve(client));
 			const catalog = toCopilotAccountModelCatalog(await setup.rpc.model.list());
-			await assert.rejects(client.rpc.models.list({ selectionId: context.choice.selectionId }), /Selected authentication is no longer available/);
+			await assert.rejects(client.rpc.models.list({ selectionId: context.choice.accountId }), /Selected authentication is no longer available/);
 			// The runtime cannot resolve this account's managed settings yet, so the host applies none to its catalog.
-			await assert.rejects(client.rpc.managedSettings.resolve({ selectionId: context.choice.selectionId, clientName: 'vscode-agent-host' }), /Selected authentication is no longer available/);
+			await assert.rejects(client.rpc.managedSettings.resolve({ selectionId: context.choice.accountId, clientName: 'vscode-agent-host' }), /Selected authentication is no longer available/);
 			const policyRequests: Parameters<CopilotClient['rpc']['managedSettings']['resolve']>[0][] = [];
 			let policyCompletions = 0;
 			const resolvePolicy = client.rpc.managedSettings.resolve;
@@ -176,8 +177,8 @@ suite('Copilot account context native SDK', () => {
 				githubCredentials: CopilotGitHubSessionCredentials.fromClientAuthentication(undefined), accountContext: context,
 			};
 			const activeAccount = async (session: CopilotSession) => {
-				const active = await session.rpc.accounts.get({ query: { kind: 'activeAccount' } });
-				return active.kind === 'activeAccount' ? active.account?.kind : undefined;
+				const active = await session.rpc.accounts.getActive();
+				return active.account?.kind;
 			};
 			const conversation = store.add(await launcher.launch({ ...plan, kind: 'create', model: { id: modelId } }, testRuntime));
 			assert.deepStrictEqual({ requests: policyRequests, completions: policyCompletions }, {
@@ -220,9 +221,9 @@ suite('Copilot account context native SDK', () => {
 				authenticatedRequests: requests.every(request => request.authenticated),
 			}, {
 				opens: ['create:account-conversation', 'resume:account-conversation', 'create:account-draft', 'resume:account-draft', 'create:account-draft'],
-				reopenedAccount: 'loki', reopenedModels: [modelId],
+				reopenedAccount: 'microsoft365Copilot', reopenedModels: [modelId],
 				service: 'm365', setupModels: [modelId], conversationModels: [modelId], resumedModels: [modelId],
-				conversationAccount: 'loki', resumedAccount: 'loki',
+				conversationAccount: 'microsoft365Copilot', resumedAccount: 'microsoft365Copilot',
 				selectedModel: modelId, readToolAvailable: true,
 				policyRequests: Array.from({ length: 4 }, () => ({ clientName: 'vscode-agent-host', workingDirectory: plan.workingDirectory.fsPath })),
 				policyCompletions: 4,
@@ -235,7 +236,7 @@ suite('Copilot account context native SDK', () => {
 			await client.start();
 			const afterRestart = store.add(await launcher.launch({ ...plan, kind: 'resume', fallback: { model: { id: modelId } }, client: sessionClient(client) }, testRuntime));
 			// The reopened conversation is not replaced; signing it in opens the restarted runtime's setup session.
-			assert.deepStrictEqual({ opened: opens.slice(-2), account: await activeAccount(afterRestart.session), sourceUnchanged: accounts.requireReady() === context }, { opened: ['resume:account-conversation', 'create:undefined'], account: 'loki', sourceUnchanged: true });
+			assert.deepStrictEqual({ opened: opens.slice(-2), account: await activeAccount(afterRestart.session), sourceUnchanged: accounts.requireReady() === context }, { opened: ['resume:account-conversation', 'create:undefined'], account: 'microsoft365Copilot', sourceUnchanged: true });
 			await afterRestart.session.disconnect();
 			await client.deleteSession('account-conversation');
 			await accounts.reset();

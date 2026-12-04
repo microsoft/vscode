@@ -72,7 +72,8 @@ function getSessionToolNames(supportsWorkspaceChange: boolean): readonly Session
 		SessionServerToolName.SendMessage,
 		SessionServerToolName.GetSessionContext,
 		SessionServerToolName.DeleteSession,
-		...(supportsWorkspaceChange ? [SessionServerToolName.IsolateSession] : []),
+		// Offered to every provider that can move a chat's folders into worktrees, also without moving the chat itself
+		SessionServerToolName.IsolateSession,
 	];
 }
 
@@ -640,6 +641,7 @@ export function defineServerToolsTests(context: IAgentHostE2ETestContext): void 
 		const session = await createSession('sessions-workspace');
 		const otherWorkspace = join(session.workspace, 'other');
 		mkdirSync(otherWorkspace);
+		ownCodexProtectedDirectories(otherWorkspace, config.provider, context.isLinux);
 		const other = await addSession('sessions-workspace-other', otherWorkspace);
 		await materializeSession(other, 'turn-sessions-workspace-target', 'WORKSPACE_TARGET_READY');
 		context.client.clearReceived();

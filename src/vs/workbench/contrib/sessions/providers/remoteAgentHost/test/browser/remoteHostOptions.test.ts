@@ -13,7 +13,7 @@ import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostEntry, IRemoteAgentHost
 import { ISSHRemoteAgentHostService } from '../../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { IClipboardService } from '../../../../../../../platform/clipboard/common/clipboardService.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
-import { IDialogService } from '../../../../../../../platform/dialogs/common/dialogs.js';
+import { IConfirmation, IDialogService } from '../../../../../../../platform/dialogs/common/dialogs.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../../../../platform/product/common/productService.js';
@@ -28,6 +28,7 @@ import {
 	buildRemoteHostOptionItems,
 	applyRemoteAgentHostLocationPreference,
 	changeRemoteAgentHostLocationPreference,
+	confirmRemoteHostServerUpdate,
 	getCopyableRemoteAddress,
 	getStatusHover,
 	getStatusLabel,
@@ -174,6 +175,22 @@ suite('remoteHostOptions', () => {
 		assert.strictEqual(hasUpgradeReconnectStarted(RemoteAgentHostConnectionStatus.connected), true);
 	});
 
+	test('server updates ask first unless the host rejected this client', async () => {
+		const asked: string[] = [];
+		const dialogService = new class extends mock<IDialogService>() {
+			override async confirm(confirmation: IConfirmation) {
+				asked.push(confirmation.message);
+				return { confirmed: false };
+			}
+		}();
+		const statuses = [RemoteAgentHostConnectionStatus.incompatible('reason', ['0.1.0'], undefined, '_vscodeUpgrade'), RemoteAgentHostConnectionStatus.connected, RemoteAgentHostConnectionStatus.reconnecting];
+		const proceeded: boolean[] = [];
+		for (const status of statuses) {
+			proceeded.push(await confirmRemoteHostServerUpdate(dialogService, 'Laptop', status));
+		}
+		assert.deepStrictEqual({ proceeded, asked }, { proceeded: [true, false, false], asked: Array(2).fill('Update the server on \'Laptop\'?') });
+	});
+
 	suite('supportsRemoteAgentHostLocationPreference', () => {
 		test('desktop: recognizes stable SSH and tunnel address keys', () => {
 			assert.strictEqual(supportsRemoteAgentHostLocationPreference('ssh:my-host-alias', false), true);
@@ -226,6 +243,11 @@ suite('remoteHostOptions', () => {
 		test('desktop: includes the location preference item for a supported tunnel address (no separate preferenceKey)', () => {
 			const items = buildRemoteHostOptionItems({ address: 'tunnel:some-tunnel-id', isConnected: true, isWebPlatform: false });
 			assert.ok(items.some(item => item.id === 'locationPreference'));
+		});
+
+		test('desktop: omits the location preference item for an editor-bound tunnel', () => {
+			const items = buildRemoteHostOptionItems({ address: 'tunnel:some-tunnel-id', isConnected: true, isWebPlatform: false, editorBound: true });
+			assert.ok(!items.some(item => item.id === 'locationPreference'));
 		});
 
 		test('desktop: omits the location preference item for an unsupported address', () => {
@@ -308,6 +330,7 @@ suite('remoteHostOptions', () => {
 			});
 			instantiationService.stub(IRemoteAgentHostService, {
 				getEntryByAddress: () => undefined,
+				getConnection: () => undefined,
 				setDisplayName: (address, name) => {
 					if (fail) {
 						throw new Error('Storage unavailable');
@@ -324,7 +347,7 @@ suite('remoteHostOptions', () => {
 			instantiationService.stub(IConfigurationService, new TestConfigurationService());
 			instantiationService.stub(ISSHRemoteAgentHostService, {});
 			instantiationService.stub(IEditorService, {});
-			instantiationService.stub(IRemoteAgentHostLocationPreferenceService, {});
+			instantiationService.stub(IRemoteAgentHostLocationPreferenceService, { isEditorBound: () => false });
 			const provider = new class extends mock<IAgentHostSessionsProvider>() {
 				override readonly remoteAddress = 'tunnel:my-host';
 				override readonly label = 'Original Host';
@@ -716,6 +739,54 @@ suite('remoteHostOptions', () => {
 			assert.strictEqual(infoMessages.length, 0);
 			assert.strictEqual(warnMessages.length, 0);
 			assert.strictEqual(errorMessages.length, 0);
+		});
+
+		test('choosing the saved preference again neither saves nor reconnects', async () => {
+			const { service: locationPreferenceService, setCalls } = createLocationPreferenceService('dedicated');
+			const { service: notificationService, infoMessages, warnMessages, errorMessages } = createNotificationService();
+			const { service: progressService, calls } = createProgressService();
+			const { service: remoteAgentHostService, reconnectCalls } = createRemoteAgentHostService();
+			let connectCalls = 0;
+			const provider = new class extends mock<IAgentHostSessionsProvider>() {
+				override readonly remoteAddress = 'tunnel:abc123';
+				override async connect() { connectCalls++; }
+			}();
+
+			await changeRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', productName: 'Code - OSS', provider,
+				dialogService: acceptDialogService('dedicated'), locationPreferenceService,
+				notificationService, remoteAgentHostService, progressService,
+			});
+			const applied = await applyRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', provider, locationPreferenceService, remoteAgentHostService,
+			}, 'dedicated');
+
+			assert.deepStrictEqual({ applied, setCalls, connectCalls, reconnectCalls, progress: calls.length, infoMessages, warnMessages, errorMessages }, {
+				applied: 'saved', setCalls: [], connectCalls: 0, reconnectCalls: [], progress: 0, infoMessages: [], warnMessages: [], errorMessages: [],
+			});
+		});
+
+		test('applies a choice when another window changed the preference while the dialog was open', async () => {
+			const { service: locationPreferenceService, setCalls } = createLocationPreferenceService('dedicated');
+			const { service: notificationService } = createNotificationService();
+			const { service: progressService } = createProgressService();
+			const { service: remoteAgentHostService } = createRemoteAgentHostService();
+			const dialogService = {
+				prompt: async () => {
+					locationPreferenceService.setPreference('tunnel:abc123', 'editor');
+					return { result: 'dedicated' };
+				},
+			} as unknown as IDialogService;
+
+			await changeRemoteAgentHostLocationPreference({
+				preferenceKey: 'tunnel:abc123', hostLabel: 'My Tunnel', productName: 'Code - OSS', provider: undefined,
+				dialogService, locationPreferenceService, notificationService, remoteAgentHostService, progressService,
+			});
+
+			assert.deepStrictEqual(setCalls, [
+				{ hostKey: 'tunnel:abc123', preference: 'editor' },
+				{ hostKey: 'tunnel:abc123', preference: 'dedicated' },
+			]);
 		});
 
 		test('forwards the current stored preference to the prompt', async () => {

@@ -9,12 +9,13 @@ import * as css from '../../cssValue.js';
 import { HighlightedLabel } from '../highlightedlabel/highlightedLabel.js';
 import { IHoverDelegate } from '../hover/hoverDelegate.js';
 import { IMatch } from '../../../common/filters.js';
-import { Disposable, DisposableStore, IDisposable } from '../../../common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../common/lifecycle.js';
 import { equals } from '../../../common/objects.js';
 import { Range } from '../../../common/range.js';
 import { getDefaultHoverDelegate } from '../hover/hoverDelegateFactory.js';
 import type { IManagedHoverTooltipMarkdownString } from '../hover/hover.js';
 import { getBaseLayerHoverDelegate } from '../hover/hoverDelegate2.js';
+import { createPixelSpinner, pixelSpinnerIcon } from '../pixelSpinner/pixelSpinner.js';
 import { URI } from '../../../common/uri.js';
 import { ThemeIcon } from '../../../common/themables.js';
 
@@ -103,8 +104,12 @@ export class IconLabel extends Disposable {
 
 	private descriptionNode: FastLabelNode | HighlightedLabel | undefined;
 	private suffixNode: FastLabelNode | undefined;
+	private fileIconNode: HTMLElement | undefined;
 
 	private readonly labelContainer: HTMLElement;
+
+	/** The pixel spinner its icon shows for {@link pixelSpinnerIcon}, kept as the label updates so that it keeps running. */
+	private readonly iconSpinner = this._register(new MutableDisposable());
 
 	private readonly hoverDelegate: IHoverDelegate;
 	private readonly customHovers: Map<HTMLElement, IDisposable> = new Map();
@@ -170,7 +175,11 @@ export class IconLabel extends Disposable {
 		}
 
 		// eslint-disable-next-line eslint-js/no-restricted-syntax
-		const existingIconNode = this.domNode.element.querySelector('.monaco-icon-label-iconpath');
+		const existingIconNode = this.domNode.element.querySelector('.monaco-icon-label-iconpath:not(.monaco-file-icon)');
+		const showsPixelSpinner = ThemeIcon.isThemeIcon(options?.iconPath) && options.iconPath.id === pixelSpinnerIcon.id;
+		if (!showsPixelSpinner) {
+			this.iconSpinner.clear();
+		}
 		if (options?.iconPath) {
 			let iconNode;
 			if (!existingIconNode || !(dom.isHTMLElement(existingIconNode))) {
@@ -187,12 +196,28 @@ export class IconLabel extends Disposable {
 				iconNode.className = 'monaco-icon-label-iconpath';
 				iconNode.style.backgroundImage = css.asCSSUrl(options?.iconPath);
 			}
+			if (showsPixelSpinner && !this.iconSpinner.value) {
+				const spinner = createPixelSpinner(iconNode);
+				this.iconSpinner.value = toDisposable(() => {
+					spinner.element.remove();
+					spinner.dispose();
+				});
+			}
 			iconNode.style.backgroundRepeat = 'no-repeat';
 			iconNode.style.backgroundPosition = 'center';
 			iconNode.style.backgroundSize = 'contain';
 
 		} else if (existingIconNode) {
 			existingIconNode.remove();
+		}
+
+		const hasFileIcon = !options?.iconPath && options?.extraClasses?.some(name => name === 'file-icon' || name === 'folder-icon' || name === 'rootfolder-icon');
+		if (hasFileIcon && !this.fileIconNode) {
+			this.fileIconNode = dom.$('span.monaco-icon-label-iconpath.monaco-file-icon', { 'aria-hidden': 'true' });
+			this.domNode.element.prepend(this.fileIconNode);
+		} else if (!hasFileIcon && this.fileIconNode) {
+			this.fileIconNode.remove();
+			this.fileIconNode = undefined;
 		}
 
 		this.domNode.classNames = labelClasses;
