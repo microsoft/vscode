@@ -27,13 +27,13 @@ import { ILayoutService } from '../../../../../platform/layout/browser/layoutSer
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, IPromptChoice, Severity } from '../../../../../platform/notification/common/notification.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { CreatePullRequestPreferences, ICreatePullRequestPreferences } from '../../../sessions/common/createPullRequestPreferences.js';
-import { ISessionPullRequestAgentMergeOptions, ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOptions } from '../../../sessions/common/pullRequestCreation.js';
-import { CreatePullRequestContextView } from '../../browser/createPullRequestContextView.js';
-import { CreatePullRequestWidget, ICreatePullRequestWidgetOptions } from '../../browser/createPullRequestWidget.js';
+import { ISessionPullRequestAgentMergeOptions, ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOptions, SessionPullRequestSignInRequiredError } from '../../../sessions/common/pullRequestCreation.js';
+import { CreatePullRequestContextView, CreatePullRequestFormOpeners } from '../../browser/createPullRequestContextView.js';
+import { CreatePullRequestWidget, ICreatePullRequestFormContent, ICreatePullRequestWidgetOptions } from '../../browser/createPullRequestWidget.js';
 import { SessionsChangesAccessibilityHelp } from '../../browser/sessionsChangesAccessibilityHelp.js';
 
 suite('CreatePullRequestWidget', () => {
@@ -142,8 +142,13 @@ suite('CreatePullRequestWidget', () => {
 		const contextService = store.add(new ContextViewService(layout));
 		const contextKeys = store.add(new ContextKeyService(new TestConfigurationService()));
 		const errors: (string | Error)[] = [];
+		const prompts: { message: string; choices: IPromptChoice[] }[] = [];
 		const notificationService = new class extends mock<INotificationService>() {
 			override error(error: string | Error): void { errors.push(error); }
+			override prompt(_severity: Severity, message: string, choices: IPromptChoice[]): INotificationHandle {
+				prompts.push({ message, choices });
+				return new class extends mock<INotificationHandle>() { }();
+			}
 		}();
 		const contextMenuService = store.add(new ContextMenuService(
 			NullTelemetryService, notificationService, contextService, new MockKeybindingService(),
@@ -152,7 +157,7 @@ suite('CreatePullRequestWidget', () => {
 		const logService = store.add(new NullLogService());
 		const contextView = store.add(new CreatePullRequestContextView(contextService, contextKeys, notificationService,
 			layout, NullHoverService, contextMenuService, storage, logService));
-		return { host, anchor, contextService, contextMenuService, contextView, errors, storage, logService, relayout: () => onDidLayoutContainer.fire({ container: host, dimension: dom.getClientArea(host) }) };
+		return { host, anchor, contextService, contextMenuService, contextView, errors, prompts, storage, logService, relayout: () => onDidLayoutContainer.fire({ container: host, dimension: dom.getClientArea(host) }) };
 	}
 
 	function openActionMenu(widget: CreatePullRequestWidget): void {
@@ -1255,6 +1260,46 @@ suite('CreatePullRequestWidget', () => {
 		}, { status: 'Could not generate details. Enter your own or retry.', retryHidden: false });
 	});
 
+	for (const stage of ['preparation', 'creation'] as const) {
+		test(`offers to sign in when ${stage} requires it and loads the details afterwards`, async () => {
+			const message = 'Sign in to GitHub with repository access to create a pull request.';
+			let preparations = 0;
+			let signIns = 0;
+			const signInRequired = new SessionPullRequestSignInRequiredError(message, async () => { signIns++; });
+			const { widget, created } = createWidget({
+				prepare: async () => {
+					if (++preparations === 1 && stage === 'preparation') {
+						throw signInRequired;
+					}
+					return details;
+				},
+				create: async () => { throw signInRequired; },
+			});
+			await widget.ready;
+			if (stage === 'creation') {
+				submit(widget);
+				await timeout(0);
+			}
+			const status = () => ({
+				hidden: element(widget, '.create-pr-generation').hidden,
+				text: element(widget, '[role="status"]').textContent,
+				button: element(widget, '.create-pr-generation > .monaco-button').textContent,
+				error: element(widget, '[role="alert"]').hidden ? undefined : element(widget, '[role="alert"]').textContent,
+			});
+			const beforeSignIn = status();
+			element(widget, '.create-pr-generation > .monaco-button').click();
+			await timeout(0);
+			assert.deepStrictEqual({ beforeSignIn, signIns, preparations, afterSignIn: status(), title: element<HTMLInputElement>(widget, 'input').value, created: created() }, {
+				beforeSignIn: { hidden: false, text: message, button: 'Sign In', error: undefined },
+				signIns: 1,
+				preparations: 2,
+				afterSignIn: { hidden: true, text: '', button: 'Retry', error: undefined },
+				title: details.title,
+				created: 0,
+			});
+		});
+	}
+
 	test('creation errors keep the form editable without losing input', async () => {
 		const { widget, created } = createWidget({ create: async () => { throw new Error('Push rejected'); } });
 		await widget.ready;
@@ -1491,6 +1536,121 @@ suite('CreatePullRequestWidget', () => {
 			focused: dom.getActiveElement() === outside,
 			created,
 		}, { closed: true, focused: true, created: false });
+	});
+
+	test('a sign-in dialog the form opened does not dismiss it, and the form loads the details afterwards', async () => {
+		const { host, anchor, contextView } = createContextView();
+		const signedIn = new DeferredPromise<void>();
+		let preparations = 0;
+		contextView.show(anchor, {
+			operationId: 'create-pr',
+			prepare: async () => {
+				if (++preparations === 1) {
+					throw new SessionPullRequestSignInRequiredError('Sign in with repository access.', () => signedIn.p);
+				}
+				return details;
+			},
+			prepareChatRequest: async query => ({ query }),
+			create: async () => { },
+		});
+		await timeout(0);
+		const signIn = host.querySelector<HTMLElement>('.create-pr-generation > .monaco-button');
+		assert.ok(signIn);
+		signIn.click();
+		const signInDialogButton = dom.append(host, dom.$('button', undefined, 'Continue with GitHub'));
+		store.add(toDisposable(() => signInDialogButton.remove()));
+		signInDialogButton.click();
+		const openDuringSignIn = !!host.querySelector('[role="dialog"]');
+		await signedIn.complete();
+		await timeout(0);
+		assert.deepStrictEqual({
+			openDuringSignIn,
+			preparations,
+			title: host.querySelector<HTMLInputElement>('[role="dialog"] input')?.value,
+		}, { openDuringSignIn: true, preparations: 2, title: details.title });
+	});
+
+	for (const closedBy of ['its owner while signing in', 'its owner while loading the details', 'the user while signing in'] as const) {
+		const reopens = closedBy.startsWith('its owner');
+		test(`a form that ${closedBy} closes ${reopens ? 'opens again with its content' : 'stays closed'} once signing in succeeds`, async () => {
+			const { host, anchor, contextView } = createContextView();
+			const signedIn = new DeferredPromise<void>();
+			const reloaded = new DeferredPromise<ISessionPullRequestDetails>();
+			const reopened: ICreatePullRequestFormContent[] = [];
+			let preparations = 0;
+			contextView.show(anchor, {
+				operationId: 'create-pr',
+				prepare: () => ++preparations === 1
+					? Promise.reject(new SessionPullRequestSignInRequiredError('Sign in with repository access.', () => signedIn.p))
+					: reloaded.p,
+				prepareChatRequest: async query => ({ query }),
+				create: async () => { },
+			}, { reopen: content => reopened.push(content) });
+			await timeout(0);
+			const dialog = host.querySelector<HTMLElement>('[role="dialog"]');
+			const title = dialog?.querySelector<HTMLInputElement>('input');
+			const signIn = dialog?.querySelector<HTMLElement>('.create-pr-generation > .monaco-button');
+			assert.ok(dialog && title && signIn);
+			title.value = 'Keep my title';
+			title.dispatchEvent(new Event('input', { bubbles: true }));
+			signIn.click();
+			if (closedBy === 'its owner while loading the details') {
+				await signedIn.complete();
+				await timeout(0);
+			}
+			if (closedBy === 'the user while signing in') {
+				dialog.dispatchEvent(new KeyboardEvent('keydown', { keyCode: 27, bubbles: true }));
+			} else {
+				contextView.dispose();
+			}
+			await signedIn.complete();
+			await reloaded.complete(details);
+			await timeout(0);
+			assert.deepStrictEqual({ closed: !host.querySelector('[role="dialog"]'), reopened }, {
+				closed: true,
+				reopened: reopens ? [{ title: 'Keep my title', description: undefined }] : [],
+			});
+		});
+	}
+
+	test('a form opens again from the latest button that shows its operation in the same window', () => {
+		const openers = new CreatePullRequestFormOpeners();
+		const creation: ISessionPullRequestCreation = { operationId: 'create-pr', prepare: async () => details, prepareChatRequest: async query => ({ query }), create: async () => { } };
+		const opened: string[] = [];
+		const replaced = openers.register(creation, 1, content => opened.push(`replaced ${content.title}`));
+		const current = openers.register(creation, 1, content => opened.push(`current ${content.title}`));
+		const otherWindow = openers.register(creation, 2, content => opened.push(`other window ${content.title}`));
+		replaced.dispose();
+		openers.open(creation, 1, { title: 'First' });
+		current.dispose();
+		openers.open(creation, 1, { title: 'Second' });
+		otherWindow.dispose();
+		assert.deepStrictEqual(opened, ['current First']);
+	});
+
+	test('a creation that needs a sign-in after the form closed offers to sign in from its notification', async () => {
+		const { host, anchor, contextView, errors, prompts } = createContextView();
+		let signIns = 0;
+		contextView.show(anchor, {
+			operationId: 'create-pr',
+			prepare: async () => details,
+			prepareChatRequest: async query => ({ query }),
+			create: async () => { throw new SessionPullRequestSignInRequiredError('Sign in with repository access.', async () => { signIns++; }); },
+		});
+		await timeout(0);
+		const create = host.querySelector<HTMLElement>('.create-pr-buttons > .monaco-button:last-child');
+		assert.ok(create);
+		create.click();
+		await timeout(0);
+		const offered = prompts.map(prompt => ({ message: prompt.message, choices: prompt.choices.map(choice => choice.label) }));
+		prompts[0]?.choices[0]?.run();
+		await timeout(0);
+		assert.deepStrictEqual({ offered, signIns, errors, formClosed: !host.querySelector('[role="dialog"]') }, {
+			offered: [{ message: 'Sign in with repository access.', choices: ['Sign In'] }],
+			signIns: 1,
+			errors: [],
+			formClosed: true,
+		});
 	});
 
 	for (const dismissal of ['outside click', 'Escape']) {
