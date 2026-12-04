@@ -374,11 +374,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			suggestionId: r.suggestionId,
 			action: r.action,
 			...(r.acceptedChars !== undefined ? { acceptedChars: r.acceptedChars } : {}),
-			...(r.selectedOptions !== undefined ? { selectedOptions: r.selectedOptions } : {}),
 			...(requestId !== undefined && r.action === 'used' ? { requestId } : {}),
-			...(r.field !== undefined ? { field: r.field } : {}),
 			...(r.reason !== undefined ? { reason: r.reason } : {}),
-			...(r.hiddenReason !== undefined ? { hiddenReason: r.hiddenReason } : {}),
 			...(r.afterMs !== undefined ? { afterMs: r.afterMs } : {}),
 		};
 		const p = this._session.rpc.nextActionPrediction.reportInteraction(request)

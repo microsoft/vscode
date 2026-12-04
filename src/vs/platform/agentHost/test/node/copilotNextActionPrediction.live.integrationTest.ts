@@ -581,13 +581,13 @@ class LiveHost {
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.report(a.chat, { suggestionId: reply.id, action: 'shown' });
-			host.service.report(a.chat, { suggestionId: reply.id, action: 'accepted', acceptedChars: reply.text.length });
+			host.service.report(a.chat, { suggestionId: reply.id, action: 'taken', acceptedChars: reply.text.length });
 			// The workbench writes the id on the AHP message; the agent service reads it back for the provider.
 			await host.send(a.chat, a.context, reply.text, withNextActionSuggestionId(undefined, reply.id));
 
 			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, outcome: c.outcome })), [
 				{ action: 'shown', id: reply.id, outcome: 'ok' },
-				{ action: 'accepted', id: reply.id, outcome: 'ok' },
+				{ action: 'taken', id: reply.id, outcome: 'ok' },
 			]);
 			assert.ok(host.agent.observer.sends.some(s => s.sessionId === a.sdkSessionId && s.nextActionSuggestionId === reply.id && s.prompt === reply.text), 'The SDK send carries the suggestion id');
 			const events = await host.agent.observer.latest(a.sdkSessionId)!.session.getEvents();

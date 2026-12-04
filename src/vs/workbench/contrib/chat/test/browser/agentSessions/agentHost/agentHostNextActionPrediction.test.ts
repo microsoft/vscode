@@ -91,27 +91,29 @@ suite('AgentHostNextActionPrediction', () => {
 		const event = (state: IChatInputSuggestionEvent['state'], extra: Partial<IChatInputSuggestionEvent> = {}) => ({ id: 'r', state, ...extra });
 
 		test('N2, the reply', () => {
-			assert.deepStrictEqual(reportForSuggestionState(event('shown')), { suggestionId: 'r', action: 'shown' });
-			assert.deepStrictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypedFirst' })), { suggestionId: 'r', action: 'hidden', hiddenReason: 'userTypedFirst' });
-			assert.deepStrictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypingDisagreed' })), { suggestionId: 'r', action: 'hidden', hiddenReason: 'userTypingDisagreed' });
-			assert.strictEqual(reportForSuggestionState(event('hidden', { reason: 'other' })), undefined);
-			assert.deepStrictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 12, selectedOptions: ['A', 'B'] })), { suggestionId: 'r', action: 'accepted', acceptedChars: 12, selectedOptions: 2 });
-			assert.deepStrictEqual(reportForSuggestionState(event('partiallyAccepted', { acceptedChars: 3 })), { suggestionId: 'r', action: 'partiallyAccepted', acceptedChars: 3 });
-			assert.deepStrictEqual(reportForSuggestionState(event('rejected')), { suggestionId: 'r', action: 'dismissed', reason: 'escape' });
-			assert.strictEqual(reportForSuggestionState(event('superseded')), undefined);
-			assert.strictEqual(reportForSuggestionState(event('invalidated')), undefined);
+			assert.deepStrictEqual(reportForSuggestionState(event('shown'), false), { suggestionId: 'r', action: 'shown' });
+			assert.strictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypingDisagreed' }), false), undefined);
+			assert.deepStrictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 12 }), false), { suggestionId: 'r', action: 'taken', acceptedChars: 12 });
+			assert.deepStrictEqual(reportForSuggestionState(event('partiallyAccepted', { acceptedChars: 3 }), false), { suggestionId: 'r', action: 'taken', acceptedChars: 3 });
+			// A question's answer is reported with `used`, not as a take.
+			assert.strictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 0 }), true), undefined);
+			assert.deepStrictEqual(reportForSuggestionState(event('rejected'), false), { suggestionId: 'r', action: 'dismissed', reason: 'escape' });
+			assert.strictEqual(reportForSuggestionState(event('superseded'), false), undefined);
+			assert.strictEqual(reportForSuggestionState(event('invalidated'), false), undefined);
 		});
 
 		test('N3, the steer', () => {
 			const draft = { id: 's' };
 			assert.deepStrictEqual(reportForDraftState(draft, 'shown'), { suggestionId: 's', action: 'shown' });
-			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'editing' });
+			assert.deepStrictEqual(reportForDraftState(draft, 'editing'), { suggestionId: 's', action: 'taken' });
 			assert.strictEqual(reportForDraftState(draft, 'hidden'), undefined);
 			const resolved = (outcome: 'steered' | 'queued' | 'sent' | 'discarded' | 'expired', reason?: string) => reportForDraftResolution({ draft: toDraft(suggestion('s', { kind: 'steer' }), URI.parse('s:/')), outcome, ...(reason ? { reason } : {}) });
 			assert.deepStrictEqual(resolved('discarded', 'escape'), { suggestionId: 's', action: 'dismissed', reason: 'escape' });
 			assert.deepStrictEqual(resolved('discarded', 'too_pushy'), { suggestionId: 's', action: 'dismissed', reason: 'too_pushy' });
 			assert.deepStrictEqual(resolved('discarded'), { suggestionId: 's', action: 'dismissed' });
-			assert.deepStrictEqual(resolved('expired', 'cleared'), { suggestionId: 's', action: 'cleared' });
+			assert.deepStrictEqual(resolved('discarded', 'unknown'), { suggestionId: 's', action: 'dismissed' });
+			// A steer the user took and cleared is dismissed.
+			assert.deepStrictEqual(resolved('expired', 'cleared'), { suggestionId: 's', action: 'dismissed' });
 			for (const outcome of ['steered', 'queued', 'sent', 'expired'] as const) {
 				assert.strictEqual(resolved(outcome), undefined, outcome);
 			}
@@ -335,8 +337,7 @@ suite('AgentHostNextActionPrediction', () => {
 			fire({ id: 'other', state: 'shown', owner: 'another.owner' });
 			assert.deepStrictEqual(reports, [
 				{ suggestionId: 'r1', action: 'shown' },
-				{ suggestionId: 'r1', action: 'hidden', hiddenReason: 'userTypingDisagreed' },
-				{ suggestionId: 'r1', action: 'partiallyAccepted', acceptedChars: 4 },
+				{ suggestionId: 'r1', action: 'taken', acceptedChars: 4 },
 				{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' },
 			]);
 
@@ -355,7 +356,7 @@ suite('AgentHostNextActionPrediction', () => {
 			suggestions.submit.fire({ ...submission, requestId: 'unrelated' });
 			suggestions.submit.fire({ ...submission, kind: 'planDecision' });
 			suggestions.submit.fire(submission);
-			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'accepted' }, { suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
+			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
 		});
 
 		test('a send from an input the reply was taken into carries its id, whatever it says; one before any take carries none', () => {
@@ -388,7 +389,7 @@ suite('AgentHostNextActionPrediction', () => {
 
 			drafts.reportDraftState(draft.id, 'shown', 'chatView');
 			drafts.takeForEditing(draft.id, 'chatView', URI.parse('vscode-chat-input:composer'));
-			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'editing' }]);
+			assert.deepStrictEqual(reports.slice(-2), [{ suggestionId: 's1', action: 'shown' }, { suggestionId: 's1', action: 'taken' }]);
 			// The runtime withdraws an edited steer from every client; here it stays the input's, with its id.
 			push([]);
 			assert.strictEqual(drafts.editingDraft(resource)?.id, draft.id);
@@ -466,8 +467,8 @@ suite('AgentHostNextActionPrediction', () => {
 			local.fire({ state: 'accepted' });
 			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, 'chatView', URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
-				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['reply', 'accepted']],
-				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['steer', 'editing']],
+				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['reply', 'taken']],
+				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['steer', 'taken']],
 			]);
 			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited', 'queue')), ['reply', undefined]);
 			assert.strictEqual(registry.attributionFor(remote.connection, local.resource, 'edited', 'queue'), undefined);

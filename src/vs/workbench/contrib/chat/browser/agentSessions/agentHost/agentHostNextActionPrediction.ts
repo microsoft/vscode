@@ -12,7 +12,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { inspectValue } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import type { IAgentHostNextActionOutsideTranscript, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
+import { isNextActionInteractionReason, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { supportsAgentHostNextActionPrediction, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -83,41 +83,39 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 
 // ---- nap-seams outcomes → reports (CLIENTS.md 6.6) -------------------------------------------
 
-/** N2, the reply: what the runtime hears of a state change of the input suggestion. */
-export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state' | 'acceptedChars' | 'selectedOptions' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
+/**
+ * N2, the reply: what the runtime hears of a state change of the input suggestion. A take of a question's suggested
+ * answer isn't reported: its answer is, with `used`. Hidden, superseded and invalidated ones the runtime ended or filters.
+ */
+export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state' | 'acceptedChars'>, answers: boolean): IAgentHostNextActionPredictionReport | undefined {
 	switch (e.state) {
 		case 'shown':
 			return { suggestionId: e.id, action: 'shown' };
-		case 'hidden':
-			return e.reason === 'userTypedFirst' || e.reason === 'userTypingDisagreed' ? { suggestionId: e.id, action: 'hidden', hiddenReason: e.reason } : undefined;
 		case 'accepted':
 		case 'partiallyAccepted':
-			return {
-				suggestionId: e.id,
-				action: e.state,
-				...(e.acceptedChars !== undefined ? { acceptedChars: e.acceptedChars } : {}),
-				...(e.selectedOptions ? { selectedOptions: e.selectedOptions.length } : {}),
-			};
+			return answers ? undefined : { suggestionId: e.id, action: 'taken', ...(e.acceptedChars !== undefined ? { acceptedChars: e.acceptedChars } : {}) };
 		case 'rejected':
 			return { suggestionId: e.id, action: 'dismissed', reason: 'escape' };
 		default:
-			// `superseded`, `invalidated`: the runtime ended it.
 			return undefined;
 	}
 }
 
-/** N3, the steer: a state change of its draft row. */
+/** N3, the steer: a state change of its draft row. Taking it into the input to edit is its take. */
 export function reportForDraftState(draft: Pick<IChatDraftRequest, 'id'>, state: 'shown' | 'hidden' | 'editing'): IAgentHostNextActionPredictionReport | undefined {
-	return state === 'hidden' ? undefined : { suggestionId: draft.id, action: state };
+	return state === 'hidden' ? undefined : { suggestionId: draft.id, action: state === 'editing' ? 'taken' : 'shown' };
 }
 
-/** N3, the steer: how its draft ended. A sent one is attributed by the message it rides; an expired one the runtime ended. */
+/**
+ * N3, the steer: how its draft ended. A sent one is attributed by its send; an expired one the runtime ended, except one
+ * the user took and cleared, which they dismissed.
+ */
 export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
 	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
-		return { suggestionId: resolution.draft.id, action: 'cleared' };
+		return { suggestionId: resolution.draft.id, action: 'dismissed' };
 	}
 	return resolution.outcome === 'discarded'
-		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(resolution.reason ? { reason: resolution.reason } : {}) }
+		? { suggestionId: resolution.draft.id, action: 'dismissed', ...(isNextActionInteractionReason(resolution.reason) ? { reason: resolution.reason } : {}) }
 		: undefined;
 }
 
@@ -753,11 +751,9 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!answers && entry.replyId === id && (e.state === 'accepted' || e.state === 'partiallyAccepted')) {
 			entry.takenReplyId = id;
 		}
-		const report = reportForSuggestionState({ ...e, id });
+		const report = reportForSuggestionState({ ...e, id }, !!answers);
 		if (report) {
-			// The page acted on, by the form field it answers: a structured question's only (section 2.5.1).
-			const field = e.questionIndex !== undefined && answers?.request === 'elicitation' ? answers.questionIds?.[e.questionIndex] : undefined;
-			this._report(entry, { ...report, ...(field ? { field } : {}) }, e.state === 'accepted' || e.state === 'partiallyAccepted');
+			this._report(entry, report, report.action === 'taken');
 		}
 	}
 
@@ -766,7 +762,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		if (!entry.connection.nextActionPrediction) {
 			return;
 		}
-		const key = JSON.stringify([entry.key, report.suggestionId, report.action, report.hiddenReason, report.field]);
+		const key = JSON.stringify([entry.key, report.suggestionId, report.action]);
 		if (!repeatable) {
 			if (this._reported.has(key)) {
 				return;
