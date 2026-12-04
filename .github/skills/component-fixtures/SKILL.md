@@ -187,6 +187,13 @@ Do not add automated tests whose subject is fixtures or fixture infrastructure (
 
 Validate at the same readiness boundary CI uses: capture immediately after the headless `renderFixture()` resolves, after idle callbacks, and after remounting following another fixture. Compare exact hashes on the same platform and separately inspect the intended state; do not commit the temporary probes as fixture tests.
 
+### Consumer coverage
+
+- Search consumers and existing assertions before selecting validation for shared icons, tokens, DOM or styles. Primitive tests do not cover composite renderers or integrations: compact glyphs also affect `ChatListRenderer`, and syntax colors affect TextMate/colorize expectations.
+- Render with the real consumer stylesheet, workbench ancestors, border colors, size variables and theme classes. An asset gallery does not validate consumer DOM or overrides.
+- Include representative legacy consumers when adding a child element or replacing a pseudo-element.
+- For keyboard-focus assertions, verify document focus as well as `activeElement`. If a background Electron window cannot meet that precondition, report the limitation and execute the case in a focus-capable browser. Do not skip a failed assertion, weaken the expected style or count an unexecuted case as validated.
+
 ### Pitfall: DOM reparenting causes flickering
 
 Avoid moving rendered widgets between DOM parents after initial render. This causes:
@@ -369,6 +376,22 @@ Fixtures cannot trigger CSS `:hover`, and DOM focus is only deterministic throug
 - When JavaScript also reacts to hover (for example `mouseover` listeners), dispatch a `mouseover` on the element as well as adding `.hovered`.
 
 `src/vs/sessions/contrib/sessions/test/browser/sessionsListFixtureUtils.ts` renders `interaction: { hovered, focused, selected }` this way.
+
+#### Validate the interaction-state matrix
+
+Do not validate hover, focus, selection, and open state only in isolation. Add the combined states that determine CSS precedence:
+
+- keyboard focus plus pointer hover;
+- open/expanded/pressed plus hover;
+- selected/checked plus hover;
+- disabled plus hover;
+- a hovered parent with a focused, hovered, or open nested action.
+
+Use `.hovered` only as the deterministic proxy for the target actually under the pointer; a modality class such as `.mouse-navigation` must not fabricate hover on a stale focused row. Focus the real production element through `ctx.focus()` and use native/component state for persistent semantics (`aria-expanded`, `aria-pressed`, or `HTMLDetailsElement.open`).
+
+Load every production stylesheet that participates in boundary ownership. For virtualized trees, inspect the element that actually paints the ring (often `.monaco-tl-row`, not `.monaco-list-row`). For components with inset pseudo-elements, verify the pseudo-element paints only its intended fill and does not create a second outline.
+
+Render normal Dark/Light as well as HC Dark/Light whenever an HC selector excludes states from a shared hover selector; otherwise a fix for a solid HC boundary can accidentally remove normal-theme hover feedback. If keyboard focus intentionally opens a tooltip or rich hover, use the production hover service and wait for that content instead of suppressing it with a null service.
 
 ## Multiple Fixture Variants
 

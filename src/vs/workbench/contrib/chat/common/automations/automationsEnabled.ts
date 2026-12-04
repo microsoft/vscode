@@ -11,6 +11,7 @@ import { RawContextKey } from '../../../../../platform/contextkey/common/context
  */
 export const CHAT_AUTOMATIONS_ENABLED_SETTING = 'chat.automations.enabled';
 export const CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING = 'chat.automations.cloud.enabled';
+export const CHAT_CLOUD_AUTOMATIONS_CORE_HISTORY_SETTING = 'chat.automations.cloud.useCoreHistory';
 
 /** Context key mirroring {@link CHAT_AUTOMATIONS_ENABLED_SETTING}, for `when` clauses on menus/commands. */
 export const ChatAutomationsEnabledContext = new RawContextKey<boolean>('chatAutomationsEnabled', false, {

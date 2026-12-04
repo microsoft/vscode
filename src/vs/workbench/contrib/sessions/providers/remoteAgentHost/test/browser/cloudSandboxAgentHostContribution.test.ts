@@ -57,7 +57,9 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../../..
 import { ChatAIDisabledSettingId } from '../../../../../../../platform/chat/common/chatSettings.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IDefaultAccountService } from '../../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILabelService } from '../../../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../../../platform/product/common/productService.js';
 import { IRequestService } from '../../../../../../../platform/request/common/request.js';
@@ -71,7 +73,7 @@ import { TestLifecycleService, TestWorkspaceTrustManagementService } from '../..
 import { IHostService } from '../../../../../../services/host/browser/host.js';
 import { IPowerService } from '../../../../../../services/power/common/powerService.js';
 import { IAuthenticationService } from '../../../../../../services/authentication/common/authentication.js';
-import { IWorkbenchGitHubService } from '../../../../../../services/github/common/githubService.js';
+import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../../../../../../services/github/common/githubService.js';
 import { IGitHubAccountClient } from '../../../../../../../platform/github/common/account/account.js';
 import { AccountClient } from '../../../../../../../platform/github/common/account/accountClient.js';
 import { LocalMissionControlRequestProvider } from '../../../../../../../platform/github/common/client/localMissionControlRequestProvider.js';
@@ -242,6 +244,8 @@ class StubProvider extends mock<CloudSandboxSessionsProvider>() {
 class TestCloudSandboxContribution extends CloudSandboxAgentHostContribution {
 	readonly stubProviders = new Map<string, StubProvider>();
 	declare catalogTasks: Map<string, ICloudSandboxTask>;
+	/** The actions the catalog is initialized with, which the contribution implements. */
+	declare catalogActions: Parameters<CloudSandboxTaskSessionsProvider['initialize']>[0];
 	materializeTasks = true;
 	private readonly _materializing = new Set<string>();
 	/** Jitter applied to automatic polls; deterministic so timing assertions hold. */
@@ -281,10 +285,11 @@ class TestCloudSandboxContribution extends CloudSandboxAgentHostContribution {
 
 	protected override _instantiateCatalog(): CloudSandboxTaskSessionsProvider {
 		const tasks = this.catalogTasks = new Map<string, ICloudSandboxTask>();
+		const contribution = this;
 		return new class extends mock<CloudSandboxTaskSessionsProvider>() {
 			override readonly id = CLOUD_SANDBOX_TASK_PROVIDER_ID;
 			override get order() { return 0; }
-			override initialize(): void { }
+			override initialize(actions: Parameters<CloudSandboxTaskSessionsProvider['initialize']>[0]): void { contribution.catalogActions = actions; }
 			override attach(): void { }
 			override detach(): void { }
 			override clear(): void { tasks.clear(); }
@@ -627,7 +632,7 @@ async function createContribution(store: Pick<DisposableStore, 'add'>, sessions:
 		upcastPartial<IAgentHostService>({ onAgentHostStart: Event.None, onAgentHostExit: Event.None }),
 		instantiationService.get(IRemoteAgentHostService),
 		upcastPartial<IPathService>({ registerPathProvider: () => Disposable.None }),
-		new NullLogService(),
+		upcastPartial<ILabelService>({ registerFormatter: () => Disposable.None }),
 	));
 	instantiationService.stub(IAgentHostConnectionsService, resolutionService);
 	instantiationService.stub(IAgentHostFilterService, new class extends mock<IAgentHostFilterService>() {
@@ -698,6 +703,7 @@ async function createContribution(store: Pick<DisposableStore, 'add'>, sessions:
 		}
 	}());
 	instantiationService.stub(ILogService, options?.logService ?? new NullLogService());
+	instantiationService.stub(IDefaultAccountService, { currentDefaultAccount: null, onDidChangeDefaultAccount: Event.None, getDefaultAccount: async () => null });
 	const preparation = options?.draftPreparation ?? store.add(instantiationService.createInstance(CloudSandboxDraftPreparationService));
 	instantiationService.stub(ICloudSandboxDraftPreparationService, preparation);
 
@@ -3095,18 +3101,21 @@ suite('CloudSandboxAgentHostContribution discovery refresh', () => {
 				override reportRequest() { }
 			}(),
 			new class extends mock<IWorkbenchGitHubService>() {
-				override async acquireAccountApiClient(authorization: IGitHubAccountClient['authorization']): Promise<IGitHubAccountClient> {
+				override async acquireAccountApiClient(...args: Parameters<IWorkbenchGitHubService['acquireAccountApiClient']>): Promise<IGitHubAccountClient> {
+					assert.ok(args.length === 3);
+					const [providerId, session] = args;
+					const authorization = toGitHubAuthorizationContext(providerId, session);
 					const lifetime = new DisposableStore();
-					const controller = new AbortController();
-					lifetime.add(toDisposable(() => controller.abort()));
+					const controller = new CancellationTokenSource();
+					lifetime.add(toDisposable(() => controller.dispose(true)));
 					const credentials: IGitHubCredentials = {
 						onDidInvalidate: Event.None,
-						getCredential: async () => ({ account: { host: 'api.github.com', accountId: 'account-1' }, token: 'token', generation: 0, signal: controller.signal }),
+						getCredential: async () => ({ account: { host: 'api.github.com', accountId: 'account-1' }, token: 'token', generation: 0, cancellationToken: controller.token }),
 						handleRequestError: () => { },
 					};
 					const provider = new LocalMissionControlRequestProvider({
 						apiBaseUri: 'https://api.githubcopilot.com/agents', integrationId: 'test',
-					}, credentials, transport, new NullLogService(), controller.signal);
+					}, credentials, transport, new NullLogService(), controller.token);
 					return new AccountClient(authorization, { rest: provider, graphql: provider, missionControl: provider }, lifetime);
 				}
 			}(),
@@ -3114,6 +3123,7 @@ suite('CloudSandboxAgentHostContribution discovery refresh', () => {
 				override readonly currentProfile = upcastPartial<IUserDataProfile>({ id: 'test-profile' });
 				override readonly onDidChangeCurrentProfile = Event.None;
 			}(),
+			new class extends mock<IDefaultAccountService>() { }(),
 		));
 		const checkpoints: (string | null)[] = [null];
 		const checkpoint = () => new Date(Date.parse(new Date().toUTCString()) - 60_000).toISOString();
@@ -3932,6 +3942,28 @@ suite('CloudSandboxAgentHostContribution discovery refresh', () => {
 			});
 		}));
 	}
+
+	test('discovers a task a link names by ID, also without the session feed', async () => {
+		const older = discoveredSession({ taskId: 'older-task' });
+		const taskBatches: (readonly string[] | undefined)[] = [];
+		const harness = await createContribution(store, [], {
+			sessionFeedEnabled: false,
+			listSessions: async (_token, options) => {
+				taskBatches.push(options?.taskIds);
+				return options?.taskIds?.includes(older.taskId)
+					? { kind: 'incremental', sessions: [older], removedTaskIds: [] }
+					: { kind: 'complete', sessions: [] };
+			},
+		});
+		const scansBefore = taskBatches.length;
+
+		await harness.contribution.catalogActions.discover(older.taskId);
+
+		assert.deepStrictEqual({ reads: taskBatches.slice(scansBefore), listed: [...harness.contribution.catalogTasks.keys()] }, {
+			reads: [[older.taskId]],
+			listed: [older.taskId],
+		});
+	});
 
 	test('polling-only discovery never negotiates a feed and polls on the normal interval', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		let negotiations = 0;

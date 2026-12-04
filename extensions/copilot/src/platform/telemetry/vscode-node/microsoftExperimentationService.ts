@@ -13,6 +13,7 @@ import { mapsStrictEqualIgnoreOrder } from '../../../util/vs/base/common/map';
 import { runOnChange } from '../../../util/vs/base/common/observable';
 import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStore';
 import { AuthProviderId, ConfigKey, IConfigurationService } from '../../configuration/common/configurationService';
+import { INTEGRATION_ID } from '../../endpoint/common/licenseAgreement';
 import { IEnvService } from '../../env/common/envService';
 import { packageJson } from '../../env/common/packagejson';
 import { IVSCodeExtensionContext } from '../../extContext/common/extensionContext';
@@ -219,7 +220,7 @@ class WindowKindFilterProvider implements IExperimentationFilterProvider {
 		const filters = new Map<string, string>();
 
 		// Mirrors the core `X-VSCode-WindowKind` filter (`editor` or `agents`).
-		const windowKind = vscode.workspace.isAgentSessionsWorkspace ? 'agents' : 'editor';
+		const windowKind = vscode.workspace.isAgentManaged ? 'agents' : 'editor';
 		filters.set('X-VSCode-WindowKind', windowKind);
 
 		this._logService.trace(`[WindowKindFilterProvider]::getFilters Filters: ${JSON.stringify(Array.from(filters.entries()))}`);
@@ -228,7 +229,7 @@ class WindowKindFilterProvider implements IExperimentationFilterProvider {
 }
 
 /**
- * Emits Copilot account, Chat extension version, and environment userParams for the new TAS assignments API.
+ * Emits integrator, Copilot account, Chat extension version, and environment userParams for the new TAS assignments API.
  * Reads the token fresh on each call; generic app/build/extension-identity/target filters come from `vscode-tas-client`.
  */
 export class CopilotAssignmentsFilterProvider implements IExperimentationFilterProvider {
@@ -248,21 +249,24 @@ export class CopilotAssignmentsFilterProvider implements IExperimentationFilterP
 			: undefined;
 
 		const filters = new Map<string, string | undefined>();
+		filters.set('integratorid', INTEGRATION_ID);
 		filters.set('vscode_core_platform', PlatformToString(platform));
 		if (this._releaseDate) {
 			filters.set('vscode_core_releasedate', this._releaseDate);
 		}
-		filters.set('vscode_core_windowkind', vscode.workspace.isAgentSessionsWorkspace ? 'agents' : 'editor');
+		filters.set('vscode_core_windowkind', vscode.workspace.isAgentManaged ? 'agents' : 'editor');
 		filters.set('devdeviceid', vscode.env.devDeviceId);
 		filters.set('copilottrackingid', token?.getTokenValue('tid'));
 		filters.set('github_core_organizationid', token?.organizationList.join(','));
 		filters.set('github_core_businessid', token?.enterpriseList.join(','));
+		filters.set('github_core_copilotbillableentityid', token?.billableOwnerUniversalKey);
 		filters.set('github_core_isghormsftstaff', internalOrg ? '1' : '0');
 		filters.set('github_core_ghmsftorexternal', internalOrg ?? 'external');
 		filters.set('github_core_userkind', token?.userKind || undefined);
 		filters.set('github_core_copilotsku', token?.sku);
 		filters.set('github_core_issn', token?.isSn() ? '1' : '0');
 		filters.set('github_core_isfcv1', token?.isFcv1() ? '1' : '0');
+		filters.set('github_core_isproxima', token?.isProxima() ? '1' : '0');
 		filters.set('vscode_core_copilotchatextensionversion', trimVersionSuffix(packageJson.version));
 
 		this._logService.trace(`[CopilotAssignmentsFilterProvider]::getFilters Filters: ${JSON.stringify(Array.from(filters.entries()))}`);

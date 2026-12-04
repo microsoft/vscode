@@ -67,7 +67,7 @@ async function isFile(path: string): Promise<boolean> {
 }
 
 /** Matches @devcontainers/cli's discovery, including its deliberately limited .env syntax. */
-async function discoverComposeFiles(workspaceFolder: string, environment: NodeJS.ProcessEnv): Promise<string[]> {
+export async function discoverComposeFiles(workspaceFolder: string, environment: NodeJS.ProcessEnv): Promise<string[]> {
 	let composeFile = environment.COMPOSE_FILE;
 	if (!composeFile) {
 		try {

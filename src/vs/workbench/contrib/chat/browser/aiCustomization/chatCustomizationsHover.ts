@@ -11,7 +11,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { raceCancellation } from '../../../../../base/common/async.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { isEqual } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { IObservable, IReader, autorun, constObservable, derived, observableSignal } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isObject } from '../../../../../base/common/types.js';
@@ -69,11 +69,11 @@ export class ChatCustomizationsHover {
 		this.telemetry = instantiationService.createInstance(ChatCustomizationsTelemetry);
 	}
 
-	logButtonClicked(location: Exclude<ChatCustomizationsLocation, 'auto'>): void {
+	logButtonClicked(location: ChatCustomizationsLocation): void {
 		this.telemetry.logInteraction('buttonClicked', location);
 	}
 
-	getHoverOptions(location: Exclude<ChatCustomizationsLocation, 'auto'>): IManagedHoverOptions {
+	getHoverOptions(location: ChatCustomizationsLocation): IManagedHoverOptions {
 		return {
 			trapFocus: true,
 			additionalClasses: ['chat-customizations-hover'],
@@ -172,9 +172,11 @@ export class ChatCustomizationsHover {
 			};
 			const content = new MarkdownString('', { supportThemeIcons: true, supportHtml: true, isTrusted: { enabledCommands: hoverCommands } });
 			content.appendMarkdown(`**${localize('customizationsHover.title', "Session Customizations")}**\n\n`);
-			content.appendText(this.getProjectRoot(sessionResource)
-				? localize('customizationsHover.scopeWithWorkspace', "Available for {0} and current workspace", descriptor.label)
-				: localize('customizationsHover.scope', "Available for {0}", descriptor.label));
+			const projectRoot = this.getProjectRoot(sessionResource);
+			const projectLabel = active ? this.workspaceService.activeProjectLabel.get() : projectRoot ? basename(projectRoot) : undefined;
+			content.appendText(projectLabel
+				? localize('customizationsHover.context', "{0} \u00b7 {1}", descriptor.label, projectLabel)
+				: descriptor.label);
 			content.appendMarkdown('\n\n');
 			let hasSections = false;
 			const appendSection = (section: AICustomizationManagementSection & CustomizationsHoverTarget, icon: ThemeIcon, label: string, count: () => number) => {
@@ -250,12 +252,12 @@ export class ChatCustomizationsHover {
 			content.appendMarkdown('\n\n---\n\n');
 			content.appendLink(commandLink({ showDiscover: true }, 'browseAdditional'), `$(${Codicon.add.id})${localize('customizationsHover.browseAdditional', "Browse Additional")}`);
 			content.appendMarkdown(' ');
-			const locationLabel = localize('customizationsHover.location', "Change Button Location...");
+			const locationLabel = localize('customizationsHover.inputVisibility', "Configure Chat Input Button...");
 			const gearLabel = new MarkdownString();
 			gearLabel.appendMarkdown(`$(${Codicon.settingsGear.id})<span>`);
 			gearLabel.appendText(locationLabel);
 			gearLabel.appendMarkdown('</span>');
-			const settingsLink = `command:workbench.action.openSettings?${encodeURIComponent(JSON.stringify([ChatConfiguration.ChatCustomizationsLocation]))}`;
+			const settingsLink = `command:workbench.action.openSettings?${encodeURIComponent(JSON.stringify([ChatConfiguration.ChatCustomizationsShowInChatInput]))}`;
 			linkTargets.set(settingsLink, 'locationSetting');
 			content.appendLink(settingsLink, gearLabel.value, locationLabel);
 			this.linkTargets.clear();
@@ -277,7 +279,7 @@ export class ChatCustomizationsActionViewItem extends MenuEntryActionViewItem {
 		action: MenuItemAction,
 		options: IMenuEntryActionViewItemOptions | undefined,
 		private readonly hover: ChatCustomizationsHover,
-		private readonly location: Exclude<ChatCustomizationsLocation, 'auto'>,
+		private readonly location: ChatCustomizationsLocation,
 		migrationAvailable: IObservable<boolean> | undefined,
 		private readonly showLabel = false,
 		private readonly badge: IObservable<string | undefined> = constObservable(undefined),

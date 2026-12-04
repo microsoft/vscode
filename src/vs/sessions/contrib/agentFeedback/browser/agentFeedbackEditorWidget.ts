@@ -13,6 +13,7 @@ import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js'
 import { ToolBar } from '../../../../base/browser/ui/toolbar/toolbar.js';
 import { Action, IAction, Separator } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { asShownAccount } from '../../../../base/common/defaultAccount.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
@@ -50,11 +51,11 @@ interface ICommentItemActions {
 }
 
 const reviewIcon = registerIcon('agent-feedback-pr-review', Codicon.gitPullRequestComment, nls.localize('agentFeedback.reviewIcon', "Icon for a pull request review comment."));
-const acceptIcon = registerIcon('agent-feedback-accept', Codicon.check, nls.localize('agentFeedback.acceptIcon', "Icon for sharing a comment with the agent."));
-const deleteIcon = registerIcon('agent-feedback-delete', Codicon.trash, nls.localize('agentFeedback.deleteIcon', "Icon for deleting a comment."));
-const editIcon = registerIcon('agent-feedback-edit', Codicon.edit, nls.localize('agentFeedback.editIcon', "Icon for editing a comment."));
+export const acceptIcon = registerIcon('agent-feedback-accept', Codicon.check, nls.localize('agentFeedback.acceptIcon', "Icon for sharing a comment with the agent."));
+export const deleteIcon = registerIcon('agent-feedback-delete', Codicon.trash, nls.localize('agentFeedback.deleteIcon', "Icon for deleting a comment."));
+export const editIcon = registerIcon('agent-feedback-edit', Codicon.edit, nls.localize('agentFeedback.editIcon', "Icon for editing a comment."));
 const replyIcon = registerIcon('agent-feedback-reply', Codicon.commentDiscussion, nls.localize('agentFeedback.replyIcon', "Icon for replying to a comment."));
-const hideIcon = registerIcon('agent-feedback-hide', Codicon.close, nls.localize('agentFeedback.hideIcon', "Icon for hiding a resolved comment."));
+export const hideIcon = registerIcon('agent-feedback-hide', Codicon.close, nls.localize('agentFeedback.hideIcon', "Icon for hiding a resolved comment."));
 const moreIcon = registerIcon('agent-feedback-more', Codicon.toolBarMore, nls.localize('agentFeedback.moreIcon', "Icon for additional comment actions."));
 
 /**
@@ -426,7 +427,7 @@ export class AgentFeedbackEditorWidget extends Disposable implements IOverlayWid
 		if (comment.kind === AgentFeedbackKind.PRReview) {
 			return nls.localize('prCommentAuthor', "PR reviewer");
 		}
-		const accountName = this._defaultAccountService.currentDefaultAccount?.accountName;
+		const accountName = asShownAccount(this._defaultAccountService.currentDefaultAccount)?.accountName;
 		return accountName ? nls.localize('commentAuthor', "@{0}", accountName) : nls.localize('userCommentAuthor', "You");
 	}
 

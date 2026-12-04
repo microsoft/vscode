@@ -56,10 +56,6 @@ const shellLangIds = [
 	'zsh'
 ];
 
-export interface IChatCodeBlockActionContext extends ICodeBlockActionContext {
-	element: IChatResponseViewModel;
-}
-
 export function isCodeBlockActionContext(thing: unknown): thing is ICodeBlockActionContext {
 	return typeof thing === 'object' && thing !== null && 'code' in thing && 'element' in thing;
 }
@@ -418,7 +414,7 @@ export function registerChatCodeBlockActions(): DisposableStore {
 			const chatSessionsService = accessor.get(IChatSessionsService);
 			const sessionTelemetry = isResponseVM(context.element) ? getChatSessionTelemetryIds(context.element.sessionResource, accessor.get(IAgentHostConnectionsService)) : undefined;
 
-			const editor = await editorService.openEditor({ contents: context.code, languageId: context.languageId, resource: undefined } satisfies IUntitledTextResourceEditorInput);
+			const editor = await editorService.openEditor({ contents: context.code, languageId: context.languageId, resource: undefined, untitledOrigin: 'chat' } satisfies IUntitledTextResourceEditorInput);
 
 			if (editor && isResponseVM(context.element)) {
 				const requestId = context.element.requestId;

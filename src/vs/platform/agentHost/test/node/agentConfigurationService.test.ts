@@ -18,7 +18,7 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri, buildChatUri, buildSubagentSessionUri, ChatOriginKind, SessionStatus, type SessionSummary } from '../../common/state/sessionState.js';
-import { AgentConfigurationService, seedMultipleChatProvidersFromEnvironment, getEffectiveWorkingDirectories, getEffectiveWorkingDirectory, getSessionSummaryWorkingDirectories } from '../../node/agentConfigurationService.js';
+import { AgentConfigurationService, seedMultipleChatProvidersFromEnvironment, getEffectiveWorkingDirectories, getSessionSummaryWorkingDirectories } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ChatProvidersConfigKey, chatProvidersRootConfigSchema } from '../../common/agentHostChatProviders.js';
 import { AgentHostMultipleChatProvidersEnabledEnvVar, buildAgentSdkEnv } from '../../common/agentService.js';
@@ -345,32 +345,6 @@ suite('AgentConfigurationService', () => {
 		});
 	});
 
-	// ---- getEffectiveWorkingDirectory -------------------------------------
-
-	suite('getEffectiveWorkingDirectory', () => {
-
-		test('returns session working directory when set', () => {
-			const uri = URI.from({ scheme: 'copilot', path: '/a' }).toString();
-			manager.createSession(makeSummary(uri, 'file:///work'));
-			assert.strictEqual(getEffectiveWorkingDirectory(manager, uri), 'file:///work');
-		});
-
-		test('falls back to parent session working directory for subagents', () => {
-			const parent = URI.from({ scheme: 'copilot', path: '/parent' }).toString();
-			manager.createSession(makeSummary(parent, 'file:///work/parent'));
-
-			const child = buildSubagentSessionUri(parent, 'tc-3');
-			manager.createSession(makeSummary(child));
-			assert.strictEqual(getEffectiveWorkingDirectory(manager, child), 'file:///work/parent');
-		});
-
-		test('returns undefined when neither layer has a working directory', () => {
-			const uri = URI.from({ scheme: 'copilot', path: '/a' }).toString();
-			manager.createSession(makeSummary(uri));
-			assert.strictEqual(getEffectiveWorkingDirectory(manager, uri), undefined);
-		});
-	});
-
 	// ---- getEffectiveWorkingDirectories -----------------------------------
 
 	suite('getEffectiveWorkingDirectories', () => {
@@ -692,6 +666,27 @@ suite('AgentConfigurationService', () => {
 			persistedIgnoreDefaults: true,
 			restoredIgnoreDefaults: true,
 		});
+		fs.rmSync(directory, { recursive: true, force: true });
+	});
+
+	test('restores a persisted auto-approval policy restriction until a client republishes policy', async () => {
+		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
+		const resource = URI.file(join(directory, 'agent-host-config.json'));
+		const firstManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const firstService = disposables.add(new AgentConfigurationService(firstManager, new NullLogService(), resource));
+		firstService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await firstService.whenIdle();
+
+		const restartedManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const restartedService = disposables.add(new AgentConfigurationService(restartedManager, new NullLogService(), resource));
+		const restored = restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey);
+		restartedService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+
+		assert.deepStrictEqual({
+			restored,
+			republished: restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey),
+		}, { restored: true, republished: false });
+		await restartedService.whenIdle();
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 
