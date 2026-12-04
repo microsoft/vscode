@@ -59,7 +59,7 @@ import { hasKey } from '../../../../base/common/types.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createSessionState, CustomizationType, MessageAttachmentKind, MessageKind, PendingMessageKind, readSessionExternal, readSessionWorkspaceless, ROOT_STATE_URI, SessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, TurnState, customizationId, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChatState, type Message, type SessionState } from '../../common/state/sessionState.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError, parseProtocolMessage, type IClientTransport, type IProtocolTransport, type ITransportCloseDetails } from '../../common/state/sessionTransport.js';
-import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { LegacyDynamicAutoTiersConfigKey } from '../../common/copilotCliConfig.js';
 import { ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_SETTING_ID } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
@@ -73,6 +73,8 @@ import type { IConnectionDiagnosticEvent } from '../../common/connectionDiagnost
 import type { IAgentHostFirstResponseDiagnostic } from '../../common/otel/agentHostTiming.js';
 import { AgentHostAuthenticationPendingError } from '../../common/agentHostAdvertisedAuthentication.js';
 import type { IMissionControlCredentialSealingRequest } from '../../common/agentService.js';
+import { AgentHostPluginManagementCapability, supportsAgentHostPluginManagement, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 
 // Settings used to exercise declarative agent-host mirroring. Registered by this
 // suite rather than pulling in a product configuration contribution: the
@@ -4040,6 +4042,22 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('mirrors the artifact integrations value that an experiment assigns, also when it is assigned after connecting', async () => {
+		const configurationService = new TestExperimentConfigurationService({ [ArtifactIntegrationsSettingId]: false, [AgentMergeSettingId.Enabled]: true });
+		const { client, transport } = createClient(undefined, undefined, undefined, undefined, configurationService);
+		await connectClient(client, transport);
+		const onConnect = findRootConfigValue(transport.sentMessages, AgentHostArtifactIntegrationsConfigKey);
+
+		transport.sentMessages.length = 0;
+		await configurationService.setUserConfiguration(ArtifactIntegrationsSettingId, true);
+		fireConfigurationChange(configurationService, ArtifactIntegrationsSettingId, ConfigurationTarget.DEFAULT);
+
+		assert.deepStrictEqual({ onConnect, afterAssignment: getRootConfig(findLastRootConfigNotification(transport.sentMessages, AgentHostArtifactIntegrationsConfigKey)) }, {
+			onConnect: false,
+			afterAssignment: { [AgentHostArtifactIntegrationsConfigKey]: true, [AgentMergeConfigKey.Enabled]: false },
+		});
+	});
+
 	test('tells a tunnel to take Auto\'s tiers from the service, for hosts that still read the legacy key', async () => {
 		const { client, transport } = createClientForIdentity('tunnel:host');
 
@@ -4605,6 +4623,167 @@ suite('AgentHostProtocolClient', () => {
 		const before = transport.sentMessages.length;
 		await assert.rejects(() => client.deleteAutomation('ahp-automation:/a', true));
 		assert.strictEqual(transport.sentMessages.length, before);
+	});
+
+	test('routes typed catalog transactions and native MCP requests without replaying failures', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('other-agent://host/opaque');
+		const scope = { provider: 'copilotcli', session: session.toString() };
+		const handle = { hostGeneration: 'generation', ownershipToken: 'owner-token', operationId: 'operation' };
+		const preparation = { kind: 'review', hostGeneration: 'generation', ownershipToken: 'owner-token', review: { operationId: 'operation', kind: 'skill', action: 'install', displayName: 'skill', source: 'catalog', target: '/skills', fileCount: 1, totalBytes: 10 } };
+		const operations = [
+			{ method: 'vscode/searchCustomizationMarketplace', invoke: () => client.searchCustomizationMarketplace!('copilotcli', session, { query: '', limit: 30 }), params: { ...scope, request: { query: '', limit: 30 } }, result: { kind: 'page', items: [] } },
+			{ method: 'vscode/listCustomizationInstallations', invoke: () => client.listCustomizationInstallations!('copilotcli', session), params: scope, result: [] },
+			{ method: 'vscode/prepareCustomizationInstallation', invoke: () => client.prepareCustomizationInstallation!('copilotcli', session, { installationId: 'receipt' }), params: { ...scope, request: { installationId: 'receipt' } }, result: preparation },
+			{ method: 'vscode/applyCustomizationInstallation', invoke: () => client.applyCustomizationInstallation!('copilotcli', handle), params: { provider: 'copilotcli', request: handle }, result: null },
+			{ method: 'vscode/recoverCustomizationInstallations', invoke: () => client.recoverCustomizationInstallations!('copilotcli', session), params: scope, result: [] },
+			{ method: 'vscode/addMcpServerConfiguration', invoke: () => client.addMcpServerConfiguration!('copilotcli', 'docs', { type: McpServerType.REMOTE, url: 'https://example.com' }), params: { provider: 'copilotcli', name: 'docs', config: { type: 'http', url: 'https://example.com' } }, result: null },
+		];
+		const results: unknown[] = [];
+		for (const [index, operation] of operations.entries()) {
+			const pending = operation.invoke();
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: operation.result });
+			results.push(await pending);
+		}
+		const failed = client.applyCustomizationInstallation!('copilotcli', handle);
+		transport.fireMessage({ jsonrpc: '2.0', id: 8, error: { code: -32603, message: 'Expired operation' } });
+		await assert.rejects(failed, /Expired operation/);
+		assert.deepStrictEqual({ requests: transport.sentMessages, results }, {
+			requests: [...operations.map((operation, index) => ({ jsonrpc: '2.0', id: index + 2, method: operation.method, params: operation.params })),
+			{ jsonrpc: '2.0', id: 8, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request: handle } }],
+			results: [{ kind: 'page', items: [] }, [], preparation, undefined, [], null],
+		});
+	});
+
+	test('preserves owned MCP configuration choices and submitted answers across catalog requests', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
+		const session = URI.parse('other-agent://host/opaque');
+		const preparation = {
+			kind: 'configuration', hostGeneration: 'generation', ownershipToken: 'owner-token',
+			operationId: 'operation', displayName: 'Docs', serverName: 'docs', target: '/remote/mcp-config.json', recommendedChoiceId: 'http',
+			choices: [{
+				choiceId: 'http', transport: 'http', endpointSummary: 'https://example.com', configurationFields: ['url', 'headers'],
+				values: [{ key: 'region', category: 'url-variable', valueType: 'enum', required: true, isRepeated: false, enumValues: ['east', 'west'], defaultValue: 'east' }],
+				secrets: [{ key: 'auth', placeholder: '${input:auth}', title: 'Authorization' }],
+			}],
+		};
+		const requested = client.prepareCustomizationInstallation!('copilotcli', session, {
+			mediaType: 'application/mcp-server+json', identifier: 'docs', displayName: 'Docs', description: '',
+			installation: { kind: 'mcp', source: { kind: 'url', mediaType: 'application/mcp-server+json', url: 'https://example.com/card' } },
+		});
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: preparation });
+		assert.deepStrictEqual(await requested, preparation);
+		const request = {
+			hostGeneration: 'generation', ownershipToken: 'owner-token', operationId: 'operation',
+			answers: { choiceId: 'http', inputs: [{ key: 'region', category: 'url-variable' as const, value: 'east' }], secrets: [{ placeholder: '${input:auth}', value: 'secret-value' }] },
+		};
+		const applied = client.applyCustomizationInstallation!('copilotcli', request);
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { kind: 'receipt', installationId: 'receipt' } });
+		assert.deepStrictEqual({ request: transport.sentMessages.at(-1), result: await applied }, {
+			request: { jsonrpc: '2.0', id: 3, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request } },
+			result: { kind: 'receipt', installationId: 'receipt' },
+		});
+	});
+
+	test('routes all nine plugin management operations over the existing AHP connection', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const chat = URI.parse('vendor-chat://host/peer');
+		const scope = { provider: 'copilotcli', session: session.toString(), chat: chat.toString() };
+		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
+		const operations = [
+			{ method: 'vscode/installPlugin', invoke: () => client.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat), params: { ...scope, source: 'sample@test' }, result: null },
+			{ method: 'vscode/listPluginInstallations', invoke: () => client.listPluginInstallations!('copilotcli', session, chat), params: scope, result: [] },
+			{ method: 'vscode/uninstallPlugin', invoke: () => client.uninstallPlugin!('copilotcli', { name: 'sample', marketplace: 'test' }, session, chat), params: { ...scope, name: 'sample', marketplace: 'test' }, result: null },
+			{ method: 'vscode/setPluginEnabled', invoke: () => client.setPluginEnabled!('copilotcli', 'sample@test', null, 'repository', session, chat), params: { ...scope, plugin: 'sample@test', enabled: null, scope: 'repository' }, result: null },
+			{ method: 'vscode/listPluginMarketplaces', invoke: () => client.listPluginMarketplaces!('copilotcli'), params: { provider: 'copilotcli' }, result: [marketplace] },
+			{ method: 'vscode/addPluginMarketplace', invoke: () => client.addPluginMarketplace!('copilotcli', session, 'owner/repo', chat), params: { ...scope, source: 'owner/repo' }, result: marketplace },
+			{ method: 'vscode/browsePluginMarketplace', invoke: () => client.browsePluginMarketplace!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'sample' }] },
+			{ method: 'vscode/removePluginMarketplace', invoke: () => client.removePluginMarketplace!('copilotcli', session, 'test', true, chat), params: { ...scope, name: 'test', force: true }, result: { removed: true } },
+			{ method: 'vscode/refreshPluginMarketplaces', invoke: () => client.refreshPluginMarketplaces!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'test', success: true }] },
+		];
+		const results: unknown[] = [];
+		for (const [index, operation] of operations.entries()) {
+			const pending = operation.invoke();
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: operation.result });
+			results.push(await pending);
+		}
+		assert.deepStrictEqual({
+			requests: transport.sentMessages,
+			results,
+		}, {
+			requests: operations.map((operation, index) => ({ jsonrpc: '2.0', id: index + 2, method: operation.method, params: operation.params })),
+			results: [null, [], null, null, [marketplace], marketplace, [{ name: 'sample' }], { removed: true }, [{ name: 'test', success: true }]],
+		});
+	});
+
+	for (const { name, resourceUris, toClient } of agentHostConnectionKinds) {
+		test(`maps catalog receipt URIs to ${name} exactly once and rejects malformed responses`, async () => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const client = disposables.add(new AgentHostProtocolClient('catalog-test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+			await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
+			const session = URI.parse('other-agent://host/opaque');
+			const receipt = { kind: 'skill', installationId: 'receipt', mediaType: 'text/markdown', name: 'skill', state: 'installed', targetUri: 'file:///skills/SKILL.md' };
+			const list = client.listCustomizationInstallations!('copilotcli', session);
+			transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [receipt] });
+			const installations = await list;
+			const invalid = client.prepareCustomizationInstallation!('copilotcli', session, { installationId: 'receipt' });
+			transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { kind: 'review', review: {} } });
+			await assert.rejects(invalid, /Invalid vscode\/prepareCustomizationInstallation response/);
+			assert.deepStrictEqual(installations.map(installation => installation.kind === 'skill' ? installation.targetUri?.toString() : undefined), [toClient(URI.file('/skills/SKILL.md')).toString()]);
+		});
+		test(`maps plugin inventory to ${name} resources exactly once`, async () => {
+			const transport = disposables.add(new TestProtocolTransport());
+			const trust = createWorkspaceTrustServices();
+			const client = disposables.add(new AgentHostProtocolClient('plugins-test', transport, { resourceUris }, new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService, workspaceTrustEnablementService, trust.management, trust.request));
+			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+			const resource = URI.file('/plugins/sample');
+			const inventory = client.listPluginInstallations!('copilotcli');
+			transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [{ name: 'sample', marketplace: 'test', resource: resource.toString(), enabled: false, repositoryEnabled: null }] });
+			assert.deepStrictEqual((await inventory).map(plugin => ({ ...plugin, resource: plugin.resource?.toString() })), [{ name: 'sample', marketplace: 'test', resource: toClient(resource).toString(), enabled: false, repositoryEnabled: null }]);
+		});
+	}
+
+	for (const capability of [undefined, false, 'true', {}]) {
+		test(`keeps catalog management unavailable without a valid capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true, [AgentHostCatalogManagementCapability]: capability });
+			assert.deepStrictEqual([
+				client.searchCustomizationMarketplace, client.listCustomizationInstallations, client.prepareCustomizationInstallation,
+				client.applyCustomizationInstallation, client.recoverCustomizationInstallations, client.addMcpServerConfiguration,
+			], Array(6).fill(undefined));
+		});
+		test(`keeps plugin management unavailable for an absent or malformed capability (${JSON.stringify(capability)})`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, capability === undefined ? undefined : { [AgentHostPluginManagementCapability]: capability });
+			assert.deepStrictEqual([client.searchCustomizationMarketplace, client.prepareCustomizationInstallation, client.applyCustomizationInstallation, client.addMcpServerConfiguration], [undefined, undefined, undefined, undefined]);
+			transport.sentMessages.length = 0;
+			assert.deepStrictEqual({
+				supported: supportsAgentHostPluginManagement(client.initializeResult.get()),
+				methods: [client.installPlugin, client.listPluginInstallations, client.uninstallPlugin, client.setPluginEnabled, client.listPluginMarketplaces, client.addPluginMarketplace, client.browsePluginMarketplace, client.removePluginMarketplace, client.refreshPluginMarketplaces],
+				requests: transport.sentMessages,
+			}, { supported: false, methods: Array(9).fill(undefined), requests: [] });
+		});
+	}
+
+	test('rejects malformed plugin management responses and propagates runtime refusal', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
+		const inventory = client.listPluginInstallations!('copilotcli');
+		transport.fireMessage({ jsonrpc: '2.0', id: 2, result: [{ name: 'sample', marketplace: 'test', enabled: 'true' }] });
+		await assert.rejects(inventory, /Invalid vscode\/listPluginInstallations response/);
+		const marketplaces = client.listPluginMarketplaces!('copilotcli');
+		transport.fireMessage({ jsonrpc: '2.0', id: 3, result: { marketplaces: [] } });
+		await assert.rejects(marketplaces, /Invalid vscode\/listPluginMarketplaces response/);
+		const install = client.installPlugin!('copilotcli', { source: 'sample@test' });
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Disabled by runtime policy' } });
+		await assert.rejects(install, /Disabled by runtime policy/);
 	});
 
 	test('manages Copilot extensions through advertised extension methods', async () => {
@@ -8911,7 +9090,7 @@ suite('AgentHostProtocolClient', () => {
 			reconnectTransport.fireMessage({
 				jsonrpc: '2.0',
 				id: initialize.id,
-				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] },
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { [AgentHostPluginManagementCapability]: true } },
 			});
 			while (client.connectionState !== AgentHostClientState.Connected) {
 				await Promise.resolve();
@@ -8921,7 +9100,12 @@ suite('AgentHostProtocolClient', () => {
 			const listRequest = await waitForRequest(reconnectTransport, 'listSessions');
 			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: listRequest.id, result: { items: [] } });
 			await listing;
+			const installation = client.installPlugin!('copilotcli', { source: 'sample@test' });
+			const installRequest = await waitForRequest(reconnectTransport, 'vscode/installPlugin');
+			reconnectTransport.fireMessage({ jsonrpc: '2.0', id: installRequest.id, result: null });
+			await installation;
 			assert.deepStrictEqual({
+				installation: installRequest.params,
 				state: client.connectionState,
 				transportCount: transports.length,
 				transportFailure: diagnostics.find(event => event.phase === 'transport.connect' && event.outcome === 'failed')?.error?.message,
@@ -8929,6 +9113,7 @@ suite('AgentHostProtocolClient', () => {
 				retrySucceeded: diagnostics.some(event => event.phase === 'reconnect.succeeded'),
 				firstRequestOperations: diagnostics.filter(event => event.phase === 'protocol.firstSessionRequest').map(event => event.connectionOperation),
 			}, {
+				installation: { provider: 'copilotcli', source: 'sample@test' },
 				state: AgentHostClientState.Connected,
 				transportCount: 2,
 				transportFailure: 'initial transport failed',

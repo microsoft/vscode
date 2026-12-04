@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageReplacedTurn, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, readAgentMessageRoundTripMetadata } from '../../../../../../platform/agentHost/common/meta/agentMessageMeta.js';
+import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, readMessageReplacedTurn, readMessageSystemInitiatedLabel, withMessageHiddenFromTranscript, withMessageSystemInitiatedLabel, readAgentMessageRoundTripMetadata } from '../../../../../../platform/agentHost/common/meta/agentMessageMeta.js';
 import { withoutAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
@@ -358,7 +358,7 @@ interface ISubagentContext {
 	/** Active child-chat observers keyed by their spawning tool call. */
 	readonly observations: DisposableMap<string, SubagentChatObservation>;
 	readonly snapshots: Map<string, { readonly toolCalls: Map<string, ChatToolInvocation | IChatToolInvocationSerialized>; readonly completedTurnIds: Set<string> }>;
-	readonly chats: IObservable<readonly { readonly resource: string; readonly parentChat: string; readonly toolCallId: string; readonly status: SessionStatus; readonly modifiedAt: string }[]>;
+	readonly chats: IObservable<readonly { readonly resource: string; readonly parentChat: string; readonly toolCallId: string; readonly title: string; readonly status: SessionStatus; readonly modifiedAt: string }[]>;
 }
 
 class SubagentChatObservation extends DisposableStore {
@@ -2701,14 +2701,17 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			// Requests projected from another client carry no mode, so they keep the agent the host already has.
 			const modeInfo = p.request.modeInfo ?? p.sendOptions.modeInfo;
 			const agentUri = modeInfo ? this._toHostAgentUri(modeInfo.modeInstructions) : previousMessage?.agent?.uri;
+			const message: Message = {
+				...requestMessage(p.request.message.text, attachments, roundTripMetadata, isSystemInitiated, previousMessage?.origin ?? p.sendOptions.agentHostMessageOrigin),
+				...(model ? { model } : {}),
+				...(agentUri ? { agent: { uri: agentUri } } : {}),
+			};
+			// The host starts the turn from this message, so it carries the notice label the request was queued with.
+			const systemInitiatedLabel = isSystemInitiated ? p.request.systemInitiatedLabel ?? p.sendOptions.systemInitiatedLabel : undefined;
 			const snapshot = {
 				id: p.request.id,
 				kind: p.kind === ChatRequestQueueKind.Steering ? PendingMessageKind.Steering : PendingMessageKind.Queued,
-				message: {
-					...requestMessage(p.request.message.text, attachments, roundTripMetadata, isSystemInitiated, previousMessage?.origin ?? p.sendOptions.agentHostMessageOrigin),
-					...(model ? { model } : {}),
-					...(agentUri ? { agent: { uri: agentUri } } : {}),
-				},
+				message: systemInitiatedLabel ? withMessageSystemInitiatedLabel(message, systemInitiatedLabel) : message,
 			};
 			current.push(snapshot);
 			if (snapshot.kind === PendingMessageKind.Steering) {
@@ -5134,9 +5137,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			opts.sink([invocation]);
 		}
 
+		store.add(this._watchSubagentToolCall(part$, invocation, opts, subagentContext));
 		store.add(autorun(reader => {
 			const toolCall = part$.read(reader).toolCall;
-			this._trackSubagentToolCall(toolCall, invocation, opts, subagentContext);
 			if ((toolCall.status === ToolCallStatus.Completed || toolCall.status === ToolCallStatus.Cancelled) && !IChatToolInvocation.isComplete(invocation)) {
 				this._finalizeToolInvocation(invocation, toolCall, opts);
 			}
@@ -5234,7 +5237,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._signalToolConfirmation();
 			this._awaitToolConfirmation(invocation, toolCallId, opts.backendSession, opts.turnId, opts.cancellationToken, getPendingCall, opts.chatURI);
 		}
-		this._trackSubagentToolCall(initial, invocation, opts, subagentContext);
 		const outputTerminalAttachment: IOutputTerminalAttachment = {
 			disposable: new MutableDisposable()
 		};
@@ -5335,8 +5337,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				}
 			}
 
-			this._trackSubagentToolCall(tc, invocation, opts, subagentContext);
-
 			if ((status === ToolCallStatus.Completed || status === ToolCallStatus.Cancelled) && !IChatToolInvocation.isComplete(invocation)) {
 				// Detach live non-PTY output before completion synchronously rebuilds the terminal subpart.
 				if (status === ToolCallStatus.Completed) {
@@ -5346,6 +5346,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				this._finalizeToolInvocation(invocation, tc, opts);
 			}
 		}));
+		store.add(this._watchSubagentToolCall(part$, invocation, opts, subagentContext));
 
 		// If the turn ends with the tool still mid-flight (e.g. external
 		// cancellation), settle the invocation so the UI does not get stuck.
@@ -5406,24 +5407,29 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			observations: store.add(new DisposableMap()),
 			snapshots,
 			chats: derivedOpts({ equalsFn: equals }, reader => sessionState.read(reader)?.chats.flatMap(chat =>
-				chat.origin?.kind === ChatOriginKind.Tool ? [{ resource: chat.resource, parentChat: chat.origin.chat, toolCallId: chat.origin.toolCallId, status: chat.status, modifiedAt: chat.modifiedAt }] : []
+				chat.origin?.kind === ChatOriginKind.Tool ? [{ resource: chat.resource, parentChat: chat.origin.chat, toolCallId: chat.origin.toolCallId, title: chat.title, status: chat.status, modifiedAt: chat.modifiedAt }] : []
 			) ?? []),
 		};
 	}
 
+	/** Watch for a late catalog entry during the turn; only known child owners need tracking after it ends. */
+	private _watchSubagentToolCall(part$: IObservable<ToolCallResponsePart>, invocation: ChatToolInvocation, opts: IObserveTurnOptions, context: ISubagentContext): IDisposable {
+		return autorun(reader => this._trackSubagentToolCall(part$.read(reader).toolCall, invocation, opts, context, reader));
+	}
+
 	/** Retains tools in their owning chat's snapshot and keeps launch discovery alive after the parent turn ends. */
-	private _trackSubagentToolCall(toolCall: ToolCallState, invocation: ChatToolInvocation, opts: IObserveTurnOptions, context: ISubagentContext): void {
+	private _trackSubagentToolCall(toolCall: ToolCallState, invocation: ChatToolInvocation, opts: IObserveTurnOptions, context: ISubagentContext, reader?: IReader): void {
 		const snapshotTools = context.snapshots.get(opts.chatURI)?.toolCalls;
 		if (snapshotTools && !snapshotTools.has(toolCall.toolCallId)) {
 			snapshotTools.set(toolCall.toolCallId, invocation);
-		}
-		if (!canOwnSubagentChat(toolCall)) {
-			return;
 		}
 		let tracked = context.toolCalls.get(toolCall.toolCallId);
 		if (tracked) {
 			tracked.set({ toolCall, invocation }, undefined);
 		} else {
+			if (!canOwnSubagentChat(toolCall) && !context.chats.read(reader).some(chat => chat.parentChat === opts.chatURI && chat.toolCallId === toolCall.toolCallId)) {
+				return;
+			}
 			tracked = observableValue(context, { toolCall, invocation });
 			context.toolCalls.set(toolCall.toolCallId, tracked);
 			const state = tracked;
@@ -5458,17 +5464,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		subagentContext: ISubagentContext,
 	): void {
 		const toolCallId = toolCall.toolCallId;
-		if (!canOwnSubagentChat(toolCall)) {
-			return;
-		}
 		const observation = subagentContext.observations.get(toolCallId);
 		const isObserved = !!observation;
 		const currentData = invocation.toolSpecificData?.kind === 'subagent' ? invocation.toolSpecificData : undefined;
-		const prepared = toolCallStateToPreparedInvocation(toolCall, opts.backendSession, this._config.connectionAuthority, opts.sessionResource.authority, undefined, this._config.connection.resourceUris);
-		const protocolData = prepared.toolSpecificData?.kind === 'subagent' ? prepared.toolSpecificData : undefined;
-		if (!protocolData) {
-			return;
-		}
 		// Host-advertised resources are authoritative when duplicate catalog edges exist.
 		const advertisedChatResource = readToolCallMeta(toolCall).subagentChatUri;
 		const chats = subagentContext.chats.read(reader);
@@ -5476,6 +5474,29 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const childChat = advertisedChatResource === undefined
 			? childChats[0]
 			: childChats.find(chat => chat.resource === advertisedChatResource);
+		if (!canOwnSubagentChat(toolCall) && !childChat) {
+			if (observation) {
+				this._disposeSubagentObservation(subagentContext, toolCallId, observation.chatResource);
+			}
+			if (currentData?.isChatAvailable) {
+				currentData.isChatAvailable = false;
+				invocation.notifyToolSpecificDataChanged();
+			}
+			return;
+		}
+		const prepared = toolCallStateToPreparedInvocation(toolCall, opts.backendSession, this._config.connectionAuthority, opts.sessionResource.authority, undefined, this._config.connection.resourceUris);
+		const protocolData = prepared.toolSpecificData?.kind === 'subagent'
+			? prepared.toolSpecificData
+			: childChat ? {
+				kind: 'subagent' as const,
+				hasStarted: true,
+				description: childChat.title,
+				chatResource: childChat.resource,
+				isChatAvailable: false,
+			} : undefined;
+		if (!protocolData) {
+			return;
+		}
 		// Only positively identified older hosts get a derived URI; any other host stamps the resource or lists the chat in the catalog.
 		const chatResource = advertisedChatResource ?? childChat?.resource ?? protocolData.chatResource ?? currentData?.chatResource;
 		const childChatUri = chatResource ?? this._getOlderHostSubagentChatUri(opts.backendSession.toString(), toolCallId);
@@ -5535,7 +5556,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			&& shouldObserveSubagentChat(toolCall, !!childChat)
 			&& (!opts.subagentSnapshot?.waitForActivity || isObserved || hasActiveDescendant || !!(childChat && (childChat.status & SessionStatus.InProgress)));
 		if (observation && (observation.chatResource !== childChatUri || !shouldObserve)) {
-			subagentContext.observations.deleteAndDispose(toolCallId);
+			this._disposeSubagentObservation(subagentContext, toolCallId, observation.chatResource);
 		}
 		if (childChatUri === undefined || subagentContext.observations.has(toolCallId)) {
 			return;
@@ -5550,6 +5571,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 		const observationStore = new SubagentChatObservation(childChatUri);
 		subagentContext.observations.set(toolCallId, observationStore);
+		observationStore.add(toDisposable(() => this._discardUnsettledSubagentSnapshot(subagentContext.snapshots, childChatUri)));
 		if (!isPhase) {
 			subagentData.isActive = true;
 			invocation.notifyToolSpecificDataChanged();
@@ -5663,7 +5685,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (!renderedBySnapshot) {
 			opts.sink([invocation]);
 		}
-		this._trackSubagentToolCall(initial, invocation, opts, subagentContext);
+		store.add(this._watchSubagentToolCall(part$, invocation, opts, subagentContext));
 
 		let confirmationDispatched = false;
 
@@ -5722,7 +5744,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
-			this._trackSubagentToolCall(tc, invocation, opts, subagentContext);
 			const cancellation = tc.status === ToolCallStatus.Cancelled
 				? {
 					reason: tc.reason === ToolCallCancellationReason.Skipped ? ToolConfirmKind.Skipped : ToolConfirmKind.Denied,
@@ -6680,6 +6701,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return innerParts;
 	}
 
+	/** Locally settled cards are not authoritative snapshots to adopt if the child returns. */
+	private _disposeSubagentObservation(context: ISubagentContext, toolCallId: string, childChatUri: string): void {
+		for (const resource of getSubagentChatDescendants(context.chats.get(), childChatUri)) {
+			this._discardUnsettledSubagentSnapshot(context.snapshots, resource);
+		}
+		context.observations.deleteAndDispose(toolCallId);
+	}
+
+	private _discardUnsettledSubagentSnapshot(snapshots: ISubagentContext['snapshots'], chatResource: string): void {
+		const snapshot = snapshots.get(chatResource);
+		for (const [toolCallId, part] of snapshot?.toolCalls ?? []) {
+			if (part instanceof ChatToolInvocation && !IChatToolInvocation.isComplete(part)) {
+				snapshot?.toolCalls.delete(toolCallId);
+			}
+		}
+	}
+
 	/** Forwards active child tools into the parent pill; catalog-settled subtrees release observation after their terminal actions. */
 	private async _observeSubagentSession(
 		sessionResource: URI,
@@ -6731,16 +6769,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					data.duration = Math.max(0, Date.now() - data.startedAt);
 				}
 			}
-			// Disposal settles in-flight cards locally; those are not authoritative snapshots to adopt on recovery.
-			for (const resource of getSubagentChatDescendants(subagentContext.chats.read(undefined), childChatUri)) {
-				const snapshot = subagentContext.snapshots.get(resource);
-				for (const [toolCallId, part] of snapshot?.toolCalls ?? []) {
-					if (part instanceof ChatToolInvocation && !IChatToolInvocation.isComplete(part)) {
-						snapshot?.toolCalls.delete(toolCallId);
-					}
-				}
-			}
-			subagentContext.observations.deleteAndDispose(parentToolCallId);
+			this._disposeSubagentObservation(subagentContext, parentToolCallId, childChatUri);
 			parentInvocation.notifyToolSpecificDataChanged();
 			this._logService.warn(`[AgentHost] Failed to subscribe to subagent chat: ${childChatUri}`, error);
 		};
@@ -7052,7 +7081,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** Completes a live invocation and publishes its edit results and response text on every observation path. */
 	private _finalizeToolInvocation(invocation: ChatToolInvocation, toolCall: ICompletedToolCall, opts: IObserveTurnOptions): void {
 		const edits = finalizeToolInvocation(invocation, toolCall, opts.backendSession, this._config.connectionAuthority, this._config.connection.resourceUris);
-		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId);
+		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId, this._config.connection.resourceUris);
 		if (responseMarkdown) {
 			opts.sink([responseMarkdown]);
 		}
@@ -7764,7 +7793,17 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			);
 			// Compare the applied input, not a potentially lossy protocol round trip.
 			if (modelChanged || !equals(inputContent(syncedInputState), inputContent(localState))) {
-				// The pending outbound debounce will publish the local edit (last writer wins).
+				// The pending outbound debounce will publish the local edit (last writer wins). An agent
+				// selected elsewhere (another client, or the host) still applies unless this composer
+				// changed its agent too, so the local edit is published with the new agent.
+				const syncedAgent = draftState.synced?.agent?.uri;
+				if (remoteDraft && remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent) {
+					const mode = this._draftToInputState(sessionResource, remoteDraft)?.mode;
+					draftState.applyRemote(remoteDraft);
+					if (mode) {
+						inputModel.setState({ mode });
+					}
+				}
 				return;
 			}
 			draftState.applyRemote(remoteDraft);

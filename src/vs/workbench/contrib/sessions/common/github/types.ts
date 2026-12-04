@@ -165,7 +165,6 @@ export interface IGitHubPullRequestMergeability {
 
 export interface IGitHubPullRequestReview {
 	readonly id: number;
-	readonly nodeId: string;
 	readonly author: IGitHubUser;
 	readonly state: string;
 	readonly submittedAt: string | undefined;

@@ -2958,6 +2958,32 @@ suite('ChatListRenderer', () => {
 		});
 	});
 
+	test('sticky progress updates its status once when response parts arrive together', async () => {
+		const { model, request, container, renderer } = createPersistentProgressRenderer();
+		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));
+		let measurements = 0;
+		renderer.setWorkingProgressContainer(sticky, () => {
+			measurements++;
+			return true;
+		});
+		const read = () => ({ measurements, label: sticky.querySelector('.chat-working-progress .progress-step')?.textContent });
+		measurements = 0;
+
+		for (let i = 1; i <= 20; i++) {
+			model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(`Step ${i}`) });
+		}
+		const whileArriving = read();
+		await timeout(0);
+		const settled = read();
+		request.response!.complete();
+
+		assert.deepStrictEqual({ whileArriving, settled, copiesAfterCompletion: sticky.querySelectorAll('.chat-working-progress').length }, {
+			whileArriving: { measurements: 0, label: 'Working' },
+			settled: { measurements: 1, label: 'Step 20' },
+			copiesAfterCompletion: 0,
+		});
+	});
+
 	test('sticky progress replaces a stale anchor when a hidden completed turn resumes', async () => {
 		const { request, container, renderer, template, node } = createPersistentProgressRenderer();
 		const sticky = dom.append(container, dom.$('.chat-sticky-progress.interactive-item-container.chat-persistent-progress'));

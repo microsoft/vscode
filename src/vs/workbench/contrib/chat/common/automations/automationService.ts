@@ -11,11 +11,12 @@ import { localize } from '../../../../../nls.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import type { AutomationTriggerDefinition } from '../../../../../platform/github/common/missionControl/automations.js';
 import type { Message } from '../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AutomationClientToolName } from '../../../../../platform/agentHost/common/vscodeClientToolNames.js';
 import { ChatPermissionLevel } from '../constants.js';
 import { IAutomationCloudTrigger, IAutomationDescriptor, IAutomationRun, IAutomationSchedule, IAutomationSessionTemplate, AutomationTarget } from './automation.js';
 
 export const IAutomationService = createDecorator<IAutomationService>('automationService');
-export const ConfigureAutomationToolReferenceName = 'configureAutomation';
+export const ConfigureAutomationToolReferenceName = AutomationClientToolName.Configure;
 
 /** Provider-owned cloud configuration consumed by the Automation dialog and tools. */
 export interface IAutomationProviderConfiguration {

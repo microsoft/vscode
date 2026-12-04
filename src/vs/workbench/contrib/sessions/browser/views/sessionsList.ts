@@ -37,9 +37,9 @@ import { MenuId, IMenuService, MenuItemAction } from '../../../../../platform/ac
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
-import { SessionProviderIdContext, SessionSupportsDeleteContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionTypeContext, IsPhoneLayoutContext, IsQuickChatSessionContext, SessionIsArchivedContext, SessionIsReadContext, SessionHasPullRequestContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
+import { SessionProviderIdContext, SessionSupportsDeleteContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionHasWebUrlContext, SessionTypeContext, IsPhoneLayoutContext, IsQuickChatSessionContext, SessionIsArchivedContext, SessionIsReadContext, SessionHasPullRequestContext, SessionItemIsHighPriorityContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -723,6 +723,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 	/** The chat the main window shows, which its row reflects as the open one. */
 	private readonly _mainWindowShown: IObservable<IShownChat | undefined>;
 	private readonly _workspacesEnabled: IObservable<boolean>;
+	private readonly _inboxMode = observableValue(this, false);
+	private readonly _inboxHighPriorityIds: IObservable<ReadonlySet<string> | undefined>;
 
 	constructor(
 		container: HTMLElement,
@@ -857,7 +859,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			}
 		}));
 		this.searchFilter = new SessionsListSearchFilter(session => this.getSessionSearchDocument(session));
+		const highPriorityEnabled = observableConfigValue(SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, true, this.configurationService);
+		this._inboxHighPriorityIds = derived(this, reader => this._inboxMode.read(reader) && highPriorityEnabled.read(reader)
+			? this._sessionsListModelService.highPrioritySessionIds.read(reader) : undefined);
+		this._register(runOnChange(this._inboxHighPriorityIds, () => this.scheduleListUpdate()));
 		const rowConfig: ISessionRowConfig = {
+			highPrioritySessionIds: this._inboxHighPriorityIds,
 			grouping: this.options.grouping,
 			isPinned: s => this.isSessionPinned(s),
 			compact: () => this.isCompact(),
@@ -886,6 +893,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			shouldShowComparisonAttemptStatus: (s, reader) => this.shouldShowComparisonAttemptStatus(s, reader),
 			slotPanes: this._sessionsNavigationService.slotPanes,
 			getMultiSelectedSessions: s => this.getMultiSelectedSessions(s),
+			removeHighPriority: session => this._sessionsListModelService.setHighPriority([session], false),
 			handleToolbarAction: async (action, session) => {
 				if (!this.isInboxLayout()) {
 					return false;
@@ -1825,6 +1833,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const grouping = this.options.grouping();
 		const sorting = this.options.sorting();
 		const inbox = grouping === SessionsGrouping.Inbox;
+		this._inboxMode.set(inbox, undefined);
 		const separateGroupsAndWorkspaces = this.isSeparateGroupsAndWorkspaces(grouping);
 		const scoped = this.options.scoped?.get() === true;
 		const hasSessionScope = this.options.sessionScope?.get() !== undefined;
@@ -1934,6 +1943,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			inboxAttention: this.sessionAttentionService.sessionAttention.get(),
 			getInboxState: session => this._sessionsListModelService.getInboxState(session),
 			inboxPriorityOrder: this.inboxPriorityOrder,
+			highPrioritySessionIds: this._inboxHighPriorityIds.get(),
 			savedSectionCollapseState: new Map(Object.entries(this.readSectionCollapseState()).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')),
 			collapsedSessionResources: this.collapsedSessionResources,
 			sessionGroupExpansion: this.loadSessionGroupExpansion(),
@@ -4500,9 +4510,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 		const selectedSessions = this.getMultiSelectedSessions(element);
 		const inboxStates = selectedSessions.map(session => this.getInboxStateContext(session));
+		const highPriorityIds = this._inboxHighPriorityIds.get();
 
 		const inGroup = this._sessionGroupsService.getGroupOfSession(element.sessionId) !== undefined;
 		const contextOverlay: [string, boolean | string][] = [
+			[SessionItemIsHighPriorityContext.key, !!highPriorityIds && selectedSessions.every(session => highPriorityIds.has(session.sessionId))],
 			[SessionItemInboxStateContext.key, inboxStates.every(state => state === inboxStates[0]) ? inboxStates[0] ?? '' : 'mixed'],
 			[SessionItemCanAcknowledgeContext.key, selectedSessions.some(session => this.canAcknowledgeInboxSession(session))],
 			[SessionItemCanMergePullRequestContext.key, this.canMergeInboxPullRequest(element)],
@@ -4518,6 +4530,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			[SessionItemInGroupContext.key, inGroup],
 			[SessionItemInExternalSectionContext.key, this.isRenderedInExternalSection(element)],
 			[SessionItemCanImportContext.key, element.isExternal?.get() === true && element.capabilities.get().supportsImport === true],
+			[SessionHasWebUrlContext.key, element.webUrl?.get() !== undefined],
 			[SessionItemIsAutomationContext.key, isAutomationSession(element)],
 			[SessionItemHasPinnedCanvasContext.key, this.hasPinnedCanvas(element)],
 			[SessionItemIsInSessionsListContext.key, this._sessionsListModelService.isSessionListed(element)],

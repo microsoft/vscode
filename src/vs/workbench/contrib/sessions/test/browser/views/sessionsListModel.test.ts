@@ -603,6 +603,24 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
+	test('marked sessions rise only within their Inbox section, preserving the order within each tier', () => {
+		const sections = ['pinned', 'inbox', 'working', 'held', 'acknowledged', 'archived'];
+		const sessions = sections.flatMap(section => ['new', 'old', 'oldest'].map((age, index) => createSession(`${section}-${age}`, {
+			updatedAt: NOW - index * 86_400_000,
+			status: section === 'working' ? SessionStatus.InProgress : section === 'inbox' && index === 0 ? SessionStatus.NeedsInput : SessionStatus.Completed,
+			archived: section === 'archived',
+		})));
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox, sessions, excludeArchived: false,
+			highPrioritySessionIds: new Set(sessions.filter(s => !s.sessionId.endsWith('-new')).map(s => s.sessionId)),
+			isSessionPinned: s => s.sessionId.startsWith('pinned-'),
+			getInboxState: s => s.sessionId.startsWith('held-') ? { kind: 'hold' } : s.sessionId.startsWith('acknowledged-') ? { kind: 'done', activity: '' } : undefined,
+		}));
+		assert.deepStrictEqual(describeNodes(result.children), [
+			'pinned', SessionInboxSection.ReadyForYou, SessionInboxSection.Working, SessionInboxSection.OnHold, SessionInboxSection.Acknowledged, 'archived',
+		].map((section, index) => ({ section, children: ['old', 'oldest', 'new'].map(age => ({ session: `${sections[index]}-${age}` })) })));
+	});
+
 	test('lists empty listedWorkspaces with placeholder without capping them behind "+N more"', () => {
 		const oldA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 20_000 });
