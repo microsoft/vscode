@@ -49,7 +49,15 @@ const $ = dom.$;
 export function getAutomationsCatalogueMessage(state: AutomationCatalogueState, unavailable: readonly IAutomationProviderDescriptor[], hasVisible: boolean, canFilter: boolean): string {
 	switch (state) {
 		case 'error': return hasVisible ? localize('catalogueLoadPartial', "Some automations couldn't be loaded.") : localize('catalogueLoadError', "Couldn't load automations.");
-		case 'unavailable': return getUnavailableAutomationsReasons(unavailable).join(' ') || localize('catalogueUnavailable', "Automations are unavailable.");
+		case 'unavailable': {
+			const reasons = getUnavailableAutomationsReasons(unavailable);
+			if (reasons.length > 0) {
+				return reasons.join(' ');
+			}
+			// Disconnected hosts produce no reasons; like desktop, they are not reported as a failure.
+			return unavailable.length === 0 ? localize('catalogueUnavailable', "Automations are unavailable.")
+				: hasVisible ? '' : localize('catalogueNoneAvailable', "No available automations.");
+		}
 		case 'loading': return localize('catalogueLoading', "Loading automations…");
 		case 'ready': return hasVisible ? '' : canFilter ? localize('catalogueFiltered', "No schedules match your filters.") : localize('catalogueEmpty', "No saved automations yet.");
 	}

@@ -1056,6 +1056,16 @@ suite('AutomationsCardsWidget', () => {
 		]);
 	});
 
+	test('phone does not report disconnected hosts as unavailable', () => {
+		const { container, automationService } = setupPhone();
+		automationService.setUnavailableProviders([{ id: 'remote', label: 'Remote', unavailableReasonCode: 'disconnected' }]);
+		automationService.setCatalogueState('unavailable');
+		const status = () => container.querySelector('.mobile-automations-notice [role="status"]')?.textContent;
+		const empty = status();
+		automationService.setAutomations([automation()]);
+		assert.deepStrictEqual([empty, status()], ['No available automations.', '']);
+	});
+
 	test('phone shows a pending run but omits an empty history section', () => {
 		const { container, automationService } = setupPhone();
 		const message = container.querySelector('.mobile-automations-history-message')!;
