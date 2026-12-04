@@ -449,7 +449,10 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				};
 			}
 
-			const changes = isLoading ? [] : changeset.changes.read(reader);
+			// A changeset that loads again, as when its base branch changed, keeps its changes until the new ones are loaded.
+			const changes = isLoading
+				? (lastValue?.changeset && isEquivalentChangeset(lastValue.changeset, changeset) ? lastValue.changes : [])
+				: changeset.changes.read(reader);
 			return {
 				changeset,
 				changes,

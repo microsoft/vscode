@@ -1458,6 +1458,47 @@ suite('SessionGroupsService', () => {
 		assert.strictEqual(service.getGroupOfSession('b-draft'), undefined);
 	});
 
+	test('a request of the main composer takes the pending group as its draft is published; its later events, such as after a preparation that outlasted the composer\'s draft, do not take a group picked since for another draft', () => {
+		const a = service.createGroup('A');
+		const b = service.createGroup('B');
+		// As the management service publishes a draft while its request runs, also its prepared replacement.
+		const publish = (session: ISession) => {
+			sessions = [...sessions, session];
+			inFlightSessions = [...inFlightSessions, session];
+			sessionsChangedEmitter.fire({ added: [session], removed: [], changed: [] });
+		};
+		const prepare = (draft: ISession, prepared: ISession) => {
+			newDraftSessionReplacedEmitter.fire({ from: draft, to: prepared });
+			publish(prepared);
+			sessions = sessions.filter(session => session !== draft);
+			inFlightSessions = inFlightSessions.filter(session => session !== draft);
+			sessionsChangedEmitter.fire({ added: [], removed: [], changed: [] });
+			willSendRequestEmitter.fire(prepared);
+			sessionStartedEmitter.fire(prepared);
+		};
+		const grouped = createSession('grouped');
+		const ungrouped = createSession('ungrouped');
+
+		service.setPendingNewSessionGroup(a.id);
+		publish(grouped);
+		publish(ungrouped);
+		// New Session in group B while both still prepare
+		service.setPendingNewSessionGroup(b.id);
+		prepare(ungrouped, createSession('ungrouped-prepared'));
+		prepare(grouped, createSession('grouped-prepared'));
+		sendNewSession('next');
+
+		assert.deepStrictEqual({
+			grouped: service.getGroupOfSession('grouped-prepared'),
+			ungrouped: service.getGroupOfSession('ungrouped-prepared'),
+			next: service.getGroupOfSession('next'),
+		}, {
+			grouped: a.id,
+			ungrouped: undefined,
+			next: b.id,
+		});
+	});
+
 	test('discarding the new session clears the pending group', () => {
 		const a = service.createGroup('A');
 		service.setPendingNewSessionGroup(a.id);

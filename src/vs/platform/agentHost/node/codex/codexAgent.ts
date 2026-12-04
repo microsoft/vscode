@@ -120,7 +120,7 @@ import { codexAccountRateLimitsFromResponse, codexAccountStateFromResponse, type
 import { getCodexAccountTelemetryContext } from './codexAccountTelemetry.js';
 import type { IAgentProviderTurnTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { CodexProfileImageStore, fetchCodexProfileImage } from './codexProfileImage.js';
-import { CodexSessionConfigKey, CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESETS, CODEX_PERMISSIONS_PRESET_LABELS, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowBoolean, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowWebSearchMode, resolveCodexPermissions, type CodexApprovalPolicy, type CodexPermissionsPreset, type ICodexResolvedPermissions } from './codexSessionConfigKeys.js';
+import { CodexSessionConfigKey, CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESETS, CODEX_PERMISSIONS_PRESET_LABELS, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowBoolean, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowWebSearchMode, resolveCodexPermissions, restrictCodexPermissions, type CodexApprovalPolicy, type CodexPermissionsPreset, type ICodexResolvedPermissions } from './codexSessionConfigKeys.js';
 import type { ReasoningEffort } from './protocol/generated/ReasoningEffort.js';
 import type { ReasoningSummary } from './protocol/generated/ReasoningSummary.js';
 import type { Personality } from './protocol/generated/Personality.js';
@@ -1268,6 +1268,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	private _githubAuthenticationGeneration = 0;
 	private _telemetryAuthenticationGeneration = 0;
 	private _githubMcpServerEnabled = true;
+	private _autoApprovePolicyRestricted = false;
 	/**
 	 * Whether the user has explicitly entered a Codex flow in this host process.
 	 * Provider registration, authentication replay, and ambient session listing
@@ -1364,6 +1365,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		this._worktree = worktree;
 		this._metadataStore = this._instantiationService.createInstance(CodexSessionMetadataStore);
 		this._githubMcpServerEnabled = this._isGitHubMcpServerEnabled();
+		this._autoApprovePolicyRestricted = this._isAutoApprovePolicyRestricted();
 		this._publishAccountInfo({ status: 'unknown' });
 		if (isAgentHostTelemetryService(this._telemetryService)) {
 			this._register(this._telemetryService.registerCopilotTelemetryProvider(this.id, () => this.getTelemetryContext()));
@@ -1416,6 +1418,14 @@ export class CodexAgent extends Disposable implements IAgent {
 				this._githubMcpServerEnabled = githubMcpServerEnabled;
 				for (const session of this._sessions.values()) {
 					void this._reconcileMaterializedCustomizations(session);
+				}
+			}
+			const autoApprovePolicyRestricted = this._isAutoApprovePolicyRestricted();
+			if (this._autoApprovePolicyRestricted !== autoApprovePolicyRestricted) {
+				this._autoApprovePolicyRestricted = autoApprovePolicyRestricted;
+				// Active turns can only change their reviewer; the sandbox and approval policy follow on the next turn.
+				for (const session of this._sessions.values()) {
+					this._updateTurnReviewer(session);
 				}
 			}
 			const refreshRequest = this._configurationService.getRootConfigValues?.()[CODEX_ACCOUNT_REFRESH_REQUEST_KEY];
@@ -2011,12 +2021,27 @@ export class CodexAgent extends Disposable implements IAgent {
 	 *   running commands unprompted while the chip claims it would ask.
 	 */
 	private _resolveSessionPermissions(configResource: URI, chat: URI | undefined): ICodexResolvedPermissions {
-		const rawValues = this._configValues(configResource, chat);
+		return this._resolvePermissions(this._configValues(configResource, chat));
+	}
+
+	/**
+	 * Resolve raw permission config values into the axes sent to the
+	 * app-server. Every launch seam goes through here so the managed
+	 * auto-approval restriction applies whenever the saved values run.
+	 */
+	private _resolvePermissions(rawValues: Record<string, unknown> | undefined): ICodexResolvedPermissions {
 		const defaults = {
 			approvalPolicy: codexSessionConfigDefaults[CodexSessionConfigKey.ApprovalPolicy],
 			sandboxMode: codexSessionConfigDefaults[CodexSessionConfigKey.SandboxMode],
 		};
-		return resolveCodexPermissions(migrateCodexPermissionValues(rawValues, defaults), defaults);
+		return restrictCodexPermissions(
+			resolveCodexPermissions(migrateCodexPermissionValues(rawValues, defaults), defaults),
+			this._isAutoApprovePolicyRestricted(),
+		);
+	}
+
+	private _isAutoApprovePolicyRestricted(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true;
 	}
 
 	private _permissionProfile(config: ReturnType<typeof codexSessionConfigSchema.validateOrDefault>, mode: SandboxMode, networkAccessOverride?: boolean): string {
@@ -2084,13 +2109,15 @@ export class CodexAgent extends Disposable implements IAgent {
 			permissions: this._permissionProfile(this._readSessionConfig(owner, session.chatChannel), resolved.sandboxMode, session.agentMergeTurn ? false : undefined),
 			approvalsReviewer: resolved.approvalsReviewer,
 		};
+		// A managed restriction downgrades the reviewer even when the saved sandbox or
+		// approval policy no longer matches the ones this turn was started with.
+		const managedDowngrade = this._isAutoApprovePolicyRestricted() && requested.approvalsReviewer === 'user';
 		const isCurrent = () => !session.disposed && session.turnPermissions === turn
 			&& session.currentAppTurnId === turnId
 			&& session.threadId === threadId && this._isCurrentConnection(connection);
 		void turn.updates.queue(async () => {
-			if (!isCurrent() || requested.approvalPolicy !== turn.applied.approvalPolicy
-				|| requested.permissions !== turn.applied.permissions
-				|| requested.approvalsReviewer === turn.applied.approvalsReviewer) {
+			if (!isCurrent() || requested.approvalsReviewer === turn.applied.approvalsReviewer
+				|| (!managedDowngrade && (requested.approvalPolicy !== turn.applied.approvalPolicy || requested.permissions !== turn.applied.permissions))) {
 				return;
 			}
 			// The live API changes only the reviewer for subsequent steps. Sandbox
@@ -2102,7 +2129,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				approvalsReviewer: requested.approvalsReviewer,
 			});
 			if (result.status === 'applied' && isCurrent()) {
-				turn.applied = requested;
+				turn.applied = { ...turn.applied, approvalsReviewer: requested.approvalsReviewer };
 			}
 		}).catch(error => {
 			this._logService.warn(`[Codex:${session.sessionId}] Failed to update the active turn's approvals`, error);
@@ -3072,7 +3099,7 @@ export class CodexAgent extends Disposable implements IAgent {
 					const { approvalPolicy, sandboxMode } = this._resolveSessionPermissions(session.owner.get(), session.chatChannel);
 					fullAccess = approvalPolicy === 'never' && sandboxMode === 'danger-full-access';
 				}
-				fullAccess &&= !session.agentMergeTurn;
+				fullAccess &&= !session.agentMergeTurn && !this._isAutoApprovePolicyRestricted();
 				if (host.requiresConfirmation(chatChannel, params.tool) && !fullAccess) {
 					const entry = session.mapState.itemToToolCall.get(params.callId);
 					if (!entry) {
@@ -5519,14 +5546,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			// config, never read back from the owning session's own state.
 			const resolvedConfig = options?.config ?? {};
 			const validatedConfig = codexSessionConfigSchema.validateOrDefault(resolvedConfig, codexSessionConfigDefaults);
-			const permissionDefaults = {
-				approvalPolicy: codexSessionConfigDefaults[CodexSessionConfigKey.ApprovalPolicy],
-				sandboxMode: codexSessionConfigDefaults[CodexSessionConfigKey.SandboxMode],
-			};
-			const { approvalPolicy, sandboxMode, approvalsReviewer } = resolveCodexPermissions(
-				migrateCodexPermissionValues(resolvedConfig, permissionDefaults),
-				permissionDefaults,
-			);
+			const { approvalPolicy, sandboxMode, approvalsReviewer } = this._resolvePermissions(resolvedConfig);
 			const permissions = this._permissionProfile(validatedConfig, sandboxMode);
 			const runtimeWorkspaceRoots = this._permissionRuntimeWorkspaceRoots([workingDirectory.fsPath], validatedConfig, sandboxMode);
 
@@ -5900,15 +5920,8 @@ export class CodexAgent extends Disposable implements IAgent {
 		// Default preset. Fork callers typically pass an empty `config`; any
 		// explicit override there still wins.
 		const sourceConfigValues = this._configValues(target.owner.get(), target.resource);
-		const forkDefaults = {
-			approvalPolicy: codexSessionConfigDefaults[CodexSessionConfigKey.ApprovalPolicy],
-			sandboxMode: codexSessionConfigDefaults[CodexSessionConfigKey.SandboxMode],
-		};
 		const forkConfigValues = { ...sourceConfigValues, ...options?.config };
-		const { approvalPolicy, sandboxMode, approvalsReviewer } = resolveCodexPermissions(
-			migrateCodexPermissionValues(forkConfigValues, forkDefaults),
-			forkDefaults,
-		);
+		const { approvalPolicy, sandboxMode, approvalsReviewer } = this._resolvePermissions(forkConfigValues);
 		const permissions = this._permissionProfile(codexSessionConfigSchema.validateOrDefault(forkConfigValues, codexSessionConfigDefaults), sandboxMode);
 		const forkManagedWorkingDirectory = sourceManagedWorkingDirectory
 			? await this._createManagedWorkingDirectory(`fork-${generateUuid()}`)
@@ -6641,10 +6654,21 @@ export class CodexAgent extends Disposable implements IAgent {
 			cleanupPaths = resolvedInput.cleanupPaths;
 			const model = await this._resolveModel(session);
 			const resolvedModel = parseCodexModelSelection(model);
-			const currentCustomizationLaunch = await this._ensureCurrentLaunchBeforeTurn(session, configResource, conn);
+			let currentCustomizationLaunch = await this._ensureCurrentLaunchBeforeTurn(session, configResource, conn);
 			conn = (await this._ensureThreadConnection(session, conn)).connection;
+			let turnOptions = this._turnStartOptions(session, resolvedModel.modelId, currentCustomizationLaunch.developerInstructions, configResource);
+			// A turn that keeps the thread's skill permission profile must not keep
+			// permissions that changed while the launch was prepared, such as a
+			// managed restriction. Relaunch the thread with the current permissions.
+			for (let attempt = 0; currentCustomizationLaunch.skillPermissionProfile && currentCustomizationLaunch.skillPermissionProfile !== turnOptions.permissions; attempt++) {
+				if (attempt === 2) {
+					throw new Error(`Codex permissions changed while preparing the turn for session ${session.sessionId}`);
+				}
+				currentCustomizationLaunch = await this._ensureCurrentLaunchBeforeTurn(session, configResource, conn);
+				conn = (await this._ensureThreadConnection(session, conn)).connection;
+				turnOptions = this._turnStartOptions(session, resolvedModel.modelId, currentCustomizationLaunch.developerInstructions, configResource);
+			}
 			const threadId = session.threadId!;
-			const turnOptions = this._turnStartOptions(session, resolvedModel.modelId, currentCustomizationLaunch.developerInstructions, configResource);
 			const modelProvider = session.materializedModelProvider;
 			operationContext?.reportCodexModelProvider?.(toCodexModelProvider(modelProvider));
 			const providerSwitch = session.pendingModelProviderSwitch;
@@ -9328,7 +9352,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	}
 
 	getAutonomousSessionConfig(_config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
-		return getCodexAutonomousSessionConfig(this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true);
+		return getCodexAutonomousSessionConfig(this._isAutoApprovePolicyRestricted());
 	}
 
 	async chatConfigCompletions(params: IAgentChatConfigCompletionsParams): Promise<SessionConfigCompletionsResult> {

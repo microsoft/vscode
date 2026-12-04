@@ -27,7 +27,8 @@ export interface IModelRouterDetailsOptions {
 	readonly routes: readonly IAgentModelRouterRoute[];
 	/** Whether a chat can move to another route after its first message. Absent when there is nothing to switch between. */
 	readonly switching?: ModelRouterSwitching;
-	readonly definitionFile: URI;
+	/** The router's file. A router that a client registered with its agent host has none there. */
+	readonly definitionFile: URI | undefined;
 	/** Opens the router where routers are changed. Without it, the details link to the router's file. */
 	readonly editRouter?: () => void;
 	/** Called before the router or its file opens, so the picker can close. */
@@ -36,8 +37,8 @@ export interface IModelRouterDetailsOptions {
 
 /**
  * What a model router adds to its details in the model picker, after what every model shows:
- * the routes it picks between, whether it switches between them, and a link that opens it to
- * be changed.
+ * the routes it picks between, whether it switches between them, and, when it has a file, a
+ * link that opens it to be changed.
  */
 export class ModelRouterDetails extends Disposable {
 
@@ -55,20 +56,22 @@ export class ModelRouterDetails extends Disposable {
 		if (switching) {
 			this._renderSwitching(card, switching);
 		}
-		this._register(instantiationService.createInstance(Link, dom.append(card, dom.$('.chat-model-card-definition-file')), {
-			label: editRouter ? localize('chat.modelPicker.editRouter', "Edit Router") : basename(definitionFile),
-			title: labelService.getUriLabel(definitionFile),
-			href: definitionFile.toString(),
-		}, {
-			opener: () => {
-				onWillOpenDefinitionFile();
-				if (editRouter) {
-					editRouter();
-				} else {
-					editorService.openEditor({ resource: definitionFile }).catch(onUnexpectedError);
-				}
-			},
-		}));
+		if (definitionFile) {
+			this._register(instantiationService.createInstance(Link, dom.append(card, dom.$('.chat-model-card-definition-file')), {
+				label: editRouter ? localize('chat.modelPicker.editRouter', "Edit Router") : basename(definitionFile),
+				title: labelService.getUriLabel(definitionFile),
+				href: definitionFile.toString(),
+			}, {
+				opener: () => {
+					onWillOpenDefinitionFile();
+					if (editRouter) {
+						editRouter();
+					} else {
+						editorService.openEditor({ resource: definitionFile }).catch(onUnexpectedError);
+					}
+				},
+			}));
+		}
 	}
 
 	/**

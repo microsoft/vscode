@@ -33,7 +33,7 @@ export function createPullRequestArtifactSnapshot(overrides: Partial<PullRequest
 				allowedMergeMethods: ['SQUASH'], autoMergeEnabled: false, mergeQueueRequired: false, queueRequirementKnown: true,
 			},
 		},
-		submittedReviews: { status: 'missing', complete: false },
+		submittedReviews: { status: 'ready', complete: true, value: [] },
 		topLevelComments: { status: 'missing', complete: false },
 		...overrides,
 	};

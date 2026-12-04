@@ -22,7 +22,7 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/work
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { SessionSectionToolbarMenuId, SessionGroupToolbarMenuId, SessionSectionTypeContext, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { SessionsViewId, SessionsView } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
@@ -30,8 +30,8 @@ import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.j
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
-import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { NEW_QUICK_CHAT_COMMAND_ID, QuickChatEnabledContext } from '../../../../../workbench/contrib/sessions/browser/chat/newQuickChatAction.js';
+import { NEW_SESSION_PICK_FOLDER_COMMAND_ID } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionFolderQuickPickAction.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
@@ -238,61 +238,19 @@ registerAction2(class NavigateNextSessionAction extends Action2 {
 	}
 });
 
-const NEW_QUICK_CHAT_COMMAND_ID = 'sessionsView.newQuickChat';
-
-// Gate on AI features being enabled and the local agent host (which serves
-// quick chats) being available.
-const QuickChatEnabledContext = ContextKeyExpr.and(
-	ChatContextKeys.enabled,
-	AGENT_HOST_ENABLED_CONTEXT_KEY,
-);
-
-registerAction2(class NewQuickChatAction extends Action2 {
-	constructor() {
-		super({
-			id: NEW_QUICK_CHAT_COMMAND_ID,
-			title: localize2('newQuickChat', "New Quick Chat"),
-			icon: Codicon.add,
-			category: SessionsCategories.Sessions,
-			f1: true,
-			precondition: QuickChatEnabledContext,
-			keybinding: {
-				weight: KeybindingWeight.SessionsContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
-				when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
-			},
-			menu: [{
-				// The "+" on the always-visible in-list "Chats" section header, not its context menu.
-				// Opens the composer; the session type is chosen via its inline picker.
-				id: SessionSectionToolbarMenuId,
-				group: 'navigation',
-				order: 0,
-				when: ContextKeyExpr.and(QuickChatEnabledContext, ContextKeyExpr.equals(SessionSectionTypeContext.key, 'quickchats')),
-			}, {
-				id: Menus.SidebarSessionsNew,
-				group: '1_new',
-				order: 10,
-				when: QuickChatEnabledContext,
-			}]
-		});
-	}
-	override run(accessor: ServicesAccessor): void {
-		const sessionsService = accessor.get(ISessionsService);
-		const sessionsPartService = accessor.get(ISessionsPartService);
-		const composerService = accessor.get(INewSessionComposerService);
-		composerService.notifyUserNavigation();
-		if (accessor.get(ISessionsManagementService).isQuickChatTargetAvailable()) {
-			sessionsService.unsetNewSession();
-			sessionsPartService.getSessionView(undefined)?.selectNoWorkspace();
-		}
-		// On mobile web, the sidebar drawer covers the viewport; close it so the
-		// new session composer becomes visible after creation.
-		if (isWeb && isMobile) {
-			accessor.get(ICommandService).executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-		}
-
-		sessionsService.focusActiveSession();
-	}
+// The keybindings of New Quick Chat and New Session in Folder..., which an editor window has none of: Cmd+O opens files there
+KeybindingsRegistry.registerKeybindingRule({
+	id: NEW_QUICK_CHAT_COMMAND_ID,
+	weight: KeybindingWeight.SessionsContrib,
+	primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyN),
+	when: ContextKeyExpr.and(QuickChatEnabledContext, IsSessionsWindowContext, EditorAreaFocusContext.negate()),
+});
+KeybindingsRegistry.registerKeybindingRule({
+	id: NEW_SESSION_PICK_FOLDER_COMMAND_ID,
+	// Wins over the desktop Open File/Folder actions' Cmd+O when both match.
+	weight: KeybindingWeight.SessionsContrib,
+	when: IsSessionsWindowContext,
+	primary: KeyMod.CtrlCmd | KeyCode.KeyO,
 });
 
 registerAction2(class NewSessionInGroupAction extends Action2 {

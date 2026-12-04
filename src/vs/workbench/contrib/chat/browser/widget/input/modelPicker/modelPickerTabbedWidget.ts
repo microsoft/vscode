@@ -849,6 +849,7 @@ export class TabbedModelPicker extends Disposable {
 				? new Set([COPILOT_HYDRA_FUSION_MODEL_ID])
 				: undefined,
 			currentVSCodeVersion: context.unavailableContext.currentVSCodeVersion,
+			isUBB: context.isUBB,
 		});
 		for (const [id, pair] of sections.speedVariants) {
 			this._speedVariants.set(id, pair);
@@ -1289,7 +1290,9 @@ export class TabbedModelPicker extends Disposable {
 					detail: fusionDetail,
 					// The row's label replaces its text for screen readers, so it carries the visible line too.
 					ariaDescription: [fusionDetail, item.ariaDescription].filter(Boolean).join(', '),
-					className: [item.className, 'chat-model-picker-featured'].filter(Boolean).join(' '),
+					// Its other badges, e.g. Org default, lead that line, leaving the first room for its
+					// discount and its whole effort level, which would otherwise shrink to an ellipsis.
+					className: [item.className, 'chat-model-picker-featured', item.additionalBadges?.length ? 'chat-model-picker-badges-beneath' : undefined].filter(Boolean).join(' '),
 				}
 				: item);
 		}
@@ -1409,7 +1412,7 @@ export class TabbedModelPicker extends Disposable {
 		const hasDetails = (!isHydraFusionModel(model) || !!ownTierLabel) && !fusionWithoutConfiguration;
 		// A router's warning, or else its description, is shown on the row as well as in its details: as a
 		// second line in its tab, and in the tooltip of a search result, which stays on one line.
-		const fileDescription = model.metadata.detailsResource ? model.metadata.tooltip : undefined;
+		const fileDescription = isModelRouter(model) ? model.metadata.tooltip : undefined;
 		const fileLine = getModelRouterWarning(model) ?? fileDescription;
 		const descriptionLine = providerLabel ? undefined : fileLine;
 		return {
@@ -1522,12 +1525,12 @@ export class TabbedModelPicker extends Disposable {
 		const cardOptions: IModelCardOptions = {
 			model,
 			// A model router's details also list its routes, say whether it switches between them, and link to where it is changed.
-			renderAdditionalSections: routerFile
+			renderAdditionalSections: isModelRouter(model)
 				? card => this.instantiationService.createInstance(ModelRouterDetails, card, {
 					routes: model.metadata.modelRouterRoutes ?? [],
 					switching: model.metadata.modelRouterSwitching,
 					definitionFile: routerFile,
-					editRouter: editModelRouter && (() => editModelRouter(routerFile)),
+					editRouter: editModelRouter && routerFile && (() => editModelRouter(routerFile)),
 					onWillOpenDefinitionFile: () => this.hide(),
 				})
 				: undefined,

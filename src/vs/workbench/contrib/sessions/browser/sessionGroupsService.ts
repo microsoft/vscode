@@ -466,6 +466,14 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	private readonly _draftSlotGroups = new Map<string, string>();
 
 	/**
+	 * The main composer's requests that took the pending group, or found none, at their first chance, as their draft was
+	 * published or sent: their later events, such as those after a preparation that outlasted the composer's draft, do not
+	 * take a group the user picked since for another draft. They follow their session's replacements until the request
+	 * starts or ends, or its session is no longer listed.
+	 */
+	private readonly _pendingGroupTakenSessionIds = new Set<string>();
+
+	/**
 	 * The {@link _inFlightSessionGroups} of sends from independent draft slots. They are kept while the request runs,
 	 * also while its session is not listed, and dropped when it ends without starting.
 	 */
@@ -523,6 +531,11 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 					transientMembershipChanged.add(sessionId);
 				}
 			}
+			for (const sessionId of this._pendingGroupTakenSessionIds) {
+				if (!visibleSessionIds.has(sessionId)) {
+					this._pendingGroupTakenSessionIds.delete(sessionId);
+				}
+			}
 			const changed = new Set(identityChanges);
 			const archivedStateChanged = this.removeArchivedMembership([...e.added, ...e.changed], changed);
 			this.updateDefaultPlacement(this.sessionsManagementService.getSessions(), changed);
@@ -563,7 +576,8 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		// Lock the pending group onto the specific draft at send-dispatch, before
 		// the async start completes, so a later arm or a failed/concurrent send
 		// can no longer rebind it. A send into an existing session discards the
-		// draft (firing the discard handler below) before this fires.
+		// draft (firing the discard handler below) before this fires. A request
+		// whose draft was published as it started took its group then already.
 		this._register(this.sessionsManagementService.onWillSendRequest(session => {
 			if (this.isMainComposerSession(session.sessionId) && this.capturePendingNewSessionGroup(session.sessionId)) {
 				this._onDidChange.fire({ groupsChanged: false, membershipChanged: new Set([session.sessionId]) });
@@ -585,6 +599,7 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 			this._onDidChange.fire({ groupsChanged: false, membershipChanged: new Set([session.sessionId]) });
 		}));
 		this._register(this.sessionsManagementService.onDidEndNewSessionRequest(({ session, started }) => {
+			this._pendingGroupTakenSessionIds.delete(session.sessionId);
 			if (!this._slotSendSessionIds.delete(session.sessionId) || started) {
 				return;
 			}
@@ -607,6 +622,7 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 
 		// The started session carries the committed id; record its group now.
 		this._register(this.sessionsManagementService.onDidStartSession(session => {
+			this._pendingGroupTakenSessionIds.delete(session.sessionId);
 			const groupId = this._inFlightSessionGroups.get(session.sessionId);
 			if (groupId === undefined) {
 				return;
@@ -1102,7 +1118,12 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		return this._inFlightSessionGroups.delete(sessionId);
 	}
 
+	/** Gives the pending group to the main composer's request of `sessionId`, unless it had its chance already. */
 	private capturePendingNewSessionGroup(sessionId: string): boolean {
+		if (this._pendingGroupTakenSessionIds.has(sessionId)) {
+			return false;
+		}
+		this._pendingGroupTakenSessionIds.add(sessionId);
 		if (this._pendingNewSessionGroupId === undefined) {
 			return false;
 		}
@@ -1114,6 +1135,9 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 	private replaceInFlightSession(from: ISession, to: ISession): void {
 		if (from.sessionId === to.sessionId) {
 			return;
+		}
+		if (this._pendingGroupTakenSessionIds.delete(from.sessionId)) {
+			this._pendingGroupTakenSessionIds.add(to.sessionId);
 		}
 		const groupId = this._inFlightSessionGroups.get(from.sessionId);
 		if (groupId === undefined) {
