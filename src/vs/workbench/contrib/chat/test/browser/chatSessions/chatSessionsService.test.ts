@@ -19,7 +19,7 @@ import { createTextModel } from '../../../../../../editor/test/common/testTextMo
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ContextKeyExpr, IContextKey, RawContextKey } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
@@ -45,6 +45,79 @@ import { AgentHostInputCompletions } from '../../../browser/widget/input/editor/
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { MockChatWidgetService } from '../widget/mockChatWidget.js';
 import { LocalAgentHostActivationContribution } from '../../../browser/agentSessions/agentHost/agentHostChatContribution.js';
+import { LegacyCopilotSandboxMigration } from '../../../browser/chatSessions/legacyCopilotSandboxMigration.js';
+import { TestDialogService } from '../../../../../../platform/dialogs/test/common/testDialogService.js';
+import { COPILOT_SANDBOX_ENABLED_KEY, NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
+import { OperatingSystem } from '../../../../../../base/common/platform.js';
+import { AccountPolicyGateState } from '../../../../../services/policies/common/accountPolicyService.js';
+import { IRemoteAgentService } from '../../../../../services/remote/common/remoteAgentService.js';
+import { IRemoteAgentEnvironment } from '../../../../../../platform/remote/common/remoteAgentEnvironment.js';
+import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+
+suite('Legacy Copilot CLI sandbox migration', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const legacyKey = 'github.copilot.chat.cli.sandbox.enabled';
+	const currentKey = AgentSandboxSettingId.AgentSandboxEnabled;
+
+	function setupMigration(legacy: string, choice?: 'on' | 'off', os = OperatingSystem.Linux, configuration = new TestConfigurationService()) {
+		void configuration.setUserConfiguration(legacyKey, legacy);
+		const managed = new class extends NullManagedSettingsService {
+			enforced = false;
+			override getManagedSettingValue(key: string) { return key === COPILOT_SANDBOX_ENABLED_KEY && this.enforced ? true : undefined; }
+		}();
+		const migration = new LegacyCopilotSandboxMigration(configuration, managed, {
+			_serviceBrand: undefined, gateInfo: { state: AccountPolicyGateState.Inactive }, onDidChangeGateInfo: Event.None, whenInitialized: async () => { },
+		}, new TestDialogService(undefined, { result: choice }), upcastPartial<IRemoteAgentService>({
+			getConnection: () => upcastPartial({}),
+			getRawEnvironment: async () => upcastPartial<IRemoteAgentEnvironment>({ os }),
+		}), store.add(new InMemoryStorageService()));
+		return { migration, configuration, managed };
+	}
+
+	test('shares one decision across concurrent sends and remembers either explicit choice', async () => {
+		for (const choice of ['on', 'off'] as const) {
+			const { migration, configuration } = setupMigration('allowNetwork', choice, OperatingSystem.Macintosh, new class extends TestConfigurationService {
+				override updateValue(key: string, value: string) { return this.setUserConfiguration(key, value); }
+			}());
+			const first = migration.checkBeforeSend();
+			assert.strictEqual(first, migration.checkBeforeSend());
+			assert.deepStrictEqual([await first, configuration.getValue(currentKey), migration.checkBeforeSend()], [true, choice, undefined]);
+			await configuration.setUserConfiguration(currentKey, undefined);
+			assert.strictEqual(migration.checkBeforeSend(), undefined, 'resetting the newer setting does not re-open migration');
+		}
+	});
+
+	test('a policy-provided off is a decision, not an unset default', () => {
+		const configuration = new class extends TestConfigurationService {
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				return key === currentKey ? { policyValue: super.getValue<T>('test.policy') } : super.inspect(key);
+			}
+		}({ 'test.policy': 'off' });
+		assert.strictEqual(setupMigration('on', 'on', OperatingSystem.Linux, configuration).migration.checkBeforeSend(), undefined);
+	});
+
+	test('cancel blocks this send without deciding for the next one', async () => {
+		const { migration, configuration } = setupMigration('on');
+		assert.deepStrictEqual([await migration.checkBeforeSend(), await migration.checkBeforeSend(), configuration.getValue(currentKey)], [false, false, undefined]);
+	});
+
+	test('an explicit newer setting or a managed sandbox floor wins, including during migration', async () => {
+		const { migration, configuration, managed } = setupMigration('on', 'on');
+		const pending = migration.checkBeforeSend();
+		managed.enforced = true;
+		assert.deepStrictEqual([await pending, migration.checkBeforeSend(), configuration.getValue(currentKey)], [true, undefined, undefined]);
+		managed.enforced = false;
+		await configuration.setUserConfiguration(currentKey, 'off');
+		assert.strictEqual(migration.checkBeforeSend(), undefined);
+	});
+
+	test('does not migrate a legacy opt-out or a Windows host', async () => {
+		const windows = setupMigration('on', 'on', OperatingSystem.Windows);
+		assert.deepStrictEqual([setupMigration('off').migration.checkBeforeSend(), await windows.migration.checkBeforeSend(), windows.configuration.getValue(currentKey)], [undefined, true, undefined]);
+	});
+});
 
 suite('Codex Agent Host preference', () => {
 

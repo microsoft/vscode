@@ -24,6 +24,7 @@ import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keyb
 import { IListService, IOpenEvent, RawWorkbenchListFocusContextKey, WorkbenchTreeFindOpen, WorkbenchTreeStickyScrollFocused } from '../../../../platform/list/browser/listService.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+import { inQuickInputContext } from '../../../../platform/quickinput/browser/quickInput.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { ActiveGroupEditorsByMostRecentlyUsedQuickAccess } from './editorQuickAccess.js';
 import { SideBySideEditor } from './sideBySideEditor.js';
@@ -1646,7 +1647,8 @@ function registerModalEditorCommands(): void {
 				keybinding: [{
 					primary: KeyCode.Escape,
 					weight: KeybindingWeight.WorkbenchContrib + 10, // higher when no text editor or list/tree is focused...
-					when: ContextKeyExpr.and(EditorContextKeys.focus.toNegated(), RawWorkbenchListFocusContextKey.negate())
+					// ...nor a quick input, such as a picker the modal opened, which `Escape` dismisses first
+					when: ContextKeyExpr.and(EditorContextKeys.focus.toNegated(), RawWorkbenchListFocusContextKey.negate(), inQuickInputContext.negate())
 				}, {
 					primary: KeyCode.Escape,
 					weight: KeybindingWeight.EditorContrib - 1, // ...lower to prevent accidental close when text editor is focused

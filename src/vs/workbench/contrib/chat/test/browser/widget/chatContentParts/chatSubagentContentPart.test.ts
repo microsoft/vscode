@@ -663,6 +663,42 @@ suite('ChatSubagentContentPart', () => {
 			});
 		});
 
+		test('a phase pill shows the logo of a model whose provider only its registration names', () => {
+			(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(ChatConfiguration.ModelLogos, true);
+			const sessionType = 'agent-host-copilotcli';
+			const models = new Map<string, ILanguageModelChatMetadata>();
+			const changed = store.add(new Emitter<string>());
+			instantiationService.stub(ILanguageModelsService, {
+				getLanguageModelIds: () => [...models.keys()],
+				lookupLanguageModel: (identifier: string) => models.get(identifier),
+				getVendors: () => [],
+				getLanguageModelGroups: () => [],
+				onDidChangeLanguageModels: changed.event,
+				onDidChangeLanguageModelVendors: Event.None,
+			});
+			// A phase reports the id the host uses, which is not the id the model is registered under.
+			const context: ISubagentPhaseContext = {
+				presentation: 'phase', phaseStatus: 'running', title: 'Main pass',
+				modelId: 'preview-1', modelName: 'preview-1', parentSessionResource: `${sessionType}:/session`,
+			};
+			const action = store.add(new Action('phase', 'Phase'));
+			const item = store.add(instantiationService.createInstance(TestFusionPhasePillActionViewItem, context, action, {}, false));
+			const container = $('div');
+			item.render(container);
+			const snapshot = () => ({
+				logo: container.querySelector('.chat-subagent-pill-model > .chat-model-provider-logo')?.className,
+				label: container.querySelector('.chat-subagent-pill-model')?.textContent,
+			});
+			const unregistered = snapshot();
+			models.set(`${sessionType}:preview-1`, upcastPartial<ILanguageModelChatMetadata>({ id: 'preview-1', name: 'Preview 1', vendor: sessionType, family: 'claude', targetChatSessionType: sessionType }));
+			changed.fire(`${sessionType}:preview-1`);
+
+			assert.deepStrictEqual({ unregistered, registered: snapshot() }, {
+				unregistered: { logo: 'chat-model-provider-logo hidden', label: 'preview-1' },
+				registered: { logo: 'chat-model-provider-logo codicon codicon-chat-model-provider-claude', label: 'Preview 1' },
+			});
+		});
+
 		test('caches phase model lookups across context updates, hover and duration ticks', () => runWithFakedTimers({ startTime: 10000 }, async () => {
 			const sessionType = 'agent-host-copilotcli';
 			const otherSessionType = 'agent-host-codex';
@@ -1363,6 +1399,58 @@ suite('ChatSubagentContentPart', () => {
 			});
 		});
 
+		test('shows the logo of the model provider beside the model name once the provider is known, while model logos are shown', () => {
+			const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			const showModelLogos = (value: boolean) => {
+				configService.setUserConfiguration(ChatConfiguration.ModelLogos, value);
+				configService.onDidChangeConfigurationEmitter.fire({
+					source: ConfigurationTarget.USER,
+					affectedKeys: new Set([ChatConfiguration.ModelLogos]),
+					change: { keys: [ChatConfiguration.ModelLogos], overrides: [] },
+					affectsConfiguration: key => key === ChatConfiguration.ModelLogos,
+				} satisfies IConfigurationChangeEvent);
+			};
+			showModelLogos(true);
+			const models = new Map<string, ILanguageModelChatMetadata>();
+			const changed = store.add(new Emitter<string>());
+			instantiationService.stub(ILanguageModelsService, {
+				lookupLanguageModel: (identifier: string) => models.get(identifier),
+				onDidChangeLanguageModels: changed.event,
+			});
+			const context: IOpenSubagentChatContext = {
+				chatResource: 'ahp-chat://subagent/Y29waWxvdGNsaTovc2Vzc2lvbg/tool-call',
+				parentSessionResource: 'agent-host-copilotcli:/session',
+				isActive: true,
+				parentModelId: 'agent-host-copilotcli:gpt-5.5',
+				parentModelName: 'GPT-5.5',
+			};
+			const action = store.add(new Action('openSubagent', 'Open Subagent'));
+			const viewItem = store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true));
+			const container = mainWindow.document.createElement('div');
+			viewItem.render(container);
+			const snapshot = () => ({
+				logo: container.querySelector('.chat-subagent-pill-model > .chat-model-provider-logo')?.className,
+				label: container.querySelector('.chat-subagent-pill-model')?.textContent,
+			});
+			const noModel = snapshot();
+			viewItem.setActionContext({ ...context, modelName: 'Gemini 4 Neon' });
+			const namedProvider = snapshot();
+			viewItem.setActionContext({ ...context, modelId: 'agent-host-copilotcli:preview-1', modelName: 'Preview 1' });
+			const unknownProvider = snapshot();
+			models.set('agent-host-copilotcli:preview-1', upcastPartial<ILanguageModelChatMetadata>({ id: 'preview-1', name: 'Preview 1', vendor: 'agent-host-copilotcli', family: 'claude' }));
+			changed.fire('agent-host-copilotcli:preview-1');
+			const registered = snapshot();
+			showModelLogos(false);
+
+			assert.deepStrictEqual({ noModel, namedProvider, unknownProvider, registered, withoutModelLogos: snapshot() }, {
+				noModel: { logo: 'chat-model-provider-logo hidden', label: '' },
+				namedProvider: { logo: 'chat-model-provider-logo codicon codicon-chat-model-provider-gemini', label: 'Gemini 4 Neon' },
+				unknownProvider: { logo: 'chat-model-provider-logo hidden', label: 'Preview 1' },
+				registered: { logo: 'chat-model-provider-logo codicon codicon-chat-model-provider-claude', label: 'Preview 1' },
+				withoutModelLogos: { logo: 'chat-model-provider-logo hidden', label: 'Preview 1' },
+			});
+		});
+
 		for (const [label, modelId, parentModelName, modelName] of [
 			['BYOK', 'agent-host-copilotcli:openrouter/amazon/nova-micro-v1', 'Amazon: Nova Micro 1.0 (amazon/nova-micro-v1)', 'OpenRouter/Amazon: Nova Micro 1.0'],
 			['subscription', 'agent-host-codex:chatgpt/gpt-5.4', 'GPT-5.4', 'GPT-5.4 (ChatGPT)'],
@@ -1681,6 +1769,30 @@ suite('ChatSubagentContentPart', () => {
 				}]]);
 			});
 		}
+
+		test('a pill whose title only labels it opens the chat under the title the chat has', async () => {
+			const opened: Parameters<IChatWidgetService['openSession']>[] = [];
+			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+				openSession: async (...args) => {
+					opened.push(args);
+					return undefined;
+				},
+			}));
+			const context: IOpenSubagentChatContext = {
+				chatResource: 'vendor-chat:/routers/daily', parentSessionResource: 'agent-host-copilotcli:/session',
+				title: 'Daily picked its quick route', keepChatTitle: true,
+			};
+			const action = store.add(new Action('openSubagent', 'Open Subagent'));
+			await store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true)).action.run(context);
+			const command = CommandsRegistry.getCommand(CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID);
+			assert.ok(command);
+			await instantiationService.invokeFunction(command.handler, context);
+
+			assert.deepStrictEqual(opened.map(([, , options]) => options), [
+				{ pinned: true, revealIfOpened: true, title: undefined },
+				{ pinned: true, revealIfOpened: true, title: undefined },
+			]);
+		});
 
 		for (const openInEditor of [false, true]) {
 			test(`uses the declared default context window rather than the first choice (editor=${openInEditor})`, () => {
@@ -3946,6 +4058,26 @@ suite('ChatSubagentContentPart', () => {
 			const labelElement = button;
 			const buttonText = labelElement?.textContent ?? button.textContent ?? '';
 			assert.ok(buttonText.includes('Reading config.ts'), 'Title should include current running tool message');
+		});
+
+		test('updates a subagent tool row when its MCP icon arrives', () => {
+			instantiationService.stub(IMarkdownRendererService, mockMarkdownRenderer);
+			const parent = createMockToolInvocation({ toolSpecificData: { kind: 'subagent', description: 'Working on task' } });
+			const part = createPart(parent, createMockRenderContext(false));
+			const child = new ChatToolInvocation(
+				{ invocationMessage: 'Search tools' },
+				{ id: 'search', displayName: 'Search tools', modelDescription: 'Search tools', source: ToolDataSource.Internal },
+				'child-mcp', parent.toolCallId, undefined,
+			);
+			part.appendToolInvocation(child, 0);
+			getSubagentPill(part)!.querySelector<HTMLElement>('.chat-subagent-pill-content')!.click();
+			const icon = () => part.domNode.querySelector('.chat-thinking-tool-wrapper > .chat-thinking-icon.codicon-search-compact, .chat-thinking-tool-wrapper > .chat-thinking-icon.codicon-mcp-compact')?.className;
+			const before = icon();
+			child.updateIcon(Codicon.mcp);
+			assert.deepStrictEqual([before, icon()], [
+				'chat-thinking-icon codicon codicon-search-compact',
+				'chat-thinking-icon codicon codicon-mcp-compact',
+			]);
 		});
 
 		test('should show latest tool when multiple tools are added', () => {

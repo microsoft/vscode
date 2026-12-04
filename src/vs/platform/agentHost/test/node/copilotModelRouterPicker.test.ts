@@ -27,7 +27,7 @@ suite('DecisionsModelRouterPicker', () => {
 	test('sends a first turn\'s prompt as text, and a follow-up\'s recent turns as JSON', () => {
 		const first = buildModelRouterDecisionsRequest(pickRequest());
 		const followUp = buildModelRouterDecisionsRequest(pickRequest({
-			followUp: { currentModel: 'opus', currentEffort: undefined, recentTurns: [{ prompt: 'earlier', response: 'done' }], turns: 1, lastTurnState: 'complete', lastTurnToolCalls: 0, lastTurnFailedToolCalls: 0 },
+			followUp: { currentModel: 'opus', currentEffort: undefined, recentTurns: [{ prompt: 'earlier', response: 'done', route: 'haiku' }], turns: 1, lastTurnState: 'complete', lastTurnToolCalls: 0, lastTurnFailedToolCalls: 0 },
 		}));
 		assert.deepStrictEqual({
 			model: first.model,
@@ -40,8 +40,9 @@ suite('DecisionsModelRouterPicker', () => {
 			firstContext: { kind: 'text', text: 'A user sent this message to an AI coding agent:\n\nplan the migration' },
 			firstQuestions: ['model', 'effort'],
 			// Absent facts are left out, and the rest keep the order the follow-up lists them in.
-			followUpContext: '{"kind":"json","value":{"request":"plan the migration","currentModel":"opus","recentTurns":[{"prompt":"earlier","response":"done"}],"turns":1,"lastTurnState":"complete","lastTurnToolCalls":0,"lastTurnFailedToolCalls":0}}',
-			followUpQuestions: ['model', 'effort'],
+			// The route the chat is on is not among them: it would pull the routes' scores towards it.
+			followUpContext: '{"kind":"json","value":{"request":"plan the migration","recentTurns":[{"prompt":"earlier","response":"done","route":"haiku"}],"turns":1,"lastTurnState":"complete","lastTurnToolCalls":0,"lastTurnFailedToolCalls":0}}',
+			followUpQuestions: ['model', 'carriesOn', 'effort'],
 		});
 	});
 
@@ -117,8 +118,8 @@ suite('DecisionsModelRouterPicker', () => {
 		assert.strictEqual(truncateToEscapedBytes('ab\uD83D\uDE00', 4), 'ab', 'never splits a surrogate pair');
 	});
 
-	test('tells a follow-up\'s questions how to read it: a message about the last reply keeps the route, and effort goes by the work the earlier turns carry over', () => {
-		const notes = (request: IAgentDecisionsRequest) => request.questions.map(q => [q.name, q.instructions.includes('This is a follow-up'), q.instructions.includes('pick currentModel')]);
+	test('tells a follow-up\'s questions how to read it: new work is routed as a first message is, and effort goes by the work the earlier turns carry over', () => {
+		const notes = (request: IAgentDecisionsRequest) => request.questions.map(q => [q.name, q.instructions.includes('This is a follow-up'), q.instructions.includes('first message of a new chat')]);
 		const first = buildModelRouterDecisionsRequest(pickRequest({ text: 'fix it' }));
 		const followUp = buildModelRouterDecisionsRequest(pickRequest({
 			text: 'fix it',
@@ -126,8 +127,35 @@ suite('DecisionsModelRouterPicker', () => {
 		}));
 		assert.deepStrictEqual([notes(first), notes(followUp)], [
 			[['model', false, false], ['effort', false, false]],
-			[['model', true, true], ['effort', true, false]],
+			[['model', true, true], ['carriesOn', true, false], ['effort', true, false]],
 		]);
+	});
+
+	test('asks which earlier turn a follow-up carries on with, and offers new work under a value no route has', async () => {
+		const followUp = { currentModel: 'opus', currentEffort: undefined, recentTurns: [{ prompt: 'earlier', response: 'done', route: 'haiku' }, { prompt: 'later', response: 'done' }], turns: 2, lastTurnState: 'complete', lastTurnToolCalls: 0, lastTurnFailedToolCalls: 0 };
+		const options = (request: IAgentDecisionsRequest) => request.questions.flatMap(question => question.name === 'carriesOn' && question.kind === 'choice' ? question.options.map(option => option.value) : []);
+		const answered = (value: string, tied = false): IAgentDecisionsResult => ({
+			model: 'gpt-6-luna-decisions',
+			answers: [
+				{ kind: 'choice', name: 'model', value: 'opus', tied: false, confidence: 0.8, probabilities: [{ value: 'opus', probability: 0.8 }, { value: 'haiku', probability: 0.2 }] },
+				{ kind: 'choice', name: 'carriesOn', value, tied, confidence: 0.4, probabilities: [{ value, probability: 0.7 }] },
+			],
+		});
+		const carriesOn = async (value: string, tied?: boolean) => (await new DecisionsModelRouterPicker(async () => answered(value, tied)).pick(pickRequest({ followUp, askEffort: false }))).carriesOn;
+		assert.deepStrictEqual({
+			// The routes of the earlier turns and the one the chat is on, each once.
+			options: options(buildModelRouterDecisionsRequest(pickRequest({ followUp }))),
+			whenARouteHasThatName: options(buildModelRouterDecisionsRequest(pickRequest({ followUp, candidates: [...candidates, { id: 'new-work', name: 'New', when: 'New things.', examples: [] }] }))),
+			earlierTurn: await carriesOn('haiku'),
+			newWork: await carriesOn('new-work'),
+			tie: await carriesOn('haiku', true),
+		}, {
+			options: ['haiku', 'opus', 'new-work'],
+			whenARouteHasThatName: ['haiku', 'opus', 'new-work_'],
+			earlierTurn: { route: 'haiku', probability: 0.7 },
+			newWork: { route: undefined, probability: 0.7 },
+			tie: undefined,
+		});
 	});
 
 	test('maps answers to a pick, and a tie to no pick', async () => {
@@ -138,16 +166,35 @@ suite('DecisionsModelRouterPicker', () => {
 				{ kind: 'score', name: 'effort', score: 2.1, level: 'High', confidence: 0.7 },
 			],
 		});
-		const clear = await new DecisionsModelRouterPicker(async () => answers(false)).pick(pickRequest());
+		let asked: IAgentDecisionsRequest | undefined;
+		const { call, ...clear } = await new DecisionsModelRouterPicker(async request => { asked = request; return answers(false); }).pick(pickRequest());
 		const tie = await new DecisionsModelRouterPicker(async () => answers(true)).pick(pickRequest());
-		assert.deepStrictEqual([clear, { model: tie.model, confidence: tie.confidence }], [
+		// The call is what was sent and who answered; its duration is not compared.
+		assert.deepStrictEqual([clear, { model: tie.model, confidence: tie.confidence }, call && { ...call, durationMs: 0 }], [
 			{ model: 'opus', confidence: 0.8, probabilities: { opus: 0.8, haiku: 0.2 }, effortScore: 2.1 },
 			{ model: undefined, confidence: 0 },
+			{
+				decisionModel: 'gpt-6-luna-decisions', durationMs: 0, text: 'plan the migration', facts: [], recentTurns: [],
+				routes: asked?.questions.flatMap(question => question.kind === 'choice' ? question.options.map(option => ({ id: option.value, description: option.description })) : []),
+				questions: asked?.questions.map(question => ({ name: question.name, instructions: question.instructions })),
+			},
 		]);
 	});
 
 	test('reports an account that can\'t use the decision model separately from an outage', async () => {
 		const failWith = (kind: string) => new DecisionsModelRouterPicker((_: IAgentDecisionsRequest) => Promise.reject(Object.assign(new Error(kind), { data: { kind } }))).pick(pickRequest()).catch(error => (error as ModelRouterPickerError).failure);
 		assert.deepStrictEqual(await Promise.all([failWith('notEnabled'), failWith('timeout')]), [ModelRouterPickerFailure.NoDecisionModel, ModelRouterPickerFailure.Unavailable]);
+	});
+
+	test('asks the configured decision model, and the default one when none or a blank one is configured', async () => {
+		const askedWith = async (model: string | undefined) => {
+			let asked: string | undefined;
+			await new DecisionsModelRouterPicker(async request => {
+				asked = request.model;
+				return { model: request.model ?? '', answers: [] };
+			}, model).pick(pickRequest());
+			return asked;
+		};
+		assert.deepStrictEqual(await Promise.all([askedWith('microsoft-decision-1-1'), askedWith(undefined), askedWith('  ')]), ['microsoft-decision-1-1', 'gpt-6-luna-decisions', 'gpt-6-luna-decisions']);
 	});
 });

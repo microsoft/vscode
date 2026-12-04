@@ -29,7 +29,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -88,6 +88,7 @@ import {
 	type ToolCallContributor,
 	type IModelRoutedInfo,
 } from '../common/state/sessionState.js';
+import { AhpErrorCodes } from '../common/state/sessionProtocol.js';
 import { AgentHostInputRequestTracker } from './agentHostInputRequestTracker.js';
 import { AgentHostLocalTurns } from './agentHostLocalTurns.js';
 import { IAgentHostSessionTitleController } from './agentHostSessionTitleController.js';
@@ -626,6 +627,7 @@ export class AgentSideEffects extends Disposable {
 					supportsVision: m.supportsVision,
 					policyState: m.policyState,
 					configSchema: m.configSchema,
+					...(m.modelSourceId !== undefined ? { modelSourceId: m.modelSourceId } : {}),
 					_meta: m._meta,
 				})),
 				customizations: customizations?.length ? [...customizations] : undefined,
@@ -1124,9 +1126,9 @@ export class AgentSideEffects extends Disposable {
 		}
 
 		if (action.type === ActionType.ChatToolCallStart) {
-			this._turnTracker.toolCallStarted(sessionKey, turnId, action.toolCallId, action.toolName, action.contributor);
+			this._turnTracker.toolCallStarted(sessionKey, turnId, action.toolCallId, action.toolName, action.contributor, getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor));
 		} else if (action.type === ActionType.ChatToolCallReady) {
-			this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, action.toolCallId, action.contributor);
+			this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, action.toolCallId, action.contributor, getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor));
 		}
 
 		// A denied confirmation is a terminal transition to `cancelled`: the
@@ -1711,7 +1713,8 @@ export class AgentSideEffects extends Disposable {
 	// ---- Side-effect handlers --------------------------------------------------
 
 	/**
-	 * Applies host deny rules, then auto-approval. An undefined `autoApproval` leaves the decision to the user unless denied.
+	 * Applies host deny rules, then auto-approval; a reviewer-required confirmation is approved only by a saved allow rule.
+	 * An undefined `autoApproval` leaves the decision to the user unless denied.
 	 * Decides synchronously when neither check needs to await, so those confirmations are not delayed by an extra tick.
 	 */
 	private _evaluateHostPermission(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI): IHostPermissionDecision | Promise<IHostPermissionDecision> {
@@ -1728,6 +1731,7 @@ export class AgentSideEffects extends Disposable {
 			toolInput: e.shellCommand ?? getInlineToolInput(e.state.toolInput),
 			requestSandboxBypass: e.requestSandboxBypass,
 			shellLanguage: e.shellLanguage,
+			shellReadOnly: e.shellReadOnly,
 		};
 		// A write to a read-only host snapshot under the session attachments dir must be refused when
 		// we get an interactive confirmation for it (#331154), so decide this before (and instead of)
@@ -1740,10 +1744,11 @@ export class AgentSideEffects extends Disposable {
 			if (denied) {
 				return { denied: 'permissions' };
 			}
-			if (e.managedApprovalRequired || e.requiresUserConfirmation) {
+			if (e.managedApprovalRequired) {
 				return {};
 			}
-			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey).then(autoApproval => ({ autoApproval }));
+			// A reviewer's confirmation requirement outranks Allow All and implicit host defaults, but not a rule the user saved.
+			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey, { explicitRulesOnly: e.requiresUserConfirmation === true }).then(autoApproval => ({ autoApproval }));
 		};
 		const denied = this._permissionManager.isDeniedByPermissions(approvalEvent, sessionKey);
 		return isThenable(denied) ? denied.then(decide) : decide(denied);
@@ -1843,7 +1848,7 @@ export class AgentSideEffects extends Disposable {
 		}
 		const mcpSourceKind = getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, readyAction.contributor);
 		this._toolCallTracker.toolCallMetadataUpdated(sessionKey, readyAction.toolCallId, readyAction.contributor, mcpSourceKind);
-		this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, readyAction.toolCallId, readyAction.contributor);
+		this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, readyAction.toolCallId, readyAction.contributor, mcpSourceKind);
 		if (readyAction.confirmed) {
 			this._toolCallTracker.toolCallExecutionStarted(sessionKey, readyAction.toolCallId);
 		}
@@ -2346,6 +2351,8 @@ export class AgentSideEffects extends Disposable {
 			let model: ModelSelection | undefined;
 			let routed: IRoutedTurnModel | undefined;
 			if (message.model && isModelRouterModelId(message.model.id)) {
+				// A router that a client registered and that is gone fails the turn here.
+				failureStage = 'modelSelection';
 				routed = await this._resolveRoutedTurnModel(agent, chatUri, turnChannel, turnId, message.model, message.text, message.agent, this._modelRouterSituation(sessionChannel, turnChannel, message.attachments, resolvedWorkingDirectories), clientOperationContext);
 				if (this._cancelledTurnIds.get(turnChannel)?.has(turnId)) {
 					await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
@@ -2371,7 +2378,7 @@ export class AgentSideEffects extends Disposable {
 				await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
 				return;
 			}
-			routed?.publish();
+			routed?.publish?.();
 			if (agent.id === CODEX_AGENT_PROVIDER_ID) {
 				const state = this._stateManager.getSessionState(sessionChannel);
 				if (state?.defaultChat === chat) {
@@ -2408,7 +2415,7 @@ export class AgentSideEffects extends Disposable {
 			this._turnTracker.markSendStage(turnChannel, turnId, 'attachments');
 			const resolvedAttachments = await this._resolveChatAttachments(message.attachments);
 			this._turnTracker.markSendStage(turnChannel, turnId, 'contributions');
-			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories });
+			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories, ...(routed?.decisions ? { modelDecisions: routed.decisions } : {}) });
 			const sendContext = {
 				...clientOperationContext,
 				originalMessageText: message.text,
@@ -2466,6 +2473,8 @@ export class AgentSideEffects extends Disposable {
 				type: ActionType.ChatError,
 				turnId,
 				duration: this._turnDuration(turnStopWatch),
+				// Not resumable, even when the model source was unavailable: resuming continues the agent's conversation, which
+				// never received this prompt. Sending it again selects the model again.
 				part: createErrorResponsePart(error),
 			});
 			const endedTurn = this._completeTurn(turnChannel, turnId, 'error', failure);
@@ -2495,6 +2504,7 @@ export class AgentSideEffects extends Disposable {
 	 * Lets the agent choose the model for a turn that selected a model router. The router id
 	 * itself never reaches `changeModel`: agents that can't route, subagents, a failed or
 	 * superseded resolution, and a resolution without a model all keep the chat's current model.
+	 * Only a router whose model source can't serve the turn fails it.
 	 * A chosen model's routing is published only once the model change succeeds, so a failed
 	 * change leaves no pick for the next turn to keep.
 	 */
@@ -2511,8 +2521,12 @@ export class AgentSideEffects extends Disposable {
 		try {
 			resolution = await agent.resolveTurnModel(chatUri, { turnId, selection, text, previousTurns: this._stateManager.getChatState(turnChannel)?.turns ?? [], situation, ...(customAgent ? { agent: customAgent } : {}) }, context, CancellationToken.None);
 		} catch (err) {
-			this._logService.error(`[AgentSideEffects] Routing ${selection.id} failed for ${turnChannel}; keeping the chat's model`, err);
 			this._turnTracker.updateFusionTelemetry(turnChannel, turnId, { modelRouterOutcome: 'failed' satisfies ModelRouterOutcome });
+			// The router's model source can't serve the turn: it fails, as it does for any model of an unavailable source.
+			if (err instanceof AgentModelSourceUnavailableError) {
+				throw err;
+			}
+			this._logService.error(`[AgentSideEffects] Routing ${selection.id} failed for ${turnChannel}; keeping the chat's model`, err);
 			this._markUnrouted(turnChannel, turnId, selection);
 			return undefined;
 		}
@@ -2542,9 +2556,9 @@ export class AgentSideEffects extends Disposable {
 		};
 		if (!chosen) {
 			publish();
-			return undefined;
+			return { decisions: resolution.decisions };
 		}
-		return { selection: chosen, publish };
+		return { selection: chosen, publish, decisions: resolution.decisions };
 	}
 
 	private _routedTurnKey(channel: ProtocolURI, turnId: string): string {
@@ -2811,19 +2825,22 @@ function buildTurnFailure(stage: AgentHostTurnFailureStage, err: unknown): IAgen
 function buildTurnFailureError(stage: AgentHostTurnFailureStage, err: unknown): ErrorInfo {
 	const message = getErrorMessage(err);
 	const forwarded = tryParseForwardedChatError(err instanceof Error ? err.message : message);
-	const errorType = getErrorCode(err) === 'policyResolutionFailed' ? 'policyResolutionFailed'
+	const code = getErrorCode(err);
+	const errorType = code === 'policyResolutionFailed' || code === 'modelSourceUnavailable' ? code
 		: stage === 'modelSelection' ? 'modelSelectionFailed'
 			: stage === 'workingDirectory' ? 'workingDirectoryFailed' : 'sendFailed';
+	const errorCode = code === 'modelSourceUnavailable' ? { errorCode: AhpErrorCodes.ModelSourceUnavailable } : {};
 	if (forwarded) {
-		return { errorType, message: stripProxyErrorMarker(message), _meta: toChatErrorMeta(forwarded) };
+		return { errorType, ...errorCode, message: stripProxyErrorMarker(message), _meta: toChatErrorMeta(forwarded) };
 	}
-	return { errorType, message };
+	return { errorType, ...errorCode, message };
 }
 
-/** A routed turn's model, and the routing to publish once the chat is on it. */
+/** A routed turn's model, and the routing to publish once the chat is on it. A turn that keeps the chat's model has neither: its routing is published already. */
 interface IRoutedTurnModel {
-	readonly selection: ModelSelection;
-	publish(): void;
+	readonly selection?: ModelSelection;
+	publish?(): void;
+	readonly decisions?: readonly IAgentTurnModelDecision[];
 }
 
 function modelRouterOutcomeOf(routed: IModelRoutedInfo | undefined): ModelRouterOutcome {

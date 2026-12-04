@@ -219,6 +219,10 @@ export class MockChatSessionsService implements IChatSessionsService {
 		return this.contentProviders.has(sessionType);
 	}
 
+	confirmLegacySandboxMigration(_sessionResource: URI): Promise<boolean> | undefined {
+		return undefined;
+	}
+
 	async provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined> {
 		const sessionType = getChatSessionType(sessionResource);
 		const provider = this.contentProviders.get(sessionType);
