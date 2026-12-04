@@ -709,6 +709,33 @@ suite('PullRequestQueryService', () => {
 		});
 	});
 
+	test('keeps only the newest run of each check that a workflow reported again for the same event, like after a reopen', async () => {
+		await withServer(async server => {
+			const run = (id: number, event: string) => ({ workflowRun: { databaseId: id, event, file: { path: '.github/workflows/pr.yml' }, workflow: { name: 'Code OSS' } } });
+			const check = (id: number, conclusion: string, checkSuite?: object) => ({ __typename: 'CheckRun', databaseId: id, name: 'Compile', status: 'COMPLETED', conclusion, isRequired: false, checkSuite });
+			server.enqueue(gitHubGraphQLStep({
+				queryIncludes: ['AgentHostPullRequestChecks', 'databaseId event'],
+				response: gitHubGraphQLResponse(checksPage('head-1', [
+					check(1, 'FAILURE', run(100, 'pull_request')),
+					check(2, 'SUCCESS', run(300, 'pull_request')),
+					// Jobs of one run that share a name, another event, and an unknown workflow stay.
+					check(3, 'SUCCESS', run(300, 'pull_request')),
+					check(4, 'SUCCESS', run(200, 'push')),
+					check(5, 'SUCCESS'),
+				], false)),
+			}));
+			const { query, ref, credential } = setup(server);
+			const result = await query.fetch('checks', ref, core('head-1'), { priority: 'background', checks: { includeOptional: true } }, credential, CancellationToken.None);
+
+			const value = result.fragment === 'checks' ? result.value : undefined;
+			assert.deepStrictEqual({
+				checks: value?.checks.map(check => `${check.id} ${check.workflowEvent}`),
+				status: value && getRequiredPullRequestChecksStatus(value),
+			}, { checks: ['2 pull_request', '3 pull_request', '4 push', '5 undefined'], status: 'success' });
+			server.assertSatisfied();
+		});
+	});
+
 	test('reads the required checks of base branches whose names differ only in case separately', async () => {
 		await withServer(async server => {
 			const steps = (headSha: string, branch: string, contexts: readonly string[]) => [

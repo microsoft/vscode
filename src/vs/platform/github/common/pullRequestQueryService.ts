@@ -99,7 +99,7 @@ const checksQuery = (includeRequiredness: boolean, includeWorkflowNames: boolean
 									__typename
 									... on CheckRun {
 										databaseId name status conclusion detailsUrl
-										${includeWorkflowNames ? 'checkSuite { workflowRun { databaseId file { path } workflow { name } } }' : ''}
+										${includeWorkflowNames ? 'checkSuite { workflowRun { databaseId event file { path } workflow { name } } }' : ''}
 										${includeRequiredness ? 'isRequired(pullRequestNumber: $number)' : ''}
 									}
 									... on StatusContext {
@@ -669,7 +669,7 @@ export class PullRequestQueryService implements IPullRequestQuery {
 			checks.push(...arrayProperty(contexts, 'nodes').map(toCheck));
 			const pageInfo = pageInfoFrom(contexts);
 			if (!pageInfo.hasNextPage) {
-				return { headSha: observedHead, checks };
+				return { headSha: observedHead, checks: withoutSupersededChecks(checks) };
 			}
 			after = requiredCursor(pageInfo.endCursor);
 		}
@@ -1015,6 +1015,7 @@ function toCheck(value: unknown): PullRequestCheck {
 		const file = workflowRun ? optionalObjectProperty(workflowRun, 'file') : undefined;
 		const workflowRunId = workflowRun ? idProperty(workflowRun, 'databaseId') : undefined;
 		const workflowPath = file ? stringProperty(file, 'path') : undefined;
+		const workflowEvent = workflowRun ? stringProperty(workflowRun, 'event') : undefined;
 		return {
 			id: requiredId(item, 'databaseId'),
 			type: 'checkRun',
@@ -1026,6 +1027,7 @@ function toCheck(value: unknown): PullRequestCheck {
 			workflowName: workflow ? stringProperty(workflow, 'name') : undefined,
 			...(workflowRunId !== undefined ? { workflowRunId } : {}),
 			...(workflowPath !== undefined ? { workflowPath } : {}),
+			...(workflowEvent !== undefined ? { workflowEvent } : {}),
 		};
 	}
 	return {
@@ -1099,6 +1101,32 @@ function toExpectedCheckSuite(value: unknown, now: number): PullRequestCheckSuit
 		conclusion: normalizedEnumProperty(item, 'conclusion'),
 		checkRunsReported,
 	};
+}
+
+/**
+ * When several runs of one workflow for the same event reported a check on the head, keeps only the newest run's.
+ * Reopening a pull request, for example, runs its workflows again on the same head, and GitHub then lists only the
+ * newest run of each check while its rollup still returns all of them. Checks whose workflow run, workflow or event is
+ * unknown always stay, as do jobs of one run that share a name.
+ */
+function withoutSupersededChecks(checks: readonly PullRequestCheck[]): readonly PullRequestCheck[] {
+	const runs = checks.map(check => {
+		const workflow = check.workflowPath ?? check.workflowName;
+		const runId = Number(check.workflowRunId);
+		return workflow !== undefined && check.workflowEvent !== undefined && Number.isSafeInteger(runId)
+			? { key: JSON.stringify([workflow, check.workflowEvent, check.name]), runId }
+			: undefined;
+	});
+	const newestRuns = new Map<string, number>();
+	for (const run of runs) {
+		if (run && run.runId > (newestRuns.get(run.key) ?? -1)) {
+			newestRuns.set(run.key, run.runId);
+		}
+	}
+	return checks.filter((_, index) => {
+		const run = runs[index];
+		return !run || run.runId === newestRuns.get(run.key);
+	});
 }
 
 /** Drops the checks GitHub reports as optional, unless a required check that has not finished waits for them. */
