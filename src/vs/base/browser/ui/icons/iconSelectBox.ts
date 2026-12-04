@@ -22,6 +22,7 @@ export interface IIconSelectBoxOptions {
 	readonly icons: ThemeIcon[];
 	readonly inputBoxStyles: IInputBoxStyles;
 	readonly showIconInfo?: boolean;
+	readonly getIconSearchTerms?: (icon: ThemeIcon) => readonly string[] | undefined;
 }
 
 interface IRenderedIconItem {
@@ -129,9 +130,9 @@ export class IconSelectBox extends Disposable {
 			const icons = [], matches = [];
 			for (const icon of this.options.icons) {
 				const match = this.matchesContiguous(value, icon.id);
-				if (match) {
+				if (match || this.options.getIconSearchTerms?.(icon)?.some(term => this.matchesContiguous(value, term))) {
 					icons.push(icon);
-					matches.push(match);
+					matches.push(match ?? []);
 				}
 			}
 			iconsDisposables.value = this.renderIcons(icons, matches, iconsContainer);
