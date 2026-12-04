@@ -4917,7 +4917,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		try {
 			models = context.credentials ? await this._getTurnModels(chat, context.credentials, token) : await this._getHostTurnModels(token);
 		} catch (error) {
-			if (!registered || isCancellationError(error)) {
+			// A listing this turn shares with another caller can be cancelled for that caller, which does not cancel the turn.
+			if (!registered || token.isCancellationRequested) {
 				throw error;
 			}
 			this._logService.warn(`[ModelRouter] The models that ${request.selection.id} routes between could not be listed`, error);

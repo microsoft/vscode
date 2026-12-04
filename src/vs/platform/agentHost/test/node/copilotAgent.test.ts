@@ -25277,6 +25277,23 @@ suite('CopilotAgent', () => {
 				modelsListed.complete();
 				assert.deepStrictEqual({ gone, leaving: await leaving }, { gone: 'modelSourceUnavailable', leaving: 'modelSourceUnavailable' });
 			});
+
+			test('a model listing that was cancelled for another caller fails a turn on a router a client registered, and is left to the host for its own router', async () => {
+				const h = await createRoutedAgent('router-listing-cancelled');
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
+				h.agent.setModelSources([source]);
+				// A client's own credential, whose models are listed for it. This turn is not cancelled; the listing it waits for is.
+				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'caller-token', expiresAt: undefined, revision: 1 }) };
+				const route = (turnId: string, id: string) => {
+					h.client.modelListErrors.push(new CancellationError());
+					return h.agent.resolveTurnModel(h.chat, { turnId, selection: { id }, text: 'build it', previousTurns: [] }, { ...h.context, credentials }, CancellationToken.None)
+						.then(() => 'routed', (error: Error) => getErrorCode(error) ?? (isCancellationError(error) ? 'cancelled' : 'failed'));
+				};
+				assert.deepStrictEqual({
+					registered: await route('turn-1', modelRouterFileModelId({ name: 'team', modelSourceId: source.id })),
+					host: await route('turn-2', 'model-router:team'),
+				}, { registered: 'modelSourceUnavailable', host: 'cancelled' });
+			});
 		});
 
 		test('warming launches, starts MCP and then initializes tools without announcing the chat, and the first send claims it', async () => {
