@@ -1060,7 +1060,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		}, {
 			exists: true,
 			status: 0,
-			version: '0.88.0',
+			version: '0.91.0',
 		});
 	});
 
