@@ -748,6 +748,18 @@ suite('SessionsListModelService', () => {
 		});
 	});
 
+	test('a header whose id changed is pinned in the place of its former id, which stays pinned, unless it is pinned already or its former id is not', () => {
+		service.pinSection('group:a');
+		service.pinSection('workspace:Old');
+		service.pinSection('group:b');
+		service.adoptSectionPin('workspace:Old', 'workspace:New');
+		service.adoptSectionPin('workspace:Old', 'group:b');
+		service.adoptSectionPin('workspace:Unpinned', 'workspace:Other');
+		const reloaded = disposables.add(instantiationService.createInstance(SessionsListModelService));
+
+		assert.deepStrictEqual(reloaded.pinnedSectionIds.get(), ['group:a', 'workspace:Old', 'workspace:New', 'group:b']);
+	});
+
 	// -- Automation sessions --
 
 	test('scheduled chats bypass automation reply gating and retain their normal listing after reload', () => {
