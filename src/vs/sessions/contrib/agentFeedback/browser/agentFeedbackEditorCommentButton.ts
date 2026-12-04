@@ -150,6 +150,12 @@ export class AgentFeedbackEditorCommentButtonContribution extends Disposable imp
 			}
 		}));
 		this._register(this._agentFeedbackService.onDidChangeFeedbackScope(() => this._update()));
+		// The commenting ranges are computed after the editor's model or the comments change, such as after a selection
+		// that is restored when the editor opens.
+		const commentController = CommentController.get(this._editor);
+		if (commentController) {
+			this._register(commentController.onDidUpdateCommentingRanges(() => this._update()));
+		}
 	}
 
 	private _update(): void {
@@ -236,14 +242,18 @@ export class AgentFeedbackEditorCommentButtonContribution extends Disposable imp
 			return;
 		}
 		this._visibleDisposables.add(addStandardDisposableListener(editorDomNode, EventType.KEY_DOWN, e => {
-			if (!this._editor.hasTextFocus()) {
-				return;
-			}
-			if (e.equals(KeyCode.Escape)) {
-				// The editor also gets the key, such as to clear the selection.
+			const isButtonFocused = this._isWidgetTarget(e.target);
+			if (e.equals(KeyCode.Escape) && (isButtonFocused || this._editor.hasTextFocus())) {
 				this._dismissedSelection = this._selection;
 				this._hide();
-			} else if (e.equals(addCommentKeybinding)) {
+				if (isButtonFocused) {
+					// The editor only handles Escape when its text is focused.
+					e.preventDefault();
+					e.stopPropagation();
+					this._editor.focus();
+				}
+			} else if (e.equals(addCommentKeybinding) && this._editor.hasTextFocus() && !this._keybindingService.inChordMode) {
+				// In a chord, such as the one for Show or Focus Hover, the key is the chord's.
 				e.preventDefault();
 				e.stopPropagation();
 				this._addComment();
