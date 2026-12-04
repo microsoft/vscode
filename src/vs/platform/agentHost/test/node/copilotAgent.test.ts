@@ -775,6 +775,7 @@ interface ITestCopilotClient extends Pick<CopilotClient, 'start' | 'stop' | 'lis
 			readonly checkInUse: CopilotClient['rpc']['sessions']['checkInUse'];
 		};
 		readonly models: { readonly list: CopilotModelsList };
+		readonly decisions?: Pick<CopilotClient['rpc']['decisions'], 'ask'>;
 		readonly managedSettings: Pick<CopilotClient['rpc']['managedSettings'], 'resolve'>;
 		readonly plugins: Pick<CopilotPlugins, 'install' | 'uninstall' | 'list' | 'enable' | 'disable'> & {
 			readonly marketplaces: Pick<CopilotPluginMarketplaces, 'list' | 'add' | 'browse' | 'remove' | 'refresh'>;
@@ -936,6 +937,14 @@ class TestCopilotClient implements ITestCopilotClient {
 				return { models: models.map(toSdkModelInfo), ...(auto ? { auto } : {}) };
 			}
 		},
+		decisions: {
+			ask: async params => {
+				this.decisionRequests.push(params);
+				this._onDidRecordCall.fire();
+				await this.decisionsGate;
+				throw new Error('No decision model');
+			},
+		},
 		user: { settings: { get: async () => this.userSettings } },
 		plugins: {
 			list: async () => ({ plugins: this.pluginInstallations }),
@@ -1021,6 +1030,9 @@ class TestCopilotClient implements ITestCopilotClient {
 	pluginMarketplaceRefreshResults: Awaited<ReturnType<CopilotPluginMarketplaces['refresh']>>['results'] = [];
 	readonly pluginMarketplaceRefreshRequests: Parameters<CopilotPluginMarketplaces['refresh']>[0][] = [];
 	readonly modelListErrors: Error[] = [];
+	/** When set, `decisions.ask` records its request then blocks on this, and fails once it resolves. */
+	decisionsGate: Promise<void> | undefined;
+	readonly decisionRequests: Parameters<CopilotClient['rpc']['decisions']['ask']>[0][] = [];
 	autoTierMetadata: Awaited<ReturnType<CopilotModelsList>>['auto'];
 	/** When set, `models.list` records its request then blocks on this until resolved. */
 	modelListGate: Promise<void> | undefined;
@@ -25087,12 +25099,12 @@ suite('CopilotAgent', () => {
 				`    guidance: ${guidance}`,
 				'',
 			].join('\n');
-			async function createRoutedAgent(name: string, modelListGate?: Promise<void>) {
+			async function createRoutedAgent(name: string, modelListGate?: Promise<void>, models?: readonly { readonly id: string; readonly name: string }[]) {
 				const fileService = createInMemoryFileService(disposables, Schemas.file);
 				const routers = joinPath(userHome, '.agents', 'model-routers');
 				await fileService.writeFile(joinPath(routers, 'team.model-router.yaml'), VSBuffer.fromString(routerFile('Plan first.')));
 				await fileService.writeFile(joinPath(routers, 'solo.model-router.yaml'), VSBuffer.fromString(routerFile('Review first.')));
-				const h = await createWarmableAgent(name, undefined, { model: { id: 'claude-sonnet' }, rootConfig: { [ModelRouterEnabledConfigKey]: true }, userHome, fileService, modelListGate });
+				const h = await createWarmableAgent(name, undefined, { model: { id: 'claude-sonnet' }, rootConfig: { [ModelRouterEnabledConfigKey]: true }, userHome, fileService, modelListGate, models });
 				afterTest(() => disposeAgent(h.agent));
 				// A chat that has started work is relaunched by resuming its session.
 				const resumeConfigs: Parameters<ITestCopilotClient['resumeSession']>[1][] = [];
@@ -25215,31 +25227,34 @@ suite('CopilotAgent', () => {
 				});
 			});
 
-			test('a router a client registered holds its model source while a turn it routed runs, and fails a turn once it is gone', async () => {
-				const h = await createRoutedAgent('router-registered');
+			test('a router a client registered that leaves holds up neither its removal nor a turn it is routing, and fails a turn once it is gone', async () => {
+				const decision = new DeferredPromise<void>();
+				const h = await createRoutedAgent('router-registered', undefined, [{ id: 'claude-sonnet', name: 'Claude Sonnet' }, { id: 'gpt-5', name: 'GPT-5' }]);
+				h.client.decisionsGate = decision.p;
 				await h.agent.chats.warmChat!(h.chat, h.context);
-				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
+				// Two routes, so that routing a turn waits for a decision.
+				const content = `${routerFile('Plan on the laptop.')}  - name: review\n    model: gpt-5\n    when: Reviewing.\n`;
+				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content } };
 				const modelId = modelRouterFileModelId({ name: 'team', modelSourceId: source.id });
 				h.agent.setModelSources([source]);
-				const routed = await h.send('turn-1', modelId.slice('model-router:'.length));
-				// The window that registered the router left while the turn runs: the host removes the source once the turn ends.
+				const sending = h.send('turn-1', modelId.slice('model-router:'.length));
+				await h.client.waitForCalls(() => h.client.decisionRequests.length > 0);
+				// The window that registered the router left while the turn is being routed. Nothing of the source is in use, so the host removes it.
 				h.agent.setModelSources([{ ...source, draining: true }]);
-				let idle = false;
-				const whenIdle = h.agent.whenModelSourceIdle(source.id, CancellationToken.None).then(() => { idle = true; });
-				await new Promise(resolve => setTimeout(resolve, 0));
-				const idleWhileRunning = idle;
-				h.sdkSessions.at(-1)!.emit({ id: 'idle', timestamp: '2025-01-01T00:00:00.000Z', parentId: null, type: 'session.idle', data: {} } as SessionEventPayload<'session.idle'>);
-				await whenIdle;
+				const whileRouting = await raceTimeout(h.agent.whenModelSourceIdle(source.id, CancellationToken.None).then(() => 'idle'), 100) ?? 'in use';
 				h.agent.setModelSources([]);
+				// The turn is routed by the router as it was read, and runs.
+				decision.complete();
+				const routed = await sending;
 				const afterRemoval = await h.agent.resolveTurnModel(h.chat, { turnId: 'turn-2', selection: { id: modelId }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None)
 					.then(() => 'routed', (error: Error) => getErrorCode(error));
 				// The same turn on a router of the host that is gone keeps the chat's model, as before.
 				const hostRouterGone = await h.agent.resolveTurnModel(h.chat, { turnId: 'turn-3', selection: { id: 'model-router:gone' }, text: 'build it', previousTurns: [] }, h.context, CancellationToken.None);
 				assert.deepStrictEqual({
-					told: routed.told, idleWhileRunning, afterRemoval, hostRouterGone: hostRouterGone.selection,
+					whileRouting, told: routed.told, sends: h.sdkSessions.map(session => session.sendCalls), afterRemoval, hostRouterGone: hostRouterGone.selection,
 					formats: h.agent.getDescriptor().capabilities?.modelSourceRegistration?.formats.map(info => info.format),
 				}, {
-					told: 'Plan on the laptop.', idleWhileRunning: false, afterRemoval: 'modelSourceUnavailable', hostRouterGone: undefined,
+					whileRouting: 'idle', told: 'Plan on the laptop.', sends: [1], afterRemoval: 'modelSourceUnavailable', hostRouterGone: undefined,
 					// Advertised because routers are turned on for this host.
 					formats: ['code.visualstudio.com/byok-endpoints@1', 'code.visualstudio.com/model-router@1'],
 				});
