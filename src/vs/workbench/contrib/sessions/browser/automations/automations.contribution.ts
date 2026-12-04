@@ -34,7 +34,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.MACHINE,
 			description: localize('chat.automations.cloud.useCoreHistory', "In Insiders, use VS Code to open confirmed GitHub automation runs from Automations History. Other Cloud chats keep their existing provider."),
 			tags: ['experimental'],
-			experiment: { mode: 'startup' },
+			experiment: { mode: 'auto' },
 		},
 		[CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING]: {
 			type: 'boolean',
