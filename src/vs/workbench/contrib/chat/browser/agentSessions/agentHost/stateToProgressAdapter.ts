@@ -98,11 +98,18 @@ function getToolKind(call: ToolCallState) {
 	return getProtocolToolKind(call) ?? readToolCallPresentation(call).toolKind;
 }
 
-/** The chat that holds the model router decisions of a turn, when the host published one. The turn's routing row opens it. */
-export function readModelRouterDecisionChat(responseParts: readonly ResponsePart[]): string | undefined {
+/** The model router decision of a turn: the chat that holds the router's decisions, and this decision's turn of that chat. */
+export interface IModelRouterDecisionRef {
+	readonly chat: string;
+	readonly turnId?: string;
+}
+
+/** The model router decision of a turn, when the host published one. The turn's routing row opens it. */
+export function readModelRouterDecision(responseParts: readonly ResponsePart[]): IModelRouterDecisionRef | undefined {
 	for (const part of responseParts) {
 		if (part.kind === ResponsePartKind.ToolCall && isModelRouterDecisionPart(part)) {
-			return readToolCallMeta(part.toolCall).subagentChatUri;
+			const meta = readToolCallMeta(part.toolCall);
+			return meta.subagentChatUri ? { chat: meta.subagentChatUri, turnId: meta['vscode.subagentChatTurnId'] } : undefined;
 		}
 	}
 	return undefined;
@@ -1012,10 +1019,10 @@ export interface TurnModelLookup {
 	/**
 	 * Returns the Auto model routing part carried by this usage report, if any. A report with nothing
 	 * new to show returns none, unless `settlesPendingRow` says a row that is still routing is waiting on it,
-	 * or `decisionChat` gives the row a chat to open.
+	 * or `decision` gives the row a chat to open.
 	 * `previousRouted` is the chat's routing before this turn, which says whether a turn that kept its route changed anything.
 	 */
-	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo, decisionChat?: string): IChatAutoModeResolutionPart | undefined;
+	toAutoModeResolution?(usage: UsageInfo | undefined, settlesPendingRow?: boolean, previousRouted?: IModelRoutedInfo, decision?: IModelRouterDecisionRef): IChatAutoModeResolutionPart | undefined;
 	/**
 	 * Returns the identity and display name of the model a turn bills to, reading Auto's pick
 	 * when it routed and folding back to "Auto" while explainability is hidden.
@@ -1534,7 +1541,7 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 		// Response parts — iterate the unified responseParts array
 		const parts: IChatProgress[] = [];
 		// History is settled, so an unresolved row would never flip to a routed one.
-		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecisionChat(turn.responseParts));
+		const autoModeResolution = turnLookup?.toAutoModeResolution?.(turn.usage, undefined, previousRouted, readModelRouterDecision(turn.responseParts));
 		if (autoModeResolution?.resolved) {
 			parts.push(autoModeResolution);
 		}
