@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { IKeyboardLayoutInfo, IKeyboardLayoutService, IKeyboardMapping, ILinuxKeyboardLayoutInfo, IMacKeyboardLayoutInfo, IMacLinuxKeyboardMapping, IWindowsKeyboardLayoutInfo, IWindowsKeyboardMapping } from '../../../../platform/keyboardLayout/common/keyboardLayout.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { OperatingSystem, OS } from '../../../../base/common/platform.js';
@@ -83,7 +84,10 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 	}
 
 	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void {
-		return;
+		if (keyboardEvent instanceof StandardKeyboardEvent) {
+			const { code, key, isComposing } = keyboardEvent.browserEvent;
+			this._nativeKeyboardLayoutService.validateKeyPress({ code, key, altGraphKey: keyboardEvent.altGraphKey, isComposing });
+		}
 	}
 }
 
