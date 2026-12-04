@@ -572,6 +572,12 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 
 		// Drafts last, each under its own labeled divider; never part of the model's queue.
 		const drafts = this._options?.latestRequestOnly ? [] : this._draftSource?.getDrafts(this._model.sessionResource) ?? [];
+		const draftIds = new Set(drafts.map(d => d.id));
+		for (const id of this._draftRequests.keys()) {
+			if (!draftIds.has(id)) {
+				this._draftRequests.delete(id);
+			}
+		}
 		for (const d of drafts) {
 			items.push({ kind: 'pendingDivider', id: `pending-divider-draft-${d.id}`, sessionResource: this._model.sessionResource, isComplete: true, dividerKind: ChatRequestQueueKind.Draft, draft: { id: d.id, label: d.label, ...(d.detail ? { detail: d.detail } : {}), ...(d.warning ? { warning: d.warning } : {}) }, currentRenderedHeight: undefined });
 			items.push(this.instantiationService.createInstance(ChatRequestViewModel, this.draftRequest(d), ChatRequestQueueKind.Draft));
