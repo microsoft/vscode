@@ -142,6 +142,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	containerHostConfig: unknown;
 	/** States of existing containers, see `docker ps --format {{.State}}`. */
 	existingContainerStates: readonly string[] = [];
+	/** Containers with Compose project and service labels, but without the id labels. */
+	composeContainers: readonly { readonly project: string; readonly service: string; readonly state: string }[] = [];
+	/** Output of `docker compose config`. */
+	composeConfigOutput = '';
 	/** If set, states of existing containers by their `devcontainer.local_folder` label instead. */
 	containerStatesByFolder: ReadonlyMap<string, readonly string[]> | undefined;
 	/** Exit code of listing the states of existing containers. */
@@ -254,12 +258,20 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 			if (this.containerStatesExitCode) {
 				return Promise.resolve({ stdout: '', stderr: 'Cannot connect to the Docker daemon', code: this.containerStatesExitCode });
 			}
+			const composeFilters = args.filter(arg => arg.startsWith('label=com.docker.compose.'));
+			if (composeFilters.length) {
+				const containers = this.composeContainers.filter(({ project, service }) => composeFilters.every(filter => filter === `label=com.docker.compose.project=${project}` || filter === `label=com.docker.compose.service=${service}`));
+				return Promise.resolve({ stdout: containers.map(({ state }) => `${state}\n`).join(''), stderr: '', code: 0 });
+			}
 			const localFolder = args.find(arg => arg.startsWith('label=devcontainer.local_folder='))?.substring('label=devcontainer.local_folder='.length);
 			const states = this.containerStatesByFolder ? this.containerStatesByFolder.get(localFolder ?? '') ?? [] : this.existingContainerStates;
 			return Promise.resolve({ stdout: states.map(state => `${state}\n`).join(''), stderr: '', code: 0 });
 		}
 		if (args[0] === 'volume' && args[1] === 'ls') {
 			return Promise.resolve({ stdout: [...this.volumes.keys()].map(name => `${name}\n`).join(''), stderr: '', code: 0 });
+		}
+		if (args[0] === 'compose') {
+			return Promise.resolve({ stdout: this.composeConfigOutput, stderr: '', code: 0 });
 		}
 		if (args[0] === 'volume' && args[1] === 'inspect') {
 			return Promise.resolve({ stdout: `${JSON.stringify(this.volumes.get(args.at(-1)!) ?? null)}\n`, stderr: '', code: 0 });
@@ -1625,6 +1637,42 @@ suite('Dev Container Agent Host Main Service', () => {
 			volumeCreated: service.dockerCommands.some(args => args[0] === 'volume' && args[1] === 'create'),
 			reports: reports.map(({ stage, outcome }) => `${stage}:${outcome}`),
 		}, { upArgs: ['--skip-post-create'], volumeCreated: false, reports: ['mount:existingContainer', 'up:succeeded', 'link:noMount', 'userCommands:succeeded'] });
+	});
+
+	test('does not add the user state mount to a Compose container that the CLI reuses by its project and service', async () => {
+		const run = async (container?: { project: string; state: string }) => {
+			const service = store.add(new TestDevContainerAgentHostMainService());
+			service.sandboxConfigurationOutput = JSON.stringify({ configuration: { configFilePath: { scheme: 'file', path: '/workspace/.devcontainer/devcontainer.json' }, dockerComposeFile: 'compose.yml', service: 'app' }, mergedConfiguration: { mounts: [] } });
+			service.composeConfigOutput = 'name: project\nservices:\n  app:\n    image: image\n';
+			service.composeContainers = container ? [{ ...container, service: 'app' }] : [];
+			// Compose containers do not get the server cache mount.
+			service.cacheMountConfigured = true;
+			// Links state when the container already has a state volume, e.g., from an earlier connection.
+			service.containerMounts = [...service.containerMounts, { Type: 'volume', Source: '/volumes/state', Destination: '/.vscode-volume', Name: `vscode-state-project-${'0'.repeat(12)}` }];
+			service.linkStateResult = { stdout: 'vscode-state:step:folders\n', code: 0 };
+			const reports: string[] = [];
+			store.add(service.onDidReportUserState(report => reports.push(`${report.stage}:${report.outcome}`)));
+			await service.connect({ connectionId: 'compose', workspaceFolder: '/workspace', name: 'Project', persistUserState: true });
+			const link = service.localCommands.find(command => command.args[2] === 'root' && !!command.args.at(-1)?.includes('link_state'));
+			return {
+				mount: reports[0],
+				mounted: service.userStateUpArgs?.[0] === '--mount',
+				composeConfig: service.dockerCommands.filter(args => args[0] === 'compose').map(args => [args[0], basename(args[2]), ...args.slice(3)]),
+				keepExisting: /^keep_existing=(.*)$/m.exec(link?.args.at(-1) ?? '')?.[1],
+			};
+		};
+		const config = [['compose', 'compose.yml', '--profile', '*', 'config']];
+		assert.deepStrictEqual({
+			none: await run(),
+			otherProject: await run({ project: 'other', state: 'running' }),
+			exited: await run({ project: 'project', state: 'exited' }),
+			running: await run({ project: 'project', state: 'running' }),
+		}, {
+			none: { mount: 'mount:added', mounted: true, composeConfig: [], keepExisting: '' },
+			otherProject: { mount: 'mount:added', mounted: true, composeConfig: config, keepExisting: '' },
+			exited: { mount: 'mount:existingContainer', mounted: false, composeConfig: config, keepExisting: '' },
+			running: { mount: 'mount:existingContainer', mounted: false, composeConfig: config, keepExisting: '1' },
+		});
 	});
 
 	test('keeps existing user state folders when the container was already running', async () => {

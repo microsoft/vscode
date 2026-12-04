@@ -1,0 +1,69 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { basename, join } from '../../../../base/common/path.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { getDevContainerComposeProjectName } from '../../node/devContainerCompose.js';
+
+suite('Dev Container Compose project', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+	let workspaceFolder: string;
+	let configPath: string;
+
+	setup(async () => {
+		workspaceFolder = await mkdtemp(join(tmpdir(), 'vscode-dev-container-compose-test-'));
+		configPath = join(workspaceFolder, '.devcontainer', 'devcontainer.json');
+		await mkdir(join(workspaceFolder, '.devcontainer'));
+	});
+
+	teardown(async () => {
+		await rm(workspaceFolder, { recursive: true, force: true });
+	});
+
+	test('prefers COMPOSE_PROJECT_NAME from the environment and then the workspace .env', async () => {
+		const readConfig = async () => 'name: configured\nservices: {}\n';
+		const fromEnvironment = await getDevContainerComposeProjectName(workspaceFolder, configPath, 'compose.yml', { COMPOSE_PROJECT_NAME: 'My.Env-Project_1' }, readConfig);
+		await writeFile(join(workspaceFolder, '.env'), 'COMPOSE_PROJECT_NAME= Dot.Env \r\n');
+		const fromEnvFile = await getDevContainerComposeProjectName(workspaceFolder, configPath, 'compose.yml', { COMPOSE_PROJECT_NAME: '.' }, readConfig);
+		await writeFile(join(workspaceFolder, '.env'), 'OTHER=value\n');
+		const fromConfig = await getDevContainerComposeProjectName(workspaceFolder, configPath, 'compose.yml', {}, readConfig);
+		assert.deepStrictEqual([fromEnvironment, fromEnvFile, fromConfig], ['myenv-project_1', 'dotenv', 'configured']);
+	});
+
+	test('defaults to the folder of the first Compose file unless a Compose file names the project', async () => {
+		const reads: [readonly string[], string | undefined][] = [];
+		const get = (dockerComposeFile: string | string[], config: string) => getDevContainerComposeProjectName(workspaceFolder, configPath, dockerComposeFile, {}, async (files, envFile) => {
+			reads.push([files, envFile]);
+			return config;
+		});
+		const devcontainerFile = join(workspaceFolder, '.devcontainer', 'compose.yml');
+		await writeFile(devcontainerFile, 'services:\n  app:\n    image: image\n');
+		// Compose names the project after the folder of the first file when no file names it.
+		const defaultName = await get(['compose.yml'], 'name: devcontainer\nservices: {}\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'compose.override.yml'), 'name: devcontainer\n');
+		const configuredName = await get(['compose.yml', 'compose.override.yml'], 'name: devcontainer\nservices: {}\n');
+		const otherFolder = await get('../Compose.Files/compose.yml', 'services: {}\n');
+		await writeFile(join(workspaceFolder, '.env'), 'OTHER=value\n');
+		await writeFile(join(workspaceFolder, 'docker-compose.yml'), 'services:\n  app:\n    image: image\n');
+		const implicit = await get([], 'services: {}\n');
+		const workspaceName = basename(workspaceFolder).toLowerCase();
+		assert.deepStrictEqual({ defaultName, configuredName, otherFolder, implicit, reads }, {
+			defaultName: `${workspaceName}_devcontainer`,
+			configuredName: 'devcontainer',
+			otherFolder: 'composefiles',
+			implicit: workspaceName,
+			reads: [
+				[[devcontainerFile], undefined],
+				[[devcontainerFile, join(workspaceFolder, '.devcontainer', 'compose.override.yml')], undefined],
+				[[join(workspaceFolder, 'Compose.Files', 'compose.yml')], undefined],
+				// Like the CLI, only implicit Compose files get the workspace .env.
+				[[join(workspaceFolder, 'docker-compose.yml')], join(workspaceFolder, '.env')],
+			],
+		});
+	});
+});
