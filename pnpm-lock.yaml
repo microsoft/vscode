@@ -344,8 +344,8 @@ importers:
         specifier: 0.9.0
         version: 0.9.0
       native-keymap:
-        specifier: ^3.4.0
-        version: 3.4.0
+        specifier: ^3.5.0
+        version: 3.5.0
       node-pty:
         specifier: ^1.2.0-beta.19
         version: 1.2.0-beta.19
@@ -9581,8 +9581,8 @@ packages:
   native-is-elevated@0.9.0:
     resolution: {integrity: sha512-DTPZixwPTtWHU9g46hXMyK6eW77e8L69uZNkB/cjY00BF8NCXQ5cyJEDim91WmxHruJoIQzLdZBb4TEjrI+PQw==}
 
-  native-keymap@3.4.0:
-    resolution: {integrity: sha512-xSC6Pyzmjn534oh17R+VyAdK5D/ceM04K36PfHbgRT8ClwiRjHGCbGAjqBpetR4BXZ7NyUMFu/l4njWCNuFUTg==}
+  native-keymap@3.5.0:
+    resolution: {integrity: sha512-exekizmRwj2a0Gr+9/8OjnXQjGPo6yXwkFkIo5SWpw7JQmECfa+sXTWKA21UW7LmQ3OByvJlmr+cHlsHCPkmZw==}
 
   ncp@2.0.0:
     resolution: {integrity: sha512-zIdGUrPRFTUELUvr3Gmc7KZ2Sw/h1PiVM0Af/oHB6zgnV1ikqSfRk+TOufi79aHYCW3NiOXmr1BP5nWbzojLaA==}
@@ -20822,7 +20822,7 @@ snapshots:
 
   native-is-elevated@0.9.0: {}
 
-  native-keymap@3.4.0: {}
+  native-keymap@3.5.0: {}
 
   ncp@2.0.0: {}
 
