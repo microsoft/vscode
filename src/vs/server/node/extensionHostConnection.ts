@@ -78,6 +78,15 @@ class ConnectionData {
 		return this.socket.drain();
 	}
 
+	/**
+	 * Whether the client's socket has already ended or closed. Its `end` and `close` events have
+	 * then passed, so listeners added from now on never fire.
+	 */
+	public isSocketClosed(): boolean {
+		const socket = this.socket instanceof NodeSocket ? this.socket.socket : this.socket.socket.socket;
+		return socket.destroyed || socket.readableEnded;
+	}
+
 	public toIExtHostSocketMessage(): IExtHostSocketMessage {
 
 		let skipWebSocketFrames: boolean;
@@ -241,6 +250,16 @@ export class ExtensionHostConnection extends Disposable {
 			pair.local.destroy();
 			pair.remote.destroy();
 			connectionData.socket.end();
+			return;
+		}
+
+		// The client may have disconnected while the extension host was starting or the pair was
+		// set up. The proxy would then never see that, and the extension host would wait on an
+		// open socket: close its end instead, so that its reconnection grace time starts.
+		if (connectionData.isSocketClosed()) {
+			this._log(`The client disconnected before its connection reached the extension host.`);
+			pair.local.destroy();
+			connectionData.socket.dispose();
 			return;
 		}
 
