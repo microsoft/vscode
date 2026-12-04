@@ -823,13 +823,17 @@ export class ArtifactExecutionService extends Disposable {
 	}
 
 	private async updateRun(id: string, transition: ArtifactRunTransition, reconciliation = false): Promise<void> {
-		this.getRun(id);
+		const before = this.getRun(id);
 		// Check against the state the transaction sees, so an update queued behind a pending write is not skipped as stale.
 		await this.ledger.transact(state => {
 			state.runs = state.runs.map(run => run.id === id && (!isArtifactRunSettled(run) || (reconciliation && run.indeterminate)) && !structuralEquals(run, { ...run, ...transition })
 				? applyArtifactRunTransition(run, transition, Date.now()) : run);
 		});
-		if (isArtifactRunSettled(this.getRun(id))) {
+		const after = this.getRun(id);
+		if (after.state !== before.state || after.indeterminate !== before.indeterminate) {
+			this.logService.info(`[ArtifactIntegrations] ${after.integrationId} ${after.actionId} run ${id} (${after.source}): ${before.state} -> ${after.state}${after.dispatched ? ', dispatched' : ''}${after.indeterminate ? ', outcome unknown' : ''}${after.reason !== before.reason ? `: ${after.reason}` : ''}`);
+		}
+		if (isArtifactRunSettled(after)) {
 			this.wake();
 		}
 	}
