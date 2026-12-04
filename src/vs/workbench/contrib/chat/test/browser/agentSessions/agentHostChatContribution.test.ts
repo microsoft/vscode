@@ -4328,11 +4328,13 @@ suite('AgentHostChatContribution', () => {
 			fire(chatTurnComplete(turnId!, 1000));
 			await turnPromise;
 
-			inputModel.setState({ attachments: [
-				{ kind: 'file', id: `debug-paused-location:${source.toString()}:10`, name: 'app.js', value: { uri: source, range: new Range(10, 1, 11, 1) }, modelDescription: 'The debugger is currently paused at this location' },
-				{ kind: 'debugVariable', id: 'debug-variable:first', name: 'count', expression: 'count', value: '1' },
-				{ kind: 'debugVariable', id: 'debug-variable:second', name: 'count', expression: 'count', value: '2' },
-			] });
+			inputModel.setState({
+				attachments: [
+					{ kind: 'file', id: `debug-paused-location:${source.toString()}:10`, name: 'app.js', value: { uri: source, range: new Range(10, 1, 11, 1) }, modelDescription: 'The debugger is currently paused at this location' },
+					{ kind: 'debugVariable', id: 'debug-variable:first', name: 'count', expression: 'count', value: '1' },
+					{ kind: 'debugVariable', id: 'debug-variable:second', name: 'count', expression: 'count', value: '2' },
+				]
+			});
 			await timeout(500);
 			const draft = agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []).at(-1);
 			assert.ok(draft);
