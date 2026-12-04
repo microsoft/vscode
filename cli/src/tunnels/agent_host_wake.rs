@@ -163,30 +163,37 @@ impl WakeState {
 /// `--new-instance` can share a server data directory, and so a next-wake
 /// file; only the holder of this lock starts the backend for it, so a
 /// deadline never gets more than one waker. Returns `None` if another supervisor holds it.
-fn try_acquire_observer(file: &Path) -> std::io::Result<Option<FileLock>> {
+async fn try_acquire_observer(file: &Path) -> std::io::Result<Option<FileLock>> {
 	let parent = file.parent().expect("next-wake file has a parent");
-	create_wake_directory(parent)?;
-	let lock = std::fs::OpenOptions::new()
+	create_wake_directory(parent).await?;
+	let file = tokio::fs::OpenOptions::new()
 		.read(true)
 		.write(true)
 		.create(true)
 		.truncate(false)
-		.open(parent.join(format!("{NEXT_WAKE_FILE_NAME}.lock")))?;
-	match FileLock::acquire(lock).map_err(std::io::Error::other)? {
+		.open(parent.join(format!("{NEXT_WAKE_FILE_NAME}.lock")))
+		.await?;
+	match acquire_file_lock(file).await? {
 		Lock::Acquired(lock) => Ok(Some(lock)),
 		Lock::AlreadyLocked(_) => Ok(None),
 	}
 }
 
-fn create_wake_directory(dir: &Path) -> std::io::Result<()> {
-	let mut builder = std::fs::DirBuilder::new();
+async fn acquire_file_lock(file: tokio::fs::File) -> std::io::Result<Lock> {
+	let file = file.into_std().await;
+	tokio::task::spawn_blocking(move || FileLock::acquire(file).map_err(std::io::Error::other))
+		.await
+		.map_err(std::io::Error::other)?
+}
+
+async fn create_wake_directory(dir: &Path) -> std::io::Result<()> {
+	let mut builder = tokio::fs::DirBuilder::new();
 	builder.recursive(true);
 	#[cfg(unix)]
 	{
-		use std::os::unix::fs::DirBuilderExt;
 		builder.mode(0o700);
 	}
-	builder.create(dir)
+	builder.create(dir).await
 }
 
 /// Prefix of the markers that backends hold next to the next-wake file.
@@ -210,31 +217,36 @@ impl Drop for BackendMarker {
 /// Marks a backend as running in `dir`, the directory of the next-wake file.
 /// The marker is an exclusively locked file, so the operating system releases
 /// it if the supervisor dies without removing it.
-pub fn mark_backend_running(dir: &Path) -> std::io::Result<BackendMarker> {
+pub async fn mark_backend_running(dir: &Path) -> std::io::Result<BackendMarker> {
 	static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-	create_wake_directory(dir)?;
+	create_wake_directory(dir).await?;
 	let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 	let path = dir.join(format!(
 		"{BACKEND_MARKER_PREFIX}{}-{id}.lock",
 		std::process::id()
 	));
+	lock_backend_marker(path).await
+}
+
+async fn lock_backend_marker(path: PathBuf) -> std::io::Result<BackendMarker> {
 	// The name is unique to this call, so the only other holder can be a
 	// sibling's `any_backend_running` briefly checking the new file.
 	for _ in 0..5 {
-		let file = std::fs::OpenOptions::new()
+		let file = tokio::fs::OpenOptions::new()
 			.read(true)
 			.write(true)
 			.create(true)
 			.truncate(false)
-			.open(&path)?;
-		match FileLock::acquire(file).map_err(std::io::Error::other)? {
+			.open(&path)
+			.await?;
+		match acquire_file_lock(file).await? {
 			Lock::Acquired(lock) => {
 				return Ok(BackendMarker {
 					lock: Some(lock),
 					path,
 				})
 			}
-			Lock::AlreadyLocked(_) => std::thread::sleep(Duration::from_millis(10)),
+			Lock::AlreadyLocked(_) => tokio::time::sleep(Duration::from_millis(10)).await,
 		}
 	}
 	Err(std::io::Error::new(
@@ -250,27 +262,25 @@ pub fn mark_backend_running(dir: &Path) -> std::io::Result<BackendMarker> {
 /// Markers left by a supervisor that died are unlocked and so don't count;
 /// they are left for their owner's process id to reuse rather than deleted
 /// here, which could race with a supervisor that is just taking its lock.
-fn any_backend_running(dir: &Path) -> std::io::Result<bool> {
-	for entry in std::fs::read_dir(dir)? {
-		let entry = entry?;
+async fn any_backend_running(dir: &Path) -> std::io::Result<bool> {
+	let mut entries = tokio::fs::read_dir(dir).await?;
+	while let Some(entry) = entries.next_entry().await? {
 		let name = entry.file_name();
 		let name = name.to_string_lossy();
 		if !name.starts_with(BACKEND_MARKER_PREFIX) || !name.ends_with(".lock") {
 			continue;
 		}
-		let file = match std::fs::OpenOptions::new()
+		let file = match tokio::fs::OpenOptions::new()
 			.read(true)
 			.write(true)
 			.open(entry.path())
+			.await
 		{
 			Ok(file) => file,
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
 			Err(error) => return Err(error),
 		};
-		if matches!(
-			FileLock::acquire(file).map_err(std::io::Error::other)?,
-			Lock::AlreadyLocked(_)
-		) {
+		if matches!(acquire_file_lock(file).await?, Lock::AlreadyLocked(_)) {
 			return Ok(true);
 		}
 	}
@@ -376,7 +386,7 @@ pub async fn run_wake_loop(
 			continue;
 		}
 		if observer.is_none() {
-			observer = match try_acquire_observer(&file) {
+			observer = match try_acquire_observer(&file).await {
 				Ok(observer) => observer,
 				Err(error) => {
 					warning!(
@@ -418,19 +428,19 @@ pub async fn run_wake_loop(
 				);
 			}
 		}
-		let running = match any_backend_running(file.parent().expect("next-wake file has a parent"))
-		{
-			Ok(running) => running || manager.is_server_running().await,
-			Err(error) => {
-				warning!(
-					log,
-					"Failed to check running agent host backends: {}",
-					error
-				);
-				sleeper.sleep(POLL_INTERVAL).await;
-				continue;
-			}
-		};
+		let running =
+			match any_backend_running(file.parent().expect("next-wake file has a parent")).await {
+				Ok(running) => running || manager.is_server_running().await,
+				Err(error) => {
+					warning!(
+						log,
+						"Failed to check running agent host backends: {}",
+						error
+					);
+					sleeper.sleep(POLL_INTERVAL).await;
+					continue;
+				}
+			};
 		let now = now_ms();
 		match decide(&mut state, contents.as_deref(), running, now, Some(&log)) {
 			WakeDecision::Wait(duration) => sleeper.sleep(duration).await,
@@ -787,34 +797,54 @@ mod tests {
 		assert!(!state.has_pending_work(Some(&contents)));
 	}
 
-	#[test]
-	fn only_one_supervisor_observes_a_wake_file() {
+	#[tokio::test]
+	async fn only_one_supervisor_observes_a_wake_file() {
 		let dir = tempfile::tempdir().unwrap();
 		let file = next_wake_file(dir.path());
-		let first = try_acquire_observer(&file).unwrap();
+		let first = try_acquire_observer(&file).await.unwrap();
 		assert!(first.is_some());
-		assert!(try_acquire_observer(&file).unwrap().is_none());
+		assert!(try_acquire_observer(&file).await.unwrap().is_none());
 		drop(first);
-		assert!(try_acquire_observer(&file).unwrap().is_some());
+		assert!(try_acquire_observer(&file).await.unwrap().is_some());
 	}
 
-	#[test]
-	fn a_sibling_supervisors_backend_is_seen_while_it_runs() {
+	#[tokio::test]
+	async fn a_sibling_supervisors_backend_is_seen_while_it_runs() {
 		let dir = tempfile::tempdir().unwrap();
-		assert!(!any_backend_running(dir.path()).unwrap());
-		let first = mark_backend_running(dir.path()).unwrap();
-		let second = mark_backend_running(dir.path()).unwrap();
-		assert!(any_backend_running(dir.path()).unwrap());
+		assert!(!any_backend_running(dir.path()).await.unwrap());
+		let first = mark_backend_running(dir.path()).await.unwrap();
+		let second = mark_backend_running(dir.path()).await.unwrap();
+		assert!(any_backend_running(dir.path()).await.unwrap());
 		drop(first);
-		assert!(any_backend_running(dir.path()).unwrap());
+		assert!(any_backend_running(dir.path()).await.unwrap());
 		drop(second);
-		assert!(!any_backend_running(dir.path()).unwrap());
+		assert!(!any_backend_running(dir.path()).await.unwrap());
 		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 	}
 
+	#[tokio::test]
+	async fn backend_marker_contention_yields_to_other_tasks() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join(format!("{BACKEND_MARKER_PREFIX}test.lock"));
+		let Lock::Acquired(lock) =
+			FileLock::acquire(std::fs::File::create(&path).unwrap()).unwrap()
+		else {
+			panic!("new marker must be unlocked");
+		};
+		let (marker, ()) = tokio::join!(
+			biased;
+			lock_backend_marker(path),
+			async {
+				tokio::task::yield_now().await;
+				drop(lock);
+			},
+		);
+		drop(marker.expect("lock holder must run before marker retries are exhausted"));
+	}
+
 	#[cfg(unix)]
-	#[test]
-	fn wake_markers_create_private_storage_ancestors() {
+	#[tokio::test]
+	async fn wake_markers_create_private_storage_ancestors() {
 		use std::os::unix::fs::PermissionsExt;
 
 		let dir = tempfile::tempdir().unwrap();
@@ -822,9 +852,9 @@ mod tests {
 			let file = next_wake_file(&dir.path().join(owner));
 			let parent = file.parent().unwrap();
 			if owner == "backend" {
-				drop(mark_backend_running(parent).unwrap());
+				drop(mark_backend_running(parent).await.unwrap());
 			} else {
-				drop(try_acquire_observer(&file).unwrap());
+				drop(try_acquire_observer(&file).await.unwrap());
 			}
 			for ancestor in parent.ancestors().take_while(|path| *path != dir.path()) {
 				assert_eq!(

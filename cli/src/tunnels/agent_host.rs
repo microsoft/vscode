@@ -384,8 +384,8 @@ impl AgentHostManager {
 
 		// Held until this server process ends, including if background work is
 		// enabled only after this backend starts.
-		let _backend_marker = self.config.backend_marker_dir.as_deref().and_then(|dir| {
-			match agent_host_wake::mark_backend_running(dir) {
+		let _backend_marker = if let Some(dir) = self.config.backend_marker_dir.as_deref() {
+			match agent_host_wake::mark_backend_running(dir).await {
 				Ok(marker) => Some(marker),
 				Err(error) => {
 					warning!(
@@ -396,7 +396,9 @@ impl AgentHostManager {
 					None
 				}
 			}
-		});
+		} else {
+			None
+		};
 		let mut child = match cmd.spawn() {
 			Ok(c) => c,
 			Err(e) => {
