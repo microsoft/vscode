@@ -385,6 +385,21 @@ suite('OAuth', () => {
 			});
 		});
 
+		test('parseWWWAuthenticateHeader tolerates lenient challenge parameters', () => {
+			const headers = [
+				'Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource",',
+				'Bearer resource_metadata=https://example.com/.well-known/oauth-protected-resource',
+				'Bearer scope="read", scope="write"',
+				'Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims=eyJhY2Nlc3NfdG9rZW4iOnt9fQ==',
+			];
+			assert.deepStrictEqual(headers.map(header => parseWWWAuthenticateHeader(header)), [
+				[{ scheme: 'Bearer', params: { resource_metadata: 'https://example.com/.well-known/oauth-protected-resource' } }],
+				[{ scheme: 'Bearer', params: { resource_metadata: 'https://example.com/.well-known/oauth-protected-resource' } }],
+				[{ scheme: 'Bearer', params: { scope: 'write' } }],
+				[{ scheme: 'Bearer', params: { realm: '', authorization_uri: 'https://login.microsoftonline.com/common/oauth2/authorize', error: 'insufficient_claims', claims: 'eyJhY2Nlc3NfdG9rZW4iOnt9fQ==' } }],
+			]);
+		});
+
 
 		test('getClaimsFromJWT should correctly parse a JWT token', () => {
 			// Create a sample JWT with known payload
