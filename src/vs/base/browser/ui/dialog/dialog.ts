@@ -136,7 +136,8 @@ function parseButtonMnemonic(label: string): IButtonMnemonic {
 		return { label: before + inline + after, key: inline.toLowerCase(), offset: before.length };
 	}
 
-	return { label: before + after, key: match.groups.parenthesized.toLowerCase(), offset: undefined };
+	const parenthesized = match.groups.parenthesized;
+	return { label: `${before}(${parenthesized})${after}`, key: parenthesized.toLowerCase(), offset: before.length + 1 };
 }
 
 /**
@@ -602,7 +603,8 @@ export class Dialog extends Disposable {
 				EventHelper.stop(e, true);
 				const evt = new StandardKeyboardEvent(e);
 
-				if (!evt.altKey) {
+				// StandardKeyboardEvent treats the Alt key itself as pressed even on keyup.
+				if (!e.altKey) {
 					this.element.classList.remove('show-mnemonics');
 				}
 

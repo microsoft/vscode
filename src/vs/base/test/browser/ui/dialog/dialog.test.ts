@@ -241,6 +241,7 @@ suite('Dialog', () => {
 		dialog.dispose();
 		await result;
 	});
+
 	(isMacintosh ? suite.skip : suite)('mnemonics', () => {
 
 		function createMnemonicDialog(buttons: string[], cancelId: number) {
@@ -264,7 +265,7 @@ suite('Dialog', () => {
 				mnemonic: button.querySelector('.mnemonic')?.textContent,
 				keyShortcuts: button.getAttribute('aria-keyshortcuts'),
 			}));
-			return { dialog, closed, keyDown, buttonElements, result: () => result };
+			return { container, targetWindow, dialog, closed, keyDown, buttonElements, result: () => result };
 		}
 
 		test('Alt+access key resolves with the caller\'s button index after reordering', async () => {
@@ -296,8 +297,8 @@ suite('Dialog', () => {
 			assert.deepStrictEqual({ buttons, result: result() }, {
 				buttons: [
 					{ label: 'Don\'t Ask', mnemonic: undefined, keyShortcuts: null },
-					{ label: 'いいえ', mnemonic: undefined, keyShortcuts: 'Alt+N' },
-					{ label: 'はい', mnemonic: undefined, keyShortcuts: 'Alt+Y' },
+					{ label: 'いいえ(N)', mnemonic: 'N', keyShortcuts: 'Alt+N' },
+					{ label: 'はい(Y)', mnemonic: 'Y', keyShortcuts: 'Alt+Y' },
 				],
 				result: { button: 1, checkboxChecked: undefined, values: undefined },
 			});
@@ -319,6 +320,28 @@ suite('Dialog', () => {
 				afterKeys: undefined,
 				afterDispose: { button: 2, checkboxChecked: undefined },
 			});
+		});
+
+		test('hides mnemonic hints when Alt is released or the window loses focus', async () => {
+			const { container, targetWindow, dialog, closed, keyDown } = createMnemonicDialog(['&&Yes', 'No(&&N)'], 1);
+			const showingMnemonics = () => container.querySelector('.monaco-dialog-box')!.classList.contains('show-mnemonics');
+
+			keyDown('Alt', 18, true);
+			const whileHeld = showingMnemonics();
+			targetWindow.document.activeElement?.dispatchEvent(new targetWindow.KeyboardEvent('keyup', { key: 'Alt', keyCode: 18, bubbles: true }));
+			const afterRelease = showingMnemonics();
+			keyDown('Alt', 18, true);
+			targetWindow.dispatchEvent(new targetWindow.Event('blur'));
+			const afterBlur = showingMnemonics();
+
+			assert.deepStrictEqual({ whileHeld, afterRelease, afterBlur }, {
+				whileHeld: true,
+				afterRelease: false,
+				afterBlur: false,
+			});
+
+			dialog.dispose();
+			await closed;
 		});
 	});
 });
