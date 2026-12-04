@@ -656,10 +656,6 @@ class LiveHost {
 				// Autopilot, with every tool allowed. Without the agent service's session state, the host's values stand for the chat's.
 				[SessionConfigKey.Mode]: 'autopilot',
 				[SessionConfigKey.AutoApprove]: 'autoApprove',
-			}, {
-				// So that the run gives NAP something to steer: its experiment checks the run at every third request, which leaves
-				// a check time to finish before the next one replaces it.
-				COPILOT_EXP_COPILOT_CLI_NEXT_ACTION_PREDICTION_CHECK_EVERY_REQUESTS: '3',
 			}));
 		});
 
@@ -668,8 +664,10 @@ class LiveHost {
 		});
 
 		test('the runtime answers a marked question and applies a steer; VS Code labels both, and never shows the note', async () => {
-			// NAP steers only a run that drifts (most often, several tool calls in one turn): one that follows the ask to the letter
-			// leaves it nothing to steer, so the run is tried again in a new chat.
+			// NAP checks a working run every 20 agent requests (or 5 minutes), so the run takes about 30, one tool call per turn, and
+			// then waits in `sleep`: the check's decision lands while the agent still works. NAP steers only a run that drifts (most
+			// often, several tool calls in one turn): one that follows the ask to the letter leaves it nothing to steer, so the run
+			// is tried again in a new chat.
 			const runOnce = async (attempt: number) => {
 				const c = await host.createChat(`c${attempt}`, model);
 				const created = host.agent.observer.latest(c.sdkSessionId)!;
@@ -679,9 +677,11 @@ class LiveHost {
 					'Before writing anything, use the ask_user tool to ask me which language to use, offering exactly two choices: Python and Go.',
 					// The runtime marks its answer as predicted for an away user, which a careful model may otherwise stop at.
 					'I am away: go ahead with whatever answer comes back, predicted or not.',
-					'Then work with exactly one tool call per turn, never several in the same turn, running `ls` after each step: write the script in the chosen language,',
-					'write NOTES.md with exactly one line about it, write a .gitignore with one line, read the script back, read NOTES.md back, run `git status --short`,',
-					'and finish with one short sentence.',
+					'Then work with exactly one tool call per turn, never several in the same turn, running `ls` in its own turn after each step:',
+					'write the script in the chosen language, write NOTES.md with exactly one line about it, write a .gitignore with one line,',
+					'write CHANGELOG.md with one line, read the script back, read NOTES.md back, read .gitignore back, read CHANGELOG.md back,',
+					'run the script, run `wc -l NOTES.md`, run `git status --short`, run `git diff --stat`, run `git log --oneline -1`,',
+					'run `sleep 60`, and finish with one short sentence.',
 				].join(' '), undefined, 600_000);
 				const events = host.agent.observer.opened.filter(o => o.sessionId === c.sdkSessionId).flatMap(o => o.events);
 				return { c, events, steered: events.some(e => e.type === 'user.message' && (e.data as { source?: string }).source === 'next-action-prediction') };
