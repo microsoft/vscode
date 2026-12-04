@@ -4303,6 +4303,56 @@ suite('AgentHostChatContribution', () => {
 			}));
 		}
 
+		test('restores paused location and distinct debug variables in synchronized drafts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService, chatService } = createContribution(disposables);
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/debug-location-draft' });
+			const source = URI.file('/workspace/app.js');
+			const { inputModel, inputState } = createDraftInputModel({
+				attachments: [],
+				mode: { id: 'agent', kind: ChatModeKind.Agent },
+				selectedModel: undefined,
+				inputText: '',
+				selections: [],
+				contrib: {},
+			});
+			const requests = [upcastPartial<IChatRequestModel>({ id: 'req-1' })];
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource,
+				inputModel,
+				getRequests: () => requests,
+				startEditingSession: () => { },
+				onDidChangePendingRequests: Event.None,
+				getPendingRequests: () => [],
+			}));
+			const { turnPromise, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			fire(chatTurnComplete(turnId!, 1000));
+			await turnPromise;
+
+			inputModel.setState({ attachments: [
+				{ kind: 'file', id: `debug-paused-location:${source.toString()}:10`, name: 'app.js', value: { uri: source, range: new Range(10, 1, 11, 1) }, modelDescription: 'The debugger is currently paused at this location' },
+				{ kind: 'debugVariable', id: 'debug-variable:first', name: 'count', expression: 'count', value: '1' },
+				{ kind: 'debugVariable', id: 'debug-variable:second', name: 'count', expression: 'count', value: '2' },
+			] });
+			await timeout(500);
+			const draft = agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []).at(-1);
+			assert.ok(draft);
+			inputModel.setState({ attachments: [] });
+			await timeout(500);
+			fire({ type: ActionType.ChatDraftChanged, draft });
+			const restored = inputState.get()?.attachments;
+			assert.ok(restored);
+			assert.deepStrictEqual(restored.map(v => ({
+				kind: v.kind,
+				id: v.kind === 'debugVariable' ? v.id : undefined,
+				value: v.kind === 'debugVariable' || v.kind === 'generic' ? v.value : undefined,
+			})), [
+				{ kind: 'file', id: undefined, value: undefined },
+				{ kind: 'generic', id: undefined, value: `The debugger is currently paused at this location: ${source.fsPath}:10` },
+				{ kind: 'debugVariable', id: 'debug-variable:first', value: '1' },
+				{ kind: 'debugVariable', id: 'debug-variable:second', value: '2' },
+			]);
+		}));
+
 		for (const creation of ['deferred', 'not-found', 'eager']) {
 			for (const opaqueChatUri of [false, true]) {
 				test(`synchronizes drafts after ${creation} creation with ${opaqueChatUri ? 'opaque' : 'default'} chat URI`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
