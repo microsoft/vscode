@@ -65,40 +65,51 @@ export class SessionWorkspaceRenamePlacementContribution extends Disposable impl
 			}
 			// The former file can be another workspace's now, whose placement it is
 			const getFormerRowIds = (workspace: IRecentSessionWorkspace) => (workspace.previousUris ?? []).map(previous => this.getRowId(previous)).filter(formerRowId => !rowIds.has(formerRowId) && claims.get(formerRowId) === 1);
+			const adoptions = this.getLabelSectionAdoptions(workspaces, getFormerRowIds);
+			// The collapse state first: a group, order or pin change rebuilds a visible list, which can move the state of a former
+			// section that one folder's sessions still list under to that folder's key
+			for (const { formerSectionId, sectionId, keepFormer } of adoptions) {
+				SessionsList.adoptSectionState(this.storageService, formerSectionId, sectionId, keepFormer);
+			}
 			for (const workspace of workspaces) {
 				for (const formerRowId of getFormerRowIds(workspace)) {
 					this.groupsService.renameSection(formerRowId, this.getRowId(workspace.uri));
 				}
 			}
-			this.adoptLabelSections(workspaces, getFormerRowIds);
+			for (const { formerSectionId, sectionId, keepFormer } of adoptions) {
+				this.adoptLabelSectionPlacement(formerSectionId, sectionId, keepFormer);
+			}
 		}));
 	}
 
-	/** Gives the state of the sections that renamed workspaces listed under by name to the sections of their names now. */
-	private adoptLabelSections(workspaces: readonly IRecentSessionWorkspace[], getFormerRowIds: (workspace: IRecentSessionWorkspace) => readonly string[]): void {
+	/**
+	 * The sections whose state the sections of renamed workspaces' names now adopt, by the section that each listed under by
+	 * name before. The former section keeps its state until the last new section adopts it, and after that while sessions or
+	 * another workspace still list under it.
+	 */
+	private getLabelSectionAdoptions(workspaces: readonly IRecentSessionWorkspace[], getFormerRowIds: (workspace: IRecentSessionWorkspace) => readonly string[]): readonly { readonly formerSectionId: string; readonly sectionId: string; readonly keepFormer: boolean }[] {
 		const labelSectionIds = new Map(workspaces.map(workspace => [this.getRowId(workspace.uri), this.getLabelSectionId(workspace)]));
-		const renames: [formerSectionId: string, sectionId: string][] = [];
+		// The sections of the new names, by the section each listed under before, as several workspaces of one name can be renamed at once
+		const renames = new Map<string, string[]>();
 		for (const workspace of workspaces) {
 			const rowId = this.getRowId(workspace.uri);
 			const sectionId = labelSectionIds.get(rowId)!;
 			// Under its file now, or under the file it had before a rename
 			const formerSectionId = [rowId, ...getFormerRowIds(workspace)].map(id => this.labelSectionIds.get(id)).find(isDefined);
 			if (formerSectionId !== undefined && formerSectionId !== sectionId) {
-				renames.push([formerSectionId, sectionId]);
+				renames.set(formerSectionId, [...renames.get(formerSectionId) ?? [], sectionId]);
 			}
 		}
 		this.labelSectionIds = labelSectionIds;
-		if (renames.length === 0) {
-			return;
+		if (renames.size === 0) {
+			return [];
 		}
 		const listedSectionIds = new Set([...labelSectionIds.values(), ...this.sessionsManagementService.getSessions().map(session => `workspace:${sessionWorkspaceLabel(session, this.workspacesService)}`)]);
-		for (const [formerSectionId, sectionId] of renames) {
-			this.adoptLabelSection(formerSectionId, sectionId, listedSectionIds.has(formerSectionId));
-		}
+		return [...renames].flatMap(([formerSectionId, sectionIds]) => sectionIds.map((sectionId, index) => ({ formerSectionId, sectionId, keepFormer: index < sectionIds.length - 1 || listedSectionIds.has(formerSectionId) })));
 	}
 
-	/** Gives a section's state to the section of the new name; the former section keeps it with `keepFormer`. */
-	private adoptLabelSection(formerSectionId: string, sectionId: string, keepFormer: boolean): void {
+	/** Gives a section's group placement, order and pin to the section of the new name; the former section keeps them with `keepFormer`. */
+	private adoptLabelSectionPlacement(formerSectionId: string, sectionId: string, keepFormer: boolean): void {
 		const parentId = this.groupsService.getGroupOfSection(formerSectionId);
 		if (!keepFormer) {
 			this.groupsService.renameSection(formerSectionId, sectionId);
@@ -110,7 +121,6 @@ export class SessionWorkspaceRenamePlacementContribution extends Disposable impl
 		if (!keepFormer) {
 			this.listModelService.unpinSection(formerSectionId);
 		}
-		SessionsList.adoptSectionState(this.storageService, formerSectionId, sectionId, keepFormer);
 	}
 
 	/** The id of a workspace's row in the Sessions list, as Group by Workspace gives it. */

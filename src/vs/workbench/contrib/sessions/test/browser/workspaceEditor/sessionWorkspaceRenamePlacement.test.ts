@@ -29,8 +29,11 @@ suite('SessionWorkspaceRenamePlacementContribution', () => {
 
 	const COLLAPSE_STATE_KEY = 'sessionsListControl.sectionCollapseState';
 
-	/** The contribution, with services that record what it asks of them, and the workspaces and sessions a test sets. */
-	function setup(initial: readonly IRecentSessionWorkspace[], options: { readonly enabled?: boolean; readonly sessions?: readonly ISession[]; readonly sectionGroups?: ReadonlyMap<string, string> } = {}) {
+	/**
+	 * The contribution, with services that record what it asks of them, and the workspaces and sessions a test sets.
+	 * @param options.onDidChangeGroups Runs as a group placement changes, as a visible Sessions list rebuilds then.
+	 */
+	function setup(initial: readonly IRecentSessionWorkspace[], options: { readonly enabled?: boolean; readonly sessions?: readonly ISession[]; readonly sectionGroups?: ReadonlyMap<string, string>; readonly onDidChangeGroups?: (storageService: IStorageService) => void } = {}) {
 		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', initial);
 		const calls: string[] = [];
 		const configurationService = new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: options.enabled ?? true });
@@ -43,8 +46,14 @@ suite('SessionWorkspaceRenamePlacementContribution', () => {
 		});
 		instantiationService.stub(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
 			override getGroupOfSection(sectionId: string) { return options.sectionGroups?.get(sectionId); }
-			override renameSection(sectionId: string, newSectionId: string) { calls.push(`renameSection ${sectionId} -> ${newSectionId}`); }
-			override moveSection(sectionId: string, parentId: string | undefined, placement?: ISessionGroupPlacement) { calls.push(`moveSection ${sectionId} -> ${parentId} ${placement?.position} ${placement?.siblingId}`); }
+			override renameSection(sectionId: string, newSectionId: string) {
+				calls.push(`renameSection ${sectionId} -> ${newSectionId}`);
+				options.onDidChangeGroups?.(storageService);
+			}
+			override moveSection(sectionId: string, parentId: string | undefined, placement?: ISessionGroupPlacement) {
+				calls.push(`moveSection ${sectionId} -> ${parentId} ${placement?.position} ${placement?.siblingId}`);
+				options.onDidChangeGroups?.(storageService);
+			}
 		});
 		instantiationService.stub(ISessionSectionOrderService, new class extends mock<ISessionSectionOrderService>() {
 			override adoptPosition(formerId: string, id: string) { calls.push(`adoptPosition ${formerId} -> ${id}`); }
@@ -135,6 +144,49 @@ suite('SessionWorkspaceRenamePlacementContribution', () => {
 			],
 			again: [],
 			collapseState: { 'workspace:Gamma Crew': true, 'workspace:Delta': false, 'workspace:tools': true, 'workspace:Omega': true },
+		});
+	});
+	test('gives the section that several workspaces of one name listed under to each of their sections as they are renamed at once, and its collapse state before a group change rebuilds a list', () => {
+		// Workspace files of the user's, which name themselves the same, renamed in place in one refresh
+		const red: IRecentSessionWorkspace = { uri: URI.file('/work/a.code-workspace'), name: 'Team', folders: [URI.file('/work/alpha')], owned: false };
+		const blue: IRecentSessionWorkspace = { uri: URI.file('/work/b.code-workspace'), name: 'Team', folders: [URI.file('/work/beta')], owned: false };
+		const tools: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/2/tools.code-workspace'), name: 'tools', folders: [URI.file('/work/tools')], owned: true };
+		const inToolsFolder = upcastPartial<ISession>({ workspace: constObservable(upcastPartial<ISessionWorkspace>({ label: 'tools', uri: URI.file('/work/tools'), folders: [] })) });
+		const { workspaces, calls, storageService } = setup([red, blue, tools], {
+			sessions: [inToolsFolder],
+			sectionGroups: new Map([['workspace:Team', 'release'], ['workspace:tools', 'release']]),
+			// The tools section holds only its folder's sessions now, so a list that rebuilds keeps its state under the folder's key
+			onDidChangeGroups: storage => {
+				const state = JSON.parse(storage.get(COLLAPSE_STATE_KEY, StorageScope.PROFILE) ?? '{}');
+				if (state['workspace:tools'] !== undefined) {
+					state['workspace:file:///work/tools'] = state['workspace:tools'];
+					delete state['workspace:tools'];
+					storage.store(COLLAPSE_STATE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
+				}
+			},
+		});
+		storageService.store(COLLAPSE_STATE_KEY, JSON.stringify({ 'workspace:Team': true, 'workspace:tools': true }), StorageScope.PROFILE, StorageTarget.USER);
+		workspaces.set([
+			{ ...red, name: 'Red' },
+			{ ...blue, name: 'Blue' },
+			{ ...tools, uri: URI.file('/user/AgentsWorkspaces/2/Omega.code-workspace'), name: 'Omega', previousUris: [tools.uri] },
+		], undefined);
+
+		assert.deepStrictEqual({ calls: calls.filter(call => !call.includes('file:')), collapseState: JSON.parse(storageService.get(COLLAPSE_STATE_KEY, StorageScope.PROFILE)!) }, {
+			calls: [
+				'moveSection workspace:Red -> release after workspace:Team',
+				'adoptPosition workspace:Team -> workspace:Red',
+				'adoptSectionPin workspace:Team -> workspace:Red',
+				// The last takes the former section's place, which no one lists under now
+				'renameSection workspace:Team -> workspace:Blue',
+				'adoptPosition workspace:Team -> workspace:Blue',
+				'adoptSectionPin workspace:Team -> workspace:Blue',
+				'unpinSection workspace:Team',
+				'moveSection workspace:Omega -> release after workspace:tools',
+				'adoptPosition workspace:tools -> workspace:Omega',
+				'adoptSectionPin workspace:tools -> workspace:Omega',
+			],
+			collapseState: { 'workspace:Red': true, 'workspace:Blue': true, 'workspace:Omega': true, 'workspace:file:///work/tools': true },
 		});
 	});
 });
