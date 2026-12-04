@@ -1560,7 +1560,8 @@ suite('Sessions - View Menu', () => {
 		});
 	});
 
-	test('inbox snooze handles cancellation, timed presets, and custom dates from the calendar', async () => {
+	// Local midday mid-month, so the picker's quarter-hour rounding never moves its calendar to another month.
+	test('inbox snooze handles cancellation, timed presets, and custom dates from the calendar', () => runWithFakedTimers({ useFakeTimers: true, startTime: new Date(2030, 4, 15, 12, 0).getTime() }, async () => {
 		const session = buildTestSession({ id: 'first', title: 'First' }).session;
 		const harness = createListHarness(store, [session]);
 		const model = store.add(harness.instantiationService.createInstance(SessionsListModelService));
@@ -1599,7 +1600,6 @@ suite('Sessions - View Menu', () => {
 		await run();
 		const cancelled = model.getInboxState(session);
 		choice = 'Tomorrow Morning';
-		const now = new Date();
 		await run();
 		const timed = model.getInboxState(session);
 		await runCustom((_snooze, cancel) => cancel.click());
@@ -1614,13 +1614,13 @@ suite('Sessions - View Menu', () => {
 		});
 		assert.deepStrictEqual({ cancelled, timed, cancelledCustom, custom: model.getInboxState(session), title, archived: session.isArchived.get() }, {
 			cancelled: undefined,
-			timed: { kind: 'snoozed', until: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9).getTime() },
+			timed: { kind: 'snoozed', until: new Date(2030, 4, 16, 9).getTime() },
 			cancelledCustom: timed,
-			custom: { kind: 'snoozed', until: new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30).getTime() },
+			custom: { kind: 'snoozed', until: new Date(2030, 5, 15, 9, 30).getTime() },
 			title: 'Snooze Until',
 			archived: false,
 		});
-	});
+	}));
 
 	for (const minutes of [10, 30]) {
 		test(`inbox snooze for ${minutes} minutes applies the deadline to every selected session`, () => runWithFakedTimers({ useFakeTimers: true, startTime: new Date(2026, 10, 20, 23, 55).getTime() }, async () => {
