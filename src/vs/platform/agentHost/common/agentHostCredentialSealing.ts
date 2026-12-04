@@ -23,7 +23,7 @@ const modelSourceRegistrationDigestPattern = /^[A-Za-z0-9_-]{43}$/;
  */
 export async function getModelSourceRegistrationDigest(id: string, { provider, registration }: IAgentHostModelSourceRegistration): Promise<string> {
 	const canonical = stableStringify({ id, provider, format: registration.format, definition: registration.definition });
-	const digest = await crypto.subtle.digest('SHA-256', VSBuffer.fromString(canonical).buffer);
+	const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(VSBuffer.fromString(canonical).buffer));
 	return encodeBase64(VSBuffer.wrap(new Uint8Array(digest)), false, true);
 }
 
