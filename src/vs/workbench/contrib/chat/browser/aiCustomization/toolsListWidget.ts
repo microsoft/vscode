@@ -210,7 +210,7 @@ class ToolsSetRowRenderer implements IListRenderer<IToolsSetRowEntry, IToolsSetR
 
 	constructor(
 		private readonly _instantiationService: IInstantiationService,
-		private readonly _sessionType: string,
+		private readonly _sessionType: IObservable<string>,
 		private readonly _enablementService: IAgentHostToolSetEnablementService,
 		private readonly _isExpanded: (vm: IToolSetViewModel, reader: IReader) => boolean,
 		private readonly _toggleExpand: (setId: string) => void,
@@ -269,13 +269,13 @@ class ToolsSetRowRenderer implements IListRenderer<IToolsSetRowEntry, IToolsSetR
 		if (!vm.readOnly) {
 			data.toggle.setAriaLabel(localize('toolsSetToggle', "Enable {0}", setName));
 			data.elementDisposables.add(data.toggle.onChange(() => {
-				this._enablementService.setToolSetEnabled(this._sessionType, ts.id, vm.allToolIds, data.toggle.checked === true);
+				this._enablementService.setToolSetEnabled(this._sessionType.get(), ts.id, vm.allToolIds, data.toggle.checked === true);
 			}));
 		}
 
 		// Tri-state, enabled count and aria-checked all follow the same enablement observable.
 		data.elementDisposables.add(autorun(reader => {
-			const state = this._enablementService.observe(this._sessionType).read(reader);
+			const state = this._enablementService.observe(this._sessionType.read(reader)).read(reader);
 			const triState = getToolSetTriState(state, ts.id, vm.allToolIds);
 			if (!vm.readOnly) {
 				data.toggle.checked = triState;
@@ -346,7 +346,7 @@ class ToolsToolRowRenderer implements IListRenderer<IToolsToolRowEntry, IToolsTo
 
 	constructor(
 		private readonly _instantiationService: IInstantiationService,
-		private readonly _sessionType: string,
+		private readonly _sessionType: IObservable<string>,
 		private readonly _enablementService: IAgentHostToolSetEnablementService,
 	) { }
 
@@ -388,10 +388,10 @@ class ToolsToolRowRenderer implements IListRenderer<IToolsToolRowEntry, IToolsTo
 		if (!setVm.readOnly) {
 			data.toggle.setAriaLabel(localize('toolsToolToggle', "Enable {0}", toolName));
 			data.elementDisposables.add(data.toggle.onChange(() => {
-				this._enablementService.setToolEnabled(this._sessionType, setVm.toolSet.id, tool.id, data.toggle.checked === true);
+				this._enablementService.setToolEnabled(this._sessionType.get(), setVm.toolSet.id, tool.id, data.toggle.checked === true);
 			}));
 			data.elementDisposables.add(autorun(reader => {
-				const enabled = isToolEnabledInSet(this._enablementService.observe(this._sessionType).read(reader), setVm.toolSet.id, tool.id);
+				const enabled = isToolEnabledInSet(this._enablementService.observe(this._sessionType.read(reader)).read(reader), setVm.toolSet.id, tool.id);
 				data.toggle.checked = enabled;
 				data.container.setAttribute('aria-checked', String(enabled));
 			}));
@@ -399,7 +399,7 @@ class ToolsToolRowRenderer implements IListRenderer<IToolsToolRowEntry, IToolsTo
 				if (data.toggle.domNode.contains(e.target as Node)) {
 					return;
 				}
-				this._enablementService.setToolEnabled(this._sessionType, setVm.toolSet.id, tool.id, !data.toggle.checked);
+				this._enablementService.setToolEnabled(this._sessionType.get(), setVm.toolSet.id, tool.id, !data.toggle.checked);
 			}));
 		} else {
 			data.container.removeAttribute('aria-checked');
@@ -565,9 +565,10 @@ export class ToolsListWidget extends Disposable {
 	private readonly _agentHostCustomizationsChanged: IObservable<void>;
 	private readonly _mcpLocalServersChanged: IObservable<void>;
 	private readonly _workspaceFoldersChanged: IObservable<void>;
+	/** The switches shown are those of the active harness. */
+	private readonly _sessionType: IObservable<string>;
 
 	constructor(
-		private readonly _sessionType: string,
 		@ILanguageModelToolsService private readonly _toolsService: ILanguageModelToolsService,
 		@IAgentHostToolSetEnablementService private readonly _enablementService: IAgentHostToolSetEnablementService,
 		@IContextViewService private readonly _contextViewService: IContextViewService,
@@ -591,6 +592,7 @@ export class ToolsListWidget extends Disposable {
 	) {
 		super();
 
+		this._sessionType = this._harnessService.activeHarness;
 		this._agentHostCustomizationsChanged = observableSignalFromEvent(this, this._agentHostCustomizationService.onDidChangeCustomizations);
 		this._mcpLocalServersChanged = observableSignalFromEvent(this, this._mcpWorkbenchService.onChange);
 		this._workspaceFoldersChanged = observableSignalFromEvent(this, this._workspaceContextService.onDidChangeWorkspaceFolders);
@@ -681,7 +683,7 @@ export class ToolsListWidget extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			// Badge counts enabled individual tools across all visible sets, ignoring the search filter.
-			const count = countEnabledCustomizationTools(getCustomizationToolSets(this._toolsService.toolSets.read(reader)), this._readState(reader), reader);
+			const count = countEnabledCustomizationTools(getCustomizationToolSets(this._toolsService.toolSets.read(reader), this._sessionType.read(reader)), this._readState(reader), reader);
 			if (count !== this._lastCount) {
 				this._lastCount = count;
 				this._onDidChangeItemCount.fire(count);
@@ -817,7 +819,7 @@ export class ToolsListWidget extends Disposable {
 	}
 
 	private _readState(reader: IReader): IToolEnablementState {
-		return this._enablementService.observe(this._sessionType).read(reader);
+		return this._enablementService.observe(this._sessionType.read(reader)).read(reader);
 	}
 
 	private _createViewModel(): IObservable<readonly IToolSetViewModel[]> {
@@ -828,7 +830,7 @@ export class ToolsListWidget extends Disposable {
 			const query = this._searchQuery.read(reader).trim();
 
 			const result: IToolSetViewModel[] = [];
-			for (const ts of getCustomizationToolSets(this._toolsService.toolSets.read(reader))) {
+			for (const ts of getCustomizationToolSets(this._toolsService.toolSets.read(reader), this._sessionType.read(reader))) {
 				const vm = this._toViewModel(reader, ts, query);
 				if (vm) {
 					result.push(vm);
@@ -1302,11 +1304,11 @@ export class ToolsListWidget extends Disposable {
 		if (entry.type === 'set') {
 			const vm = entry.vm;
 			const current = getToolSetTriState(this._currentState(), vm.toolSet.id, vm.allToolIds);
-			this._enablementService.setToolSetEnabled(this._sessionType, vm.toolSet.id, vm.allToolIds, current !== true);
+			this._enablementService.setToolSetEnabled(this._sessionType.get(), vm.toolSet.id, vm.allToolIds, current !== true);
 		} else {
 			const { setVm, toolVm } = entry;
 			const current = isToolEnabledInSet(this._currentState(), setVm.toolSet.id, toolVm.tool.id);
-			this._enablementService.setToolEnabled(this._sessionType, setVm.toolSet.id, toolVm.tool.id, !current);
+			this._enablementService.setToolEnabled(this._sessionType.get(), setVm.toolSet.id, toolVm.tool.id, !current);
 		}
 	}
 
@@ -1335,7 +1337,7 @@ export class ToolsListWidget extends Disposable {
 	}
 
 	private _currentState(): IToolEnablementState {
-		return this._enablementService.getState(this._sessionType);
+		return this._enablementService.getState(this._sessionType.get());
 	}
 
 	/** Resolve the installed, non-builtin extension backing an extension-provided tool set. */
