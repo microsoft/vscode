@@ -11,6 +11,7 @@ import { unthemedInboxStyles } from '../../../../browser/ui/inputbox/inputBox.js
 import { ICheckboxStyles } from '../../../../browser/ui/toggle/toggle.js';
 import { timeout } from '../../../../common/async.js';
 import { toDisposable } from '../../../../common/lifecycle.js';
+import { isMacintosh } from '../../../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 const unthemedDialogStyles: IDialogStyles = {
@@ -239,5 +240,85 @@ suite('Dialog', () => {
 
 		dialog.dispose();
 		await result;
+	});
+	(isMacintosh ? suite.skip : suite)('mnemonics', () => {
+
+		function createMnemonicDialog(buttons: string[], cancelId: number) {
+			const container = append(document.body, $('.test-dialog-container'));
+			disposables.add(toDisposable(() => container.remove()));
+			const dialog = disposables.add(new Dialog(container, 'Message', buttons, {
+				cancelId,
+				buttonStyles: unthemedButtonStyles,
+				checkboxStyles: unthemedCheckboxStyles,
+				inputBoxStyles: unthemedInboxStyles,
+				dialogStyles: unthemedDialogStyles,
+			}));
+			let result: IDialogResult | undefined;
+			const closed = dialog.show().then(value => result = value);
+			const targetWindow = getWindow(container);
+			const keyDown = (key: string, keyCode: number, altKey: boolean) => {
+				targetWindow.document.activeElement?.dispatchEvent(new targetWindow.KeyboardEvent('keydown', { key, keyCode, altKey, bubbles: true, cancelable: true }));
+			};
+			const buttonElements = () => [...container.querySelectorAll<HTMLElement>('.dialog-buttons .monaco-button')].map(button => ({
+				label: button.textContent,
+				mnemonic: button.querySelector('.mnemonic')?.textContent,
+				keyShortcuts: button.getAttribute('aria-keyshortcuts'),
+			}));
+			return { dialog, closed, keyDown, buttonElements, result: () => result };
+		}
+
+		test('Alt+access key resolves with the caller\'s button index after reordering', async () => {
+			const { dialog, closed, keyDown, buttonElements, result } = createMnemonicDialog(['&&Yes', '&&No', 'Cancel'], 2);
+			const buttons = buttonElements().sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''));
+
+			keyDown('n', 78, true);
+			await closed;
+
+			assert.deepStrictEqual({ buttons, result: result() }, {
+				buttons: [
+					{ label: 'Cancel', mnemonic: undefined, keyShortcuts: null },
+					{ label: 'No', mnemonic: 'N', keyShortcuts: 'Alt+N' },
+					{ label: 'Yes', mnemonic: 'Y', keyShortcuts: 'Alt+Y' },
+				],
+				result: { button: 1, checkboxChecked: undefined, values: undefined },
+			});
+
+			dialog.dispose();
+		});
+
+		test('supports the parenthesized form and gives a shared access key to the first button', async () => {
+			const { dialog, closed, keyDown, buttonElements, result } = createMnemonicDialog(['はい(&&Y)', 'いいえ(&&N)', 'Do&&n\'t Ask'], 0);
+			const buttons = buttonElements().sort((a, b) => (a.label ?? '').localeCompare(b.label ?? ''));
+
+			keyDown('n', 78, true);
+			await closed;
+
+			assert.deepStrictEqual({ buttons, result: result() }, {
+				buttons: [
+					{ label: 'Don\'t Ask', mnemonic: undefined, keyShortcuts: null },
+					{ label: 'いいえ', mnemonic: undefined, keyShortcuts: 'Alt+N' },
+					{ label: 'はい', mnemonic: undefined, keyShortcuts: 'Alt+Y' },
+				],
+				result: { button: 1, checkboxChecked: undefined, values: undefined },
+			});
+
+			dialog.dispose();
+		});
+
+		test('ignores Alt with another letter and the access key without Alt', async () => {
+			const { dialog, closed, keyDown, result } = createMnemonicDialog(['&&Yes', '&&No', 'Cancel'], 2);
+
+			keyDown('x', 88, true);
+			keyDown('n', 78, false);
+			await timeout(0);
+			const afterKeys = result();
+			dialog.dispose();
+			await closed;
+
+			assert.deepStrictEqual({ afterKeys, afterDispose: result() }, {
+				afterKeys: undefined,
+				afterDispose: { button: 2, checkboxChecked: undefined },
+			});
+		});
 	});
 });
