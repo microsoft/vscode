@@ -124,6 +124,8 @@ suite('Continue on', () => {
 			// Tunnel names can have any letters, numbers, `_` and `-`.
 			unicodeTunnel: getAgentsWebLink({ kind: 'tunnel', tunnel: 'é東京', sessionId: 'session-1' }, 'stable'),
 			underscoreTunnel: getAgentsWebLink({ kind: 'tunnel', tunnel: '_desktop' }, 'stable'),
+			// Hosts mint session IDs opaquely.
+			opaqueSession: getAgentsWebLink({ kind: 'env', environmentId: 'env-1', sessionId: '_session~1' }, 'stable'),
 		};
 
 		assert.deepStrictEqual({
@@ -132,7 +134,7 @@ suite('Continue on', () => {
 			// agents.vscode.dev serves the Agents web app at its root.
 			atRoot: parseAgentsWebLink('/tunnel/my-desktop/'),
 			encoded: parseAgentsWebLink('/agents/env/env%2D1'),
-			invalid: ['/', '/agents', '/agents/', '/agents/cloud/task-1/other', '/agents/env', '/agents/tunnel/a/b/c', '/agents/other/x', '/github/tunnel/x', '/agents/tunnel/a%2Fb', '/agents/tunnel/%E0%A4%A', '/agents/tunnel/a%20b', '/agents/env/_env'].map(parseAgentsWebLink),
+			invalid: ['/', '/agents', '/agents/', '/agents/cloud/task-1/other', '/agents/env', '/agents/tunnel/a/b/c', '/agents/other/x', '/github/tunnel/x', '/agents/tunnel/a%2Fb', '/agents/tunnel/%E0%A4%A', '/agents/tunnel/a%20b', '/agents/env/_env', '/agents/env/env-1/..', '/agents/tunnel/a/b%2Fc', '/agents/tunnel/a/b%0Ac'].map(parseAgentsWebLink),
 			mobile: cloudSandboxTaskMobileUrl(cloudSandboxTaskWebUrl('task-1')).toString(true),
 			mobileEnvironmentSession: cloudSandboxTaskMobileUrl(environmentSessionTaskWebUrl({ taskId: 'task-1', sessionId: 'mc-session-1' })).toString(true),
 		}, {
@@ -144,6 +146,7 @@ suite('Continue on', () => {
 				tunnelSession: 'https://vscode.dev/agents/tunnel/my-desktop/session-1',
 				unicodeTunnel: 'https://vscode.dev/agents/tunnel/%C3%A9%E6%9D%B1%E4%BA%AC/session-1',
 				underscoreTunnel: 'https://vscode.dev/agents/tunnel/_desktop',
+				opaqueSession: 'https://vscode.dev/agents/env/env-1/_session~1',
 			},
 			parsed: [
 				{ kind: 'cloud' },
@@ -153,10 +156,11 @@ suite('Continue on', () => {
 				{ kind: 'tunnel', tunnel: 'my-desktop', sessionId: 'session-1' },
 				{ kind: 'tunnel', tunnel: 'é東京', sessionId: 'session-1' },
 				{ kind: 'tunnel', tunnel: '_desktop' },
+				{ kind: 'env', environmentId: 'env-1', sessionId: '_session~1' },
 			],
 			atRoot: { kind: 'tunnel', tunnel: 'my-desktop' },
 			encoded: { kind: 'env', environmentId: 'env-1' },
-			invalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+			invalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
 			mobile: 'https://github.com/copilot/tasks/task-1?source=vscode',
 			mobileEnvironmentSession: 'https://github.com/copilot/tasks/task-1?session_id=mc-session-1&source=vscode',
 		});
@@ -183,15 +187,19 @@ suite('Continue on', () => {
 			return [...log, target && getAgentsWebLink(target, 'stable')];
 		};
 		const hostedTunnel = TunnelStates.connected({ tunnelName: 'my-desktop', isAttached: false }, false);
+		// Tunnels can share a name, so links prefer the ID where the host tells it.
+		const hostedTunnelWithId = TunnelStates.connected({ tunnelName: 'my-desktop', tunnelId: 'tunnel-1', isAttached: false }, false);
 
 		assert.deepStrictEqual({
 			environment: await link('enabled', hostedTunnel),
-			tunnel: await link('disabled', hostedTunnel),
+			tunnel: await link('disabled', hostedTunnelWithId),
+			tunnelWithoutId: await link('disabled', hostedTunnel),
 			notShared: await link('disabled', TunnelStates.disconnected()),
 			remoteSession: await link('enabled', hostedTunnel, URI.parse('remote-host-copilotcli:/session-1')),
 		}, {
 			environment: ['https://vscode.dev/agents/env/env-1/session-1'],
-			tunnel: ['https://vscode.dev/agents/tunnel/my-desktop/session-1'],
+			tunnel: ['https://vscode.dev/agents/tunnel/tunnel-1/session-1'],
+			tunnelWithoutId: ['https://vscode.dev/agents/tunnel/my-desktop/session-1'],
 			notShared: ['run sessions.shareThisComputerAsGitHubEnvironment', undefined],
 			remoteSession: [undefined],
 		});

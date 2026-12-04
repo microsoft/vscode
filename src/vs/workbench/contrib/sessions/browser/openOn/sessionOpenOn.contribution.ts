@@ -170,7 +170,8 @@ export async function getLocalSessionWebLink(accessor: ServicesAccessor, session
 	if (sharingService.state.get() === 'disabled') {
 		const tunnelStatus = await remoteTunnelService.getTunnelStatus();
 		if (tunnelStatus.type === 'connected') {
-			return { kind: 'tunnel', tunnel: tunnelStatus.info.tunnelName, sessionId };
+			// Tunnels can share a name; older hosts don't tell their tunnel's ID.
+			return { kind: 'tunnel', tunnel: tunnelStatus.info.tunnelId ?? tunnelStatus.info.tunnelName, sessionId };
 		}
 	}
 	const environment = await getSharedEnvironment();
