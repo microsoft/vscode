@@ -9,12 +9,13 @@ import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
-import { basename, isEqual, joinPath } from '../../../../../../base/common/resources.js';
+import { autorun } from '../../../../../../base/common/observable.js';
+import { basename, joinPath } from '../../../../../../base/common/resources.js';
 import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
-import { MODEL_ROUTER_FOLDER, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterLabel, userModelRouterFolder, type IModelRouterDefinition } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, modelRouterLabel, parseModelRouter, userModelRouterFolder, type IModelRouterDefinition } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { ModelRouterEnabledSettingId } from '../../../../../../platform/agentHost/common/modelRouterConfig.js';
 import { UserModelRouterSource, type IModelRouterFile } from '../../../../../../platform/agentHost/common/modelRouterFiles.js';
 import type { ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -110,11 +111,19 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
 	 */
 	private readonly _lateRemovals = new Map<string, number>();
 
-	constructor(connection: IAgentConnection, logService: ILogService) {
+	constructor(readonly connection: IAgentConnection, logService: ILogService) {
 		super(connection, modelRouterModelSourceFormat, logService);
 		// A host that replays what a reconnecting client missed sends no snapshot, and may have stopped counting this window meanwhile.
-		if (connection.onDidReconnect) {
-			this._register(connection.onDidReconnect(() => this._resetContributions()));
+		const available = connection.connectionAvailable;
+		if (available) {
+			let wasAvailable = available.get();
+			this._register(autorun(reader => {
+				const isAvailable = available.read(reader);
+				if (isAvailable && !wasAvailable) {
+					this._resetContributions();
+				}
+				wasAvailable = isAvailable;
+			}));
 		}
 	}
 
@@ -153,9 +162,11 @@ class ModelRouterConnectionRegistrar extends ConnectionModelSourceRegistrar<IMod
  * machine does. A host reads only the folders of its own machine.
  *
  * Every window and device registers the router of a name as the same source.
- * A router whose file has errors keeps the last version that could be
- * registered. A router is removed from the hosts only once its file is known
+ * A router whose file has errors keeps the last version this window could
+ * register. A router is removed from the hosts only once its file is known
  * to be gone: a folder or a file that could not be read removes nothing.
+ * A host that is reconnecting keeps what this window registered with it, and
+ * gets the routers the user changed or removed meanwhile when it is back.
  *
  * Registered only in the desktop app, where the user's home is a folder of
  * this machine.
@@ -164,7 +175,10 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 
 	static readonly ID = 'workbench.contrib.agentHostModelRouterRegistrar';
 
-	private readonly _connections = this._register(new DisposableMap<IAgentConnection, ModelRouterConnectionRegistrar>());
+	/** The registrar of each host, by the authority of its connection. */
+	private readonly _connections = this._register(new DisposableMap<string, ModelRouterConnectionRegistrar>());
+	/** The routers the user removed while a host was not connected, by that host's authority. */
+	private readonly _removedWhileDisconnected = new Map<string, Set<string>>();
 	private readonly _reading = this._register(new MutableDisposable<DisposableStore>());
 	private _reader: UserModelRouterSource | undefined;
 	private readonly _rescan = this._register(new RunOnceScheduler(() => { void this._scan(); }, RESCAN_DELAY_MS));
@@ -229,33 +243,26 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 			this._logService.warn(`[AgentHostModelRouterRegistrar] Could not read the model routers: ${toErrorMessage(error)}`);
 			return;
 		}
-		const sources: IModelRouterModelSource[] = [];
+		const sources = new Map<string, IModelRouterModelSource>();
 		const read = new Map<string, { readonly source: IModelRouterModelSource; readonly uri: URI }>();
-		const present = new Set<string>();
 		for (const file of files) {
-			present.add(file.name);
 			if (file.uri && file.router && file.content !== undefined) {
 				const fileName = basename(file.uri);
 				const source: IModelRouterModelSource = { name: file.name, displayName: modelRouterLabel(file.router), definition: { fileName, content: file.content }, definitionKey: getModelRouterDefinitionKey(fileName, file.content) };
 				read.set(file.name, { source, uri: file.uri });
-				sources.push(source);
-			} else {
-				// The file is there and can't be registered as it is: the hosts keep the last version that could be.
-				const last = this._lastRead.get(file.name);
-				if (last) {
-					sources.push(last.source);
-				}
+				sources.set(file.name, source);
 			}
 		}
+		// A router that is no longer read as it was keeps its last version, unless its file is gone.
 		const gone: string[] = [];
 		for (const [name, last] of this._lastRead) {
-			if (present.has(name)) {
+			if (sources.has(name)) {
 				continue;
 			}
-			if (await this._isGone(last.uri, files)) {
+			if (await this._isGone(name, last.uri)) {
 				gone.push(name);
 			} else {
-				sources.push(last.source);
+				sources.set(name, last.source);
 			}
 		}
 		// A newer read, or routers being turned off, replaces this one.
@@ -268,51 +275,72 @@ export class AgentHostModelRouterRegistrar extends Disposable implements IWorkbe
 		for (const [name, entry] of read) {
 			this._lastRead.set(name, entry);
 		}
-		this._sources = sources;
+		this._sources = [...sources.values()];
 		this._updateConnections(new Set(gone));
 	}
 
 	/**
-	 * Whether a router that was read from `uri` and is no longer found is gone: its file was removed, or was read
-	 * and now names another router. A folder or a file that could not be read says nothing of its routers.
+	 * Whether the router `name`, which was read from `uri` and is no longer read as it was, is gone: its file
+	 * was removed, or now holds a router of another name. A file that cannot be read, or that has errors, says
+	 * nothing of its router: an edit with errors can change the name too.
 	 */
-	private async _isGone(uri: URI, files: readonly IModelRouterFile[]): Promise<boolean> {
-		if (files.some(file => file.uri && isEqual(file.uri, uri))) {
-			return true;
-		}
+	private async _isGone(name: string, uri: URI): Promise<boolean> {
+		let content: string;
 		try {
-			await this._fileService.stat(uri);
-			return false;
+			content = (await this._fileService.readFile(uri, { limits: { size: MODEL_ROUTER_MAX_FILE_BYTES } })).value.toString();
 		} catch (error) {
 			return toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND;
 		}
+		// Read here, since the folders do not list a file whose name another file already has.
+		const { router } = parseModelRouter(content, basename(uri));
+		return router !== undefined && router.name !== name;
 	}
 
-	/** Brings every connection in step with the routers. `removed` names the routers the user just removed. */
+	/** Brings every host in step with the routers. `removed` names the routers the user just removed. */
 	private _updateConnections(removed: ReadonlySet<string> = new Set()): void {
-		const live = new Set(this._connectionsService.connections.flatMap(info => info.connection ? [info.connection] : []));
-		for (const connection of [...this._connections.keys()]) {
-			if (!live.has(connection)) {
-				this._connections.deleteAndDispose(connection);
+		const infos = new Map(this._connectionsService.connections.map(info => [info.authority, info]));
+		for (const [authority, registrar] of [...this._connections]) {
+			const info = infos.get(authority);
+			// A host that is reconnecting has no connection for now, and comes back with the one it had.
+			if (!info || (info.connection && info.connection !== registrar.connection)) {
+				this._connections.deleteAndDispose(authority);
+				this._removedWhileDisconnected.delete(authority);
 			}
 		}
-		for (const connection of live) {
-			if (!registersModelRouters(connection.clientConnectionKind)) {
+		for (const [authority, info] of infos) {
+			let registrar = this._connections.get(authority);
+			if (!info.connection) {
+				if (registrar) {
+					// Nothing is registered until the host is back. It keeps what was registered, to tell what changed meanwhile.
+					registrar.update({ sources: undefined, removeAll: false });
+					if (removed.size) {
+						this._removedWhileDisconnected.set(authority, new Set([...this._removedWhileDisconnected.get(authority) ?? [], ...removed]));
+					}
+				}
 				continue;
 			}
-			let registrar = this._connections.get(connection);
+			if (!registersModelRouters(info.connection.clientConnectionKind)) {
+				continue;
+			}
 			if (!registrar) {
 				// A connection made while routers are off gets nothing, so it needs no registrar yet.
 				if (!this._reader) {
 					continue;
 				}
-				registrar = new ModelRouterConnectionRegistrar(connection, this._logService);
-				this._connections.set(connection, registrar);
+				registrar = new ModelRouterConnectionRegistrar(info.connection, this._logService);
+				this._connections.set(authority, registrar);
+			}
+			let removedNames = removed;
+			if (this._sources) {
+				// A router the user added back meanwhile is not removed.
+				const current = new Set(this._sources.map(source => source.name));
+				removedNames = new Set([...this._removedWhileDisconnected.get(authority) ?? [], ...removed].filter(name => !current.has(name)));
+				this._removedWhileDisconnected.delete(authority);
 			}
 			registrar.update({
 				sources: this._sources,
 				removeAll: false,
-				...(removed.size ? { isRemoved: (id: string) => removed.has(getModelRouterName(id) ?? '') } : {}),
+				...(removedNames.size ? { isRemoved: (id: string) => removedNames.has(getModelRouterName(id) ?? '') } : {}),
 			});
 		}
 	}
