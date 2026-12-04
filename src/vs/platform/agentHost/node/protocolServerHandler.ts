@@ -702,6 +702,12 @@ export interface IProtocolServerConfig {
 	readonly ahpLogDirectory?: URI;
 	/** When set, only these providers' model lists are advertised on this server's ingress. */
 	readonly advertisedModelProviders?: readonly string[];
+	/**
+	 * Every relay client of this listener is the host's registered owner and seals model source credentials to the host,
+	 * so an authenticated, non-passive one may register model sources like a direct client, and every relay client is
+	 * offered the host's model source models.
+	 */
+	readonly relayModelSources?: boolean;
 	readonly sessionConfigAdapter?: ISessionConfigAdapter;
 	/** Filters session summaries in discovery responses and catalogue notifications for this listener. */
 	readonly sessionSummaryFilter?: (summary: SessionSummary) => boolean;
@@ -2911,9 +2917,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return {};
 		},
 		authenticate: async (_client, params) => {
-			// Model sources are shared across the host, so a relay client's key or source would reach other principals.
 			if (isModelSourceAuthenticateTarget(params.target) && (_client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+				// Model sources are shared across the host, so only the owner's relay clients may deliver their keys, and only sealed.
+				if (!this._acceptsRelayModelSources(_client) || !_client.transport.relayAuthenticate) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+				}
+				const checkModelSourceAuthorization = this._captureRelayAuthorization(_client);
+				const opened = await _client.transport.relayAuthenticate(params);
+				if (_client.disposables.isDisposed) {
+					throw new ProtocolError(AHP_AUTH_REQUIRED, 'Relay connection ended during authentication');
+				}
+				checkModelSourceAuthorization();
+				await this._agentService.authenticate(opened, undefined, _client.clientId);
+				return {};
 			}
 			if (this._config.scopedRelayCredentials) {
 				if (_client.transport.relayPassive && params.resource !== _client.transport.relayAuthentication?.resource) {
@@ -3255,8 +3271,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			rejection = `Server-only action: ${action.type}`;
 		} else if (isClientModelSourceAction(action) && !this._agentService.dispatchModelSourceAction) {
 			rejection = `Unsupported action: ${action.type}`;
-		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-			// Model sources are shared across the host, so a relay client's source would reach other principals.
+		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials) && !this._acceptsRelayModelSources(client)) {
+			// Model sources are shared across the host, so only the owner's relay clients may register them.
 			rejection = 'Model sources are unavailable to relay clients';
 		}
 		if (!rejection && client.transport.relayClientId !== undefined && this._config.relayResourceRoots && action.type === ActionType.SessionWorkingDirectorySet) {
@@ -3768,9 +3784,26 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _projectScopedModels(client: IConnectedClient, agents: RootState['agents']): RootState['agents'] {
-		return this._config.scopedRelayCredentials
-			? agents.map(agent => ({ ...agent, models: [...(client.scopedModels?.get(agent.provider) ?? [])] }))
-			: agents;
+		if (!this._config.scopedRelayCredentials) {
+			return agents;
+		}
+		return agents.map(agent => {
+			const models = client.scopedModels?.get(agent.provider);
+			// The host's model sources serve all of the owner's connections, so their models join the client's own account's.
+			const sourced = models && this._config.relayModelSources
+				? agent.models.filter(model => model.modelSourceId !== undefined && !models.some(candidate => candidate.id === model.id))
+				: [];
+			return { ...agent, models: [...(models ?? []), ...sourced] };
+		});
+	}
+
+	/**
+	 * Whether a relay client may register model sources and deliver their credentials: an authenticated, non-passive
+	 * client of a listener whose relay clients are all the host's owner and seal their credentials to the host.
+	 */
+	private _acceptsRelayModelSources(client: IConnectedClient): boolean {
+		return this._config.relayModelSources === true && client.transport.relayPassive !== true
+			&& client.transport.relayAuthentication?.authenticated === true;
 	}
 
 	private _logRelayAuthorizationFailure(client: IConnectedClient, error: unknown, phase: 'admission' | 'recheck'): void {
