@@ -487,12 +487,17 @@ export class TerminalTabbedView extends Disposable {
 			this._terminalGroupService.lastAccessedMenu = 'tab-list';
 		}
 
-		// Put the focused item first as it's used as the first positional argument
-		const selectedInstances = this._tabList.getSelectedElements();
+		// Use only the focused item unless it belongs to the selection; put it first.
+		let selectedInstances = this._tabList.getSelectedElements();
 		const focusedInstance = this._tabList.getFocusedElements()?.[0];
 		if (focusedInstance) {
-			selectedInstances.splice(selectedInstances.findIndex(e => e.instanceId === focusedInstance.instanceId), 1);
-			selectedInstances.unshift(focusedInstance);
+			const focusedIndex = selectedInstances.findIndex(e => e.instanceId === focusedInstance.instanceId);
+			if (focusedIndex === -1) {
+				selectedInstances = [focusedInstance];
+			} else {
+				selectedInstances.splice(focusedIndex, 1);
+				selectedInstances.unshift(focusedInstance);
+			}
 		}
 
 		const appearanceActions = emptyList || !this._appearanceCustomization.enabled ? undefined : this._appearanceCustomization.createMenuActions(selectedInstances, this._tabListDomElement, entryPoint, dom.isHTMLElement(anchor) ? anchor : { x: anchor.clientX, y: anchor.clientY });

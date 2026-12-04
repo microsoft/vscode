@@ -877,7 +877,7 @@ suite('AppearanceCustomization', () => {
 				focusInside: !!element && dom.isAncestor(dom.getActiveElement(), element),
 			};
 		};
-		const labels = actions.map(action => action.label);
+		const labels = actions.map(action => [action.label, action.nativeLabel]);
 		await actions[0].run();
 		const color = { ...shown(), swatches: swatches().length, picker: !!query('.appearance-picker'), swatchFocused: dom.getActiveElement() === swatches()[0] };
 		press(panel()!, 'Escape', 27);
@@ -887,7 +887,7 @@ suite('AppearanceCustomization', () => {
 		press(dom.getActiveElement() as HTMLElement, 'Escape', 27);
 		const afterIcon = { open: !!panel(), focus: dom.getActiveElement() === target, summaries: summaries.length };
 		assert.deepStrictEqual({ labels, color, afterColor, icon, afterIcon }, {
-			labels: ['Change Color', 'Change Icon'],
+			labels: [['Change Color', 'Change Color...'], ['Change Icon', 'Change Icon...']],
 			color: { property: 'color', host: true, menus: 0, focusInside: true, swatches: 8, picker: true, swatchFocused: true },
 			afterColor: { open: false, focus: true, summaries: 1 },
 			icon: { property: 'icon', host: true, menus: 0, focusInside: true, searchFocused: true },

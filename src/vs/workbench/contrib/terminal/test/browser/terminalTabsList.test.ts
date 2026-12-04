@@ -226,7 +226,7 @@ suite('TerminalTabbedView', () => {
 		assert.ok(lastRowAfterExpansion && lastRowAfterExpansion.getBoundingClientRect().bottom <= listElement.getBoundingClientRect().bottom);
 	});
 
-	test('Shift+F10 and the ContextMenu key open the context menu of the focused tab once, like a right click', () => {
+	test('Shift+F10, ContextMenu and right click target the focused tab or its selection', () => {
 		const events: string[] = [];
 		const describeAnchor = (anchor: HTMLElement | StandardMouseEvent | IAnchor | undefined) => isHTMLElement(anchor) ? `row ${anchor.dataset.index}` : anchor instanceof StandardMouseEvent ? 'pointer' : JSON.stringify(anchor);
 		const customization = new class extends mock<ITerminalAppearanceCustomization>() {
@@ -254,11 +254,15 @@ suite('TerminalTabbedView', () => {
 				list.getHTMLElement().dispatchEvent(new KeyboardEvent(type, { key, keyCode, shiftKey, bubbles: true, cancelable: true }));
 			}
 		};
-		const rightClick = () => list.getHTMLElement().querySelector('.monaco-list-row[data-index="1"]')?.dispatchEvent(new MouseEvent('contextmenu', { button: 2, detail: 1, clientX: 10, clientY: 20, bubbles: true, cancelable: true }));
+		const rightClick = (index = 1) => list.getHTMLElement().querySelector(`.monaco-list-row[data-index="${index}"]`)?.dispatchEvent(new MouseEvent('contextmenu', { button: 2, detail: 1, clientX: 10, clientY: 20, bubbles: true, cancelable: true }));
 
 		press('F10', 121, true);
 		press('ContextMenu', 93, false);
 		rightClick();
+		rightClick(2);
+		press('F10', 121, true);
+		press('ContextMenu', 93, false);
+		const selection = list.getSelection();
 		// Without a focused tab, the keyboard keeps opening no menu
 		list.setFocus([]);
 		press('F10', 121, true);
@@ -268,11 +272,17 @@ suite('TerminalTabbedView', () => {
 		press('F10', 121, true);
 		rightClick();
 
-		assert.deepStrictEqual(events, [
-			'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
-			'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
-			'pointerContext rows at {"x":10,"y":20} for 2,1', 'menu at pointer',
-			'menu at pointer',
-		]);
+		assert.deepStrictEqual({ events, selection }, {
+			events: [
+				'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
+				'keyboardContext rows at row 1 for 2,1', 'menu at row 1',
+				'pointerContext rows at {"x":10,"y":20} for 2,1', 'menu at pointer',
+				'pointerContext rows at {"x":10,"y":20} for 3', 'menu at pointer',
+				'keyboardContext rows at row 2 for 3', 'menu at row 2',
+				'keyboardContext rows at row 2 for 3', 'menu at row 2',
+				'menu at pointer',
+			],
+			selection: [0, 1],
+		});
 	});
 });

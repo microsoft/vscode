@@ -87,7 +87,7 @@ Comparison groups, ordinary session rows, Date and fixed sections, other ineligi
 
 ### Native and registry-built menus
 
-Native OS menus cannot host HTML. In them, the first level is the native menu with the same items; the combined item reads **Appearance...** there, because choosing it asks for more input. Choosing an item closes the native menu and opens that item's panel on its own at the invocation point: the same content as the custom flyout, with the same keep-open behavior. Escape, a click outside or focus leaving it closes the panel.
+Native OS menus cannot host HTML. In them, the first level is the native menu with the same items; they read **Appearance...** in the combined layout or **Change Color...** and **Change Icon...** in the separate layout, because choosing one asks for more input. Choosing an item closes the native menu and opens that item's panel on its own at the invocation point: the same content as the custom flyout, with the same keep-open behavior. Escape, a click outside or focus leaving it closes the panel.
 
 Whether context menus are native follows `window.menuStyle`, as decided by `hasNativeContextMenu` in [window.ts](../../../platform/window/common/window.ts). The web never uses them. With `native`, they are used on macOS, or on Windows and Linux only with a native title bar: there, `native` is ignored with the default custom title bar. With `inherit`, they follow a native title bar; `custom` never uses them. The default, in [desktop.contribution.ts](../../electron-browser/desktop.contribution.ts), is `inherit` in Insiders and other non-Stable builds; Stable uses `native` on macOS and `inherit` elsewhere. The Agents window defaults to `custom`. On Windows and Linux a `menuStyle` change needs a full restart.
 
@@ -101,6 +101,7 @@ The editor tab context menu is built from `MenuId.EditorTitleContext` registry i
 
 - Terminals offer the eight shared swatches and codicons only; no custom color or emoji.
 - For several selected tabs, a differing property shows **Mixed** with no checked choice. A choice changes that property on every selected tab; Reset to Default clears it on every selected tab. Profile and URI icons are kept when only the color changes.
+- Opening the context menu on an unselected tab targets only that tab, leaving the selection unchanged. Keyboard context menus likewise target only the focused tab when it is outside the selection.
 - Rename... and F2 (Enter on macOS) keep the existing inline rename and automatic-title reset. Right-clicking an inactive terminal editor tab targets that tab.
 
 ## Interaction counts

@@ -122,7 +122,7 @@ class AppearanceMenuAction extends MenuContentAction {
 			(container, delegate) => getSession().renderPanel(kind, container, delegate),
 			async () => run(),
 			// A native menu cannot show the panel beside it; its item opens the panel, so it asks for more input
-			kind === 'combined' ? localize('appearanceEllipsis', "Appearance...") : undefined,
+			kind === 'combined' ? localize('appearanceEllipsis', "Appearance...") : kind === 'color' ? localize('changeColorEllipsis', "Change Color...") : localize('changeIconEllipsis', "Change Icon..."),
 		);
 	}
 
