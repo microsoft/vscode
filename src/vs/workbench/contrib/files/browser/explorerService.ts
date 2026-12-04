@@ -51,6 +51,7 @@ export class ExplorerService implements IExplorerService {
 
 	private readonly disposables = new DisposableStore();
 	private editable: { stat: ExplorerItem; data: IEditableData } | undefined;
+	private isReplacingEditable = false;
 	private shouldRefreshAfterEditing = false;
 	private config: IFilesConfiguration['explorer'];
 	private cutItems: ExplorerItem[] | undefined;
@@ -238,9 +239,7 @@ export class ExplorerService implements IExplorerService {
 			return [];
 		}
 
-		// The placeholder of a new file or folder has no name and thus resolves to its parent folder.
-		// It must never become the target of a command, for example deleting it would delete the parent.
-		const items = new Set<ExplorerItem>(this.view.getContext(respectMultiSelection).filter(item => !(item instanceof NewExplorerItem)));
+		const items = new Set<ExplorerItem>(this.view.getContext(respectMultiSelection));
 		items.forEach(item => {
 			try {
 				if (respectMultiSelection && !ignoreNestedChildren && this.view?.isItemCollapsed(item) && item.nestedChildren) {
@@ -255,7 +254,9 @@ export class ExplorerService implements IExplorerService {
 			}
 		});
 
-		return [...items];
+		// The placeholder of a new file or folder has no name and thus resolves to its parent folder.
+		// It must never become the target of a command, for example deleting it would delete the parent.
+		return [...items].filter(item => !(item instanceof NewExplorerItem));
 	}
 
 	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void> {
@@ -343,7 +344,13 @@ export class ExplorerService implements IExplorerService {
 			if (previous && previous.stat !== stat) {
 				// Cancel the replaced edit session so that it can clean up, for example remove the
 				// placeholder item of a new file which would otherwise resolve to its parent folder.
-				await previous.data.onFinish(previous.stat.name, false);
+				// Keep a deferred refresh until this session finishes: it would discard its item.
+				this.isReplacingEditable = true;
+				try {
+					await previous.data.onFinish(previous.stat.name, false);
+				} finally {
+					this.isReplacingEditable = false;
+				}
 			}
 			this.editable = { stat, data };
 			this.onFileChangesScheduler.cancel();
@@ -356,7 +363,7 @@ export class ExplorerService implements IExplorerService {
 		}
 
 
-		if (!this.editable) {
+		if (!this.editable && !this.isReplacingEditable) {
 			if (this.shouldRefreshAfterEditing) {
 				this.shouldRefreshAfterEditing = false;
 				await this.refresh(false);

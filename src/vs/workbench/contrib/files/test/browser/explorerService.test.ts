@@ -86,6 +86,9 @@ suite('Files - ExplorerService', () => {
 			override getContext(): ExplorerItem[] {
 				return contextItems;
 			}
+			override isItemCollapsed(): boolean {
+				return true;
+			}
 		});
 		const root = explorerService.roots[0];
 		item = new NewExplorerItem(fileService, configurationService, NullFilesConfigurationService, root, false);
@@ -704,20 +707,29 @@ suite('Files - ExplorerService', () => {
 				await explorerService.setEditable(item, null);
 			},
 		});
+		// Queues a refresh, which must wait until the replacing session finishes
+		focusChanged.fire(true);
 		await explorerService.setEditable(file, editableData);
 		// A late finish of the replaced session must not end the current one
 		await explorerService.setEditable(item, null);
+		const whileEditing = { finished, calls: [...calls], editingFile: explorerService.isEditable(file), children: [...root.children.keys()] };
+		await explorerService.setEditable(file, null);
 
-		assert.deepStrictEqual({ finished, calls, editingFile: explorerService.isEditable(file), children: [...root.children.keys()] }, {
-			finished: [{ value: '', success: false }],
-			calls: ['start editing', 'finish editing', 'start editing'],
-			editingFile: true,
-			children: [],
+		assert.deepStrictEqual({ whileEditing, calls }, {
+			whileEditing: {
+				finished: [{ value: '', success: false }],
+				calls: ['start editing', 'finish editing', 'start editing'],
+				editingFile: true,
+				children: [],
+			},
+			calls: ['start editing', 'finish editing', 'start editing', 'finish editing', 'refresh'],
 		});
 	});
 
 	test('excludes new item placeholders from the context of commands', () => {
 		contextItems = [item, file];
+		// A nesting pattern such as `"file.txt": "*"` also nests the placeholder, which has an empty name
+		file.nestedChildren = [item];
 
 		assert.deepStrictEqual(explorerService.getContext(true), [file]);
 	});
