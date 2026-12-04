@@ -1214,6 +1214,23 @@ suite('AgentHostGitService - computeSessionFileDiffs (real git)', () => {
 		assert.ok(result[0].after && !result[0].before, 'untracked file in empty repo should be an addition');
 	});
 
+	(hasGit ? test : test.skip)('handles an empty SHA-256 repo (no HEAD) by treating files as added', async () => {
+		const fs = await import('fs/promises');
+		const dir = mkdtempSync(join(tmpdir(), 'agent-host-diff-sha256-'));
+		tmpRoot = dir;
+		try {
+			cp.execFileSync('git', ['init', '-q', '--object-format=sha256'], { cwd: dir, stdio: 'pipe' });
+		} catch {
+			return; // git predates SHA-256 repositories (added in 2.29)
+		}
+		await fs.writeFile(join(dir, 'first.txt'), 'hello\n');
+
+		const result = await svc!.computeSessionFileDiffs(URI.file(dir), { sessionUri: 'copilot:/s' });
+		assert.deepStrictEqual(result?.map(diff => ({ before: diff.before?.uri, after: diff.after && URI.parse(diff.after.uri).path.split('/').pop() })), [
+			{ before: undefined, after: 'first.txt' }
+		]);
+	});
+
 	(hasGit ? test : test.skip)('lists the files changed inside a submodule, with baselines read from the submodule', async () => {
 		const fs = await import('fs/promises');
 		// Not resolved, so that on macOS, like for Windows 8.3 short names, the folder isn't spelled like the root that Git reports.
@@ -3162,6 +3179,17 @@ suite('AgentHostGitService - resolveBranchBaselineCommit (real git)', () => {
 		initRepo();
 		const result = await svc!.resolveBranchBaselineCommit(URI.file(tmpRoot!));
 		assert.strictEqual(result, '4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+	});
+
+	(hasGit ? test : test.skip)('falls back to the SHA-256 empty tree for a SHA-256 repo with no commits', async () => {
+		tmpRoot = mkdtempSync(join(tmpdir(), 'agent-host-git-baseline-sha256-'));
+		try {
+			cp.execFileSync('git', ['init', '-q', '--object-format=sha256'], { cwd: tmpRoot, stdio: 'pipe' });
+		} catch {
+			return; // git predates SHA-256 repositories (added in 2.29)
+		}
+		const result = await svc!.resolveBranchBaselineCommit(URI.file(tmpRoot));
+		assert.strictEqual(result, '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321');
 	});
 
 	(hasGit ? test : test.skip)('returns undefined for a non-git directory', async () => {
