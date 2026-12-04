@@ -22,6 +22,8 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 export interface IModelSourceFormat<TSource> {
 	/** The definition format, which an agent advertises when it serves such sources. */
 	readonly format: string;
+	/** What a log message calls a source of this format, such as "BYOK provider group". */
+	readonly logName: string;
 	/** The registration ID of a source on an agent. Every window and device registers the same source under the same ID. */
 	getId(provider: string, source: TSource): string;
 	/**
@@ -312,7 +314,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 				return;
 			}
 			if (envelope.rejectionReason) {
-				this._logService.warn(`[AgentHostModelSourceRegistrar] The agent host declined the model source ${request.displayName} (${request.registration.format}): ${envelope.rejectionReason}`);
+				this._logService.warn(`[AgentHostModelSourceRegistrar] The agent host declined the ${this._format.logName} ${request.displayName}: ${envelope.rejectionReason}`);
 				this._inFlight.delete(id);
 				this._rejected.set(id, definitionKey);
 			} else {
@@ -325,7 +327,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 				// The next root state update, such as a reconnect, registers it again.
 				this._inFlight.delete(id);
 			}
-			this._logService.warn(`[AgentHostModelSourceRegistrar] Failed to register the model source ${request.displayName} (${request.registration.format}): ${toErrorMessage(error)}`);
+			this._logService.warn(`[AgentHostModelSourceRegistrar] Failed to register the ${this._format.logName} ${request.displayName}: ${toErrorMessage(error)}`);
 		});
 	}
 

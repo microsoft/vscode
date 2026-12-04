@@ -653,6 +653,7 @@ suite('ConnectionModelSourceRegistrar', () => {
 		const NOTES_FORMAT = 'example.test/notes@1';
 		const noteFormat: IModelSourceFormat<INote> = {
 			format: NOTES_FORMAT,
+			logName: 'note',
 			getId: (provider, note) => `notes/${provider}/${note.name}`,
 			ownsId: id => id.startsWith('notes/'),
 			getDisplayName: note => note.name,

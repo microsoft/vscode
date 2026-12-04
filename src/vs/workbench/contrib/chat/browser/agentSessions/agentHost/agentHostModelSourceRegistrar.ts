@@ -704,6 +704,7 @@ interface IByokConnectionModelSourceDelegate {
 
 const byokModelSourceFormat: IModelSourceFormat<IByokModelSource> = {
 	format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT,
+	logName: 'BYOK provider group',
 	getId: (provider, source) => getByokModelSourceId(provider, source),
 	ownsId: isByokModelSourceId,
 	getDisplayName: source => source.group,
