@@ -8,7 +8,7 @@ import { isCancellationError } from '../../../../base/common/errors.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { LinkedList } from '../../../../base/common/linkedList.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { matchesSomeScheme, Schemas } from '../../../../base/common/network.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -180,7 +180,7 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 
 	private async openWithOpener(opener: IExternalUriOpener, href: string, ctx: IExternalUriOpenContext, token: CancellationToken, targetUri?: URI): Promise<boolean> {
 		if (targetUri) {
-			if (targetUri.scheme === Schemas.http || targetUri.scheme === Schemas.https || targetUri.scheme === Schemas.command) {
+			if (matchesSomeScheme(targetUri, Schemas.http, Schemas.https, Schemas.command)) {
 				this.logService.warn(`ExternalUriOpener '${opener.id}' returned unsupported targetUri scheme '${targetUri.scheme}'.`);
 				return false;
 			}
@@ -194,13 +194,36 @@ export class ExternalUriOpenerService extends Disposable implements IExternalUri
 		return opener.openExternalUri(href, ctx, token);
 	}
 
+	private wrapOpener(opener: IExternalUriOpener, precomputedTargetUri?: URI): IExternalUriOpener {
+		return {
+			id: opener.id,
+			label: opener.label,
+			canOpen: (uri, token) => opener.canOpen(uri, token),
+			openExternalUri: async (href, ctx, token) => {
+				let targetUri = precomputedTargetUri;
+				if (!targetUri) {
+					try {
+						targetUri = normalizeCanOpenResult(await opener.canOpen(ctx.sourceUri, token)).targetUri;
+					} catch (e) {
+						if (isCancellationError(e)) {
+							return false;
+						}
+						this.logService.error(e);
+					}
+				}
+				return this.openWithOpener(opener, href, ctx, token, targetUri);
+			},
+		};
+	}
+
 	async getOpener(targetUri: URI, ctx: { sourceUri: URI }, token: CancellationToken): Promise<IExternalUriOpener | undefined> {
 		const allOpeners = await this.getAllOpenersForUri(targetUri);
 		const requestedOpener = this.getRequestedOpener(allOpeners, targetUri, undefined);
 		if (requestedOpener) {
-			return requestedOpener === defaultExternalUriOpenerId ? undefined : requestedOpener;
+			return requestedOpener === defaultExternalUriOpenerId ? undefined : this.wrapOpener(requestedOpener);
 		}
-		return (await this.getValidOpeners(allOpeners, ctx.sourceUri, token)).at(0)?.opener;
+		const best = (await this.getValidOpeners(allOpeners, ctx.sourceUri, token)).at(0);
+		return best ? this.wrapOpener(best.opener, best.targetUri) : undefined;
 	}
 
 	async getLinkHandlers(href: string, token: CancellationToken): Promise<readonly ILinkHandler[]> {
