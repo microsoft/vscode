@@ -6,10 +6,10 @@
 import assert from 'assert';
 import { $, append, getWindow } from '../../../../base/browser/dom.js';
 import { ToggleMenuAction } from '../../../../base/browser/ui/toolbar/toolbar.js';
-import { ActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
-import { Separator } from '../../../../base/common/actions.js';
+import { ActionViewItem, BaseActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { Action, Separator } from '../../../../base/common/actions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { createTestAuxiliaryBarPart, testAuxiliaryBarGlobalActionsMenu } from './auxiliaryBarTestUtils.js';
+import { createTestAuxiliaryBarPart, registerTestAuxiliaryBarViewContainer, testAuxiliaryBarGlobalActionsMenu } from './auxiliaryBarTestUtils.js';
 import { timeout } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
@@ -17,16 +17,12 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { AuxiliaryBarMaximizedContext, AuxiliaryBarMaximizeHiddenContext, ChatPartEnabledContext, ChatPartVisibleContext } from '../../../common/contextkeys.js';
 import '../../../browser/parts/auxiliarybar/auxiliaryBarActions.js';
-import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { generateUuid } from '../../../../base/common/uuid.js';
-import { localize2 } from '../../../../nls.js';
-import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ContextKeyService } from '../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../platform/configuration/test/common/testConfigurationService.js';
-import { Registry } from '../../../../platform/registry/common/platform.js';
-import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptor, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
+import { IViewDescriptorService } from '../../../common/views.js';
 import { ViewDescriptorService } from '../../../services/views/browser/viewDescriptorService.js';
 import { AuxiliaryBarPart } from '../../../browser/parts/auxiliarybar/auxiliaryBarPart.js';
 import { workbenchInstantiationService } from '../workbenchTestServices.js';
@@ -196,6 +192,39 @@ suite('Auxiliary Bar - Responsive title actions', () => {
 			restored: [ToggleMenuAction.ID, Separator.ID],
 		});
 	});
+
+	test('gives its title actions the width its view container bar leaves, so that a label in them does not shrink while the tabs leave room', () => {
+		registerTestAuxiliaryBarViewContainer(store, 'Chat');
+		registerTestAuxiliaryBarViewContainer(store, 'GitHub');
+		const container = append(root, $('.part.auxiliarybar'));
+		const part = createTestAuxiliaryBarPart(container, store, { compositeBar: true });
+		const [newChat, settings] = [part.toolbar.getItemAction(0)!, part.toolbar.getItemAction(1)!];
+		const view = store.add(new Action('view', 'All Sessions by Label'));
+		let viewLabel: HTMLElement | undefined;
+		part.viewActionViewItemProvider = (action, options) => action === view ? new class extends BaseActionViewItem {
+			override render(element: HTMLElement): void {
+				super.render(element);
+				// Truncates as the Sessions view's picker of saved views does
+				viewLabel = append(element, $('span', { style: 'display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis' }, action.label));
+			}
+		}(undefined, action, options) : undefined;
+		part.setTitleActions('Chat', [view, newChat, settings], []);
+		const state = (width: number) => {
+			container.style.width = `${width}px`;
+			part.layout(width, 200, 0, 0);
+			part.toolbar.relayout();
+			const tabs = container.querySelector<HTMLElement>('.title > .composite-bar-container')!;
+			const tabsContent = tabs.querySelector<HTMLElement>('.composite-bar')!;
+			return {
+				tabsShown: tabsContent.getBoundingClientRect().width > 0,
+				labelShrunk: viewLabel!.scrollWidth > viewLabel!.clientWidth,
+				tabsLeaveRoom: tabs.getBoundingClientRect().width > tabsContent.getBoundingClientRect().width + 1,
+			};
+		};
+
+		// The tabs need less than half the title, which the title actions had while their label shrank
+		assert.deepStrictEqual(state(380), { tabsShown: true, labelShrunk: false, tabsLeaveRoom: false });
+	});
 });
 
 suite('Auxiliary Bar - Maximize action', () => {
@@ -246,26 +275,11 @@ suite('Auxiliary Bar - Maximize action', () => {
 
 suite('Auxiliary Bar - Auto-hide view container bar', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
-	const viewContainersRegistry = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
-	const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
 
 	class AutoHideAuxiliaryBarPart extends AuxiliaryBarPart {
 		get compositeBarShown(): boolean {
 			return this.shouldShowCompositeBar();
 		}
-	}
-
-	function registerContainerWithView() {
-		const id = `test.autoHide.${generateUuid()}`;
-		// eslint-disable-next-line local/code-no-any-casts
-		const container = viewContainersRegistry.registerViewContainer({ id, title: localize2('test', 'test'), ctorDescriptor: new SyncDescriptor(<any>{}) }, ViewContainerLocation.AuxiliaryBar);
-		// eslint-disable-next-line local/code-no-any-casts
-		const views: IViewDescriptor[] = [{ id: `${id}.view`, name: localize2('view', 'view'), ctorDescriptor: new SyncDescriptor(<any>{}) }];
-		viewsRegistry.registerViews(views, container);
-		store.add(toDisposable(() => {
-			viewsRegistry.deregisterViews(views, container);
-			viewContainersRegistry.deregisterViewContainer(container);
-		}));
 	}
 
 	function createPartFactory(parts: DisposableStore) {
@@ -281,12 +295,12 @@ suite('Auxiliary Bar - Auto-hide view container bar', () => {
 	test('hides the bar with a single view container irrespective of the activity bar location, shows it with more', () => {
 		const parts = store.add(new DisposableStore());
 		const createPart = createPartFactory(parts);
-		registerContainerWithView();
+		registerTestAuxiliaryBarViewContainer(store);
 		const single = ['default', 'top', 'bottom', 'hidden'].map(location => createPart(location, true).compositeBarShown);
 		const withoutAutoHide = createPart('default', false).compositeBarShown;
 
 		parts.clear();
-		registerContainerWithView();
+		registerTestAuxiliaryBarViewContainer(store);
 		const several = ['default', 'top', 'bottom', 'hidden'].map(location => createPart(location, true).compositeBarShown);
 
 		assert.deepStrictEqual({ single, withoutAutoHide, several }, {

@@ -45,6 +45,9 @@
 
 .monaco-workbench .part.auxiliarybar > .title > .composite-bar-container {
 	flex: 1;
+	/* No wider than its tabs: the title actions, whose responsive toolbar does not claim the width of its content, get the
+	 * rest rather than half the title, so that their labels do not shrink while the tabs leave room */
+	max-width: max-content;
 }
 
 .monaco-workbench .part.auxiliarybar > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:focus,

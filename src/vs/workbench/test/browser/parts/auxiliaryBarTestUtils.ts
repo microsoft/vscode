@@ -6,7 +6,7 @@
 import { Action, IAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { IToolBarResponsiveBehaviorOptions } from '../../../../base/browser/ui/toolbar/toolbar.js';
 import { IActionViewItem } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IBaseActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
@@ -18,9 +18,13 @@ import { IKeybindingService } from '../../../../platform/keybinding/common/keybi
 import { MockKeybindingService } from '../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { AuxiliaryBarPart } from '../../../browser/parts/auxiliarybar/auxiliaryBarPart.js';
 import { IComposite } from '../../../common/composite.js';
-import { IViewDescriptorService } from '../../../common/views.js';
+import { Extensions as ViewExtensions, IViewContainersRegistry, IViewDescriptor, IViewDescriptorService, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { ViewDescriptorService } from '../../../services/views/browser/viewDescriptorService.js';
 import { workbenchInstantiationService } from '../workbenchTestServices.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
+import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 
 const newChatMenu = MenuId.for('test.auxiliaryBar.newChat');
 /** The menu of the part's own title actions, after those of its view, such as Maximize and Hide. */
@@ -33,11 +37,29 @@ class TestAuxiliaryBarMenuService extends MenuService {
 }
 
 /**
+ * Registers a view container with one view in the secondary side bar until `store` is disposed, for its view container bar
+ * to show a tab for.
+ */
+export function registerTestAuxiliaryBarViewContainer(store: Pick<DisposableStore, 'add'>, title = 'test'): void {
+	const viewContainersRegistry = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry);
+	const viewsRegistry = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry);
+	const id = `test.auxiliaryBar.${generateUuid()}`;
+	const container = viewContainersRegistry.registerViewContainer({ id, title: { value: title, original: title }, ctorDescriptor: new SyncDescriptor(ViewPaneContainer) }, ViewContainerLocation.AuxiliaryBar);
+	// The view is never opened
+	const views: IViewDescriptor[] = [{ id: `${id}.view`, name: { value: 'view', original: 'view' }, ctorDescriptor: null! }];
+	viewsRegistry.registerViews(views, container);
+	store.add(toDisposable(() => {
+		viewsRegistry.deregisterViews(views, container);
+		viewContainersRegistry.deregisterViewContainer(container);
+	}));
+}
+
+/**
  * Creates a secondary side bar part with the Chat view's title actions.
  * Parts that coexist in one test must share a `viewDescriptorService`: each instance registers
  * a reset-location command for every registered view container, and command ids are global.
  */
-export function createTestAuxiliaryBarPart(container: HTMLElement, store: Pick<DisposableStore, 'add'>, options?: { readonly globalActions?: boolean; readonly onDidUpdateKeybindings?: Event<void>; readonly viewDescriptorService?: IViewDescriptorService }): TestAuxiliaryBarPart {
+export function createTestAuxiliaryBarPart(container: HTMLElement, store: Pick<DisposableStore, 'add'>, options?: { readonly globalActions?: boolean; readonly onDidUpdateKeybindings?: Event<void>; readonly viewDescriptorService?: IViewDescriptorService; readonly compositeBar?: boolean }): TestAuxiliaryBarPart {
 	const instantiationService = workbenchInstantiationService({}, store);
 	const onDidUpdateKeybindings = options?.onDidUpdateKeybindings;
 	if (onDidUpdateKeybindings) {
@@ -54,7 +76,7 @@ export function createTestAuxiliaryBarPart(container: HTMLElement, store: Pick<D
 	] as const).entries()) {
 		store.add(MenuRegistry.appendMenuItem(testAuxiliaryBarGlobalActionsMenu, { command: { id, title, icon }, group: 'navigation', order }));
 	}
-	const part = store.add(instantiationService.createInstance(TestAuxiliaryBarPart));
+	const part = store.add(options?.compositeBar ? instantiationService.createInstance(TestAuxiliaryBarPartWithCompositeBar) : instantiationService.createInstance(TestAuxiliaryBarPart));
 	part.create(container);
 	const newChat = instantiationService.createInstance(MenuItemAction, { id: 'new', title: 'New Chat', icon: Codicon.plus }, undefined, undefined, undefined, undefined);
 	const newWindow = instantiationService.createInstance(MenuItemAction, { id: 'window', title: 'New Chat in New Window' }, undefined, undefined, undefined, undefined);
@@ -116,5 +138,12 @@ export class TestAuxiliaryBarPart extends AuxiliaryBarPart {
 
 	get toolbar() {
 		return this.toolBar!;
+	}
+}
+
+/** A secondary side bar part that shows its view container bar, in its title as by default. */
+class TestAuxiliaryBarPartWithCompositeBar extends TestAuxiliaryBarPart {
+	protected override shouldShowCompositeBar(): boolean {
+		return true;
 	}
 }
