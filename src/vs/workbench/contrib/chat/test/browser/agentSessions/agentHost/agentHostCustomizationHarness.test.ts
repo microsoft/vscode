@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { constObservable, observableValue, waitForState } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
@@ -11,8 +12,9 @@ import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { ICustomizationMarketplaceResource } from '../../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
+import { AgentHostCustomizationHarness, findAgentHostMcpServerInstallation, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement, toMcpServer, toPluginInventory } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationHarness.js';
 import { IAgentHostCustomizationService } from '../../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { CustomizationMcpServerState } from '../../../../common/customizationHarness/customizationMcpServerOperations.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../../common/customizationMarketplaceInstallService.js';
@@ -111,6 +113,51 @@ suite('AgentHostCustomizationHarness', () => {
 			beforeConnected: [undefined, undefined, undefined],
 			afterConnected: { marketplaces: true, catalogSearch: false, mcpInstallTargets: 0 },
 			calls: [['docs', null, 'repository'], ['docs', false, 'global']],
+		});
+	});
+
+	test('only offers the catalog installations and operations that the host advertises', async () => {
+		const calls: string[] = [];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async getInstallations(_sessionResource: URI, _token: CancellationToken, options?: IAgentHostCustomizationInstallationsOptions) {
+				calls.push(`list plugins=${options?.plugins} receipts=${options?.receipts}`);
+				return [];
+			}
+			override getInstallUnavailableMessage() {
+				return undefined;
+			}
+			override async install(_sessionResource: URI, resource: ICustomizationMarketplaceResource) {
+				calls.push(`install ${resource.installation?.kind}`);
+			}
+		}();
+		const resource = (installation: ICustomizationMarketplaceResource['installation']) => new class extends mock<ICustomizationMarketplaceResource>() {
+			override readonly installation = installation;
+		}();
+		const mcp = resource({ kind: 'mcp', name: 'server', version: '1.0.0' });
+		const plugin = resource({ kind: 'providerPlugin', name: 'docs', marketplace: 'awesome' });
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const catalog = reference.object.catalog.get()!;
+
+		await waitForState(catalog.installations, inventory => inventory.resolved);
+		const available = [catalog.getInstallUnavailableMessage(mcp) === undefined, catalog.getInstallUnavailableMessage(plugin) === undefined];
+		await assert.rejects(catalog.install(mcp, CancellationToken.None));
+		await catalog.install(plugin, CancellationToken.None);
+		reference.dispose();
+
+		assert.deepStrictEqual({ available, calls }, {
+			available: [false, true],
+			calls: ['list plugins=true receipts=false', 'install providerPlugin', 'list plugins=true receipts=false'],
 		});
 	});
 

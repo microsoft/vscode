@@ -29,7 +29,7 @@ import { ICustomizationMarketplaceInfo } from '../../../common/customizationHarn
 import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
-import { IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
+import { IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
 import { getGitHubMcpRegistryIcon } from '../../../common/githubMcpRegistryIcons.js';
 import { getCopilotCliPluginSourceId, ICopilotCliPluginContent } from '../../../common/plugins/copilotCliPluginInstallation.js';
 
@@ -360,10 +360,10 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		};
 	}
 
-	async getInstallations(sessionResource: URI, token: CancellationToken): Promise<readonly IRecordedCustomizationMarketplaceResource[]> {
+	async getInstallations(sessionResource: URI, token: CancellationToken, options?: IAgentHostCustomizationInstallationsOptions): Promise<readonly IRecordedCustomizationMarketplaceResource[]> {
 		this.throwIfCancelled(token);
-		const pluginInstallations = await this.getPluginInstallations(sessionResource, token);
-		if (!this.agentHostService.listCustomizationInstallations) {
+		const pluginInstallations = options?.plugins === false ? [] : await this.getPluginInstallations(sessionResource, token);
+		if (options?.receipts === false || !this.agentHostService.listCustomizationInstallations) {
 			return pluginInstallations;
 		}
 		let backendSession: URI;

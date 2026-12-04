@@ -12,6 +12,12 @@
  *   the project from the session's working directory, which can be a worktree
  *   or a nested folder rather than the open VS Code workspace.
  * - `session`: only the bound session.
+ *
+ * Changing one level keeps the decisions of the other levels, except that a
+ * harness may drop an override that has become equal to the value it inherits.
+ * For example, an Agent Host removes a workspace decision when the global
+ * decision changes to the same value, so the workspace follows later global
+ * changes. Read the inventory instead of assuming that an override survives.
  */
 export type CustomizationEnablementScope = 'global' | 'workspace' | 'session';
 
