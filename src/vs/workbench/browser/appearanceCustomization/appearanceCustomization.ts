@@ -17,6 +17,8 @@ import { IConfigurationService } from '../../../platform/configuration/common/co
 import { IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
+import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
+import { ResultKind } from '../../../platform/keybinding/common/keybindingResolver.js';
 import { defaultMenuStyles } from '../../../platform/theme/browser/defaultStyles.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { AppearanceCustomizationLayout, AppearanceCustomizationModel, AppearanceCustomizationProperty, AppearanceCustomizationSettings, IAppearanceCustomizationOptions, IAppearanceMenuOptions } from './appearanceCustomizationModel.js';
@@ -29,6 +31,8 @@ const verbositySettingKey = 'accessibility.verbosity.appearanceCustomization';
 const colorActionId = 'appearanceCustomization.color';
 const iconActionId = 'appearanceCustomization.icon';
 const appearanceActionId = 'appearanceCustomization.appearance';
+const accessibilityHelpCommandId = 'editor.action.accessibilityHelp';
+const accessibleViewCommandId = 'editor.action.accessibleView';
 
 /** A panel of one property, or the combined panel of both. */
 type AppearancePanelKind = AppearanceCustomizationProperty | 'combined';
@@ -163,6 +167,7 @@ class AppearanceCustomizationSession extends Disposable {
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IThemeService private readonly themeService: IThemeService,
+		@IKeybindingService keybindingService: IKeybindingService,
 	) {
 		super();
 		this.model = new AppearanceCustomizationModel(options);
@@ -173,6 +178,13 @@ class AppearanceCustomizationSession extends Disposable {
 				if (provider) {
 					this.accessibleViewService.show(provider);
 				}
+			},
+			getAccessibleViewType: e => {
+				// The panels keep keys from the workbench; resolve the user's keybindings of the two views here
+				const event = new StandardKeyboardEvent(e);
+				const resolved = keybindingService.softDispatch(event, event.target);
+				const commandId = resolved.kind === ResultKind.KbFound ? resolved.commandId : undefined;
+				return commandId === accessibilityHelpCommandId ? AccessibleViewType.Help : commandId === accessibleViewCommandId ? AccessibleViewType.View : undefined;
 			},
 			accessibilityHint: this.accessibleViewService.getOpenAriaHint(verbositySettingKey) ?? undefined,
 			emojiPicker: getEmojiPicker(),

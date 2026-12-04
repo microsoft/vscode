@@ -26,6 +26,12 @@ export const SessionGroupToolbarMenuId = new MenuId('SessionGroupToolbar');
 export const NEW_SESSION_FOR_WORKSPACE_ACTION_ID = 'sessionsView.sectionNewSession';
 export const NEW_SESSION_IN_GROUP_ACTION_ID = 'sessionsView.newSessionInGroup';
 export const RENAME_SESSION_GROUP_ACTION_ID = 'sessions.renameGroupAction';
+/**
+ * The focused group's shortcuts for {@link NEW_SESSION_IN_GROUP_ACTION_ID} and {@link RENAME_SESSION_GROUP_ACTION_ID}.
+ * They are separate commands so that, while the appearance setting is off, the group actions have no keybinding to show.
+ */
+export const NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID = 'sessionsView.newSessionInFocusedGroup';
+export const RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID = 'sessions.renameFocusedGroup';
 /** Starts a new session like a repository section's most recent session in one environment. Arguments: the section and the environment id. */
 export const NEW_SESSION_IN_ENVIRONMENT_ACTION_ID = 'sessionsView.sectionNewSessionInEnvironment';
 

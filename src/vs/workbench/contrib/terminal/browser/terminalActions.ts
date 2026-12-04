@@ -31,7 +31,6 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { FileKind } from '../../../../platform/files/common/files.js';
 import { createDecorator, IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { IListService } from '../../../../platform/list/browser/listService.js';
@@ -69,7 +68,7 @@ import { TerminalTabList } from './terminalTabsList.js';
 import { LayoutModeContext, ResourceContextKey } from '../../../common/contextkeys.js';
 import { SeparatorSelectOption } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { AppearanceCustomization, AppearanceCustomizationControl, AppearanceCustomizationProperty, IAppearanceCustomizationSummary, IAppearanceMenuOptions, mixedAppearanceValue } from '../../../browser/appearanceCustomization/appearanceCustomization.js';
-import { AppearanceCustomizationEnabledContext } from '../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
+import { AppearanceCustomizationEnabledContext, AppearanceCustomizationSettings } from '../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { MenuContentAction } from '../../../../base/browser/ui/menu/menu.js';
 import { APPEARANCE_OTHER_COLORS, APPEARANCE_PRESET_COLORS } from '../../../common/appearanceCustomization/appearanceValue.js';
 import { isEditorCommandsContext } from '../../../common/editor.js';
@@ -77,7 +76,6 @@ import { IAnchor } from '../../../../base/browser/ui/contextview/contextview.js'
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { logAppearanceCustomizationClosed } from '../../../browser/appearanceCustomization/appearanceCustomizationTelemetry.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
-import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 
 const appearanceCustomizationMenuModality: { entryPoint: 'pointerContext' | 'keyboardContext' } = { entryPoint: 'pointerContext' };
 
@@ -85,10 +83,18 @@ export class TerminalAppearanceMenuModality extends Disposable {
 	static readonly ID = 'terminal.appearanceMenuModality';
 	private readonly _menuListeners = this._register(new MutableDisposable<DisposableStore>());
 
-	constructor(@IContextMenuService contextMenuService: IContextMenuService) {
+	constructor(
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+	) {
 		super();
 		this._register(contextMenuService.onDidShowContextMenu(() => {
 			appearanceCustomizationMenuModality.entryPoint = 'pointerContext';
+			// Only the appearance items read how a menu was activated.
+			if (!configurationService.getValue<boolean>(AppearanceCustomizationSettings.ENABLED)) {
+				this._menuListeners.clear();
+				return;
+			}
 			const listeners = this._menuListeners.value = new DisposableStore();
 			const targetWindow = getActiveWindow();
 			listeners.add(addDisposableListener(targetWindow, 'keydown', event => {
@@ -103,8 +109,6 @@ export class TerminalAppearanceMenuModality extends Disposable {
 		this._register(contextMenuService.onDidHideContextMenu(() => this._menuListeners.clear()));
 	}
 }
-
-registerWorkbenchContribution2(TerminalAppearanceMenuModality.ID, TerminalAppearanceMenuModality, WorkbenchPhase.Eventually);
 
 export const ITerminalAppearanceCustomization = createDecorator<ITerminalAppearanceCustomization>('terminalAppearanceCustomization');
 
@@ -157,9 +161,11 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 		const activeElement = getActiveElement();
 		const entryPoint = fromMenu ? appearanceCustomizationMenuModality.entryPoint : 'command';
 		appearanceCustomizationMenuModality.entryPoint = 'pointerContext';
+		// Commands return focus to where they were invoked; menus return it to the terminal tab.
+		const commandFocusTarget = !fromMenu && isHTMLElement(activeElement) && activeElement !== targetWindow.document.body ? activeElement : undefined;
 		this._customization.show({
 			...this._getOptions(instances, anchor ?? (isHTMLElement(activeElement) ? activeElement : instance.domElement), entryPoint),
-			focusTarget: instance.target === TerminalLocation.Editor ? anchor ?? instance.domElement : anchor?.closest<HTMLElement>('.monaco-list') ?? anchor ?? instance.domElement,
+			focusTarget: commandFocusTarget ?? (instance.target === TerminalLocation.Editor ? anchor ?? instance.domElement : anchor?.closest<HTMLElement>('.monaco-list') ?? anchor ?? instance.domElement),
 			initialControl,
 		});
 	}
@@ -173,8 +179,6 @@ export class TerminalAppearanceCustomization extends Disposable implements ITerm
 		});
 	}
 }
-
-registerSingleton(ITerminalAppearanceCustomization, TerminalAppearanceCustomization, InstantiationType.Delayed);
 
 export function getTerminalAppearanceOptions(instances: readonly ITerminalInstance[], anchor: HTMLElement, defaultIcon: string, entryPoint: 'pointerContext' | 'keyboardContext' | 'command', onError: (error: Error) => void, onClose: (summary: IAppearanceCustomizationSummary) => void): IAppearanceMenuOptions {
 	const instance = instances[0];

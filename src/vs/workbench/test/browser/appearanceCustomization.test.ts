@@ -5,10 +5,12 @@
 
 import assert from 'assert';
 import * as dom from '../../../base/browser/dom.js';
+import { IKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { ContextView, ContextViewDOMPosition } from '../../../base/browser/ui/contextview/contextview.js';
 import { IMenuStyles, Menu, unthemedMenuStyles } from '../../../base/browser/ui/menu/menu.js';
 import { mainWindow } from '../../../base/browser/window.js';
 import { Action, IAction, Separator } from '../../../base/common/actions.js';
+import { KeyCodeUtils } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh, isWeb, isWindows } from '../../../base/common/platform.js';
 import { mock } from '../../../base/test/common/mock.js';
@@ -20,6 +22,8 @@ import { IContextViewDelegate, IContextViewService } from '../../../platform/con
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { InstantiationService } from '../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../platform/instantiation/common/serviceCollection.js';
+import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
+import { ResolutionResult, ResultKind } from '../../../platform/keybinding/common/keybindingResolver.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { AppearanceCustomization } from '../../browser/appearanceCustomization/appearanceCustomization.js';
@@ -86,9 +90,17 @@ suite('AppearanceCustomization', () => {
 				providers.push(provider);
 			}
 		}();
+		/** The user's keybindings, as `ctrl+shift+alt+meta+Key` to a command. */
+		const keybindings = new Map([['alt+F1', 'editor.action.accessibilityHelp'], ['alt+F2', 'editor.action.accessibleView']]);
 		const services = store.add(new InstantiationService(new ServiceCollection(
 			[IContextViewService, context],
 			[IAccessibleViewService, accessibility],
+			[IKeybindingService, new class extends mock<IKeybindingService>() {
+				override softDispatch(e: IKeyboardEvent): ResolutionResult {
+					const commandId = keybindings.get(`${e.ctrlKey ? 'ctrl+' : ''}${e.shiftKey ? 'shift+' : ''}${e.altKey ? 'alt+' : ''}${e.metaKey ? 'meta+' : ''}${KeyCodeUtils.toString(e.keyCode)}`);
+					return commandId ? { kind: ResultKind.KbFound, commandId, commandArgs: undefined, isBubble: false } : { kind: ResultKind.NoMatchingKb };
+				}
+			}()],
 			[IHoverService, new class extends mock<IHoverService>() {
 				override setupDelayedHover() { return Disposable.None; }
 				override setupManagedHover() { return { dispose: () => { }, show: () => { }, hide: () => { }, update: () => { } }; }
@@ -110,7 +122,7 @@ suite('AppearanceCustomization', () => {
 		const swatches = () => queryAll('.appearance-swatches .appearance-swatch');
 		/** The first menu item with this label. */
 		const item = (label: string) => queryAll('.action-menu-item').find(row => !row.closest('.appearance-panel') && row.textContent === label)!;
-		return { host, target, options, patches, resets, summaries, providers, view, theme, services, controller, openMenu, query, queryAll, panel, swatches, item };
+		return { host, target, options, patches, resets, summaries, providers, keybindings, view, theme, services, controller, openMenu, query, queryAll, panel, swatches, item };
 	}
 
 	function press(element: HTMLElement, key: string, keyCode: number, init?: KeyboardEventInit): KeyboardEvent {
@@ -805,7 +817,7 @@ suite('AppearanceCustomization', () => {
 
 	function renderIconPanel(services: InstantiationService, host: HTMLElement, options: IAppearanceMenuOptions, emojiPicker: IAppearanceEmojiPicker | undefined) {
 		const model = new AppearanceCustomizationModel(options);
-		const panel = store.add(services.invokeFunction(accessor => new AppearanceIconPanel(dom.append(host, dom.$('div')), model, { showAccessibleView: () => { }, emojiPicker }, { close: () => { }, closeAll: () => { } }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService) })));
+		const panel = store.add(services.invokeFunction(accessor => new AppearanceIconPanel(dom.append(host, dom.$('div')), model, { showAccessibleView: () => { }, getAccessibleViewType: () => undefined, emojiPicker }, { close: () => { }, closeAll: () => { } }, { hoverService: accessor.get(IHoverService), themeService: accessor.get(IThemeService) })));
 		const input = panel.domNode.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
 		const hint = panel.domNode.querySelector<HTMLElement>('.appearance-emoji-hint');
 		const describedBy = input.getAttribute('aria-describedby');
@@ -979,11 +991,27 @@ suite('AppearanceCustomization', () => {
 		providers[0].dispose();
 		assert.deepStrictEqual(content.split('\n'), [
 			'Change the color and icon of this item.',
-			'Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu.',
-			'Choices apply immediately and the menu stays open, so you can change the color and then the icon. Escape on the menu closes it.',
+			'In a menu, Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu. Commands and native menus open the choices on their own, and Escape closes them.',
+			'Choices apply immediately and stay open. In a menu, you can change the color and then the icon; Escape on the menu closes it.',
 			'Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Below them, the hex color shows the current color: press Enter or F2 on it to type a hex color, then Enter to apply it or Escape to cancel. You can also pick a color in the color picker. Reset to Default clears only the color.',
 			'Change Icon lets you search icons and choose one from the grid. Type or paste one emoji in the search to use it right away. Reset to Default clears only the icon. With an emoji icon, the color applies to the label.',
 		]);
+	});
+
+	test('the help and the accessible view follow the user\'s keybindings, such as Shift+Alt+F1 on Linux', () => {
+		const { openMenu, panel, providers, keybindings } = setup();
+		keybindings.delete('alt+F1');
+		keybindings.set('shift+alt+F1', 'editor.action.accessibilityHelp');
+		const menu = openMenu();
+		menu.trigger(0);
+		const unbound = press(panel()!, 'F1', 112, { altKey: true });
+		const help = press(panel()!, 'F1', 112, { altKey: true, shiftKey: true });
+		press(panel()!, 'F2', 113, { altKey: true });
+		menu.dispose();
+		providers.forEach(provider => provider.dispose());
+		assert.deepStrictEqual({ unboundPrevented: unbound.defaultPrevented, helpPrevented: help.defaultPrevented, types: providers.map(provider => provider.options.type) }, {
+			unboundPrevented: false, helpPrevented: true, types: [AccessibleViewType.Help, AccessibleViewType.View],
+		});
 	});
 
 	test('the icon grid marks the current icon apart from the active option, through search and reopening', () => {
@@ -1305,8 +1333,8 @@ suite('AppearanceCustomization', () => {
 			providers[0].dispose();
 			assert.deepStrictEqual(content.split('\n'), [
 				'Change the color and icon of this item.',
-				'Appearance opens its choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape, or Left on the first choice of a row, returns to the menu.',
-				'The first row offers preset colors and the second preset icons. Use the Left and Right arrow keys to move within a row and the Up and Down arrow keys to move between rows. Choices apply immediately and the menu stays open. Each row ends with Reset to Default, which clears only that property, and More where there are more choices.',
+				'In a menu, Appearance opens its choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape, or Left on the first choice of a row, returns to the menu. Commands and native menus open the choices on their own, and Escape closes them.',
+				'The first row offers preset colors and the second preset icons. Use the Left and Right arrow keys to move within a row and the Up and Down arrow keys to move between rows. Choices apply immediately and stay open. Each row ends with Reset to Default, which clears only that property, and More where there are more choices.',
 				'More Colors shows the hex color and the color picker below the rows; press Down or Tab to reach them. Press Enter or F2 on the hex color to type a hex color, then Enter to apply it or Escape to cancel.',
 				'More Icons shows an icon search below the rows: search icons and choose one from the grid, or type or paste one emoji to use it right away. With an emoji icon, the color applies to the label.',
 			]);

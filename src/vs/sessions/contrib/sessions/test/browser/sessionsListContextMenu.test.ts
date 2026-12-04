@@ -66,7 +66,7 @@ import { ISessionComparison, SessionComparisonParticipantRole } from '../../../.
 import type { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
-import { NEW_SESSION_IN_GROUP_ACTION_ID, RENAME_SESSION_GROUP_ACTION_ID, SessionsGrouping, SessionsListFocusedGroupContext, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, NEW_SESSION_IN_GROUP_ACTION_ID, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID, RENAME_SESSION_GROUP_ACTION_ID, SessionsGrouping, SessionsListFocusedGroupContext, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionsArchiveActionsContribution } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 import { SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
 import { InSessionsViewContext, ISessionsViewLocator, SessionsView, SessionsViewGroupingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
@@ -1077,7 +1077,7 @@ suite('Sessions list context menus', () => {
 			// Without the appearance setting, a focused group keeps the window's New Session and the session Rename
 			const disabled = resolveAll(false);
 			assert.deepStrictEqual({
-				enabled: enabled.map(([create, rename]) => [create === NEW_SESSION_IN_GROUP_ACTION_ID, rename === RENAME_SESSION_GROUP_ACTION_ID]),
+				enabled: enabled.map(([create, rename]) => [create === NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, rename === RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID]),
 				enabledFallback: enabled[1][0],
 				disabled: disabled[0],
 			}, {
@@ -1170,32 +1170,46 @@ suite('Sessions list context menus', () => {
 		});
 	});
 
+	function groupMenuShortcuts({ container, contextMenuService, header }: ReturnType<typeof createGroupShortcutsList>) {
+		dispatchContextMenu(header('Group'));
+		const delegate = contextMenuService.delegate!;
+		const actions = delegate.getActions().filter(action => action.id === NEW_SESSION_IN_GROUP_ACTION_ID || action.id === RENAME_SESSION_GROUP_ACTION_ID);
+		const menuContainer = mainWindow.document.createElement('div');
+		container.append(menuContainer);
+		const menu = disposables.add(new Menu(menuContainer, actions, { getKeyBinding: delegate.getKeyBinding }, unthemedMenuStyles));
+		try {
+			return [...menuContainer.querySelectorAll('.action-menu-item')].map(row => ({
+				label: row.querySelector('.action-label')?.textContent,
+				key: row.querySelector('.keybinding')?.textContent ?? '',
+			}));
+		} finally {
+			menu.dispose();
+			menuContainer.remove();
+			delegate.onHide?.(false);
+		}
+	}
+
+	test('without the appearance setting, group menu actions show no shortcuts and have no keybindings', () => {
+		const actionIds = [NEW_SESSION_IN_GROUP_ACTION_ID, RENAME_SESSION_GROUP_ACTION_ID];
+		assert.deepStrictEqual({
+			labels: groupMenuShortcuts(createGroupShortcutsList(false)),
+			bindings: groupShortcutDefaults(OS).filter(item => actionIds.includes(item.command!)).map(item => item.command),
+		}, {
+			labels: [{ label: 'New Session', key: '' }, { label: 'Rename...', key: '' }],
+			bindings: [],
+		});
+	});
+
 	test('group menu trailing labels follow resolved remaps, unbindings and context without changing action text', () => {
-		const { container, contextMenuService, header, setBindings, resolve, tree, list, rootContext } = createGroupShortcutsList();
-		const ids = [NEW_SESSION_IN_GROUP_ACTION_ID, RENAME_SESSION_GROUP_ACTION_ID];
+		const harness = createGroupShortcutsList();
+		const { setBindings, resolve, tree, list, rootContext, header } = harness;
+		const shortcuts = [NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, RENAME_FOCUSED_SESSION_GROUP_COMMAND_ID];
 		const binding = (key: number, command: string, when: ContextKeyExpression = SessionsListFocusedGroupContext) => new ResolvedKeybindingItem(
 			USLayoutResolvedKeybinding.resolveKeybinding(decodeKeybinding(key, OS)!, OS)[0], command, undefined, when, false, null, false);
-		const unbound = ids.map(id => new ResolvedKeybindingItem(undefined, `-${id}`, undefined, undefined, false, null, false));
-		const snapshot = () => {
-			dispatchContextMenu(header('Group'));
-			const delegate = contextMenuService.delegate!;
-			const actions = delegate.getActions().filter(action => ids.includes(action.id));
-			const menuContainer = mainWindow.document.createElement('div');
-			container.append(menuContainer);
-			const menu = disposables.add(new Menu(menuContainer, actions, { getKeyBinding: delegate.getKeyBinding }, unthemedMenuStyles));
-			try {
-				return [...menuContainer.querySelectorAll('.action-menu-item')].map(row => ({
-					label: row.querySelector('.action-label')?.textContent,
-					key: row.querySelector('.keybinding')?.textContent ?? '',
-				}));
-			} finally {
-				menu.dispose();
-				menuContainer.remove();
-				delegate.onHide?.(false);
-			}
-		};
+		const unbound = shortcuts.map(id => new ResolvedKeybindingItem(undefined, `-${id}`, undefined, undefined, false, null, false));
+		const snapshot = () => groupMenuShortcuts(harness);
 		const defaults = snapshot();
-		setBindings([...unbound, binding(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyY, ids[0]), binding(KeyMod.Alt | KeyCode.KeyR, ids[1])]);
+		setBindings([...unbound, binding(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyY, shortcuts[0]), binding(KeyMod.Alt | KeyCode.KeyR, shortcuts[1])]);
 		const remapped = snapshot();
 		tree.focus();
 		selectRow(header('Target'));
@@ -1208,12 +1222,12 @@ suite('Sessions list context menus', () => {
 		const remappedCommands = [resolve(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyY), resolve(KeyMod.Alt | KeyCode.KeyR)];
 		setBindings(unbound);
 		const removed = snapshot();
-		setBindings([...unbound, binding(KeyCode.F3, ids[1], ContextKeyExpr.has('inputFocus'))]);
+		setBindings([...unbound, binding(KeyCode.F3, shortcuts[1], ContextKeyExpr.has('inputFocus'))]);
 		const elsewhere = snapshot();
 		assert.deepStrictEqual({ defaults, remapped, remappedCommands, removed, elsewhere }, {
 			defaults: [{ label: 'New Session', key: OS === OperatingSystem.Macintosh ? '⌘N' : 'Ctrl+N' }, { label: 'Rename...', key: 'F2' }],
 			remapped: [{ label: 'New Session', key: OS === OperatingSystem.Macintosh ? '⇧⌘Y' : 'Ctrl+Shift+Y' }, { label: 'Rename...', key: OS === OperatingSystem.Macintosh ? '⌥R' : 'Alt+R' }],
-			remappedCommands: ids,
+			remappedCommands: shortcuts,
 			removed: [{ label: 'New Session', key: '' }, { label: 'Rename...', key: '' }],
 			elsewhere: [{ label: 'New Session', key: '' }, { label: 'Rename...', key: '' }],
 		});

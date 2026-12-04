@@ -37,8 +37,9 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { AppearanceCustomization, mixedAppearanceValue } from '../../../../browser/appearanceCustomization/appearanceCustomization.js';
+import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { getEditorTabContextMenuAdapter } from '../../../../browser/parts/editor/editorTabContextMenu.js';
 import { ITerminalConfigurationService, ITerminalEditingService, ITerminalEditorService, ITerminalGroupService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { InstanceContext, withTerminalAppearanceActions } from '../../browser/terminalContextMenu.js';
@@ -290,7 +291,8 @@ suite('terminalActions', () => {
 			const shown = store.add(new Emitter<void>());
 			const hidden = store.add(new Emitter<void>());
 			const events: { name: string | undefined; data: object | undefined }[] = [];
-			instantiationService.stub(IConfigurationService, new TestConfigurationService());
+			const configurationService = new TestConfigurationService({ [AppearanceCustomizationSettings.ENABLED]: true });
+			instantiationService.stub(IConfigurationService, configurationService);
 			instantiationService.stub(INotificationService, {});
 			instantiationService.stub(IContextMenuService, { onDidShowContextMenu: shown.event, onDidHideContextMenu: hidden.event });
 			instantiationService.stub(ITelemetryService, new class extends NullTelemetryServiceShape {
@@ -327,10 +329,46 @@ suite('terminalActions', () => {
 			mainWindow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
 			customization.show([terminal]);
 			hidden.fire();
-			deepStrictEqual(events, ['keyboardContext', 'pointerContext', 'pointerContext', 'command'].map(entryPoint => ({
+			// Without the setting, menus are not observed
+			configurationService.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, false);
+			shown.fire();
+			mainWindow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+			hidden.fire();
+			customization.show([terminal], undefined, true);
+			deepStrictEqual(events, ['keyboardContext', 'pointerContext', 'pointerContext', 'command', 'pointerContext'].map(entryPoint => ({
 				name: 'appearanceCustomizationDismissed',
 				data: { surface: 'terminalEditor', entryPoint, layout: 'combined', durationMs: 100, hadChanges: false },
 			})));
+		});
+
+		test('commands return focus to where they were invoked while menus return it to the terminal tab', () => {
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [AppearanceCustomizationSettings.ENABLED]: true }));
+			instantiationService.stub(INotificationService, {});
+			instantiationService.stub(ITelemetryService, NullTelemetryService);
+			const focusTargets: string[] = [];
+			sinon.stub(AppearanceCustomization.prototype, 'show').callsFake(options => {
+				focusTargets.push(options.focusTarget?.className ?? 'none');
+				return store.add(toDisposable(() => { }));
+			});
+			const container = mainWindow.document.body.appendChild($('div'));
+			store.add(toDisposable(() => container.remove()));
+			container.appendChild($('.tab', { 'data-resource-name': '1' }, $('.terminal-tab')));
+			const input = container.appendChild($<HTMLInputElement>('input.terminal-input'));
+			const customization = store.add(instantiationService.createInstance(TerminalAppearanceCustomization));
+			const terminal = new class extends mock<ITerminalInstance>() {
+				override readonly target = TerminalLocation.Editor;
+				override readonly domElement = $('div');
+				override readonly resource = URI.from({ scheme: Schemas.vscodeTerminal, path: '/test/1' });
+				override readonly title = 'Build';
+				override readonly icon = Codicon.terminal;
+			};
+			input.focus();
+			customization.show([terminal]);
+			customization.show([terminal], undefined, true);
+			input.blur();
+			customization.show([terminal]);
+			deepStrictEqual(focusTargets, ['terminal-input', 'tab', 'tab']);
 		});
 
 		test('context menu rows report only menus in which the rows were used', () => {

@@ -22,7 +22,7 @@ import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../../browser/work
 import { EditorsVisibleContext, EditorAreaFocusContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { SessionsCategories } from '../../../../../workbench/contrib/sessions/common/categories.js';
 import { IsNewChatSessionContext, IsPhoneLayoutContext, SessionItemIsMultiSelectionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
-import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem, NEW_SESSION_IN_GROUP_ACTION_ID, SessionsListFocusedGroupContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionGroupToolbarMenuId, SessionGroupIsComparisonContext, ISessionGroupItem, NEW_SESSION_IN_GROUP_ACTION_ID, NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID, SessionsListFocusedGroupContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { SessionsViewId, SessionsView, getActiveSessionsView, SessionsViewFocusedContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
@@ -255,17 +255,34 @@ KeybindingsRegistry.registerKeybindingRule({
 	primary: KeyMod.CtrlCmd | KeyCode.KeyO,
 });
 
+/** Opens a new session that will be added to the given group. */
+function openNewSessionInGroup(accessor: ServicesAccessor, context: ISessionGroupItem | undefined): void {
+	if (!context || context.comparison) {
+		return;
+	}
+	const sessionsService = accessor.get(ISessionsService);
+	const sessionGroupsService = accessor.get(ISessionGroupsService);
+	const commandService = accessor.get(ICommandService);
+
+	accessor.get(INewSessionComposerService).notifyUserNavigation();
+	sessionsService.openNewSession();
+	sessionGroupsService.setPendingNewSessionGroup(context.group.id);
+
+	// On mobile web, the sidebar drawer covers the viewport; close it so
+	// the new session view becomes visible after creation.
+	if (isWeb && isMobile) {
+		commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
+	}
+
+	sessionsService.focusActiveSession();
+}
+
 registerAction2(class NewSessionInGroupAction extends Action2 {
 	constructor() {
 		super({
 			id: NEW_SESSION_IN_GROUP_ACTION_ID,
 			title: localize2('newSessionInGroup', "New Session"),
 			icon: Codicon.plus,
-			keybinding: {
-				primary: KeyMod.CtrlCmd | KeyCode.KeyN,
-				weight: KeybindingWeight.SessionsContrib + 1,
-				when: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
-			},
 			menu: [SessionGroupToolbarMenuId, Menus.SessionGroupContext].map(id => ({
 				id,
 				group: 'navigation',
@@ -275,25 +292,24 @@ registerAction2(class NewSessionInGroupAction extends Action2 {
 		});
 	}
 	run(accessor: ServicesAccessor, context?: ISessionGroupItem): void {
-		context ??= getActiveSessionsView(accessor)?.sessionsControl?.getFocusedGroup();
-		if (!context || context.comparison) {
-			return;
-		}
-		const sessionsService = accessor.get(ISessionsService);
-		const sessionGroupsService = accessor.get(ISessionGroupsService);
-		const commandService = accessor.get(ICommandService);
+		openNewSessionInGroup(accessor, context);
+	}
+});
 
-		accessor.get(INewSessionComposerService).notifyUserNavigation();
-		sessionsService.openNewSession();
-		sessionGroupsService.setPendingNewSessionGroup(context.group.id);
-
-		// On mobile web, the sidebar drawer covers the viewport; close it so
-		// the new session view becomes visible after creation.
-		if (isWeb && isMobile) {
-			commandService.executeCommand(CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID);
-		}
-
-		sessionsService.focusActiveSession();
+registerAction2(class NewSessionInFocusedGroupAction extends Action2 {
+	constructor() {
+		super({
+			id: NEW_SESSION_IN_FOCUSED_GROUP_COMMAND_ID,
+			title: localize2('newSessionInFocusedGroup', "New Session in Focused Group"),
+			keybinding: {
+				primary: KeyMod.CtrlCmd | KeyCode.KeyN,
+				weight: KeybindingWeight.SessionsContrib + 1,
+				when: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionsViewFocusedContext, WorkbenchListFocusContextKey, SessionsListFocusedGroupContext, AppearanceCustomizationEnabledContext),
+			},
+		});
+	}
+	run(accessor: ServicesAccessor): void {
+		openNewSessionInGroup(accessor, getActiveSessionsView(accessor)?.sessionsControl?.getFocusedGroup());
 	}
 });
 

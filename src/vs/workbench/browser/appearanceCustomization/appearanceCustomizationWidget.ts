@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../base/browser/dom.js';
-import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { PixelRatio } from '../../../base/browser/pixelRatio.js';
 import { status } from '../../../base/browser/ui/aria/aria.js';
 import { HoverStyle } from '../../../base/browser/ui/hover/hover.js';
@@ -14,7 +13,6 @@ import { InputBox } from '../../../base/browser/ui/inputbox/inputBox.js';
 import { IMenuContent, IMenuContentDelegate } from '../../../base/browser/ui/menu/menu.js';
 import { Codicon } from '../../../base/common/codicons.js';
 import { Color } from '../../../base/common/color.js';
-import { KeyCode } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { generateUuid } from '../../../base/common/uuid.js';
@@ -35,6 +33,8 @@ import './appearanceCustomization.css';
 
 export interface IAppearanceCustomizationDelegate {
 	showAccessibleView(type: AccessibleViewType): void;
+	/** The view that {@link e} opens through the user's Open Accessibility Help or Open Accessible View keybinding, if any. */
+	getAccessibleViewType(e: KeyboardEvent): AccessibleViewType | undefined;
 	readonly accessibilityHint?: string;
 	/** The operating system emoji picker, offered in the icon search of panels that support emoji. */
 	readonly emojiPicker?: IAppearanceEmojiPicker;
@@ -136,10 +136,10 @@ function hasModifier(e: KeyboardEvent): boolean {
 }
 
 function handleAccessibilityKeys(e: KeyboardEvent, delegate: IAppearanceCustomizationDelegate): void {
-	const event = new StandardKeyboardEvent(e);
-	if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (event.keyCode === KeyCode.F1 || event.keyCode === KeyCode.F2)) {
+	const type = delegate.getAccessibleViewType(e);
+	if (type !== undefined) {
 		dom.EventHelper.stop(e, true);
-		delegate.showAccessibleView(event.keyCode === KeyCode.F1 ? AccessibleViewType.Help : AccessibleViewType.View);
+		delegate.showAccessibleView(type);
 	}
 }
 
@@ -1093,8 +1093,8 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 		const { customColor, emoji } = model.options.capabilities;
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),
-			localize('appearanceCombinedHelpMenu', "Appearance opens its choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape, or Left on the first choice of a row, returns to the menu."),
-			localize('appearanceCombinedHelpRows', "The first row offers preset colors and the second preset icons. Use the Left and Right arrow keys to move within a row and the Up and Down arrow keys to move between rows. Choices apply immediately and the menu stays open. Each row ends with Reset to Default, which clears only that property, and More where there are more choices."),
+			localize('appearanceCombinedHelpMenu', "In a menu, Appearance opens its choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape, or Left on the first choice of a row, returns to the menu. Commands and native menus open the choices on their own, and Escape closes them."),
+			localize('appearanceCombinedHelpRows', "The first row offers preset colors and the second preset icons. Use the Left and Right arrow keys to move within a row and the Up and Down arrow keys to move between rows. Choices apply immediately and stay open. Each row ends with Reset to Default, which clears only that property, and More where there are more choices."),
 			...customColor ? [localize('appearanceCombinedHelpColor', "More Colors shows the hex color and the color picker below the rows; press Down or Tab to reach them. Press Enter or F2 on the hex color to type a hex color, then Enter to apply it or Escape to cancel.")] : [],
 			emoji
 				? localize('appearanceCombinedHelpIcons', "More Icons shows an icon search below the rows: search icons and choose one from the grid, or type or paste one emoji to use it right away. With an emoji icon, the color applies to the label.")
@@ -1104,8 +1104,8 @@ export function getAppearanceAccessibleContent(model: AppearanceCustomizationMod
 	if (type === AccessibleViewType.Help) {
 		return [
 			localize('appearanceHelp', "Change the color and icon of this item."),
-			localize('appearanceHelpMenu', "Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu."),
-			localize('appearanceHelpApply', "Choices apply immediately and the menu stays open, so you can change the color and then the icon. Escape on the menu closes it."),
+			localize('appearanceHelpMenu', "In a menu, Change Color and Change Icon open their choices beside the menu. Press Right, Enter or Space on the item, or hover it. Escape or Left returns to the menu. Commands and native menus open the choices on their own, and Escape closes them."),
+			localize('appearanceHelpApply', "Choices apply immediately and stay open. In a menu, you can change the color and then the icon; Escape on the menu closes it."),
 			model.options.capabilities.customColor
 				? localize('appearanceHelpColor', "Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Below them, the hex color shows the current color: press Enter or F2 on it to type a hex color, then Enter to apply it or Escape to cancel. You can also pick a color in the color picker. Reset to Default clears only the color.")
 				: localize('appearanceHelpColorTheme', "Change Color offers preset theme colors; use the Left and Right arrow keys to move between them. Reset to Default clears only the color."),
