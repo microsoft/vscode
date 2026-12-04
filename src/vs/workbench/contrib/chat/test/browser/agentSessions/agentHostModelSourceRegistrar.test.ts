@@ -38,19 +38,17 @@ import { InMemoryFileSystemProvider } from '../../../../../../platform/files/com
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { INotificationHandle, IPromptChoice, NotificationMessage, Severity } from '../../../../../../platform/notification/common/notification.js';
-import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
+import { Severity } from '../../../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
-import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent, type IAuthenticationGetSessionsOptions } from '../../../../../services/authentication/common/authentication.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
-import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
-import { AgentHostModelSourceRegistrar, AgentHostModelSourceStatusService, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import { AgentHostModelSourceRegistrar, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
 
@@ -179,15 +177,6 @@ class FakeConnection extends mock<IAgentConnection>() {
 	}
 }
 
-class PromptRecorder extends TestNotificationService {
-	readonly prompts: { readonly message: NotificationMessage; readonly choices: IPromptChoice[] }[] = [];
-
-	override prompt(severity: Severity, message: NotificationMessage, choices: IPromptChoice[]): INotificationHandle {
-		this.prompts.push({ message, choices });
-		return super.prompt(severity, message, choices);
-	}
-}
-
 /** An access token for `label` issued at `issuedAt` seconds, which expires an hour later. */
 function microsoftToken(label: string, issuedAt: number): string {
 	return `header.${encodeBase64(VSBuffer.fromString(JSON.stringify({ upn: label, exp: issuedAt + 3600 })), false, true)}.signature`;
@@ -306,7 +295,6 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event);
 		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
 		const telemetryService = new TestExperimentTriggerTelemetryService();
-		const notificationService = new PromptRecorder();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
 
@@ -324,11 +312,6 @@ suite('AgentHostModelSourceRegistrar', () => {
 			},
 			configurationService,
 			new MockContextKeyService(),
-			notificationService,
-			disposables.add(new InMemoryStorageService()),
-			new class extends mock<IWorkbenchEnvironmentService>() {
-				override readonly remoteAuthority = undefined;
-			},
 			statusService,
 			authentication.authenticationService,
 			authentication.authenticationExtensionsService,
@@ -339,7 +322,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		));
 		const modelSources = () => root.value.modelSources ?? [];
 		return {
-			registrar, connection, root, models, notificationService, statusService, modelSources, authentication, telemetryService,
+			registrar, connection, root, models, statusService, modelSources, authentication, telemetryService,
 			changeGroups(change: () => void) {
 				change();
 				onDidChangeGroups.fire(models.groups);
@@ -629,7 +612,6 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 		assert.deepStrictEqual({
 			local: await triggers({}),
-			// Before the remote host asks for consent.
 			remote: await triggers({ kind: AgentHostClientConnectionKind.SSH }),
 			remoteWithPrivateEndpointsOnly: await triggers({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'private', url: PRIVATE_URL }] }),
 			keyNotInSecretStorage: await triggers({ languageModels: plainKey }),
@@ -641,60 +623,81 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
-	test('asks before using a remote host, and registers only the endpoints it can reach', async () => {
+	test('registers with a remote host only the endpoints it can reach, and never over a relay', async () => {
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
 		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
-		await timeout(0);
-		const beforeConsent = remote.modelSources().length;
-		const servingBeforeConsent = remote.statusService.isServing('host');
-		remote.notificationService.prompts[0].choices[0].run();
 		await timeout(0);
 		const servingWhileStarting = remote.statusService.isServing('host');
 		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
 
 		assert.deepStrictEqual({
-			beforeConsent,
-			prompts: remote.notificationService.prompts.length,
 			definitions: remote.connection.definitions,
 			retention: remote.connection.retentions,
 			// The editor warns that BYOK models are missing unless the host serves them, or is setting them up.
-			serving: [servingBeforeConsent, servingWhileStarting, remote.statusService.isServing('host')],
-			relayed: { prompts: relayed.notificationService.prompts.length, actions: relayed.connection.actions.length, serving: relayed.statusService.isServing('host') },
+			serving: [servingWhileStarting, remote.statusService.isServing('host')],
+			relayed: { actions: relayed.connection.actions.length, serving: relayed.statusService.isServing('host') },
 		}, {
-			beforeConsent: 0,
-			prompts: 1,
 			definitions: [{
 				models: [{ id: 'public', name: 'PUBLIC', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: ['customendpoint/Example/public'] }],
 				requiresCredential: true,
 			}],
 			// A remote host's sources leave with this window.
 			retention: [ModelSourceRetentionPolicy.ContributingClient],
-			serving: [false, true, false],
+			serving: [true, false],
 			// A relay could read the keys.
-			relayed: { prompts: 0, actions: 0, serving: false },
+			relayed: { actions: 0, serving: false },
 		});
 	});
 
-	test('uses a Mission Control connection only while it can seal keys to its host, after the user allows it', async () => {
-		const { connection, root, notificationService, statusService } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl });
+	test('tells which hosts would call the models the user adds directly', async () => {
+		const noModels = (): IFakeLanguageModels => ({ groups: [], metadata: new Map(), resolvedVendors: new Set(['customendpoint']), keys: new Map() });
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: noModels() });
+		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub, languageModels: noModels() });
+		const turnedOff = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: noModels(), enabled: false });
+		const olderHost = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: noModels(), formats: [] });
 		await timeout(0);
-		const withoutHostKey = { prompts: notificationService.prompts.length, actions: connection.actions.length };
+		const olderHostBeforeUpdate = olderHost.statusService.canServe('host');
+		// The host's agents change, as when it is updated, or its agent list arrives after this window connected.
+		olderHost.root.apply({ type: ActionType.RootAgentsChanged, agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: [{ format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT }] } } }] });
+		const remoteBeforeTurningOff = remote.statusService.canServe('host');
+		await remote.setEnabled(false);
+
+		assert.deepStrictEqual({
+			remote: [remoteBeforeTurningOff, remote.statusService.canServe('host')],
+			relayed: relayed.statusService.canServe('host'),
+			turnedOff: turnedOff.statusService.canServe('host'),
+			// An agent that doesn't read the format would never use what the user adds.
+			olderHost: [olderHostBeforeUpdate, olderHost.statusService.canServe('host')],
+		}, {
+			// Before the user has added any model.
+			remote: [true, false],
+			relayed: false,
+			turnedOff: false,
+			olderHost: [false, true],
+		});
+	});
+
+	test('uses a Mission Control connection, and lets the user add models for it, only while it can seal keys to its host', async () => {
+		const { connection, root, statusService } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl });
+		await timeout(0);
+		const withoutHostKey = { actions: connection.actions.length, canServe: statusService.canServe('host') };
 		// The host's key arrives, or the window verifies it, with a later root state.
 		connection.sealsModelSourceKeys = true;
 		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 1 });
 		await timeout(0);
-		const prompts = notificationService.prompts.length;
-		notificationService.prompts[0].choices[0].run();
-		await timeout(0);
 		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
 		await timeout(0);
+		const withHostKey = { retentions: connection.retentions, keys: connection.keys.map(key => key.token), canServe: statusService.canServe('host'), serving: statusService.isServing('host') };
+		// The host stops advertising its key, as after it restarts without one.
+		connection.sealsModelSourceKeys = false;
+		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 2 });
+		await timeout(0);
 
-		assert.deepStrictEqual({ withoutHostKey, prompts, retentions: connection.retentions, keys: connection.keys.map(key => key.token), serving: statusService.isServing('host') }, {
-			withoutHostKey: { prompts: 0, actions: 0 },
-			prompts: 1,
-			retentions: [ModelSourceRetentionPolicy.ContributingClient],
-			keys: ['key-1'],
-			serving: true,
+		assert.deepStrictEqual({ withoutHostKey, withHostKey, afterHostKey: { canServe: statusService.canServe('host'), serving: statusService.isServing('host') } }, {
+			withoutHostKey: { actions: 0, canServe: false },
+			// Without asking: the key reaches only the host, which the user owns.
+			withHostKey: { retentions: [ModelSourceRetentionPolicy.ContributingClient], keys: ['key-1'], canServe: true, serving: true },
+			afterHostKey: { canServe: false, serving: false },
 		});
 	});
 });
