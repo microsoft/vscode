@@ -18,6 +18,7 @@ import { TerminalIconPicker } from '../../../../contrib/terminal/browser/termina
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IconPicker } from '../../browser/iconPicker.js';
 import { WorkbenchIconSelectBox } from '../../browser/iconSelectBox.js';
+import '../../../../../platform/quickinput/browser/media/quickInput.css';
 
 suite('Shared IconPicker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -218,5 +219,18 @@ suite('Shared IconPicker', () => {
 		harness.hidden.fire({ reason: QuickInputHideReason.Gesture });
 		await result;
 		assert.deepStrictEqual(widths, [600, 280, 720]);
+	});
+
+	test('the quick input frame takes the overlay corner radius only while the picker is open', async () => {
+		const harness = setup();
+		harness.host.style.setProperty('--vscode-cornerRadius-large', '8px');
+		harness.host.style.setProperty('--vscode-cornerRadius-xLarge', '12px');
+		const frame = append(harness.host, $('.quick-input-widget'));
+		const radius = () => mainWindow.getComputedStyle(frame).borderTopLeftRadius;
+		const result = harness.picker.pickIcons();
+		const open = radius();
+		harness.hidden.fire({ reason: QuickInputHideReason.Gesture });
+		await result;
+		assert.deepStrictEqual({ open, closed: radius() }, { open: '8px', closed: '12px' });
 	});
 });
