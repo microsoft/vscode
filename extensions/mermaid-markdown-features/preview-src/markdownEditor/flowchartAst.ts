@@ -43,12 +43,16 @@ export interface FlowchartEdgeAst {
 	readonly fromId: string;
 	readonly toId: string;
 	readonly fromSpan: SourceSpan;
+	/** Full source node declaration span (e.g. `Source[Markdown Source]`). */
+	readonly fromFullDeclSpan: SourceSpan;
+	/** True when this edge's source token carries a shape/label declaration. */
+	readonly fromCarriesShape: boolean;
 	readonly operator: string;
 	readonly operatorSpan: SourceSpan;
 	readonly toSpan: SourceSpan;
 	/** Full target node declaration span (e.g. `Render[Render SVG]`). */
 	readonly toFullDeclSpan: SourceSpan;
-	/** True when the target node's only shape/label declaration sits on this edge's target token. */
+	/** True when this edge's target token carries a shape/label declaration. */
 	readonly toCarriesShape: boolean;
 	/**
 	 * For `A -->|text| B`: `labelStyle: 'pipe'`, `labelContainerSpan` covers `|text|`, `labelSpan` covers `text`.
@@ -262,6 +266,8 @@ function parseStatement(
 			fromId: currentFrom.id,
 			toId: targetNode.decl.id,
 			fromSpan: currentFrom.idSpan,
+			fromFullDeclSpan: currentFrom.fullDeclSpan,
+			fromCarriesShape: currentFrom.shapeOpen !== undefined,
 			operator: edgeOp.operator,
 			operatorSpan: edgeOp.operatorSpan,
 			toSpan: targetNode.decl.idSpan,
@@ -502,9 +508,8 @@ export function editEdgeLabel(doc: FlowchartDocument, edgeIndex: number, newLabe
 
 /**
  * Retargets an existing edge's destination node in place.
- * If the old target carried a shape/label declaration inline (e.g. `Parse --> Render[Render SVG]`),
- * preserves the old node as a standalone declaration right before the edge so its label is not lost
- * or accidentally applied to the new target.
+ * Preserves the old target node as a standalone declaration right before the edge if removing
+ * it from this edge would drop the node or its only shape/label declaration.
  */
 export function retargetEdge(doc: FlowchartDocument, edgeIndex: number, newTargetId: string): readonly StringEdit[] {
 	const edge = doc.edges[edgeIndex];
@@ -512,27 +517,46 @@ export function retargetEdge(doc: FlowchartDocument, edgeIndex: number, newTarge
 		return [];
 	}
 
-	if (!edge.toCarriesShape) {
-		return [{
-			offset: edge.toSpan.offset,
-			length: edge.toSpan.length,
-			newText: newTargetId,
-		}];
+	return retargetEdgeEndpoint(doc, edge, edge.toId, edge.toSpan, edge.toFullDeclSpan, edge.toCarriesShape, newTargetId);
+}
+
+/**
+ * Retargets an existing edge's source node in place.
+ * Preserves the old source node as a standalone declaration right before the edge if removing
+ * it from this edge would drop the node or its only shape/label declaration.
+ */
+export function retargetEdgeSource(doc: FlowchartDocument, edgeIndex: number, newSourceId: string): readonly StringEdit[] {
+	const edge = doc.edges[edgeIndex];
+	if (!edge || edge.fromId === newSourceId) {
+		return [];
 	}
 
-	const oldDeclText = doc.source.slice(edge.toFullDeclSpan.offset, edge.toFullDeclSpan.offset + edge.toFullDeclSpan.length);
-	const oldNode = doc.nodes.get(edge.toId);
-	const hasOtherShapeDecl = (oldNode?.declarations.filter(d => d.shapeOpen !== undefined).length ?? 0) > 1;
+	return retargetEdgeEndpoint(doc, edge, edge.fromId, edge.fromSpan, edge.fromFullDeclSpan, edge.fromCarriesShape, newSourceId);
+}
+
+function retargetEdgeEndpoint(
+	doc: FlowchartDocument,
+	edge: FlowchartEdgeAst,
+	oldNodeId: string,
+	idSpan: SourceSpan,
+	fullDeclSpan: SourceSpan,
+	carriesShape: boolean,
+	newNodeId: string,
+): readonly StringEdit[] {
+	const replaceSpan = carriesShape ? fullDeclSpan : idSpan;
 	const edits: StringEdit[] = [{
-		offset: edge.toFullDeclSpan.offset,
-		length: edge.toFullDeclSpan.length,
-		newText: newTargetId,
+		offset: replaceSpan.offset,
+		length: replaceSpan.length,
+		newText: newNodeId,
 	}];
-	if (!hasOtherShapeDecl) {
+
+	const preserved = getPreservedNodeDeclaration(doc, oldNodeId, fullDeclSpan, carriesShape);
+	if (preserved !== undefined) {
+		const indent = getLineIndent(doc.source, edge.lineSpan.offset) || doc.defaultIndent;
 		edits.push({
 			offset: edge.lineSpan.offset,
 			length: 0,
-			newText: `${doc.defaultIndent}${oldDeclText}\n`,
+			newText: `${indent}${preserved}\n`,
 		});
 	}
 	return edits;
@@ -564,22 +588,65 @@ export function changeEdgeOperator(doc: FlowchartDocument, edgeIndex: number, ne
 }
 
 /**
- * Removes an edge statement. Only removes standalone (non-chained) edges so chained syntax is never corrupted.
+ * Removes an edge statement without losing its endpoint nodes: if either endpoint has no other
+ * occurrence in the diagram (or this edge carried its only shape/label declaration), that node
+ * is preserved as a standalone declaration line.
+ * Only removes standalone (non-chained) edges so chained syntax is never corrupted.
  */
 export function removeEdge(doc: FlowchartDocument, edgeIndex: number): readonly StringEdit[] {
 	const edge = doc.edges[edgeIndex];
 	if (!edge || edge.isChained) {
 		return [];
 	}
+
+	const indent = getLineIndent(doc.source, edge.lineSpan.offset) || doc.defaultIndent;
+	const preservedLines: string[] = [];
+
+	const fromPreserved = getPreservedNodeDeclaration(doc, edge.fromId, edge.fromFullDeclSpan, edge.fromCarriesShape);
+	if (fromPreserved !== undefined) {
+		preservedLines.push(`${indent}${fromPreserved}\n`);
+	}
+
+	if (edge.toId !== edge.fromId) {
+		const toPreserved = getPreservedNodeDeclaration(doc, edge.toId, edge.toFullDeclSpan, edge.toCarriesShape);
+		if (toPreserved !== undefined) {
+			preservedLines.push(`${indent}${toPreserved}\n`);
+		}
+	}
+
 	return [{
 		offset: edge.lineSpan.offset,
 		length: edge.lineSpan.length,
-		newText: '',
+		newText: preservedLines.join(''),
 	}];
 }
 
+function getPreservedNodeDeclaration(
+	doc: FlowchartDocument,
+	nodeId: string,
+	fullDeclSpan: SourceSpan,
+	carriesShape: boolean,
+): string | undefined {
+	const node = doc.nodes.get(nodeId);
+	const totalDecls = node?.declarations.length ?? 0;
+	const shapeDecls = node?.declarations.filter(d => d.shapeOpen !== undefined).length ?? 0;
+	if (totalDecls <= 1 || (carriesShape && shapeDecls <= 1)) {
+		return doc.source.slice(fullDeclSpan.offset, fullDeclSpan.offset + fullDeclSpan.length);
+	}
+	return undefined;
+}
+
+function getLineIndent(source: string, lineStart: number): string {
+	let pos = lineStart;
+	while (pos < source.length && (source[pos] === ' ' || source[pos] === '\t')) {
+		pos++;
+	}
+	return source.slice(lineStart, pos);
+}
+
 /**
- * Removes a node and all standalone incident edges.
+ * Removes a node and all standalone incident edges, preserving any neighboring endpoint nodes
+ * that would otherwise lose their last occurrence or their only shape/label declaration.
  * If the node appears inside a chained edge (`A --> B --> C`), returns no edits so chained syntax is never corrupted.
  */
 export function removeNode(doc: FlowchartDocument, nodeId: string): readonly StringEdit[] {
@@ -593,9 +660,62 @@ export function removeNode(doc: FlowchartDocument, nodeId: string): readonly Str
 		return [];
 	}
 
-	const lineSpans = new Map<number, SourceSpan>();
+	const removedOffsets = new Set<number>();
+	const lineEdits = new Map<number, StringEdit>();
+
 	for (const edge of incidentEdges) {
-		lineSpans.set(edge.lineSpan.offset, edge.lineSpan);
+		removedOffsets.add(edge.lineSpan.offset);
+	}
+
+	// Count how many declarations (and shape declarations) each neighbor node loses across all removed edge lines.
+	const lostDecls = new Map<string, number>();
+	const lostShapes = new Map<string, number>();
+	const countNeighbor = (id: string, carriesShape: boolean) => {
+		if (id === nodeId) { return; }
+		lostDecls.set(id, (lostDecls.get(id) ?? 0) + 1);
+		if (carriesShape) {
+			lostShapes.set(id, (lostShapes.get(id) ?? 0) + 1);
+		}
+	};
+	for (const edge of incidentEdges) {
+		countNeighbor(edge.fromId, edge.fromCarriesShape);
+		countNeighbor(edge.toId, edge.toCarriesShape);
+	}
+
+	const preservedNeighbors = new Set<string>();
+	for (const edge of incidentEdges) {
+		const indent = getLineIndent(doc.source, edge.lineSpan.offset) || doc.defaultIndent;
+		const replacementLines: string[] = [];
+		const tryPreserveNeighbor = (id: string, declSpan: SourceSpan, carriesShape: boolean) => {
+			if (id === nodeId || preservedNeighbors.has(id)) {
+				return;
+			}
+			const neighbor = doc.nodes.get(id);
+			const totalDecls = neighbor?.declarations.length ?? 0;
+			const shapeDecls = neighbor?.declarations.filter(d => d.shapeOpen !== undefined).length ?? 0;
+			const remainingDecls = totalDecls - (lostDecls.get(id) ?? 0);
+			const remainingShapes = shapeDecls - (lostShapes.get(id) ?? 0);
+			const mustPreserve = remainingDecls <= 0 || (shapeDecls > 0 && remainingShapes <= 0);
+			if (!mustPreserve) {
+				return;
+			}
+			// If the neighbor has a shape declaration on one of the removed edges, wait for that occurrence so we keep its label.
+			if (shapeDecls > 0 && !carriesShape && (lostShapes.get(id) ?? 0) > 0) {
+				return;
+			}
+			preservedNeighbors.add(id);
+			const declText = doc.source.slice(declSpan.offset, declSpan.offset + declSpan.length);
+			replacementLines.push(`${indent}${declText}\n`);
+		};
+
+		tryPreserveNeighbor(edge.fromId, edge.fromFullDeclSpan, edge.fromCarriesShape);
+		tryPreserveNeighbor(edge.toId, edge.toFullDeclSpan, edge.toCarriesShape);
+
+		lineEdits.set(edge.lineSpan.offset, {
+			offset: edge.lineSpan.offset,
+			length: edge.lineSpan.length,
+			newText: replacementLines.join(''),
+		});
 	}
 
 	// Also remove any standalone node declaration lines (`  A[Label]\n`) for this node.
@@ -603,6 +723,9 @@ export function removeNode(doc: FlowchartDocument, nodeId: string): readonly Str
 		let lineStart = decl.fullDeclSpan.offset;
 		while (lineStart > 0 && doc.source[lineStart - 1] !== '\n') {
 			lineStart--;
+		}
+		if (removedOffsets.has(lineStart)) {
+			continue;
 		}
 		let lineEnd = decl.fullDeclSpan.offset + decl.fullDeclSpan.length;
 		while (lineEnd < doc.source.length && doc.source[lineEnd] !== '\n' && doc.source[lineEnd] !== '\r') {
@@ -612,13 +735,12 @@ export function removeNode(doc: FlowchartDocument, nodeId: string): readonly Str
 		const after = doc.source.slice(decl.fullDeclSpan.offset + decl.fullDeclSpan.length, lineEnd).replace(/%%.*$/, '').replace(/;$/, '').trim();
 		if (before === '' && after === '') {
 			const nextOffset = advancePastNewline(doc.source, lineEnd);
-			lineSpans.set(lineStart, { offset: lineStart, length: nextOffset - lineStart });
+			lineEdits.set(lineStart, { offset: lineStart, length: nextOffset - lineStart, newText: '' });
 		}
 	}
 
-	return [...lineSpans.values()]
-		.sort((a, b) => a.offset - b.offset)
-		.map(span => ({ offset: span.offset, length: span.length, newText: '' }));
+	// Return sorted descending by offset so sequential array-order application (as in `@vscode/web-editors`) is exact.
+	return [...lineEdits.values()].sort((a, b) => b.offset - a.offset);
 }
 
 /**

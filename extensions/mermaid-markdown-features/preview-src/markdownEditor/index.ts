@@ -25,7 +25,10 @@ async function main(): Promise<void> {
 			onDidChangeReadOnly: listener => client.onDidChangeReadOnly(listener),
 			applyStringEdits: edits => {
 				if (edits.length > 0) {
-					client.applyEdits([{ kind: 'stringEdits', path: [], stringEdits: [...edits] }]);
+					// `@vscode/web-editors` applies `stringEdits` sequentially in array order; sort descending by
+					// offset so non-overlapping original-document edits never shift later offsets.
+					const ordered = [...edits].sort((a, b) => b.offset - a.offset);
+					client.applyEdits([{ kind: 'stringEdits', path: [], stringEdits: ordered }]);
 				}
 			},
 			reportSize: height => client.reportSize(height),

@@ -13,6 +13,7 @@ import {
 	removeEdge,
 	removeNode,
 	retargetEdge,
+	retargetEdgeSource,
 	type EdgeOperator,
 	type FlowchartDocument,
 	type StringEdit,
@@ -57,6 +58,16 @@ type DragState =
 		readonly kind: 'retarget';
 		readonly edgeIndex: number;
 		readonly fromId: string;
+		readonly startX: number;
+		readonly startY: number;
+		readonly currentX: number;
+		readonly currentY: number;
+		readonly targetNodeId?: string;
+	}
+	| {
+		readonly kind: 'retarget-source';
+		readonly edgeIndex: number;
+		readonly toId: string;
 		readonly startX: number;
 		readonly startY: number;
 		readonly currentX: number;
@@ -278,6 +289,7 @@ export class InteractiveFlowchartController {
 				|| target.closest('[data-mme-edge-index]')
 				|| target.closest('[data-mme-port-node]')
 				|| target.closest('[data-mme-retarget-edge]')
+				|| target.closest('[data-mme-retarget-source-edge]')
 				|| target.closest('.mme-inline-input')
 				|| target.closest('.mme-edge-pill')
 			) {
@@ -320,7 +332,7 @@ export class InteractiveFlowchartController {
 				return;
 			}
 
-			// 2. Edge target handle drag (retarget edge)
+			// 2. Edge target handle drag (retarget edge destination)
 			const retargetEl = target.closest<SVGElement>('[data-mme-retarget-edge]');
 			if (retargetEl) {
 				e.preventDefault();
@@ -336,6 +348,32 @@ export class InteractiveFlowchartController {
 						fromId: edge.fromId,
 						startX: startPt.x,
 						startY: startPt.y,
+						currentX: pt.x,
+						currentY: pt.y,
+					};
+					this._startPointerDrag(svg, e.pointerId);
+					this._renderOverlay();
+				}
+				return;
+			}
+
+			// 2b. Edge source handle drag (retarget edge source)
+			const retargetSourceEl = target.closest<SVGElement>('[data-mme-retarget-source-edge]');
+			if (retargetSourceEl) {
+				e.preventDefault();
+				e.stopPropagation();
+				const edgeIndex = Number(retargetSourceEl.dataset.mmeRetargetSourceEdge);
+				const edge = this._edges.get(edgeIndex);
+				if (edge) {
+					const totalLen = edge.pathEl.getTotalLength();
+					const endPt = edge.pathEl.getPointAtLength(totalLen);
+					const pt = clientToSvgPoint(svg, e.clientX, e.clientY);
+					this._drag = {
+						kind: 'retarget-source',
+						edgeIndex,
+						toId: edge.toId,
+						startX: endPt.x,
+						startY: endPt.y,
 						currentX: pt.x,
 						currentY: pt.y,
 					};
@@ -488,6 +526,13 @@ export class InteractiveFlowchartController {
 			} else if (drag.kind === 'retarget') {
 				if (drag.targetNodeId) {
 					const edits = retargetEdge(this._doc, drag.edgeIndex, drag.targetNodeId);
+					if (edits.length > 0) {
+						this._host.applyEdits(edits);
+					}
+				}
+			} else if (drag.kind === 'retarget-source') {
+				if (drag.targetNodeId) {
+					const edits = retargetEdgeSource(this._doc, drag.edgeIndex, drag.targetNodeId);
 					if (edits.length > 0) {
 						this._host.applyEdits(edits);
 					}
@@ -731,12 +776,22 @@ export class InteractiveFlowchartController {
 			}
 		}
 
-		// 3. Selected edge: target retarget handle + subtle floating action pill.
+		// 3. Selected edge: source & target retarget handles + subtle floating action pill.
 		if (this._selection?.kind === 'edge' && !this._drag && !this._isReadOnly()) {
 			const edge = this._edges.get(this._selection.index);
 			const astEdge = this._doc.edges[this._selection.index];
 			if (edge && astEdge) {
 				const totalLen = edge.pathEl.getTotalLength();
+				const startPt = edge.pathEl.getPointAtLength(0);
+				const sourceHandle = document.createElementNS(SVG_NS, 'circle');
+				sourceHandle.setAttribute('cx', String(startPt.x));
+				sourceHandle.setAttribute('cy', String(startPt.y));
+				sourceHandle.setAttribute('r', '5.5');
+				sourceHandle.setAttribute('class', 'mme-retarget-source-handle');
+				sourceHandle.dataset.mmeRetargetSourceEdge = String(edge.index);
+				sourceHandle.setAttribute('title', 'Drag to move edge source');
+				this._overlaySvg.appendChild(sourceHandle);
+
 				const endPt = edge.pathEl.getPointAtLength(totalLen);
 				const handle = document.createElementNS(SVG_NS, 'circle');
 				handle.setAttribute('cx', String(endPt.x));
@@ -957,6 +1012,13 @@ export class InteractiveFlowchartController {
 				cursor: grab;
 			}
 			.mme-retarget-handle:active { cursor: grabbing; }
+			.mme-retarget-source-handle {
+				fill: var(--vscode-editor-background, #ffffff);
+				stroke: var(--vscode-focusBorder, #007fd4);
+				stroke-width: 2px;
+				cursor: grab;
+			}
+			.mme-retarget-source-handle:active { cursor: grabbing; }
 			.mme-drag-line {
 				fill: none;
 				stroke: var(--vscode-focusBorder, #007fd4);

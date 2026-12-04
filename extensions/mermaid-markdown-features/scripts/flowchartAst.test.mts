@@ -16,6 +16,7 @@ import {
 	removeEdge,
 	removeNode,
 	retargetEdge,
+	retargetEdgeSource,
 } from '../preview-src/markdownEditor/flowchartAst.ts';
 
 const SAMPLE = [
@@ -94,15 +95,28 @@ describe('flowchartAst', () => {
 			].join('\n'),
 		);
 		assert.equal(
+			applyStringEdits(SAMPLE, retargetEdgeSource(doc, 0, 'Render')),
+			[
+				'flowchart LR',
+				'  Source[Markdown Source]',
+				'  Render --> Parse[Parse AST]',
+				'  Parse -->|valid| Render[Render SVG]',
+				'  Parse -.->|error| Error[Show Error]',
+				'',
+			].join('\n'),
+		);
+		assert.equal(
 			applyStringEdits(SAMPLE, changeEdgeOperator(doc, 0, '==>')),
 			SAMPLE.replace('Source[Markdown Source] --> Parse[Parse AST]', 'Source[Markdown Source] ==> Parse[Parse AST]'),
 		);
+		// Removing an edge preserves any endpoint node that would otherwise disappear.
 		assert.equal(
 			applyStringEdits(SAMPLE, removeEdge(doc, 2)),
 			[
 				'flowchart LR',
 				'  Source[Markdown Source] --> Parse[Parse AST]',
 				'  Parse -->|valid| Render[Render SVG]',
+				'  Error[Show Error]',
 				'',
 			].join('\n'),
 		);
@@ -116,7 +130,7 @@ describe('flowchartAst', () => {
 		assert.equal(applyStringEdits(SAMPLE, edits), SAMPLE + '  Render --> Node1[Export]\n');
 	});
 
-	it('removes a node and its standalone incident edges, refusing chained lines', () => {
+	it('removes a node and its standalone incident edges, preserving neighbors and returning descending edits', () => {
 		const doc = parseFlowchart(SAMPLE)!;
 		assert.equal(
 			applyStringEdits(SAMPLE, removeNode(doc, 'Error')),
@@ -127,6 +141,26 @@ describe('flowchartAst', () => {
 				'',
 			].join('\n'),
 		);
+
+		// Deleting B in A -> B -> C preserves A and C and applies cleanly in sequential array order.
+		const abc = [
+			'flowchart LR',
+			'  A[Alpha] --> B[Beta]',
+			'  B --> C[Gamma]',
+			'',
+		].join('\n');
+		const abcDoc = parseFlowchart(abc)!;
+		const edits = removeNode(abcDoc, 'B');
+		let sequential = abc;
+		for (const e of edits) {
+			sequential = sequential.slice(0, e.offset) + e.newText + sequential.slice(e.offset + e.length);
+		}
+		assert.equal(sequential, [
+			'flowchart LR',
+			'  A[Alpha]',
+			'  C[Gamma]',
+			'',
+		].join('\n'));
 
 		const chained = 'flowchart LR\n  A --> B --> C\n';
 		const chainedDoc = parseFlowchart(chained)!;
