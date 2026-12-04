@@ -58,6 +58,7 @@ function parseTurnDiff(diff: string, cwd: URI): IFileDiff[] {
 		const lines = section.split('\n');
 		const firstHunk = lines.findIndex(line => line.startsWith('@@ '));
 		const headers = firstHunk < 0 ? lines : lines.slice(0, firstHunk);
+		// eslint-disable-next-line local/code-no-sha1-only-object-id-pattern -- Codex hashes these blobs with SHA-1, whatever the repository's object format.
 		const hashes = /^index ([a-f0-9]{40})\.\.([a-f0-9]{40})(?: .*)?$/.exec(headers.find(line => line.startsWith('index ')) ?? '');
 		if (!lines[0].startsWith('diff --git ') || !hashes) {
 			throw new Error('Invalid Codex turn diff headers');

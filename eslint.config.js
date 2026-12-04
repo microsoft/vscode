@@ -926,6 +926,21 @@ export default [
 			]
 		}
 	},
+	// Git object IDs have 40 characters in SHA-1 repositories and 64 in SHA-256 repositories
+	{
+		files: [
+			'extensions/git/src/**/*.ts',
+			'src/vs/platform/agentHost/**/*.ts',
+			'src/vs/platform/git/**/*.ts',
+		],
+		ignores: [
+			// Tests hash unrelated values, such as session IDs, with SHA-1
+			'src/vs/platform/agentHost/test/**',
+		],
+		rules: {
+			'local/code-no-sha1-only-object-id-pattern': 'warn',
+		}
+	},
 	// vscode API
 	{
 		files: [

@@ -213,3 +213,9 @@ For an individual file, add `/* eslint local/code-prefer-event-or-observable: "w
 Detection is syntax-only: it recognizes function types, callable object types, same-file callback type aliases and callable interfaces, and untyped parameters with inline function defaults. Imported callback aliases and inferred callback types are not resolved. Callback properties nested in options objects are outside its scope. `Event` and observable parameters remain valid, and ordinary callback call sites such as collection operators, Promise executors, and event/observable subscriptions are not inspected.
 
 Run its tests with `node --test .eslint-plugin-local/tests/code-prefer-event-or-observable.test.ts`.
+
+## Git object IDs in SHA-256 repositories
+
+`local/code-no-sha1-only-object-id-pattern` reports a regular expression, or a string or template literal that builds one, that matches a 40 character Git object ID (`{40}`) without also matching a 64 character one (`{64}`). Git object IDs have 40 hexadecimal characters in SHA-1 repositories and 64 in SHA-256 repositories, so a pattern that only allows 40 truncates, rejects or drops the IDs of a SHA-256 repository. Match both lengths, listing the longer one first when nothing follows the ID in the pattern, for example `(?:[0-9a-f]{64}|[0-9a-f]{40})`. The Git extension shares this pattern as `OBJECT_ID` in `extensions/git/src/git.ts`, and `isGitObjectId` in `src/vs/platform/git/common/gitObjectId.ts` checks a value.
+
+The rule is enabled for the Git extension, `src/vs/platform/git` and the agent host, which handle the object IDs of the user's repositories. A pattern for a value that is always SHA-1, such as the product commit of the SHA-1 `microsoft/vscode` repository, is suppressed on its line with the reason. Run its tests with `node --test .eslint-plugin-local/tests/code-no-sha1-only-object-id-pattern.test.ts`.

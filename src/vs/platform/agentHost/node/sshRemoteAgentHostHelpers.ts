@@ -50,6 +50,7 @@ export function validateAgentHostTelemetryLevel(value: unknown): TelemetryConfig
  */
 export function validateCommit(commit: string): string {
 	const normalized = commit.toLowerCase();
+	// eslint-disable-next-line local/code-no-sha1-only-object-id-pattern -- The product commit is a commit of the SHA-1 microsoft/vscode repository.
 	if (!/^[0-9a-f]{40}$/.test(normalized)) {
 		throw new Error(`Unsafe commit value (expected 40-char hex SHA): ${JSON.stringify(commit)}`);
 	}
@@ -282,6 +283,7 @@ export function isValidFallbackCLIPath(candidate: string, serverDataFolderName: 
 	const pinnedPrefix = `${root}/${archive}-`;
 	if (candidate.startsWith(pinnedPrefix)) {
 		const suffix = candidate.slice(pinnedPrefix.length);
+		// eslint-disable-next-line local/code-no-sha1-only-object-id-pattern -- The suffix is a product commit of the SHA-1 microsoft/vscode repository.
 		return /^[0-9a-f]{40}$/.test(suffix);
 	}
 	return false;

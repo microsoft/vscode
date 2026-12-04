@@ -172,6 +172,7 @@ export async function prepareDevContainerSample(sample: DevContainerSample, cach
 		await writeAtomic(sourcePath, sourceContent);
 	}
 	const source: unknown = JSON.parse(sourceContent);
+	// eslint-disable-next-line local/code-no-sha1-only-object-id-pattern -- The samples come from fixed SHA-1 repositories under github.com/microsoft.
 	if (!isRecord(source) || typeof source.commit !== 'string' || !/^[a-f0-9]{40}$/.test(source.commit) || typeof source.content !== 'string') {
 		throw new Error(localize('devContainerSample.invalidCache', "The cached sample configuration is invalid: {0}", sourcePath));
 	}
