@@ -91,20 +91,31 @@ suite('AgentHostToolSetEnablementService', () => {
 		assert.strictEqual(countEnabledCustomizationTools(toolSets, sut.getState(SESSION)), 1);
 	});
 
-	test('customization tool sets include the read-only Copilot built-ins in the enabled count', () => {
+	test('customization tool sets include the read-only Copilot built-ins in the enabled count for Copilot CLI only', () => {
 		const { sut } = createSut();
 		sut.setToolSetEnabled(SESSION, SET, TOOLS, false);
 		const copilotToolCount = [...getCopilotCliBuiltinToolSet().getTools()].length;
-		const toolSets = getCustomizationToolSets([{ id: SET, getTools: () => TOOLS.map(id => ({ id })) }]);
+		const registered = [{ id: SET, getTools: () => TOOLS.map(id => ({ id })) }];
+		const toolSets = getCustomizationToolSets(registered, SESSION);
 		assert.deepStrictEqual(
-			{ ids: toolSets.map(ts => ts.id), count: countEnabledCustomizationTools(toolSets, sut.getState(SESSION)) },
-			{ ids: [SET, COPILOT_CLI_BUILTIN_TOOL_SET_ID], count: copilotToolCount });
+			{ ids: toolSets.map(ts => ts.id), count: countEnabledCustomizationTools(toolSets, sut.getState(SESSION)), claudeIds: getCustomizationToolSets(registered, 'agent-host-claude').map(ts => ts.id) },
+			{ ids: [SET, COPILOT_CLI_BUILTIN_TOOL_SET_ID], count: copilotToolCount, claudeIds: [SET] });
 	});
 
 	test('enablement is isolated per session type', () => {
 		const { sut } = createSut();
 		sut.setToolSetEnabled(SESSION, SET, TOOLS, false);
 		assert.strictEqual(getToolSetTriState(sut.getState('other'), SET, TOOLS), true);
+	});
+
+	test('a remote session type shares the state of the local session type for its harness', () => {
+		const { sut } = createSut();
+		sut.setToolSetEnabled(SESSION, SET, TOOLS, false);
+		sut.setToolEnabled('remote-my-dash-box-copilotcli', SET, 't1', true);
+		assert.deepStrictEqual(
+			[SESSION, 'remote-devbox-copilotcli', 'remote-my-dash-box-copilotcli', 'remote-devbox-claude', 'agent-host-claude']
+				.map(sessionType => getToolSetTriState(sut.observe(sessionType).get(), SET, TOOLS)),
+			['mixed', 'mixed', 'mixed', true, true]);
 	});
 
 	test('state persists across instances backed by the same storage', () => {

@@ -158,6 +158,7 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 		@IAICustomizationMcpServerCountService private readonly _mcpServerCountService: IAICustomizationMcpServerCountService,
 		@ILanguageModelToolsService private readonly _toolsService: ILanguageModelToolsService,
 		@IAgentHostToolSetEnablementService private readonly _toolEnablementService: IAgentHostToolSetEnablementService,
+		@ICustomizationHarnessService private readonly _harnessService: ICustomizationHarnessService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@IInstantiationService protected readonly instantiationService: IInstantiationService,
 	) {
@@ -222,7 +223,7 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 		this._viewItemDisposables.add(autorun(reader => {
 			let count = 0;
 			for (const config of countedConfigs) {
-				count += readCustomizationCount(config, reader, this._itemsModel, this._mcpServerCountService, this._toolsService, this._toolEnablementService);
+				count += readCustomizationCount(config, reader, this._itemsModel, this._mcpServerCountService, this._toolsService, this._toolEnablementService, this._harnessService);
 			}
 			if (this._countContainer) {
 				this._renderTotalCount(this._countContainer, count);
@@ -311,10 +312,11 @@ export class CustomizationsMoreViewItem extends CustomizationLinkViewItem {
 		@IAICustomizationMcpServerCountService mcpServerCountService: IAICustomizationMcpServerCountService,
 		@ILanguageModelToolsService toolsService: ILanguageModelToolsService,
 		@IAgentHostToolSetEnablementService toolEnablementService: IAgentHostToolSetEnablementService,
+		@ICustomizationHarnessService harnessService: ICustomizationHarnessService,
 		@IHoverService hoverService: IHoverService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
-		super(action, options, { id: action.id, label: action.label, icon: _expanded ? Codicon.chevronUp : Codicon.ellipsis }, itemsModel, mcpServerCountService, toolsService, toolEnablementService, hoverService, instantiationService);
+		super(action, options, { id: action.id, label: action.label, icon: _expanded ? Codicon.chevronUp : Codicon.ellipsis }, itemsModel, mcpServerCountService, toolsService, toolEnablementService, harnessService, hoverService, instantiationService);
 	}
 
 	protected override getCountedConfigs(): readonly ICustomizationItemConfig[] {

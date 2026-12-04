@@ -6,6 +6,7 @@
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { localize } from '../../../../../../nls.js';
 import { IToolData, IToolSet, ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
+import { isCopilotCliSessionType } from './agentHostToolSetEnablementService.js';
 
 /** Id of the read-only tool set listing the Copilot CLI's built-in tools. */
 export const COPILOT_CLI_BUILTIN_TOOL_SET_ID = 'copilot-cli';
@@ -67,7 +68,7 @@ export function getCopilotCliBuiltinToolSet(): IToolSet {
 	return copilotCliBuiltinToolSet;
 }
 
-/** All tool sets surfaced in Chat Customizations → Tools: the registered sets plus the Copilot CLI built-ins. */
-export function getCustomizationToolSets<T>(registeredToolSets: Iterable<T>): (T | IToolSet)[] {
-	return [...registeredToolSets, getCopilotCliBuiltinToolSet()];
+/** All tool sets surfaced in Chat Customizations → Tools for `sessionType`: the registered sets plus, for Copilot CLI, its built-ins. */
+export function getCustomizationToolSets<T>(registeredToolSets: Iterable<T>, sessionType: string): (T | IToolSet)[] {
+	return isCopilotCliSessionType(sessionType) ? [...registeredToolSets, getCopilotCliBuiltinToolSet()] : [...registeredToolSets];
 }
