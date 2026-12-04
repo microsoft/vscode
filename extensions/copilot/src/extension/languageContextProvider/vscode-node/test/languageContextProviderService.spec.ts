@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { TextDocument } from 'vscode';
+import { Diagnostic, Range, type TextDocument } from 'vscode';
 import { ConfigKey } from '../../../../platform/configuration/common/configurationService';
 import { DefaultsOnlyConfigurationService } from '../../../../platform/configuration/common/defaultsOnlyConfigurationService';
 import { InMemoryConfigurationService } from '../../../../platform/configuration/test/common/inMemoryConfigurationService';
@@ -149,6 +149,25 @@ describe('LanguageContextProviderService - NES provider selection', () => {
 		});
 	});
 
+	test('preserves diagnostic bags from additional providers during resolution and timeout fallback', async () => {
+		const bag: Copilot.DiagnosticBag = {
+			uri: document.uri,
+			values: [new Diagnostic(new Range(0, 0, 0, 5), 'Undefined variable')],
+			importance: 80,
+		};
+		store.add(api.registerContextProvider({
+			id: 'external-diagnostics',
+			selector: document.languageId,
+			resolver: { resolve: async () => bag, resolveOnTimeout: () => bag },
+		}));
+		await configurationService.setConfig(providersKey, 'external-diagnostics');
+		const request = makeRequest('nes');
+		const expected = [{ kind: ContextKind.DiagnosticBag, uri: bag.uri, values: bag.values, priority: 0.8 }];
+
+		expect(await AsyncIterUtils.toArray(service.getContextItems(document, request, CancellationToken.None))).toEqual(expected);
+		expect(service.getContextItemsOnTimeout(document, request)).toEqual(expected);
+	});
+
 	test('uses exact IDs without wildcard expansion and respects document matching and disposal', async () => {
 		const { provider, registration } = registerProvider('external-provider');
 		registerProvider('other-language', 'java');
@@ -167,7 +186,7 @@ describe('LanguageContextProviderService - NES provider selection', () => {
 	test('reads NES experiments independently and lets local configuration take precedence', async () => {
 		const { provider: nes } = registerProvider('nes-provider');
 		registerProvider('completion-provider');
-		experimentationService.treatments['copilotcontextproviders'] = '*';
+		experimentationService.treatments.copilotcontextproviders = '*';
 		experimentationService.treatments['config.github.copilot.chat.contextprovider.python'] = '{"id":"completion-provider"}';
 		experimentationService.treatments[`config.${providersKey.fullyQualifiedId}`] = nes.id;
 		expect(service.getContextProviders(document, ProviderTarget.NES).map(provider => provider.id)).toEqual([nes.id]);
