@@ -1277,7 +1277,13 @@ export class AgentHostSessionInputPills extends Disposable {
 			void openChatTurnFile({ uri: resource, kind, created }, this._openerService, this._configurationService);
 			return;
 		}
-		void this._openerService.open(resource, { fromUserGesture: true, editorOptions: { pinned: true } });
+		void this._openerService.open(resource, {
+			fromUserGesture: true,
+			editorOptions: {
+				pinned: true,
+				...(created ? { initialMode: 'edit' } : undefined),
+			},
+		});
 	}
 
 	private _refreshBrowserListeners(): void {
