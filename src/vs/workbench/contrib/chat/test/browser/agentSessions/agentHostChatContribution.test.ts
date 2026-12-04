@@ -5939,6 +5939,69 @@ suite('AgentHostChatContribution', () => {
 
 			assert.deepStrictEqual(agentHostService.dispatchedActions, []);
 		}));
+
+		test('a draft keeps the model a chat with history is meant to run on while the input shows another in its place', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			// The chat is its session's own, or one backed by another agent of the host, whose models have that agent's vendor.
+			const run = async (provider: 'copilot' | 'claude') => {
+				const vendor = `agent-host-${provider}`;
+				const fallbackModel = upcastPartial<ILanguageModelChatMetadata>({ id: 'fallback', name: 'Fallback', targetChatSessionType: vendor });
+				const { sessionHandler, agentHostService, chatService } = createContribution(disposables, { languageModels: new Map([[`${vendor}:fallback`, fallbackModel]]) });
+				agentHostService.setRootState({ agents: ['copilot', 'claude'].map(provider => ({ provider, displayName: provider, description: '', models: [] })), activeSessions: 0 });
+				const backendSession = AgentSession.uri('copilot', 'stand-in-draft');
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/stand-in-draft' });
+				seedDraftSession(agentHostService, backendSession, 'Stand-in Draft');
+				const sessionState = agentHostService.sessionStates.get(backendSession.toString())!;
+				const defaultChat = buildDefaultChatUri(backendSession.toString());
+				agentHostService.sessionStates.set(backendSession.toString(), { ...sessionState, defaultChat, chats: [{ resource: defaultChat, title: sessionState.title, status: sessionState.status, modifiedAt: new Date().toISOString(), origin: { kind: ChatOriginKind.User }, provider }] });
+				const { inputModel, inputState } = createDraftInputModel({ attachments: [], mode: { id: 'agent', kind: ChatModeKind.Agent }, selectedModel: undefined, inputText: '', selections: [], contrib: {} });
+				// The model the chat is meant to run on is not offered for now, as a model router that its window has yet to register again.
+				const router = { identifier: `${vendor}:model-router:daily`, metadata: upcastPartial<ILanguageModelChatMetadata>({ id: 'model-router:daily', name: 'Daily' }) };
+				Object.defineProperty(inputModel, 'intendedModel', { value: { modelId: router.identifier, model: router, reason: ModelSelectionReason.SessionRestore, configuration: { effort: 'low' }, configurationIsTransient: true } });
+				let turns = 1;
+				chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+					sessionResource,
+					inputModel,
+					onDidChangePendingRequests: Event.None,
+					getPendingRequests: () => [],
+					getRequests: () => new Array(turns).fill(upcastPartial<IChatRequestModel>({})),
+				}));
+				const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				disposables.add(toDisposable(() => chatSession.dispose()));
+				agentHostService.dispatchedActions.length = 0;
+				const standIn = { selectedModel: { identifier: `${vendor}:fallback`, metadata: fallbackModel }, selectedModelReason: ModelSelectionReason.FirstAvailable, modelConfiguration: { effort: 'high' }, modelConfigurationIsTransient: false };
+				const read = () => ({ model: inputState.get()?.selectedModel?.identifier, configuration: inputState.get()?.modelConfiguration, transient: inputState.get()?.modelConfigurationIsTransient });
+
+				inputModel.setState({ ...standIn, inputText: 'next' });
+				await timeout(500);
+				// A chat with no turn yet runs on the model its input shows.
+				turns = 0;
+				inputModel.setState({ ...standIn, inputText: 'first' });
+				await timeout(500);
+				// The host's draft, as after a reconnect, names the model the chat is meant to run on: the input is told so, not left with the one it shows.
+				fireRemoteDraft(agentHostService, backendSession, { text: 'from the host', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } });
+				const whileStandInShows = read();
+				// An input that holds the chat's model keeps the settings it has.
+				inputModel.setState({ selectedModel: router, modelConfiguration: { effort: 'medium' }, modelConfigurationIsTransient: false });
+				fireRemoteDraft(agentHostService, backendSession, { text: 'from the host again', origin: { kind: MessageKind.User }, model: { id: 'model-router:daily' } });
+				const whileItsModelShows = read();
+				// A draft of the chat's model, which the user chose, names it as the host does while it is not offered.
+				inputModel.setState({ inputText: 'chosen', selectedModelReason: ModelSelectionReason.UserSelection });
+				await timeout(500);
+				return {
+					drafts: agentHostService.dispatchedActions.map(({ action }) => action.type === ActionType.ChatDraftChanged ? `${action.draft?.text}: ${action.draft?.model?.id} ${JSON.stringify(action.draft?.model?.config)}` : action.type),
+					whileStandInShows,
+					whileItsModelShows,
+				};
+			};
+			const expected = (vendor: string) => ({
+				drafts: ['next: model-router:daily {"effort":"low"}', 'first: fallback {"effort":"high"}', 'chosen: model-router:daily {"effort":"medium"}'],
+				// The model with its own settings, not those of the one the input shows.
+				whileStandInShows: { model: `${vendor}:model-router:daily`, configuration: { effort: 'low' }, transient: true },
+				whileItsModelShows: { model: `${vendor}:model-router:daily`, configuration: { effort: 'medium' }, transient: false },
+			});
+
+			assert.deepStrictEqual({ ownAgent: await run('copilot'), otherAgent: await run('claude') }, { ownAgent: expected('agent-host-copilot'), otherAgent: expected('agent-host-claude') });
+		}));
 	});
 
 	// ---- Session disposal -----------------------------------------------
