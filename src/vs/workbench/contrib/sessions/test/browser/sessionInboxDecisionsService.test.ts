@@ -128,18 +128,20 @@ suite('SessionInboxDecisionsService', () => {
 				getInboxState: (session: ISession) => settings.onHold?.includes(session.sessionId) ? { kind: 'hold' } : undefined,
 				isSessionListed: (session: ISession) => !sessions.find(candidate => candidate.session === session)?.hidden,
 			}),
-			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: async (resource: URI) => {
-				const session = sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString());
-				if (session?.hangs) {
-					return new Promise(() => { });
+			upcastPartial<IChatService>({
+				getSession: getModel, acquireOrLoadSession: async (resource: URI) => {
+					const session = sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString());
+					if (session?.hangs) {
+						return new Promise(() => { });
+					}
+					if (session?.load) {
+						await session.load.p;
+						const model = getModel(resource);
+						return model ? upcastPartial<IChatModelReference>({ object: model, dispose: () => { } }) : undefined;
+					}
+					return undefined;
 				}
-				if (session?.load) {
-					await session.load.p;
-					const model = getModel(resource);
-					return model ? upcastPartial<IChatModelReference>({ object: model, dispose: () => { } }) : undefined;
-				}
-				return undefined;
-			} }),
+			}),
 			upcastPartial<IFileService>({
 				readFile: async () => {
 					if (file.text === undefined) {
