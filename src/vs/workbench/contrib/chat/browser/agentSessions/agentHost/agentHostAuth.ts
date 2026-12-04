@@ -24,6 +24,7 @@ import { IDefaultAccountService } from '../../../../../../platform/defaultAccoun
 import { MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, type IDefaultAccount } from '../../../../../../base/common/defaultAccount.js';
 import { deriveGitHubEndpoints } from '../../../../../../platform/github/common/githubEndpoints.js';
 import { gitHubCopilotResource } from '../../../../../../platform/agentHost/common/githubEndpoints.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { type McpAuthRequirement, type McpOAuthClient, type ModelSelection, type ModelSource, type ProtectedResourceMetadata } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { getAuthenticateTargetIdentity, type AuthenticateTarget, type McpServerAuthenticateTarget } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { AuthRequiredReason } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -63,7 +64,8 @@ export function agentHostMcpServerId(authority: string, serverName: string, reso
 
 function isUserProvidedModel(agent: AgentInfo, candidate: SessionModelInfo, registered: readonly ModelSource[]): boolean {
 	return readAgentModelByokIdentifier(candidate) !== undefined
-		|| (candidate.modelSourceId !== undefined && registered.some(source => source.id === candidate.modelSourceId && source.provider === agent.provider && source.registration !== undefined));
+		|| (candidate.modelSourceId !== undefined && registered.some(source => source.id === candidate.modelSourceId && source.provider === agent.provider
+			&& source.registration !== undefined && source.registration.format !== MODEL_ROUTER_MODEL_SOURCE_FORMAT));
 }
 
 /** The previous turn's selection is reusable only while its exact model is still provided by the user. */
@@ -74,7 +76,8 @@ export function getAvailableByokSelection(agent: AgentInfo | undefined, selectio
 
 /**
  * Whether creating a session with the selected model requires the agent's protected-resource authentication.
- * @param registered The host's registered model sources, whose models are called with the user's own credential.
+ * @param registered The host's registered model sources. Their models are called with the user's own credential,
+ * except a model router's: it has no credential of its own, and both its routing decision and the models it routes to are the agent's.
  */
 export function modelRequiresAgentAuthentication(agent: AgentInfo | undefined, model: ModelSelection | undefined, registered: readonly ModelSource[] = []): boolean {
 	if (!agent?.protectedResources?.length) {

@@ -289,7 +289,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 	[AgentSandboxSettingId.AgentSandboxProfilesEnabled]: {
 		included: false,
 		type: 'boolean',
-		default: false,
+		default: true,
 		tags: ['experimental', 'chatPermissions'],
 		experiment: {
 			mode: 'auto'

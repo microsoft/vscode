@@ -183,7 +183,7 @@ export class SelectAgentsFolderContribution extends Disposable implements IWorkb
 		}
 		this._didHandleInitialWindowOpen = true;
 		const hasPreviouslyStartedSession = new AgentsWindowUsage(this.storageService).createdSessionCount !== 0;
-		new SessionsWindowSessionStartTelemetry(source, hasPreviouslyStartedSession, this.telemetryService);
+		new SessionsWindowSessionStartTelemetry(source, hasPreviouslyStartedSession, context.hasSessionArgument, this.telemetryService);
 		if (hasPreviouslyStartedSession) {
 			return;
 		}

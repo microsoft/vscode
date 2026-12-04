@@ -51,6 +51,12 @@ export function buildServerToolGroups(sessionAccessor?: ISessionServerToolAccess
  */
 const serverToolGroupsForDisplay: readonly IServerToolDisplaySource[] = [...buildServerToolGroups(), moveSessionToolDisplay];
 
+/** Every server tool name, current and legacy, whether or not its tool is currently enabled. */
+export const SERVER_TOOL_NAMES: readonly string[] = serverToolGroupsForDisplay.flatMap(group => [
+	...group.definitions.map(definition => definition.name),
+	...(group.legacyToolNames?.keys() ?? []),
+]);
+
 /**
  * Whether {@link toolName} (a tool name as seen on a tool call) refers to the
  * server tool {@link bareName}. Accepts both the bare name and a transport

@@ -18,6 +18,7 @@ import { ConfirmationOptionKind } from '../../../../../platform/agentHost/common
 import { getAutomationDisableConditionsError, getAutomationAfterDate, isAutomationDisableConditions, isAutomationAfterDateExpired } from '../../../../../platform/agentHost/common/automationDisableConditions.js';
 import { type AutomationAfterDateCondition } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { validateAutomationRunAt } from '../../../../../platform/agentHost/common/automationRequest.js';
+import { AutomationClientToolName } from '../../../../../platform/agentHost/common/vscodeClientToolNames.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -153,7 +154,7 @@ export class ListAutomationsTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: ListAutomationsToolId,
-			toolReferenceName: 'listAutomations',
+			toolReferenceName: AutomationClientToolName.List,
 			canBeReferencedInPrompt: false,
 			icon: Codicon.calendar,
 			displayName: localize('automation.tool.list.displayName', "List Automations"),
@@ -278,7 +279,7 @@ export class RunAutomationTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: RunAutomationToolId,
-			toolReferenceName: 'runAutomation',
+			toolReferenceName: AutomationClientToolName.Run,
 			canBeReferencedInPrompt: false,
 			icon: Codicon.play,
 			displayName: localize('automation.tool.run.displayName', "Run Automation"),
@@ -409,7 +410,7 @@ export class DeleteAutomationTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: DeleteAutomationToolId,
-			toolReferenceName: 'deleteAutomation',
+			toolReferenceName: AutomationClientToolName.Delete,
 			canBeReferencedInPrompt: false,
 			icon: Codicon.trash,
 			displayName: localize('automation.tool.delete.displayName', "Delete Automation"),
