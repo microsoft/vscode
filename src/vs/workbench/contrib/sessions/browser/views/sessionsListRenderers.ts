@@ -33,6 +33,7 @@ import { fromNow } from '../../../../../base/common/date.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { OS } from '../../../../../base/common/platform.js';
 import { getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId, IMenuService, MenuItemAction, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
@@ -188,6 +189,14 @@ function getConfiguredSessionRowStatus(session: ISession, reader: IReader | unde
 
 function isTitleOnlySession(session: ISession, reader: IReader | undefined, config: ISessionRowConfig): boolean {
 	return config.getComparisonAttemptLabel?.(session) !== undefined || (config.useCompactQuickChatRows && (session.isQuickChat?.read(reader) ?? false));
+}
+
+function getCompactParentStatus(session: ISession, reader: IReader, config: ISessionRowConfig): NestedStatusCategory | undefined {
+	const nested = config.nestedStatus;
+	if (!nested?.enabled.read(reader) || !config.compact() || config.getComparisonAttemptLabel?.(session) !== undefined || !nested.isCollapsed(session, reader)) {
+		return undefined;
+	}
+	return getSessionsAggregateStatus([session], reader, nested.failingCI.read(reader), false, nested.eligibleChats);
 }
 
 function getSessionRowUpdatedAt(session: ISession, mainChat: IChat, reader: IReader, grouping: SessionsGrouping | undefined, showMetadataWhileActive = false): Date | undefined {
@@ -1572,7 +1581,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			return;
 		}
 		template.container.closest('.monaco-list-row')?.classList.toggle('sessions-disclosure-row', node.collapsible);
-		this.renderSession(element, template, node.filterData && createMatches(node.filterData));
+		this.renderSession(element, template, node.collapsible, node.filterData && createMatches(node.filterData));
 		this.options.onDidRenderElement?.(element, template.container, template.elementDisposables);
 	}
 
@@ -1582,7 +1591,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		return false;
 	}
 
-	private renderSession(element: ISession, template: ISessionItemTemplate, matches?: IMatch[]): void {
+	private renderSession(element: ISession, template: ISessionItemTemplate, collapsible: boolean, matches?: IMatch[]): void {
 		template.elementDisposables.clear();
 		const scheduledSessionResources = this.rowConfig.scheduledSessionResources;
 		this.scheduledIndicatorRenderer.render(reader => element.mainChat.read(reader).resource, template, () => this.options.focusSession?.(element),
@@ -1833,11 +1842,17 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// resets to undefined and the DOM is rebuilt every time, restarting the
 		// CSS spin animation.
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
+		const usesInlineStatus = derived(reader => !!this.rowConfig.nestedStatus?.enabled.read(reader) && (
+			!isTitleOnlySession(element, reader, this.rowConfig) || (collapsible && this.rowConfig.compact() && comparisonAttemptLabel === undefined)
+		));
+		const compactParentStatus = derived(reader => getCompactParentStatus(element, reader, this.rowConfig));
 		const inlineStatusVisible = derived(reader => {
-			if (!this.rowConfig.nestedStatus?.enabled.read(reader) || isTitleOnlySession(element, reader, this.rowConfig)) {
+			if (!usesInlineStatus.read(reader)) {
 				return false;
 			}
-			return element.mainChat.read(reader).status.read(reader) !== SessionStatus.Completed
+			const aggregate = compactParentStatus.read(reader);
+			return (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle)
+				|| element.mainChat.read(reader).status.read(reader) !== SessionStatus.Completed
 				|| !getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat)
 				|| element.isArchived.read(reader)
 				|| !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
@@ -1860,11 +1875,16 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 
 			// The status icon widget snaps on row recycling and cross-fades real state changes.
 			template.statusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
-			const inline = !!this.rowConfig.nestedStatus?.enabled.read(reader) && !isTitleOnlySession(element, reader, this.rowConfig);
+			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
 			if (inline) {
-				template.inlineStatusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
+				const aggregate = compactParentStatus.read(reader);
+				if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) {
+					renderNestedCategoryIcon(template.inlineStatusIcon, aggregate, element.resource);
+				} else {
+					template.inlineStatusIcon.setStatus(sessionStatus, isRead, isArchived, completedStateIcon, element.resource);
+				}
 				if (this.rowConfig.compact()) {
 					template.inlineStatusContainer.classList.add('session-status-edge');
 					template.titleRow.appendChild(template.inlineStatusContainer);
@@ -2553,16 +2573,18 @@ function couldShowSessionHeaderStatus(sessions: readonly ISession[], reader: IRe
 	});
 }
 
-function renderNestedCategoryIcon(icon: SessionStatusIcon, category: NestedStatusCategory): void {
+function renderNestedCategoryIcon(icon: SessionStatusIcon, category: NestedStatusCategory, resource?: URI): void {
 	icon.setStatus(
 		category === NestedStatusCategory.NeedsInput ? SessionStatus.NeedsInput : category === NestedStatusCategory.Failed ? SessionStatus.Error : category === NestedStatusCategory.Working ? SessionStatus.InProgress : SessionStatus.Completed,
 		category !== NestedStatusCategory.Unread,
 		false,
 		category === NestedStatusCategory.PullRequestAttention ? { ...Codicon.circleFilled, color: themeColorFromId('list.warningForeground') } : undefined,
+		resource,
 	);
 }
 
-function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: readonly ISession[], icon: ThemeIcon | undefined, showUnreadInCollapsedSections: IObservable<boolean>, sessionsWithFailingCI: IObservable<ReadonlySet<string>>, statusTrigger: ISessionHeaderStatusTrigger, instantiationService: IInstantiationService, iconOverride?: IObservable<ThemeIcon | undefined>, color = icon?.color?.id, nestedStatus?: ISessionNestedStatusConfig): void {
+function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: readonly ISession[], icon: ThemeIcon | undefined, showUnreadInCollapsedSections: IObservable<boolean>, sessionsWithFailingCI: IObservable<ReadonlySet<string>>, statusTrigger: ISessionHeaderStatusTrigger, instantiationService: IInstantiationService, iconOverride?: IObservable<ThemeIcon | undefined>, color = icon?.color?.id, rowConfig?: ISessionRowConfig): void {
+	const nestedStatus = rowConfig?.nestedStatus;
 	const headerColor = color ? template.elementDisposables.add(instantiationService.createInstance(SessionHeaderLabelColor, template, color)) : undefined;
 	template.elementDisposables.add(autorun(reader => {
 		if (statusTrigger.pending.read(reader) && (template.collapsed.read(reader) || statusTrigger.includeExpanded.read(reader))) {
@@ -2584,15 +2606,24 @@ function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: rea
 			: undefined;
 		const nestedCategory = aggregate === NestedStatusCategory.Idle ? undefined : aggregate;
 		const status = nestedEnabled ? undefined : headerStatus.read(reader);
-		const hasStatus = nestedCategory !== undefined || status !== undefined;
+		const trailingStatus = nestedCategory !== undefined && rowConfig?.compact()
+			? DOM.append(template.container, $('span.session-inline-status.session-status-edge.visible', { 'aria-hidden': 'true' }))
+			: undefined;
+		if (trailingStatus) {
+			reader.store.add(toDisposable(() => trailingStatus.remove()));
+		}
+		const leadingStatus = (nestedCategory !== undefined && !trailingStatus) || status !== undefined;
 		const renderedIcon = iconOverride?.read(reader) ?? icon;
 		DOM.clearNode(template.icon);
 		template.icon.className = 'session-section-icon';
 		const iconColor = headerColor?.iconColor.read(reader);
-		template.icon.style.color = !hasStatus && renderedIcon && (iconColor || renderedIcon.color) ? iconColor ?? asCssVariable(renderedIcon.color!.id) : '';
-		template.icon.style.display = hasStatus || renderedIcon ? '' : 'none';
+		template.icon.style.color = !leadingStatus && renderedIcon && (iconColor || renderedIcon.color) ? iconColor ?? asCssVariable(renderedIcon.color!.id) : '';
+		template.icon.style.display = leadingStatus || renderedIcon ? '' : 'none';
+		if (!leadingStatus && renderedIcon) {
+			template.icon.classList.add(...ThemeIcon.asClassNameArray(renderedIcon));
+		}
 		if (nestedCategory !== undefined) {
-			renderNestedCategoryIcon(reader.store.add(instantiationService.createInstance(SessionStatusIcon, template.icon)), nestedCategory);
+			renderNestedCategoryIcon(reader.store.add(instantiationService.createInstance(SessionStatusIcon, trailingStatus ?? template.icon)), nestedCategory);
 		} else if (status !== undefined) {
 			const statusIcon = reader.store.add(instantiationService.createInstance(SessionStatusIcon, template.icon));
 			statusIcon.setStatus(
@@ -2601,8 +2632,6 @@ function renderSessionHeaderIcon(template: ISessionHeaderTemplate, sessions: rea
 				false,
 				status === SessionHeaderStatus.FailingCI ? { ...Codicon.circleFilled, color: themeColorFromId('list.warningForeground') } : undefined,
 			);
-		} else if (renderedIcon) {
-			template.icon.classList.add(...ThemeIcon.asClassNameArray(renderedIcon));
 		}
 	}));
 }
@@ -3089,7 +3118,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				this.instantiationService,
 				undefined,
 				element.workspace.color,
-				this.rowConfig?.nestedStatus,
+				this.rowConfig,
 			);
 		} else if (!element.pinnedCanvas) {
 			const defaultIcon = getSessionSectionIcon(element.id);
@@ -3108,7 +3137,7 @@ export class SessionSectionRenderer implements ITreeRenderer<SessionListItem, Fu
 				this.instantiationService,
 				element.id === CUSTOMIZATIONS_SECTION_ID ? this.customizationsIcon : undefined,
 				icon?.color?.id,
-				!shortcut && element.id !== 'archived' && element.id !== CANVASES_SECTION_ID ? this.rowConfig?.nestedStatus : undefined,
+				!shortcut && element.id !== 'archived' && element.id !== CANVASES_SECTION_ID ? this.rowConfig : undefined,
 			);
 		}
 
@@ -3366,7 +3395,7 @@ export class SessionGroupRenderer implements ITreeRenderer<SessionListItem, Fuzz
 		template.description.classList.toggle('visible', isComparison);
 		this.updateChevron(template, node.collapsible, node.collapsed);
 		// A group's color is a theme color or, as the Workspace editor picks it, a custom one
-		renderSessionHeaderIcon(template, element.subtreeSessions, groupIcon, this.showUnreadInCollapsedSections, this.sessionsWithFailingCI, this.headerStatusTrigger, this.instantiationService, undefined, isComparison ? undefined : element.group.color, isComparison ? undefined : this.rowConfig?.nestedStatus);
+		renderSessionHeaderIcon(template, element.subtreeSessions, groupIcon, this.showUnreadInCollapsedSections, this.sessionsWithFailingCI, this.headerStatusTrigger, this.instantiationService, undefined, isComparison ? undefined : element.group.color, isComparison ? undefined : this.rowConfig);
 		if (!isComparison) {
 			registerNestedHeaderHover(template, element, element.subtreeSessions, this.rowConfig, this.instantiationService, this.hoverService);
 		}
@@ -3777,8 +3806,10 @@ export class SessionsAccessibilityProvider {
 			const nestedStatus = this.rowConfig.nestedStatus;
 			const nestedEnabled = !!nestedStatus?.enabled.read(reader);
 			const status = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed);
-			if (nestedEnabled && !element.isArchived.read(reader) && status !== SessionStatus.Untitled) {
-				const ownCategory = getSessionOwnStatusCategory(element, reader, nestedStatus?.mainChatFailingCI.read(reader));
+			const ownCategory = nestedEnabled && !element.isArchived.read(reader) && status !== SessionStatus.Untitled
+				? getSessionOwnStatusCategory(element, reader, nestedStatus?.mainChatFailingCI.read(reader))
+				: undefined;
+			if (ownCategory !== undefined) {
 				if (ownCategory !== NestedStatusCategory.Idle) {
 					label = localize('sessionItemOwnStatusAria', "{0}, {1}", label, getNestedStatusCategoryName(ownCategory));
 				}
@@ -3788,8 +3819,14 @@ export class SessionsAccessibilityProvider {
 			if (nestedEnabled && nestedStatus) {
 				nestedStatus.ackVersion.read(reader);
 				const summary = getNestedStatusSummary(nestedStatus.eligibleChats(element, reader), reader, nestedStatus.isAcknowledged);
-				if (!isTitleOnlySession(element, reader, this.rowConfig) && nestedStatus.isCollapsed(element, reader) && !element.isArchived.read(reader) && summary.top) {
+				const showsSummary = !isTitleOnlySession(element, reader, this.rowConfig) && nestedStatus.isCollapsed(element, reader) && !element.isArchived.read(reader) && summary.top !== undefined;
+				if (showsSummary) {
 					label = localize('sessionItemNestedUpdatesAria', "{0}, new nested updates: {1}", label, summary.unacknowledged.map(item => getNestedStatusLabel(item.category, item.count)).join(', '));
+				}
+				const aggregate = getCompactParentStatus(element, reader, this.rowConfig);
+				if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle && aggregate !== ownCategory
+					&& !(showsSummary && summary.unacknowledged.some(item => item.category === aggregate))) {
+					label = localize('sessionItemAggregateStatusAria', "{0}, including nested sessions: {1}", label, getNestedStatusCategoryName(aggregate));
 				}
 				if (summary.total) {
 					label = summary.total === 1

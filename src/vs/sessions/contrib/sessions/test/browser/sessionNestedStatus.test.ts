@@ -368,7 +368,7 @@ suite('Nested session status', () => {
 		peer.isArchived.set(true, undefined);
 		const excludedPeer = { ...attention(), blocked: blocked.failingCISessions.get().includes(session) };
 		list.setItemCollapsed({ group: group.id }, true);
-		const hasWarningIcon = () => !!list.getItemRow({ group: group.id })?.querySelector('.session-section-icon .codicon-circle-filled');
+		const hasWarningIcon = () => !!list.getItemRow({ group: group.id })?.querySelector('.session-status-edge .codicon-circle-filled');
 		const excludedIcon = hasWarningIcon();
 		peer.isArchived.set(false, undefined);
 		const restoredIcon = hasWarningIcon();

@@ -352,8 +352,7 @@
 	}
 
 	/* Suppressed while selected so the selection highlight is not overpainted. */
-	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered):has(.session-item.needs-input),
-	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered) .session-chat-item.needs-input {
+	.monaco-list-row:not(.selected):not(.focused):not(:hover, .hovered):has(.session-item.needs-input, .session-chat-item.needs-input) {
 		background-color: color-mix(in srgb, var(--vscode-agentSessionNeedsInput-foreground) 8%, transparent);
 
 		:is(.hc-black, .hc-light) & {
@@ -412,6 +411,8 @@
 		visibility: hidden;
 	}
 
+	.monaco-list-row.selected .session-chat-item,
+	.monaco-list-row.selected .session-chat-folder-row,
 	.monaco-list-row.selected .session-details-row,
 	.monaco-list-row.selected .session-search-hint-title {
 		color: unset;
@@ -447,9 +448,14 @@
 		color: var(--vscode-list-activeSelectionForeground) !important;
 	}
 
-	.monaco-list:not(:focus) .monaco-list-row.selected .session-details-row,
+	.monaco-list:not(:focus) .monaco-list-row.selected .session-item:not(.needs-input) .session-details-row,
+	.monaco-list:not(:focus) .monaco-list-row.selected .session-chat-item:not(.needs-input) .session-chat-folder-row,
 	.monaco-list:not(:focus) .monaco-list-row.selected .session-search-hint-title {
 		color: var(--vscode-descriptionForeground);
+	}
+
+	.monaco-list-row:not(.selected) .needs-input :is(.session-details-row, .session-chat-folder-row) {
+		color: var(--vscode-foreground);
 	}
 
 	.monaco-list-row .session-title-toolbar {
@@ -961,7 +967,8 @@
 			pushes the content out of the clipped row. */
 		line-height: 18px;
 		border: var(--vscode-strokeThickness) solid var(--vscode-charts-orange);
-		border-radius: var(--vscode-cornerRadius-large);
+		/* A control-sized box inset from its row, so it takes the row's radius rather than a larger card radius. */
+		border-radius: var(--vscode-cornerRadius-small);
 		background-color: color-mix(in srgb, var(--vscode-charts-orange) 6%, var(--vscode-editor-background));
 		color: var(--vscode-editor-foreground);
 		align-items: center;
@@ -1075,12 +1082,31 @@
 	padding-left: 0;
 }
 
-.monaco-list-row[aria-expanded] .session-item.nested-status-inline .session-main {
-	padding-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+.monaco-list-row[aria-expanded] .session-item.nested-status-inline .session-main,
+.sessions-list-control.indent-items .session-item.nested-status-inline .session-main,
+.session-chat-item.nested-status-inline :is(.session-chat-title-row, .session-chat-folder-row) {
+	margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
 }
 
-.session-chat-item.nested-status-inline .session-chat-folder-row {
-	margin-left: 0;
+.session-chat-item.nested-status-inline::after {
+	width: calc(var(--vscode-spacing-size120) + var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+}
+
+.sessions-list-control.compact.nested-status-enabled .monaco-list-row :is(.session-section, .session-item, .session-chat-item) {
+	padding-inline-end: var(--vscode-spacing-size60);
+}
+
+.sessions-list-control.nested-status-enabled .monaco-list-row[aria-expanded] {
+	:is(.session-chat-twistie, .session-comparison-twistie, .session-comparison-attempt-twistie).collapsible {
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	/* Title-only rows still have a leading status icon beside the disclosure. */
+	.session-item:not(.nested-status-inline) > .session-icon {
+		margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+		visibility: visible;
+	}
 }
 
 .session-inline-status {
@@ -1105,6 +1131,10 @@
 .session-status-edge {
 	order: 10;
 	margin-left: var(--vscode-spacing-size40);
+}
+
+.session-section > .session-status-edge {
+	margin-inline-start: auto;
 }
 
 .session-nested-summary-row {
@@ -1258,7 +1288,8 @@
 	padding: 4px 4px 4px 6px;
 	box-sizing: border-box;
 	border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, transparent));
-	border-radius: var(--vscode-cornerRadius-large);
+	/* Matches the CI box above. */
+	border-radius: var(--vscode-cornerRadius-small);
 	background-color: var(--vscode-editor-background);
 	color: var(--vscode-editor-foreground);
 	align-items: center;
@@ -1812,6 +1843,10 @@
 .monaco-list-row.focused .session-section .session-section-toolbar,
 .monaco-list-row .session-section.dropdown-active .session-section-toolbar {
 	display: block;
+
+	&:not(.has-no-actions) + .session-status-edge {
+		margin-inline-start: var(--vscode-spacing-size40);
+	}
 }
 
 /* Shortcut sections only show toolbar on hover, not on focus */

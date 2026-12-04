@@ -231,16 +231,18 @@ suite('Sessions - SessionsList', () => {
 			get statusConfig() { return this.nestedStatus; }
 		}
 
-		function render(compact: boolean, enabled: boolean) {
+		function render(compact: boolean, enabled: boolean, isQuickChat = false) {
 			const fixture = buildTestSession({
 				id: `nested-render-${compact}-${enabled}`,
 				title: 'Parent',
-				workspace: 'project',
+				workspace: isQuickChat ? undefined : 'project',
+				isQuickChat,
 				mainChatStatus: SessionStatus.InProgress,
 				mainChatIsRead: true,
 				chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.NeedsInput }],
 			});
 			const harness = createListHarness(disposables, [fixture.session]);
+			harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
 			harness.instantiationService.get(IStorageService).store(
 				'sessionsListControl.sessionCollapseState',
 				JSON.stringify([fixture.session.resource.toString()]),
@@ -248,6 +250,9 @@ suite('Sessions - SessionsList', () => {
 				StorageTarget.USER,
 			);
 			const container = harness.createContainer(400, 500);
+			container.style.setProperty('--vscode-spacing-size60', '6px');
+			container.style.setProperty('--vscode-spacing-size120', '12px');
+			container.style.setProperty('--vscode-spacing-size160', '16px');
 			const opened: URI[] = [];
 			const list = harness.store.add(harness.instantiationService.createInstance(NestedStatusRendererTestList, container, {
 				enableNestedStatus: enabled,
@@ -263,17 +268,54 @@ suite('Sessions - SessionsList', () => {
 		}
 
 		for (const compact of [false, true]) {
-			test(`keeps the disclosure clear of the parent title (compact: ${compact})`, () => {
+			test(`keeps the disclosure visible at rest and clear of the parent title (compact: ${compact})`, () => {
 				const { row } = render(compact, true);
-				for (const size of [6, 12, 16]) {
-					row.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
-				}
-				row.classList.add('hovered');
 				const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
 				const title = row.querySelector<HTMLElement>('.session-title')!;
-				assert.ok(twistie.offsetWidth > 0 && title.getBoundingClientRect().left > twistie.getBoundingClientRect().right);
+				const state = () => ({
+					visible: mainWindow.getComputedStyle(twistie).opacity === '1' && twistie.offsetWidth > 0,
+					clickable: mainWindow.getComputedStyle(twistie).pointerEvents === 'auto',
+					clearOfTitle: title.getBoundingClientRect().left > twistie.getBoundingClientRect().right,
+				});
+				const collapsed = state();
+				clickRow(twistie);
+				assert.deepStrictEqual([collapsed, state()], Array(2).fill({ visible: true, clickable: true, clearOfTitle: true }));
+			});
+
+			test(`indents session titles below the workspace and chats below their parent (compact: ${compact})`, () => {
+				const parent = buildTestSession({ id: 'parent', title: 'Parent', workspace: 'project', chats: [{ id: 'peer', title: 'Peer' }] });
+				const sibling = buildTestSession({ id: 'sibling', title: 'Sibling', workspace: 'project' });
+				const harness = createListHarness(disposables, [parent.session, sibling.session]);
+				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, true);
+				const container = harness.createContainer(400, 500);
+				for (const size of [2, 6, 8, 10, 12, 16, 36]) {
+					container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+				}
+				const list = harness.store.add(harness.instantiationService.createInstance(NestedStatusRendererTestList, container, {
+					enableNestedStatus: true,
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					compact: () => compact,
+					onSessionOpen: () => { },
+				}));
+				list.layout(500, 400);
+				const left = (label: string) => [...container.querySelectorAll('.session-section-label, .session-title, .session-chat-title')]
+					.find(element => element.textContent === label)!.getBoundingClientRect().left;
+				assert.deepStrictEqual({
+					belowWorkspace: left('Sibling') > left('project'),
+					siblingsAligned: left('Sibling') === left('Parent'),
+					belowParent: left('Peer') - left('Parent') >= 16,
+				}, { belowWorkspace: true, siblingsAligned: true, belowParent: true });
 			});
 		}
+
+		test('the default quick-chat disclosure does not cover its leading status', () => {
+			const { row } = render(false, true, true);
+			const twistie = row.querySelector<HTMLElement>('.session-chat-twistie.collapsible')!;
+			const icon = row.querySelector<HTMLElement>('.session-icon')!;
+			row.classList.add('hovered');
+			assert.ok(mainWindow.getComputedStyle(icon).visibility === 'visible' && icon.getBoundingClientRect().left > twistie.getBoundingClientRect().right);
+		});
 
 		test('default summary keeps own status and expands without opening the row', () => {
 			const { fixture, list, row, opened } = render(false, true);
@@ -299,6 +341,49 @@ suite('Sessions - SessionsList', () => {
 				disabledInline: !!disabled.row.querySelector('.nested-status-inline'),
 			}, { summary: true, edge: true, heightDifference: 32, disabledSummary: false, disabledInline: false });
 		});
+
+		for (const quick of [false, true]) {
+			test(`compact collapsed parent shows the highest live status at the right, independently of acknowledgment (quick chat: ${quick})`, () => {
+				const { fixture, list } = render(true, true, quick);
+				const getRow = () => list.getItemRow({ session: fixture.session.resource })!;
+				const getGlyph = () => getRow().querySelector('.session-title-row .session-status-edge.visible')?.lastElementChild;
+				const peer = fixture.chats.get('peer')!;
+				const row = getRow();
+				const edge = row.querySelector<HTMLElement>('.session-title-row .session-status-edge')!;
+				const titleRow = row.querySelector<HTMLElement>('.session-title-row')!;
+				const chevron = row.querySelector<HTMLElement>('.monaco-tl-twistie.collapsible')!;
+				const edgeAtRight = () => edge.getBoundingClientRect().width > 0 && edge.getBoundingClientRect().right === titleRow.getBoundingClientRect().right;
+				const atRest = edgeAtRight();
+				row.classList.add('hovered');
+				const withActions = edgeAtRight();
+				row.classList.remove('hovered');
+				assert.deepStrictEqual({
+					chevronVisible: mainWindow.getComputedStyle(chevron).opacity === '1' && chevron.getBoundingClientRect().width > 0,
+					titleAfterChevron: titleRow.getBoundingClientRect().left >= chevron.getBoundingClientRect().right,
+					atRest, withActions,
+				}, { chevronVisible: true, titleAfterChevron: true, atRest: true, withActions: true });
+
+				const initial = getGlyph()?.className;
+				fixture.mainChat.status.set(SessionStatus.Error, undefined);
+				peer.status.set(SessionStatus.InProgress, undefined);
+				const parentWins = getGlyph()?.className;
+				peer.status.set(SessionStatus.NeedsInput, undefined);
+				clickRow(chevron);
+				const expanded = getGlyph()?.className;
+				clickRow(getRow().querySelector<HTMLElement>('.monaco-tl-twistie')!);
+				const recollapsed = getGlyph()?.className;
+				const announcesUnresolvedChild = getRow().getAttribute('aria-label')?.includes('Failed, including nested sessions: Needs input');
+				fixture.mainChat.status.set(SessionStatus.Completed, undefined);
+				peer.status.set(SessionStatus.InProgress, undefined);
+				const workingOnly = getGlyph()?.matches('.monaco-pixel-spinner, .codicon-session-in-progress');
+				peer.isRead.set(true, undefined);
+				peer.status.set(SessionStatus.Completed, undefined);
+				assert.deepStrictEqual({ initial, parentWins, expanded, recollapsed, announcesUnresolvedChild, workingOnly, quiet: getGlyph() }, {
+					initial: 'codicon codicon-report-question', parentWins: 'codicon codicon-error', expanded: 'codicon codicon-error',
+					recollapsed: 'codicon codicon-report-question', announcesUnresolvedChild: true, workingOnly: true, quiet: undefined,
+				});
+			});
+		}
 
 		test('default details preserve a completed pull request glyph while suppressing the ordinary read dot', () => {
 			const renderStatus = (withPullRequest: boolean) => {
@@ -401,8 +486,9 @@ suite('Sessions - SessionsList', () => {
 					chats: [{ id: 'peer', title: 'Peer', status: index === 0 ? SessionStatus.Error : SessionStatus.Completed, isRead: true }],
 				}));
 				const group: ISessionGroup = { id: 'nested-header', name: 'Nested group', createdAt: 1 };
+				const subgroup: ISessionGroup = { id: 'subgroup', name: 'Subgroup', parentId: group.id, createdAt: 2 };
 				const harness = createListHarness(disposables, fixtures.map(fixture => fixture.session), grouped ? {
-					groups: [group], memberships: new Map(fixtures.map(fixture => [fixture.session.sessionId, group.id])),
+					groups: [group, subgroup], memberships: new Map(fixtures.map((fixture, index) => [fixture.session.sessionId, index === 0 ? subgroup.id : group.id])),
 				} : {});
 				(harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, true);
 				const factories = new Map<HTMLElement, () => IDelayedHoverOptions>();
@@ -437,7 +523,9 @@ suite('Sessions - SessionsList', () => {
 						counts: [...content.querySelectorAll('.nested-status-hover-count .session-summary-hover-text')].map(row => row.textContent),
 						aria: header.closest('.monaco-list-row')?.getAttribute('aria-label'),
 						closed: hideHover.called,
-					}, { counts: ['1 failed'], aria: `${grouped ? group.name : 'project'}, 7, Needs input`, closed: false });
+						leadingStatus: header.querySelector('.session-section-icon')?.childElementCount === 1,
+						trailingStatus: header.querySelector('.session-status-edge'),
+					}, { counts: ['1 failed'], aria: `${grouped ? group.name : 'project'}, 7, Needs input`, closed: false, leadingStatus: true, trailingStatus: null });
 					hover.onDidHide?.();
 					list.setHeaderCollapsed(grouped ? `group:${group.id}` : 'workspace:project', false);
 					assert.strictEqual(header.closest('.monaco-list-row')?.getAttribute('aria-label'), `${grouped ? group.name : 'project'}, 7, Needs input`);
@@ -451,18 +539,24 @@ suite('Sessions - SessionsList', () => {
 				more.click();
 				const captured = reveal.firstCall.args;
 				reveal.restore();
+				const edge = header.querySelector<HTMLElement>('.session-status-edge');
+				assert.ok(edge);
 				assert.deepStrictEqual({
 					aria: header.closest('.monaco-list-row')?.getAttribute('aria-label'),
-					statusIcon: !!header.querySelector('.session-section-icon .codicon'),
+					leadingIcon: header.querySelector('.session-section-icon')?.classList.contains('codicon'),
+					trailingError: !!edge.querySelector('.codicon-error'),
+					statusAfterLabel: edge.getBoundingClientRect().left >= header.querySelector('.session-section-label')!.getBoundingClientRect().right,
 					previews: content.querySelectorAll('button.nested-status-hover-action[aria-label]').length,
 					more: more.textContent,
 					target: captured[0],
 					member: fixtures.some(fixture => fixture.session.resource.toString() === captured[1].toString()),
 				}, {
 					aria: `${grouped ? group.name : 'project'}, 7, Failed`,
-					statusIcon: true, previews: 5, more: '2 more', target: grouped ? 'group:nested-header' : 'section:workspace:project', member: true,
+					leadingIcon: true, trailingError: true, statusAfterLabel: true, previews: 5, more: '2 more', target: grouped ? 'group:nested-header' : 'section:workspace:project', member: true,
 				});
 				hover.onDidHide?.();
+				list.setHeaderCollapsed(grouped ? `group:${group.id}` : 'workspace:project', false);
+				assert.strictEqual(header.querySelector('.session-status-edge'), null);
 			});
 		}
 
@@ -17445,22 +17539,23 @@ suite('Sessions - SessionsList', () => {
 			const container = renderSessionChats(session, undefined, true);
 			container.style.setProperty('--vscode-list-warningForeground', 'rgb(0, 0, 255)');
 			container.style.setProperty('--vscode-agentSessionNeedsInput-foreground', 'rgb(255, 0, 0)');
+			container.style.setProperty('--vscode-foreground', 'rgb(200, 200, 200)');
 			const parent = container.querySelector<HTMLElement>('.session-item')!;
 			const child = container.querySelector<HTMLElement>('.session-chat-item')!;
 			assert.deepStrictEqual([parent, child].map(item => {
 				const row = item.closest<HTMLElement>('.monaco-list-row')!;
-				const background = item === parent ? row : item;
 				const icon = item.querySelector<HTMLElement>('.session-icon > .codicon, .session-chat-icon > .codicon')!;
 				return {
 					needsInput: item.classList.contains('needs-input'),
 					pulses: !!item.querySelector('.session-icon-pulse'),
 					iconAnimation: mainWindow.getComputedStyle(icon).animationName,
-					backgroundAnimation: mainWindow.getComputedStyle(background).animationName,
-					hasWarningBackground: ['color(srgb 1 0 0 / 0.08)', 'rgba(255, 0, 0, 0.08)'].includes(mainWindow.getComputedStyle(background).backgroundColor),
+					backgroundAnimation: mainWindow.getComputedStyle(row).animationName,
+					hasWarningBackground: ['color(srgb 1 0 0 / 0.08)', 'rgba(255, 0, 0, 0.08)'].includes(mainWindow.getComputedStyle(row).backgroundColor),
+					detailsColor: mainWindow.getComputedStyle(item.querySelector('.session-details-row, .session-chat-folder-row')!).color,
 				};
 			}), [
-				{ needsInput: true, pulses: false, iconAnimation: 'none', backgroundAnimation: 'none', hasWarningBackground: true },
-				{ needsInput: true, pulses: false, iconAnimation: 'none', backgroundAnimation: 'none', hasWarningBackground: true },
+				{ needsInput: true, pulses: false, iconAnimation: 'none', backgroundAnimation: 'none', hasWarningBackground: true, detailsColor: 'rgb(200, 200, 200)' },
+				{ needsInput: true, pulses: false, iconAnimation: 'none', backgroundAnimation: 'none', hasWarningBackground: true, detailsColor: 'rgb(200, 200, 200)' },
 			]);
 		});
 
@@ -17484,8 +17579,7 @@ suite('Sessions - SessionsList', () => {
 
 				assert.deepStrictEqual([parent, child].map(item => {
 					const row = item.closest<HTMLElement>('.monaco-list-row')!;
-					const background = item === parent ? row : item;
-					const style = mainWindow.getComputedStyle(background);
+					const style = mainWindow.getComputedStyle(row);
 					const indicator = item.querySelector<HTMLElement>('.session-attention-indicator')!;
 					const indicatorStyle = mainWindow.getComputedStyle(indicator);
 					const initial = {

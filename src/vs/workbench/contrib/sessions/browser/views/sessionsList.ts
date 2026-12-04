@@ -1099,7 +1099,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const showUnreadInCollapsedSections = observableConfigValue(SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, false, this.configurationService);
 		const nestedStatusEnabled = observableFromEvent(this, contextKeyService.onDidChangeContext, () => !!options.enableNestedStatus && !IsPhoneLayoutContext.getValue(contextKeyService));
 		const nestedStatusEnabledContext = SessionsListNestedStatusEnabledContext.bindTo(listContextKeyService);
-		this._register(autorun(reader => nestedStatusEnabledContext.set(nestedStatusEnabled.read(reader))));
+		this._register(autorun(reader => {
+			const enabled = nestedStatusEnabled.read(reader);
+			nestedStatusEnabledContext.set(enabled);
+			this.listContainer.classList.toggle('nested-status-enabled', enabled);
+		}));
 		const blockedSessions = derived(this, reader => showUnreadInCollapsedSections.read(reader) || nestedStatusEnabled.read(reader)
 			? reader.store.add(instantiationService.createInstance(BlockedSessions))
 			: undefined);

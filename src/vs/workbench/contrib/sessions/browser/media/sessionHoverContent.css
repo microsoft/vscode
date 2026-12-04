@@ -17,8 +17,8 @@
 	color: var(--vscode-descriptionForeground);
 }
 
-/* Like menu items, previews are flush 24px rows whose rounded highlight is
-inset 4px from the hover edges; content keeps the 12px section inset. */
+/* Previews are flush 24px rows whose highlight is inset 4px inside the hover's
+border; content keeps the 12px section inset. */
 .session-summary-hover-section.nested-status-hover-previews {
 	gap: 0;
 	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size40) var(--vscode-spacing-size40);
@@ -42,7 +42,8 @@ inset 4px from the hover edges; content keeps the 12px section inset. */
 	align-items: center;
 	min-height: 24px;
 	padding: 0 var(--vscode-spacing-size80);
-	border-radius: var(--vscode-cornerRadius-medium);
+	/* Concentric with the hover's corner: its radius minus the border and the 4px inset. */
+	border-radius: max(0px, calc(var(--vscode-cornerRadius-large) - var(--vscode-strokeThickness) - var(--vscode-spacing-size40)));
 }
 
 .session-summary-hover .nested-status-hover-action:is(:hover, :focus-visible) {
