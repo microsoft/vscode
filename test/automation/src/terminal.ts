@@ -32,7 +32,7 @@ export enum Selector {
 }
 
 /**
- * Terminal commands that accept a value in a quick input.
+ * Terminal commands that accept a value in an interactive picker.
  */
 export enum TerminalCommandIdWithValue {
 	Rename = 'workbench.action.terminal.rename',
@@ -108,26 +108,16 @@ export class Terminal {
 		}
 	}
 
-	async runCommandWithValue(commandId: TerminalCommandIdWithValue, value?: string, altKey?: boolean): Promise<void> {
-		if (commandId === TerminalCommandIdWithValue.ChangeColor || commandId === TerminalCommandIdWithValue.ChangeIcon) {
-			// The command opens the Color or Icon panel on its own
-			await this.quickaccess.runCommand(commandId);
-			const property = commandId === TerminalCommandIdWithValue.ChangeColor ? 'color' : 'icon';
-			const panel = `.appearance-panel.appearance-${property}-panel`;
-			await this.code.waitForElement(panel);
-			if (!value) {
-				const reset = `${panel} .appearance-footer button.appearance-menu-row`;
-				const element = await this.code.waitForElement(reset);
-				if (!element.className.includes('disabled')) {
-					await this.code.waitAndClick(reset);
-				}
-			} else if (property === 'color') {
-				const label = value.replace(/^terminal\.ansi/, '').replace(/^Bright(?=[A-Z])/, 'Bright ');
-				await this.code.waitAndClick(`${panel} .appearance-swatches .appearance-swatch[aria-label=${JSON.stringify(label)}]`);
-			} else {
-				await this.code.waitForSetValue(`${panel} input[aria-label="Search icons"]`, value);
-				await this.code.waitAndClick(`${panel} [role="option"][aria-label=${JSON.stringify(value)}]`);
+	async runCommandWithValue(commandId: TerminalCommandIdWithValue, value?: string, options?: { altKey?: boolean; useAppearanceCustomization?: boolean }): Promise<void> {
+		if (options?.useAppearanceCustomization) {
+			if (commandId !== TerminalCommandIdWithValue.ChangeColor || !value) {
+				throw new Error('Appearance customization automation only supports choosing a preset color');
 			}
+			// The command opens the Appearance panel on its own: the combined panel by default, or the Color panel in the separate layout
+			await this.quickaccess.runCommand(commandId);
+			const panel = '.appearance-panel:is(.appearance-combined-panel, .appearance-color-panel)';
+			// Presets are named by their accessible label, for example "Cyan" for the bright cyan preset
+			await this.code.waitAndClick(`${panel} .appearance-swatches .appearance-swatch[aria-label=${JSON.stringify(value)}]`);
 			// Choosing keeps the panel open; Escape closes it
 			if (await this.code.waitForElement(panel, element => !!element, 10).then(() => true, () => false)) {
 				await this.code.dispatchKeybinding('escape', async () => { });
@@ -152,7 +142,7 @@ export class Terminal {
 			});
 		}
 		await this.code.wait(100);
-		await this.code.dispatchKeybinding(altKey ? 'Alt+Enter' : 'enter', async () => {
+		await this.code.dispatchKeybinding(options?.altKey ? 'Alt+Enter' : 'enter', async () => {
 			// TODO https://github.com/microsoft/vscode/issues/242535
 			await wait(100);
 		});

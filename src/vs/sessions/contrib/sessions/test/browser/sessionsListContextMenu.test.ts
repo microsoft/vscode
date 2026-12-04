@@ -1049,7 +1049,10 @@ suite('Sessions list context menus', () => {
 
 	for (const os of [OperatingSystem.Windows, OperatingSystem.Macintosh, OperatingSystem.Linux]) {
 		test(`group shortcuts preserve other scopes and the window New Session command (${os})`, () => {
-			disposables.add(registerAction2(NewChatInSessionsWindowAction));
+			// Registered here unless another suite of the run has
+			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
+				disposables.add(registerAction2(NewChatInSessionsWindowAction));
+			}
 			const resolver = new KeybindingResolver(groupShortcutDefaults(os), [], () => { });
 			const resolveAll = (appearanceEnabled: boolean) => {
 				const context = disposables.add(new ContextKeyService(new TestConfigurationService({ [AppearanceCustomizationSettings.ENABLED]: appearanceEnabled })));
