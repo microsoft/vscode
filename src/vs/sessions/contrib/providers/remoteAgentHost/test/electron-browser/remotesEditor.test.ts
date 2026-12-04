@@ -370,11 +370,13 @@ suite('RemotesEditor', () => {
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			container.style.width = '420px';
-			editor.layout(new dom.Dimension(420, 600));
 			const section = container.querySelector<HTMLElement>('.remotes-this-computer')!;
+			// Widen glyphs so the state wraps regardless of each platform's font metrics.
+			section.style.letterSpacing = '3px';
+			editor.layout(new dom.Dimension(420, 600));
 			const github = option(container, 'githubEnvironment');
 			const state = github.querySelector<HTMLElement>('.remotes-this-computer-option-state')!;
-			const stateWraps = state.getBoundingClientRect().top >= github.querySelector('.remotes-this-computer-option-preview')!.getBoundingClientRect().bottom;
+			const stateWraps = state.getBoundingClientRect().top >= github.querySelector('.codicon')!.getBoundingClientRect().bottom;
 			const heights = [section.offsetHeight];
 			github.click();
 			await timeout(0);
