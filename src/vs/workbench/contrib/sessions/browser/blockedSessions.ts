@@ -57,6 +57,9 @@ export class BlockedSessions extends Disposable {
 	/** Sessions with eligible CI failures, including sessions that also need input. */
 	readonly failingCISessions: IObservable<readonly ISession[]>;
 
+	/** Sessions with eligible CI failures, including sessions that are still working. */
+	readonly failingCISessionsIncludingWorking: IObservable<readonly ISession[]>;
+
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
 		@IGitHubService private readonly _gitHubService: IGitHubService,
@@ -106,6 +109,8 @@ export class BlockedSessions extends Disposable {
 
 		this.failingCISessions = derived(this, reader => this._allSessions.read(reader)
 			.filter(session => this._getFailingCISession(reader, session) !== undefined));
+		this.failingCISessionsIncludingWorking = derived(this, reader => this._allSessions.read(reader)
+			.filter(session => this._getFailingCISession(reader, session, true) !== undefined));
 	}
 
 	private _getBlockedSession(reader: IReaderWithStore, session: ISession): IBlockedSession | undefined {
@@ -125,8 +130,8 @@ export class BlockedSessions extends Disposable {
 		return this._getFailingCISession(reader, session);
 	}
 
-	private _getFailingCISession(reader: IReaderWithStore, session: ISession): IBlockedSession | undefined {
-		if (session.isArchived.read(reader) || session.status.read(reader) === SessionStatus.InProgress) {
+	private _getFailingCISession(reader: IReaderWithStore, session: ISession, includeWorking = false): IBlockedSession | undefined {
+		if (session.isArchived.read(reader) || (!includeWorking && session.status.read(reader) === SessionStatus.InProgress)) {
 			return undefined;
 		}
 

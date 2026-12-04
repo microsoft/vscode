@@ -203,9 +203,9 @@ Row renderers use tree-supported row classes and APIs rather than traversing tre
 
 Session facades may expose catalog-backed peer-chat identities, titles, interactivity, and status before detailed chat state is loaded. Rendering a virtualized peer-chat row requests provider-neutral chat hydration through `ISessionsManagementService`; collapsed and offscreen sessions therefore do not require eager per-session state loading.
 
-A collapsed session row uses the provider's aggregate status without inspecting individual chat statuses. When expanded, the parent row represents the main chat and visible side chats, while peer rows represent their own chats.
+In the Agents-window tree, a session row represents its main chat's own status. A collapsed parent summarizes eligible nested updates; the list acknowledges them in non-persisted state on a direct user expansion or collapse, and a chat entering a summarized category can surface again. Collapsed group aggregates use the same status priority. The editor-window tree and flat lists retain their existing aggregate presentation.
 
-While side chats show in the main window's side pane (`ISideChatPlacementService.inSidePane`), the list does not list them below their sessions, as their own rows or in the Done section. The provider's aggregate status and read state of a collapsed session row still include them.
+While side chats show in the main window's side pane (`ISideChatPlacementService.inSidePane`), the list does not list or summarize them below their sessions, as their own rows or in the Done section. Other list presentations continue to use the provider's aggregate status and read state.
 
 ## Persistence
 
