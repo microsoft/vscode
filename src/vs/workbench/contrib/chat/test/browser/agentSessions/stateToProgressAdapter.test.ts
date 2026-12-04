@@ -1426,7 +1426,7 @@ suite('stateToProgressAdapter', () => {
 			});
 		});
 
-		test('restores an ask_user the assistant answered as one entry, from the host\'s own turn or from the runtime\'s history', () => {
+		test('restores an ask_user the assistant answered as one entry, from the host\'s own turn', () => {
 			const call = createCompletedToolCall({ toolName: 'ask_user', pastTenseMessage: 'Answered by your assistant: greetings.py' });
 			const hostTurn = createTurn({
 				id: 'host-turn',
@@ -1443,10 +1443,7 @@ suite('stateToProgressAdapter', () => {
 					},
 				],
 			});
-			// The runtime's history keeps the call alone: the question's request and completion are not persisted.
-			const historyTurn = createTurn({ id: 'history-turn', responseParts: [{ kind: ResponsePartKind.ToolCall, toolCall: withAnsweredByNextActionPrediction(call) }] });
-
-			const history = turnsToHistory(URI.file('/'), [hostTurn, historyTurn], 'p');
+			const history = turnsToHistory(URI.file('/'), [hostTurn], 'p');
 			const shown = (item: typeof history[number]) => (item.type === 'response' ? item.parts : []).flatMap((part): Record<string, unknown>[] => {
 				if (part.kind === 'toolInvocationSerialized') {
 					return part.presentation === ToolInvocationPresentation.Hidden || part.presentation === ToolInvocationPresentation.HiddenAfterComplete ? [] : [{ kind: part.kind, label: part.pastTenseMessage }];
@@ -1454,10 +1451,7 @@ suite('stateToProgressAdapter', () => {
 				return part.kind === 'questionCarousel' ? [{ kind: part.kind, answeredByAssistant: part.answeredByAssistant, data: part.data }] : [{ kind: part.kind }];
 			});
 
-			assert.deepStrictEqual({ host: shown(history[1]), history: shown(history[3]) }, {
-				host: [{ kind: 'questionCarousel', answeredByAssistant: true, data: { helper: 'greetings.py' } }],
-				history: [{ kind: 'toolInvocationSerialized', label: 'Answered by your assistant: greetings.py' }],
-			});
+			assert.deepStrictEqual(shown(history[1]), [{ kind: 'questionCarousel', answeredByAssistant: true, data: { helper: 'greetings.py' } }]);
 		});
 
 		test('generic failed tool call in history uses error text as output', () => {

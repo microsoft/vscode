@@ -38,7 +38,7 @@ import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/ot
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, MessageKind, ResponsePartKind, ToolCallStatus } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, MessageKind, ResponsePartKind } from '../../common/state/sessionState.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import type { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
@@ -708,8 +708,9 @@ class LiveHost {
 			const completed = events.filter(e => e.type === 'elicitation.completed' || e.type === 'user_input.completed');
 			const diagnostics = JSON.stringify({ requested: requested.map(e => e.data), completed: completed.map(e => e.data) }).slice(0, 4000);
 			assert.ok(requested.length > 0, `The agent asked a question: ${diagnostics}`);
-			assert.ok(requested.every(e => (e.data as { pendingAutoAnswer?: string }).pendingAutoAnswer === 'next_action_prediction'), `The runtime marked the question: ${diagnostics}`);
-			assert.ok(completed.some(e => (e.data as { answeredBy?: string }).answeredBy === 'next_action_prediction'), `NAP answered it: ${diagnostics}`);
+			// NAP's own event listed each question, by its tool call, before it was asked.
+			const promised = new Set(events.flatMap(e => e.type === 'next_action_prediction.changed' ? (e.data as { pendingAutoAnswer?: string[] }).pendingAutoAnswer ?? [] : []));
+			assert.ok(requested.every(e => promised.has((e.data as { toolCallId?: string }).toolCallId ?? '')), `The runtime said it answers the question: ${diagnostics}`);
 
 			// VS Code's autopilot didn't answer it: the host closed its question with the runtime's answer, labeled the assistant's.
 			const actions = host.signalsFor(c.chat).flatMap(s => s.kind === 'action' ? [s.action] : []);
@@ -744,19 +745,8 @@ class LiveHost {
 				toolLabels, steerTurns: steerTurns.map(m => m.text),
 			};
 			const turns = await host.agent.chats.getMessages(c.chat, c.context);
-			const history = JSON.stringify(turns);
-			assert.ok(history.includes('Answered by your assistant'), 'History labels the answer');
-			// History keeps no question part, so each answer the runtime gave is its marked ask_user call, shown once.
-			const answeredCalls = turns.flatMap(t => t.responseParts.flatMap(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolName === 'ask_user' && isAnsweredByNextActionPrediction(p.toolCall) ? [p.toolCall] : []));
-			assert.deepStrictEqual({
-				answeredCalls: answeredCalls.length,
-				labeled: answeredCalls.every(call => JSON.stringify(call.status === ToolCallStatus.Completed ? call.pastTenseMessage : '').includes('Answered by your assistant: ')),
-				questionParts: turns.some(t => t.responseParts.some(p => p.kind === ResponsePartKind.InputRequest)),
-			}, {
-				answeredCalls: completed.filter(e => (e.data as { answeredBy?: string }).answeredBy === 'next_action_prediction').length,
-				labeled: true,
-				questionParts: false,
-			}, `History: ${JSON.stringify(answeredCalls).slice(0, 2000)}`);
+			// History keeps no question part, and the runtime keeps no record of who answered: no answer reads as the user's.
+			assert.ok(!turns.some(t => t.responseParts.some(p => p.kind === ResponsePartKind.InputRequest)), 'History keeps no question part');
 			assert.deepStrictEqual(turns.filter(t => isNextActionPredictionSteerMessage(t.message._meta)).map(t => ({ text: t.message.text, origin: t.message.origin.kind })), steerTurns.map(m => ({ text: m.text, origin: m.origin.kind })), 'History restores each steer as its own turn, labeled the assistant\'s');
 			// The note itself (its closing tag), never the agent's own words about the note it read, as in its reasoning.
 			const shown = JSON.stringify(turns.map(t => ({ message: t.message.text, parts: t.responseParts.filter(p => p.kind !== ResponsePartKind.Reasoning) })));

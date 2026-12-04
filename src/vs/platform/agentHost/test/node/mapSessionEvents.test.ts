@@ -9,7 +9,6 @@ import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
-import { isAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
 import { AgentSession, subagentChatTitle } from '../../common/agent.js';
 import { getErrorResponsePart, getTurnError, FileEditKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildSubagentSessionUri, type ResponsePart, type StringOrMarkdown, type ToolCallResponsePart, type ToolResultContent } from '../../common/state/sessionState.js';
@@ -2737,11 +2736,9 @@ suite('mapSessionEvents — history replay', () => {
 		]);
 	});
 
-	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s, and an answer it gave reads as its own', async () => {
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
-			{ type: 'tool.execution_start', data: { toolCallId: 'ask', toolName: 'ask_user', arguments: { question: 'Which runner?' } } },
-			{ type: 'tool.execution_complete', data: { toolCallId: 'ask', success: true, result: { content: 'User selected: mocha' }, toolTelemetry: { properties: { answered_by: 'next_action_prediction' } } } },
 			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'next-action-prediction' } },
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
@@ -2749,45 +2746,28 @@ suite('mapSessionEvents — history replay', () => {
 		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
 
 		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
-		const parts = turns[0].responseParts;
-		const ask = parts.find(p => p.kind === ResponsePartKind.ToolCall);
-		assert.ok(ask?.kind === ResponsePartKind.ToolCall && ask.toolCall.status === ToolCallStatus.Completed);
-		assert.deepStrictEqual({ label: ask.toolCall.pastTenseMessage, marked: isAnsweredByNextActionPrediction(ask.toolCall) }, { label: 'Answered by your assistant: mocha', marked: true });
-		assert.deepStrictEqual(partKinds(parts.filter(p => p.kind === ResponsePartKind.Markdown)), []);
 		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
 			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
 			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
 		});
 	});
 
-	test('a structured question Next Action Prediction answered is one call in history, which shows the answer in its place', async () => {
+	test('an answer Next Action Prediction gave never shows its note for the model in history', async () => {
 		const note = '\n\n<system_reminder>The assistant answered this, not the user.</system_reminder>';
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
-			{ type: 'tool.execution_start', data: { toolCallId: 'ask-nap', toolName: 'ask_user', arguments: { message: 'Which helper file?', requestedSchema: { type: 'object', properties: { helper: { type: 'string', title: 'Helper filename', enum: ['greetings.py', 'salutations.py'] } } } } } },
-			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-nap', success: true, result: { content: `User responded: greetings.py${note}`, detailedContent: 'User responded:\nHelper filename: greetings.py' }, toolTelemetry: { properties: { answered_by: 'next_action_prediction' } } } },
-			{ type: 'tool.execution_start', data: { toolCallId: 'ask-user', toolName: 'ask_user', arguments: { question: 'Which runner?', choices: ['mocha', 'jest'] } } },
-			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-user', success: true, result: { content: 'User selected: jest' } } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'ask-nap', toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-nap', success: true, result: { content: `User selected: greetings.py${note}` } } },
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
 
 		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
 
-		const calls = turns[0].responseParts.flatMap(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.status === ToolCallStatus.Completed
-			? [{ id: p.toolCall.toolCallId, marked: isAnsweredByNextActionPrediction(p.toolCall), labeledTheAssistants: JSON.stringify(p.toolCall.pastTenseMessage).includes('Answered by your assistant') }]
-			: []);
-		const nap = turns[0].responseParts.find(p => p.kind === ResponsePartKind.ToolCall && p.toolCall.toolCallId === 'ask-nap');
 		assert.deepStrictEqual({
-			calls,
 			kinds: turns[0].responseParts.map(p => p.kind),
-			label: nap?.kind === ResponsePartKind.ToolCall && nap.toolCall.status === ToolCallStatus.Completed ? nap.toolCall.pastTenseMessage : undefined,
+			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
 			note: JSON.stringify(turns).includes('system_reminder'),
-		}, {
-			calls: [{ id: 'ask-nap', marked: true, labeledTheAssistants: true }, { id: 'ask-user', marked: false, labeledTheAssistants: false }],
-			kinds: [ResponsePartKind.ToolCall, ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
-			label: 'Answered by your assistant: greetings.py',
-			note: false,
-		});
+		}, { kinds: [ResponsePartKind.ToolCall, ResponsePartKind.Markdown], shown: true, note: false });
 	});
 
 	test('strips prompt scaffolding from user message content', async () => {

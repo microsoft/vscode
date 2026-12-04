@@ -51,10 +51,9 @@ export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>>
 }
 
 /**
- * On a `ChatInputRequest`'s `_meta`: the Copilot runtime's Next Action Prediction answered the question in autopilot,
- * so clients label the answer as the assistant's, never as the user's own (CLIENTS.md 4.3). The host marks the request
- * it showed in place, so the mark changes who answered it, not the question. History keeps no question (its request and
- * completion are not persisted), so there the `ask_user` call's `ToolCallState` carries the mark and shows the answer.
+ * On a `ChatInputRequest`'s `_meta`: the Copilot runtime answered the question in autopilot, as it said it would, so
+ * clients label the answer as the assistant's, never as the user's own (CLIENTS.md 4.3). The host marks the request it
+ * showed in place, so the mark changes who answered it, not the question.
  */
 export const NextActionPredictionAnsweredByMetaKey = 'copilot.answeredBy';
 

@@ -27,8 +27,7 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
-import { answeredByAssistantMessage, appliedSteerMessage, isAnsweredByNextActionPredictionTelemetry, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
-import { withAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { appliedSteerMessage, isNextActionPredictionSteer, withoutModelNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
@@ -1464,10 +1463,9 @@ function makeToolCallPart(
 		};
 	}
 	const toolOutput = d.error?.message ?? d.result?.content;
-	// An answer Next Action Prediction gave reads as the assistant's, without the note for the model (CLIENTS.md 4.3, 4.5).
-	const answeredByAssistant = info.toolName === CopilotToolName.AskUser && isAnsweredByNextActionPredictionTelemetry(d.toolTelemetry);
+	// An answer Next Action Prediction gave carries a note for the model, never shown (CLIENTS.md 4.5).
 	const resultText = getSdkToolResultText(d.result);
-	const displayOutput = d.error?.message ?? (answeredByAssistant && resultText !== undefined ? withoutModelNote(resultText) : resultText);
+	const displayOutput = d.error?.message ?? (info.toolName === CopilotToolName.AskUser && resultText !== undefined ? withoutModelNote(resultText) : resultText);
 	const content: ToolResultContent[] = [];
 	if (displayOutput !== undefined) {
 		content.push({ type: ToolResultContentType.Text, text: displayOutput });
@@ -1550,13 +1548,12 @@ function makeToolCallPart(
 		...base,
 		status: ToolCallStatus.Completed,
 		success: d.success,
-		pastTenseMessage: answeredByAssistant ? answeredByAssistantMessage(d.result?.content) : getPastTenseMessage(info.toolName, info.displayName, info.parameters, d.success, d.success ? toolOutput : undefined, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, imageGeneration, resolveAgentChat),
+		pastTenseMessage: getPastTenseMessage(info.toolName, info.displayName, info.parameters, d.success, d.success ? toolOutput : undefined, path => resolveToolDisplayPath(path, pathMapper, workingDirectory), resolveAgentName, imageGeneration, resolveAgentChat),
 		content: content.length > 0 ? content : undefined,
 		structuredContent: d.result?.structuredContent as Record<string, unknown> | undefined,
 		resultMetadata: getSdkMcpResultMeta(d.result),
 		error: getSdkToolCallError(d),
 		confirmed: ToolCallConfirmationReason.NotNeeded,
 	};
-	// History keeps no question part for the call: its mark shows the answer in the question's place.
-	return { kind: ResponsePartKind.ToolCall, toolCall: answeredByAssistant ? withAnsweredByNextActionPrediction(tc) : tc };
+	return { kind: ResponsePartKind.ToolCall, toolCall: tc };
 }

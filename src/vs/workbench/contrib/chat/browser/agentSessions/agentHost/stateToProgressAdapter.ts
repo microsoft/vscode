@@ -120,9 +120,8 @@ function shouldHideCompletedAgentHostAskUserTool(toolCall: ToolCallState): boole
 		return false;
 	}
 	if (toolCall.status === ToolCallStatus.Completed) {
-		// The question's own part shows the answer. History keeps no question part, so a call it marks as the
-		// assistant's answer shows that answer instead.
-		return toolCall.success && !isAnsweredByNextActionPrediction(toolCall);
+		// The question's own part shows the answer.
+		return toolCall.success;
 	}
 	return toolCall.status === ToolCallStatus.Cancelled && toolCall.reason === ToolCallCancellationReason.Skipped;
 }

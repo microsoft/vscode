@@ -554,6 +554,15 @@ export class CopilotSessionWrapper extends Disposable {
 		return this._onNextActionPredictionChanged ??= Event.map(this._sdkEvent('next_action_prediction.changed'), e => e.data);
 	}
 
+	private _onQuestionRequested: Event<{ readonly requestId: string; readonly toolCallId?: string }> | undefined;
+	/** A question the runtime asked (`user_input.requested`, `elicitation.requested`), with the tool call it came from. */
+	get onQuestionRequested(): Event<{ readonly requestId: string; readonly toolCallId?: string }> {
+		return this._onQuestionRequested ??= Event.any<{ readonly requestId: string; readonly toolCallId?: string }>(
+			Event.map(this._sdkEvent('user_input.requested'), e => e.data),
+			Event.map(this._sdkEvent('elicitation.requested'), e => e.data),
+		);
+	}
+
 	private _onUserInputCompleted: Event<UserInputCompletedData> | undefined;
 	get onUserInputCompleted(): Event<UserInputCompletedData> {
 		return this._onUserInputCompleted ??= Event.map(this._sdkEvent('user_input.completed'), e => e.data);

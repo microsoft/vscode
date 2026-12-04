@@ -107,6 +107,7 @@ import { GENERATED_IMAGE_PRESENTATION_CONTEXT } from '../../node/copilot/copilot
 import { AhpErrorCodes, AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { CopilotGitHubTelemetryForwarder } from '../../node/copilot/copilotGitHubTelemetryForwarder.js';
 import { CopilotNextActionPredictionHub } from '../../node/copilot/copilotNextActionPrediction.js';
+import { isAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { ShellManager } from '../../node/copilot/copilotShellTools.js';
 import { buildMcpChannel } from '../../node/shared/mcpCustomizationController.js';
 import type { FileEditTracker } from '../../node/shared/fileEditTracker.js';
@@ -31547,20 +31548,26 @@ Use the attached image as context.
 		});
 
 		test('in autopilot, a question the runtime will answer is shown and waits, and the user may answer first', async () => {
-			const { session, runtime, signals } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' } });
+			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
 			session.resetTurnState('turn-marked');
+			// NAP's event lists the questions the runtime answers, by tool call, before they are asked.
+			mockSession.fire('next_action_prediction.changed', { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1', 'call-2'], autoAnswerTimeoutMs: 60_000 });
 
-			assert.deepStrictEqual(await runtime.handleUserInputRequest({ question: 'Unmarked?' }, { sessionId: 'test-session-1' }), { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
+			const unmarked = runtime.handleUserInputRequest({ question: 'Unmarked?', requestId: 'rt-0' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-0', toolCallId: 'call-0', question: 'Unmarked?' });
+			assert.deepStrictEqual(await unmarked, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
 			signals.length = 0;
 
-			const marked = runtime.handleUserInputRequest({ question: 'Which color?', choices: ['Red', 'Blue'], requestId: 'rt-1', pendingAutoAnswer: 'next_action_prediction' }, { sessionId: 'test-session-1' });
+			// The handler may run before the question's own event names its tool call.
+			const marked = runtime.handleUserInputRequest({ question: 'Which color?', choices: ['Red', 'Blue'], requestId: 'rt-1' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
 			const markedForm = runtime.handleElicitationRequest({
 				sessionId: 'test-session-1',
 				requestId: 'rt-2',
 				message: 'Pick one',
 				requestedSchema: { type: 'object', properties: { size: { type: 'string', enum: ['S', 'L'] } } },
-				pendingAutoAnswer: 'next_action_prediction',
 			});
+			mockSession.fire('elicitation.requested', { requestId: 'rt-2', toolCallId: 'call-2', message: 'Pick one' });
 			await timeout(0);
 			const requests = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested);
 			assert.strictEqual(requests.length, 2, 'both marked questions take the ask path');
@@ -31572,6 +31579,27 @@ Use the attached image as context.
 				marked: { answer: 'Blue', wasFreeform: false },
 				markedForm: { action: 'accept', content: { size: 'L' } },
 			});
+		});
+
+		test('a question the runtime answered is labeled the assistant\'s, and one still waiting at its deadline is answered as autopilot answers', async () => {
+			const { session, runtime, signals, mockSession } = await createAgentSession(disposables, { configValues: { [SessionConfigKey.Mode]: 'autopilot' }, nextActionPrediction: disposables.add(new CopilotNextActionPredictionHub()) });
+			session.resetTurnState('turn-marked');
+			mockSession.fire('next_action_prediction.changed', { epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 60_000 });
+			const answered = runtime.handleUserInputRequest({ question: 'Which color?', requestId: 'rt-1' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-1', toolCallId: 'call-1', question: 'Which color?' });
+			await timeout(0);
+			mockSession.fire('user_input.completed', { requestId: 'rt-1', answer: 'Blue' });
+			assert.deepStrictEqual(await answered, { answer: 'Blue', wasFreeform: true });
+			const relabeled = getActions(signals).filter(a => a.type === ActionType.ChatInputRequested).map(a => isAnsweredByNextActionPrediction(a.request));
+			assert.deepStrictEqual(relabeled, [false, true]);
+
+			signals.length = 0;
+			mockSession.fire('next_action_prediction.changed', { epoch: 1, revision: 2, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-2'], autoAnswerTimeoutMs: 10 });
+			const waiting = runtime.handleUserInputRequest({ question: 'Which size?', requestId: 'rt-2' }, { sessionId: 'test-session-1' });
+			mockSession.fire('user_input.requested', { requestId: 'rt-2', toolCallId: 'call-2', question: 'Which size?' });
+			assert.deepStrictEqual(await waiting, { answer: AgentHostAutoReplyAnswer, wasFreeform: true });
+			const completed = getActions(signals).filter(a => a.type === ActionType.ChatInputCompleted);
+			assert.deepStrictEqual(completed.map(a => a.answers?.answer), [{ state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: AgentHostAutoReplyAnswer } }]);
 		});
 
 		test('autopilot auto-cancels without firing a progress event', async () => {

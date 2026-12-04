@@ -379,6 +379,27 @@ suite('CopilotNextActionPrediction', () => {
 		}
 	});
 
+	test('a question the runtime said it answers has a deadline, known once its own event names its tool call', async () => {
+		const { bridge, changed } = createBridge(new FakeSession());
+		assert.strictEqual(bridge.autoAnswerDeadline('rt-1'), undefined);
+		const before = Date.now();
+		changed.fire({ epoch: 1, revision: 1, cause: 'auto_answer', suggestions: [], pendingAutoAnswer: ['call-1'], autoAnswerTimeoutMs: 1000 });
+		const marked = bridge.autoAnswerDeadline('rt-1')!;
+		const other = bridge.autoAnswerDeadline('rt-2')!;
+		bridge.questionAsked('rt-1', 'call-1');
+		bridge.questionAsked('rt-2', 'call-2');
+		const deadline = await marked;
+		assert.ok(deadline !== undefined && deadline >= before + 1000 && deadline <= Date.now() + 1000, `deadline ${deadline}`);
+		assert.deepStrictEqual([await other, bridge.questionToolCall('rt-1')], [undefined, 'call-1']);
+		// One that ended before its event came no longer waits.
+		const ended = bridge.autoAnswerDeadline('rt-3')!;
+		bridge.settleRequest('rt-3');
+		assert.strictEqual(await ended, undefined);
+		// No longer listed: the runtime answers none.
+		changed.fire({ epoch: 1, revision: 2, cause: 'interaction', suggestions: [] });
+		assert.strictEqual(bridge.autoAnswerDeadline('rt-1'), undefined);
+	});
+
 	test('a send from a suggestion reports its take first, once, and waits for it a second at most', async () => {
 		const clock = useFakeTimers();
 		try {

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CopilotSession, NextActionPredictionChangedData, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
-import { raceTimeout } from '../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
 import { localize } from '../../../../nls.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
@@ -51,12 +51,6 @@ export function withoutModelNote(text: string): string {
  */
 export function appliedSteerMessage(text: string): Message {
 	return { text: withoutModelNote(text), origin: { kind: MessageKind.Agent }, _meta: withNextActionPredictionSteer(undefined) };
-}
-
-/** Whether an `ask_user` result's tool telemetry says Next Action Prediction answered it (`answered_by`). */
-export function isAnsweredByNextActionPredictionTelemetry(toolTelemetry: unknown): boolean {
-	const t = toolTelemetry as { readonly answered_by?: unknown; readonly properties?: { readonly answered_by?: unknown } } | undefined;
-	return (t?.properties?.answered_by ?? t?.answered_by) === 'next_action_prediction';
 }
 
 /**
@@ -224,6 +218,12 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private readonly _used = new Map<string, Promise<unknown>>();
 	/** The suggestion a client last reported `taken`, until the next send: the runtime attributes that message to it. */
 	private _taken: string | undefined;
+	/** The agent's questions the runtime said it answers itself (`pendingAutoAnswer`), by tool call id: since when. */
+	private readonly _autoAnswered = new Map<string, number>();
+	private _autoAnswerTimeoutMs: number | undefined;
+	/** The tool call of each question the runtime asked, by its request id, from the question's `.requested` event. */
+	private readonly _questions = new Map<string, string | undefined>();
+	private readonly _questionWaiters = new Map<string, DeferredPromise<void>>();
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
 	private readonly _ahpToRuntime = new Map<string, string>();
 
@@ -243,11 +243,31 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	) {
 		super();
 		this._register(onChanged(data => {
-			if (this._snapshot.accept(data)) {
-				this._lastSuggestionId = data.suggestionId;
+			if (this._accept(data)) {
 				this._publish(data.suggestionId);
 			}
 		}));
+		this._register(toDisposable(() => this._questionWaiters.forEach(waiter => waiter.complete())));
+	}
+
+	private _accept(data: NextActionPredictionChangedData): boolean {
+		if (!this._snapshot.accept(data)) {
+			return false;
+		}
+		this._lastSuggestionId = data.suggestionId;
+		const listed = new Set(data.pendingAutoAnswer);
+		for (const call of [...this._autoAnswered.keys()]) {
+			if (!listed.has(call)) {
+				this._autoAnswered.delete(call);
+			}
+		}
+		for (const call of listed) {
+			if (!this._autoAnswered.has(call)) {
+				this._autoAnswered.set(call, Date.now());
+			}
+		}
+		this._autoAnswerTimeoutMs = data.autoAnswerTimeoutMs;
+		return true;
 	}
 
 	/** Permission to share drafts and other sessions, independent of the runtime's prediction rollout. */
@@ -273,8 +293,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	 * what the runtime published before the bridge listened, while its session launched (a resume's restored offers).
 	 */
 	start(launched?: NextActionPredictionChangedData): void {
-		if (launched && this._snapshot.accept(launched)) {
-			this._lastSuggestionId = launched.suggestionId;
+		if (launched) {
+			this._accept(launched);
 		}
 		this._publish(undefined);
 	}
@@ -359,6 +379,44 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		if (this._snapshot.suggestions.some(s => s.answers?.requestId === runtimeRequestId)) {
 			this._publish(this._lastSuggestionId);
 		}
+	}
+
+	/** A question the runtime asked, from its `.requested` event. */
+	questionAsked(runtimeRequestId: string, toolCallId: string | undefined): void {
+		this._questions.set(runtimeRequestId, toolCallId);
+		this._questionWaiters.get(runtimeRequestId)?.complete();
+		this._questionWaiters.delete(runtimeRequestId);
+	}
+
+	/** The tool call a question the runtime asked came from. */
+	questionToolCall(runtimeRequestId: string): string | undefined {
+		return this._questions.get(runtimeRequestId);
+	}
+
+	/**
+	 * For a question the runtime said it answers itself (CLIENTS.md 4.2), the time after which a client answers it as
+	 * autopilot does if it still waits (infinite without a timeout); undefined for any other. Undefined at once while the
+	 * runtime answers none, else once the question's `.requested` event names its tool call, which may come after the
+	 * handler is called.
+	 */
+	autoAnswerDeadline(runtimeRequestId: string | undefined): Promise<number | undefined> | undefined {
+		if (!runtimeRequestId || !this._autoAnswered.size) {
+			return undefined;
+		}
+		const deadline = () => {
+			const call = this._questions.get(runtimeRequestId);
+			const listedAt = call !== undefined ? this._autoAnswered.get(call) : undefined;
+			return listedAt === undefined ? undefined : listedAt + (this._autoAnswerTimeoutMs ?? Number.POSITIVE_INFINITY);
+		};
+		if (this._questions.has(runtimeRequestId) || this._store.isDisposed) {
+			return Promise.resolve(deadline());
+		}
+		let waiter = this._questionWaiters.get(runtimeRequestId);
+		if (!waiter) {
+			waiter = new DeferredPromise<void>();
+			this._questionWaiters.set(runtimeRequestId, waiter);
+		}
+		return waiter.p.then(deadline);
 	}
 
 	/** The host's id for a runtime request, if the bridge linked it. */
@@ -489,12 +547,15 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	/**
 	 * The request was answered or ended, which closes its answer boxes: what was typed in them is no longer unsent input
 	 * (`length: 0`), and the input that counts is the composer again, as 0.6.7 read the chat input once an answer box
-	 * closed (nap-seams `chatSessionObserverService.ts` `watchAnswerBox`).
+	 * closed (nap-seams `chatSessionObserverService.ts` `watchAnswerBox`). Its question is done with.
 	 */
 	settleRequest(runtimeRequestId: string | undefined): void {
 		if (!runtimeRequestId) {
 			return;
 		}
+		this._questions.delete(runtimeRequestId);
+		this._questionWaiters.get(runtimeRequestId)?.complete();
+		this._questionWaiters.delete(runtimeRequestId);
 		for (const tracked of [...this._inputs.values()]) {
 			if (tracked.box?.requestId === runtimeRequestId) {
 				this._sendInput(tracked.clientId, tracked.box, '', false);
