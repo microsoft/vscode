@@ -7,7 +7,7 @@ import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWork
 import { IReader } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { basename, IExtUri, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -473,6 +473,7 @@ export function groupSessionsForList(
 	inboxPriorityOrder = InboxPriorityOrder.HeadStart,
 	listedWorkspaces: readonly IListedSessionWorkspace[] = [],
 	nowMs?: number,
+	labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>,
 ): ISessionSection[] {
 	const sorted = sortSessions(sessions, sorting, getSortKey);
 
@@ -514,7 +515,7 @@ export function groupSessionsForList(
 		} else if (grouping === SessionsGrouping.Inbox) {
 			return groupByInboxSection(regular, sorting, getInboxSection, getInboxPriority, inboxPriorityOrder);
 		} else if (grouping === SessionsGrouping.Workspace) {
-			return groupByWorkspace(regular, listedWorkspaces);
+			return groupByWorkspace(regular, listedWorkspaces, labelWorkspaces);
 		} else if (grouping === SessionsGrouping.Repository) {
 			return groupByRepository(regular);
 		} else if (grouping === SessionsGrouping.Environment) {
@@ -612,11 +613,22 @@ function getSessionInboxSectionLabel(section: typeof sessionInboxSections[number
 }
 
 /**
- * The workspace group label a session belongs to (matches {@link groupByWorkspace}): the name of the `.code-workspace` file it
- * was created in, else its workspace's label, which a provider can keep as its default folder's.
+ * The workspace group label a session belongs to (matches {@link groupByWorkspace}): with `workspaces`, the name that the
+ * `.code-workspace` file it was created in has now, also after a rename; else the name it recorded of that file, else its
+ * workspace's label, which a provider can keep as its default folder's.
  */
-export function sessionWorkspaceLabel(session: ISession): string {
-	return sessionWorkspaceGroupLabel(session.workspace.get());
+export function sessionWorkspaceLabel(session: ISession, workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
+	const workspace = session.workspace.get();
+	const file = workspace?.workspaceConfig?.uri;
+	return (file && workspaces?.getWorkspace(file)?.name) || sessionWorkspaceGroupLabel(workspace);
+}
+
+/**
+ * The label a workspace lists under by label, as its sessions do (see {@link sessionWorkspaceLabel}): a workspace file's
+ * name, and a standalone folder's own name, which its sessions list under as their folder's.
+ */
+export function getListedSessionWorkspaceLabel(workspace: IRecentSessionWorkspace, extUri: IExtUri): string {
+	return workspace.folders.some(folder => extUri.isEqual(folder, workspace.uri)) ? basename(workspace.uri) : workspace.name;
 }
 
 /**
@@ -635,11 +647,12 @@ export interface IListedSessionWorkspace {
 
 /**
  * @param listed The workspaces that list even without sessions, as the user's own workspaces do.
+ * @param workspaces The workspaces whose sessions list under the name they have now (see {@link sessionWorkspaceLabel}).
  */
-export function groupByWorkspace(sessions: ISession[], listed: readonly IListedSessionWorkspace[] = []): ISessionSection[] {
+export function groupByWorkspace(sessions: ISession[], listed: readonly IListedSessionWorkspace[] = [], workspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): ISessionSection[] {
 	const groups = new Map<string, ISession[]>(listed.map(workspace => [workspace.label, []]));
 	for (const session of sessions) {
-		const label = sessionWorkspaceLabel(session);
+		const label = sessionWorkspaceLabel(session, workspaces);
 		let group = groups.get(label);
 		if (!group) {
 			group = [];
@@ -818,8 +831,11 @@ export function getRepositorySectionId(repository: ISessionRepository): string {
 	return `${REPOSITORY_SECTION_PREFIX}${repository.owner.toLowerCase()}/${repository.name.toLowerCase()}`;
 }
 
-/** The grouping section a session renders in when nothing with higher precedence places it. */
-export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces): string {
+/**
+ * The grouping section a session renders in when nothing with higher precedence places it.
+ * @param labelWorkspaces While Group by Workspace lists by label, the workspaces whose sessions list under their name now.
+ */
+export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces, labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
 	if (grouping === SessionsGrouping.Workspace && workspaces) {
 		return getSessionWorkspaceRowId(session, workspaces);
 	}
@@ -827,7 +843,7 @@ export function getSessionGroupingSectionId(session: ISession, grouping: Session
 		return `${ENVIRONMENT_SECTION_PREFIX}${session.environment}`;
 	}
 	const repository = grouping === SessionsGrouping.Repository ? getSessionRepository(session) : undefined;
-	return repository ? getRepositorySectionId(repository) : `workspace:${sessionWorkspaceLabel(session)}`;
+	return repository ? getRepositorySectionId(repository) : `workspace:${sessionWorkspaceLabel(session, grouping === SessionsGrouping.Workspace ? labelWorkspaces : undefined)}`;
 }
 
 export function groupByEnvironment(sessions: ISession[], normalizedEnvironments: readonly ISessionEnvironment[] = getSessionEnvironments([])): ISessionSection[] {

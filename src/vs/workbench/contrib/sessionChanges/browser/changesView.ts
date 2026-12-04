@@ -2628,7 +2628,8 @@ export class ChangesPickerActionItem extends ActionWidgetDropdownActionViewItem 
 		super.render(container);
 
 		container.classList.add('changes-picker-action-rich');
-		container.classList.toggle('changes-picker-action-with-summary', !!this._summary);
+		// Only the pickers of a Changes editor's header have a summary
+		container.classList.toggle('changes-picker-action-filled', !!this._summary);
 		container.classList.toggle('changes-pending', this._changesPendingObs.get());
 		this.updateAvailability(this._pickerEnabledObs.get());
 	}

@@ -204,6 +204,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	private readonly _ahpLogger: AhpJsonlLogger | undefined;
 	private _protocolClient: AgentHostProtocolClient | undefined;
 	private _mcpAuthenticationHandler: ((request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>) | undefined;
+	private readonly _recentFoldersProviders = new Set<() => readonly URI[]>();
 	private _connectStarted = false;
 	private _didAcquireInitialMessagePort = false;
 	private _didConnectInitially = false;
@@ -327,6 +328,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 				{ clientId: this.clientId, clientInfo: this._clientInfo, reconnectPolicy: LOCAL_RECONNECT_POLICY },
 			));
 			this._register(this._protocolClient.registerMcpAuthenticationHandler(async request => this._mcpAuthenticationHandler?.(request) ?? false));
+			this._register(this._protocolClient.registerRecentFoldersProvider(() => [...this._recentFoldersProviders].flatMap(provider => provider())));
 			this._onDidAction.input = this._protocolClient.onDidAction;
 			this._onDidNotification.input = this._protocolClient.onDidNotification;
 			this._onMcpNotification.input = this._protocolClient.onMcpNotification;
@@ -520,6 +522,14 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		this._mcpAuthenticationHandler = handler;
 		return toDisposable(() => {
 			this._mcpAuthenticationHandler = undefined;
+		});
+	}
+
+	/** Registers recent folders even before the local protocol client is created. */
+	registerRecentFoldersProvider(provider: () => readonly URI[]): IDisposable {
+		this._recentFoldersProviders.add(provider);
+		return toDisposable(() => {
+			this._recentFoldersProviders.delete(provider);
 		});
 	}
 
