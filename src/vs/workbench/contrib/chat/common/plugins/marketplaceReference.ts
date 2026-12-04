@@ -7,6 +7,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { isValidBasename } from '../../../../../base/common/extpath.js';
 import { ExtraKnownMarketplacesConfigDict, IExtraKnownMarketplaceConfigValue } from '../../../../../base/common/managedSettings.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { isAbsolute } from '../../../../../base/common/path.js';
 import { isWeb, isWindows } from '../../../../../base/common/platform.js';
 import { extUri, extUriIgnorePathCase, joinPath, normalizePath, removeTrailingPathSeparator } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
@@ -202,6 +203,16 @@ export function deduplicateMarketplaceReferences(primary: readonly IMarketplaceR
 export function parseProviderMarketplaceReference(source: string): IMarketplaceReference | undefined {
 	const labeledSource = /^(?:GitHub|URL):\s*(?<source>.+)$/.exec(source)?.groups?.source;
 	return parseMarketplaceReference(labeledSource ?? source);
+}
+
+/**
+ * Turns an absolute local path into the `file://` URI that
+ * {@link parseMarketplaceReference} accepts for a local marketplace. Other
+ * values are returned trimmed.
+ */
+export function normalizeMarketplaceSource(value: string): string {
+	const trimmed = value.trim();
+	return isAbsolute(trimmed) ? URI.file(trimmed).toString() : trimmed;
 }
 
 export function parseMarketplaceReference(value: string): IMarketplaceReference | undefined {
