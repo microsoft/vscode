@@ -9,7 +9,9 @@ import { JSONVisitor, parse, visit } from '../../../base/common/json.js';
 import { applyEdits, setProperty, withFormatting } from '../../../base/common/jsonEdit.js';
 import { Edit, FormattingOptions, getEOL } from '../../../base/common/jsonFormatter.js';
 import * as objects from '../../../base/common/objects.js';
+import { isObject } from '../../../base/common/types.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { isPlatformOverrideProperty, OVERRIDE_PROPERTY_REGEX, PLATFORM_OVERRIDE_IDENTIFIERS } from '../../configuration/common/configurationRegistry.js';
 import * as contentUtil from './content.js';
 import { getDisallowedIgnoredSettings, IConflictSetting } from './userDataSync.js';
 
@@ -57,6 +59,41 @@ function getIgnoredSettingsFromContent(settingsContent: string): string[] {
 	return parsed ? parsed['settingsSync.ignoredSettings'] || parsed['sync.ignoredSettings'] || [] : [];
 }
 
+function filterIgnoredSettings(settings: IStringDictionary<unknown>, ignoredSettings: ReadonlySet<string>, platformBlock: boolean, other?: IStringDictionary<unknown>): IStringDictionary<unknown> {
+	if (!ignoredSettings.size) {
+		return settings;
+	}
+	const result = { ...settings };
+	for (const [key, value] of Object.entries(settings)) {
+		if (ignoredSettings.has(key)) {
+			delete result[key];
+		} else if (platformBlock && OVERRIDE_PROPERTY_REGEX.test(key) && isObject(value)) {
+			const filtered = filterIgnoredSettings(value as IStringDictionary<unknown>, ignoredSettings, false);
+			if (Object.keys(value).length && !Object.keys(filtered).length && !(other && Object.hasOwn(other, key))) {
+				delete result[key];
+			} else {
+				result[key] = filtered;
+			}
+		}
+	}
+	return result;
+}
+
+function withoutIgnoredSettings(key: string, value: unknown, ignoredSettings: ReadonlySet<string>, other?: unknown): unknown {
+	return isPlatformOverrideProperty(key) && isObject(value)
+		? filterIgnoredSettings(value as IStringDictionary<unknown>, ignoredSettings, true, isObject(other) ? other as IStringDictionary<unknown> : undefined)
+		: value;
+}
+
+function isIgnoredSetting(key: string, value: any, ignoredSettings: Set<string>, other: IStringDictionary<any>): boolean {
+	if (ignoredSettings.has(key)) {
+		return true;
+	}
+	return ignoredSettings.size > 0 && isPlatformOverrideProperty(key) && !Object.hasOwn(other, key)
+		&& isObject(value) && Object.keys(value).length > 0
+		&& Object.keys(filterIgnoredSettings(value as IStringDictionary<unknown>, ignoredSettings, true)).length === 0;
+}
+
 export function removeComments(content: string, formattingOptions: FormattingOptions): string {
 	const source = parse(content) || {};
 	let result = '{}';
@@ -97,8 +134,42 @@ export function updateIgnoredSettings(targetContent: string, sourceContent: stri
 
 		settingsToAdd.sort((a, b) => a.startOffset - b.startOffset);
 		settingsToAdd.forEach(s => targetContent = addSetting(s.setting!.key, sourceContent, targetContent, formattingOptions));
+
+		const ignored = new Set(ignoredSettings);
+		for (const platform of PLATFORM_OVERRIDE_IDENTIFIERS) {
+			targetContent = restoreIgnoredOverrideSettings(targetContent, [platform], source[platform], target[platform], ignored, formattingOptions);
+		}
 	}
 	return targetContent;
+}
+
+function restoreIgnoredOverrideSettings(content: string, path: string[], source: unknown, target: unknown, ignored: ReadonlySet<string>, formattingOptions: FormattingOptions): string {
+	// JSONC edits can create a missing object, but cannot insert a property into a scalar or array.
+	if (target !== undefined && !isObject(target)) {
+		return content;
+	}
+	const sourceSettings: IStringDictionary<unknown> = isObject(source) ? source as IStringDictionary<unknown> : Object.create(null);
+	const targetSettings: IStringDictionary<unknown> = isObject(target) ? target as IStringDictionary<unknown> : Object.create(null);
+	const platformBlock = path.length === 1;
+	if (source === undefined && Object.keys(targetSettings).length
+		&& !Object.keys(filterIgnoredSettings(targetSettings, ignored, platformBlock)).length) {
+		return contentUtil.edit(content, path, undefined, formattingOptions);
+	}
+	for (const key of ignored) {
+		const sourceValue = Object.hasOwn(sourceSettings, key) ? sourceSettings[key] : undefined;
+		const targetValue = Object.hasOwn(targetSettings, key) ? targetSettings[key] : undefined;
+		if (!objects.equals(sourceValue, targetValue)) {
+			content = contentUtil.edit(content, [...path, key], sourceValue, formattingOptions);
+		}
+	}
+	if (platformBlock) {
+		for (const key of distinct([...Object.keys(sourceSettings), ...Object.keys(targetSettings)])) {
+			if (!ignored.has(key) && OVERRIDE_PROPERTY_REGEX.test(key)) {
+				content = restoreIgnoredOverrideSettings(content, [...path, key], sourceSettings[key], targetSettings[key], ignored, formattingOptions);
+			}
+		}
+	}
+	return content;
 }
 
 export function merge(originalLocalContent: string, originalRemoteContent: string, baseContent: string | null, ignoredSettings: string[], resolvedConflicts: { key: string; value: any | undefined }[], formattingOptions: FormattingOptions): IMergeResult {
@@ -131,11 +202,11 @@ export function merge(originalLocalContent: string, originalRemoteContent: strin
 	/* remote and local has changed */
 	let localContent = originalLocalContent;
 	let remoteContent = originalRemoteContent;
-	const local = parse(originalLocalContent);
-	const remote = parse(originalRemoteContent);
+	({ localContent, remoteContent } = mergePlatformOverrideSettings(localContent, remoteContent, baseContent, ignoredSettings, formattingOptions));
+	const local = parse(localContent);
+	const remote = parse(remoteContent);
 	const base = baseContent ? parse(baseContent) : null;
-
-	const ignored = ignoredSettings.reduce((set, key) => { set.add(key); return set; }, new Set<string>());
+	const ignored = new Set(ignoredSettings);
 	const localToRemote = compare(local, remote, ignored);
 	const baseToLocal = compare(base, local, ignored);
 	const baseToRemote = compare(base, remote, ignored);
@@ -224,7 +295,7 @@ export function merge(originalLocalContent: string, originalRemoteContent: strin
 				handleConflict(key);
 			}
 		} else {
-			remoteContent = addSetting(key, localContent, remoteContent, formattingOptions);
+			remoteContent = addMergedSetting(key, local[key], remote, localContent, remoteContent, ignored, formattingOptions);
 		}
 	}
 
@@ -240,14 +311,68 @@ export function merge(originalLocalContent: string, originalRemoteContent: strin
 				handleConflict(key);
 			}
 		} else {
-			localContent = addSetting(key, remoteContent, localContent, formattingOptions);
+			localContent = addMergedSetting(key, remote[key], local, remoteContent, localContent, ignored, formattingOptions);
 		}
 	}
+
+	// Ignored settings are local to each client, including when nested inside a platform override.
+	localContent = updateIgnoredSettings(localContent, originalLocalContent, ignoredSettings, formattingOptions);
+	remoteContent = updateIgnoredSettings(remoteContent, originalRemoteContent, ignoredSettings, formattingOptions);
 
 	const hasConflicts = conflicts.size > 0 || !areSame(localContent, remoteContent, ignoredSettings);
 	const hasLocalChanged = hasConflicts || !areSame(localContent, originalLocalContent, []);
 	const hasRemoteChanged = hasConflicts || !areSame(remoteContent, originalRemoteContent, []);
 	return { localContent: hasLocalChanged ? localContent : null, remoteContent: hasRemoteChanged ? remoteContent : null, conflictsSettings: [...conflicts.values()], hasConflicts };
+}
+
+function addMergedSetting(key: string, sourceValue: unknown, target: IStringDictionary<unknown>, sourceContent: string, targetContent: string, ignored: Set<string>, formattingOptions: FormattingOptions): string {
+	if (!Object.hasOwn(target, key)) {
+		return addSetting(key, sourceContent, targetContent, formattingOptions);
+	}
+	if (isPlatformOverrideProperty(key) && isObject(sourceValue) && isObject(target[key])) {
+		// The destination can already have a block containing only ignored settings.
+		for (const [setting, value] of Object.entries(filterIgnoredSettings(sourceValue as IStringDictionary<unknown>, ignored, true))) {
+			targetContent = contentUtil.edit(targetContent, [key, setting], value, formattingOptions);
+		}
+	}
+	return targetContent;
+}
+
+function mergePlatformOverrideSettings(localContent: string, remoteContent: string, baseContent: string | null, ignoredSettings: string[], formattingOptions: FormattingOptions): { localContent: string; remoteContent: string } {
+	if (!baseContent) {
+		return { localContent, remoteContent };
+	}
+
+	const local = parse(localContent);
+	const remote = parse(remoteContent);
+	const base = parse(baseContent);
+	const ignored = new Set(ignoredSettings);
+	for (const platform of PLATFORM_OVERRIDE_IDENTIFIERS) {
+		const localBlock = local[platform];
+		const remoteBlock = remote[platform];
+		const baseBlock = base[platform];
+		if (!isObject(localBlock) || !isObject(remoteBlock) || !isObject(baseBlock)) {
+			continue;
+		}
+		const localPlatform = filterIgnoredSettings(localBlock as IStringDictionary<unknown>, ignored, true, baseBlock as IStringDictionary<unknown>);
+		const remotePlatform = filterIgnoredSettings(remoteBlock as IStringDictionary<unknown>, ignored, true, baseBlock as IStringDictionary<unknown>);
+		const basePlatform = filterIgnoredSettings(baseBlock as IStringDictionary<unknown>, ignored, true, { ...localBlock, ...remoteBlock });
+
+		for (const key of distinct([...Object.keys(localPlatform), ...Object.keys(remotePlatform), ...Object.keys(basePlatform)])) {
+			const baseHasKey = Object.hasOwn(basePlatform, key);
+			const localHasKey = Object.hasOwn(localPlatform, key);
+			const remoteHasKey = Object.hasOwn(remotePlatform, key);
+			const localChanged = baseHasKey !== localHasKey || !objects.equals(basePlatform[key], localPlatform[key]);
+			const remoteChanged = baseHasKey !== remoteHasKey || !objects.equals(basePlatform[key], remotePlatform[key]);
+			if (localChanged && !remoteChanged) {
+				remoteContent = contentUtil.edit(remoteContent, [platform, key], localHasKey ? localPlatform[key] : undefined, formattingOptions);
+			} else if (remoteChanged && !localChanged) {
+				localContent = contentUtil.edit(localContent, [platform, key], remoteHasKey ? remotePlatform[key] : undefined, formattingOptions);
+			}
+		}
+	}
+
+	return { localContent, remoteContent };
 }
 
 function areSame(localContent: string, remoteContent: string, ignoredSettings: string[]): boolean {
@@ -257,9 +382,9 @@ function areSame(localContent: string, remoteContent: string, ignoredSettings: s
 
 	const local = parse(localContent);
 	const remote = parse(remoteContent);
-	const ignored = ignoredSettings.reduce((set, key) => { set.add(key); return set; }, new Set<string>());
-	const localTree = parseSettings(localContent).filter(node => !(node.setting && ignored.has(node.setting.key)));
-	const remoteTree = parseSettings(remoteContent).filter(node => !(node.setting && ignored.has(node.setting.key)));
+	const ignored = new Set(ignoredSettings);
+	const localTree = parseSettings(localContent).filter(node => !(node.setting && isIgnoredSetting(node.setting.key, local[node.setting.key], ignored, remote)));
+	const remoteTree = parseSettings(remoteContent).filter(node => !(node.setting && isIgnoredSetting(node.setting.key, remote[node.setting.key], ignored, local)));
 
 	if (localTree.length !== remoteTree.length) {
 		return false;
@@ -272,7 +397,11 @@ function areSame(localContent: string, remoteContent: string, ignoredSettings: s
 			if (localNode.setting.key !== remoteNode.setting.key) {
 				return false;
 			}
-			if (!objects.equals(local[localNode.setting.key], remote[localNode.setting.key])) {
+			const key = localNode.setting.key;
+			if (!objects.equals(
+				withoutIgnoredSettings(key, local[key], ignored, remote[key]),
+				withoutIgnoredSettings(key, remote[key], ignored, local[key])
+			)) {
 				return false;
 			}
 		} else if (!localNode.setting && !remoteNode.setting) {
@@ -296,8 +425,8 @@ export function isEmpty(content: string): boolean {
 }
 
 function compare(from: IStringDictionary<any> | null, to: IStringDictionary<any>, ignored: Set<string>): { added: Set<string>; removed: Set<string>; updated: Set<string> } {
-	const fromKeys = from ? Object.keys(from).filter(key => !ignored.has(key)) : [];
-	const toKeys = Object.keys(to).filter(key => !ignored.has(key));
+	const fromKeys = from ? Object.keys(from).filter(key => !isIgnoredSetting(key, from[key], ignored, to)) : [];
+	const toKeys = Object.keys(to).filter(key => !isIgnoredSetting(key, to[key], ignored, from ?? {}));
 	const added = toKeys.filter(key => !fromKeys.includes(key)).reduce((r, key) => { r.add(key); return r; }, new Set<string>());
 	const removed = fromKeys.filter(key => !toKeys.includes(key)).reduce((r, key) => { r.add(key); return r; }, new Set<string>());
 	const updated: Set<string> = new Set<string>();
@@ -307,8 +436,8 @@ function compare(from: IStringDictionary<any> | null, to: IStringDictionary<any>
 			if (removed.has(key)) {
 				continue;
 			}
-			const value1 = from[key];
-			const value2 = to[key];
+			const value1 = withoutIgnoredSettings(key, from[key], ignored, to[key]);
+			const value2 = withoutIgnoredSettings(key, to[key], ignored, from[key]);
 			if (!objects.equals(value1, value2)) {
 				updated.add(key);
 			}
