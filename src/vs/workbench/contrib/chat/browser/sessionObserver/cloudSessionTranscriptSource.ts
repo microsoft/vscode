@@ -97,9 +97,15 @@ export class CloudSessionTranscriptSource extends Disposable implements IChatSes
 			return reloading ??= (async () => {
 				try {
 					const old = model;
-					const disposed = old ? Event.toPromise(Event.filter(this.chatService.onDidDisposeSession, e => e.sessionResources.some(r => isEqual(r, resource)))) : Promise.resolve();
+					// Held by the observer's store, and cancelled once the race settles: an open editor
+					// keeps the model, so the timeout often wins and the event never fires.
+					const disposed = old ? Event.toPromise(Event.filter(this.chatService.onDidDisposeSession, e => e.sessionResources.some(r => isEqual(r, resource))), store) : undefined;
 					held.clear();
-					await Promise.race([disposed, timeout(2_000)]);
+					try {
+						await Promise.race([disposed ?? Promise.resolve(), timeout(2_000)]);
+					} finally {
+						disposed?.cancel();
+					}
 					if (!store.isDisposed) {
 						await hold();
 					}
