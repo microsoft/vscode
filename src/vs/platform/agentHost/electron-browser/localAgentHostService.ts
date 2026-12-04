@@ -497,6 +497,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	listSessions(): Promise<IAgentSessionMetadata[]> {
+		// A sessions list can ask before anything started the host, such as when it is created as the window starts
+		this.startAgentHost();
 		this._startupTelemetry?.sessionListRequested();
 		if (!this._didStartInitialSessionList) {
 			this._didStartInitialSessionList = true;

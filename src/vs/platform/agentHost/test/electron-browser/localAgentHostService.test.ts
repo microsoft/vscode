@@ -128,6 +128,9 @@ suite('LocalAgentHostServiceClient events', () => {
 		instantiationService.stubInstance(AgentHostStartupTelemetry, {
 			protocolConnected: () => { },
 			connectionFailed: () => { },
+			sessionListRequested: () => { },
+			sessionListSucceeded: () => { },
+			sessionListFailed: () => { },
 			dispose: () => { },
 		});
 		instantiationService.set(IInstantiationService, instantiationService);
@@ -208,6 +211,15 @@ suite('LocalAgentHostServiceClient events', () => {
 				['refresh', 'copilotcli', session, 'test', chat],
 			],
 		});
+	});
+
+	test('starts the host when sessions are listed before anything started it', async () => {
+		const session = { session: URI.parse('copilotcli:/listed'), startTime: 1, modifiedTime: 2 };
+		const { service, connectCount } = createService(undefined, undefined, undefined, {
+			listSessions: async () => [session],
+		});
+		const sessions = await service.listSessions();
+		assert.deepStrictEqual({ connects: connectCount(), sessions }, { connects: 1, sessions: [session] });
 	});
 
 	test('local plugin management follows recovery rather than a rejected startup promise', async () => {

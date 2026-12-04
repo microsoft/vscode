@@ -34,4 +34,7 @@ registerWorkbenchContribution2(AgentHostCopilotCliSettingsContribution.ID, Agent
 registerWorkbenchContribution2(AgentHostSignedOutCompatibilityContribution.ID, AgentHostSignedOutCompatibilityContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentHostSignedOutModelsNotificationContribution.ID, AgentHostSignedOutModelsNotificationContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentHostSdkSetupNotificationContribution.ID, AgentHostSdkSetupNotificationContribution, WorkbenchPhase.AfterRestored);
-registerWorkbenchContribution2(LocalAgentHostContribution.ID, LocalAgentHostContribution, WorkbenchPhase.AfterRestored);
+// The sessions list shows nothing of the local agent host until its provider is registered, and the provider shows the
+// sessions it cached in the last window as soon as it is created: register it before the window restores, so that the
+// list fills as soon as the host connects rather than once the window is idle.
+registerWorkbenchContribution2(LocalAgentHostContribution.ID, LocalAgentHostContribution, WorkbenchPhase.BlockRestore);
