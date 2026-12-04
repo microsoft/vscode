@@ -165,9 +165,12 @@ interface IPRCommentableFileEntry {
 	failed?: boolean;
 }
 
-/** Identifies the changes of a pull request, which only change with its head commit or when it is retargeted. */
-function getPullRequestChangesKey(pullRequest: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>, details: Pick<IGitHubPullRequest, 'baseRef' | 'headSha'>): string {
-	return `${pullRequest.owner}/${pullRequest.repo}#${pullRequest.number} ${details.baseRef}...${details.headSha}`;
+/**
+ * Identifies the changes of a pull request, which only change with its head commit, or with the base commit that it is
+ * compared with, such as when it is retargeted or an earlier commit of a stacked pull request is merged into its base.
+ */
+function getPullRequestChangesKey(pullRequest: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>, details: Pick<IGitHubPullRequest, 'baseRef' | 'baseSha' | 'headSha'>): string {
+	return `${pullRequest.owner}/${pullRequest.repo}#${pullRequest.number} ${details.baseRef}@${details.baseSha}...${details.headSha}`;
 }
 
 function getPRReviewCommentTarget(
@@ -445,12 +448,14 @@ export class CodeReviewService extends Disposable implements ICodeReviewService 
 				this._getCommentableFile(pullRequest, details, context.path, false);
 				continue;
 			}
-			// Peeking needs the head commit too, which is only known once the pull request loads, such as after the window opens.
+			// Peeking needs the head commit too, which is only known once the pull request loads. Nothing else loads a pull
+			// request that the session doesn't track, such as one opened from chat, until its diff editor next polls it.
 			const cancellation = new CancellationTokenSource();
 			this._pendingPrefetches.set(key, toDisposable(() => {
 				cancellation.dispose(true);
 				pullRequestRef.dispose();
 			}));
+			void pullRequestRef.object.refresh({ priority: 'visible' });
 			waitForState(pullRequestRef.object.pullRequest, isDefined, undefined, cancellation.token).then(details => {
 				this._pendingPrefetches.deleteAndDispose(key);
 				this._getCommentableFile(pullRequest, details, context.path, false);
@@ -465,7 +470,7 @@ export class CodeReviewService extends Disposable implements ICodeReviewService 
 	 * loading. Lines that failed to load are only loaded again when `retryFailed`, so that what asks for them often,
 	 * like a prefetch, doesn't keep asking GitHub.
 	 */
-	private _getCommentableFile(pullRequest: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>, details: Pick<IGitHubPullRequest, 'baseRef' | 'headSha'>, path: string, retryFailed: boolean): IPRCommentableFileEntry {
+	private _getCommentableFile(pullRequest: Pick<IGitHubPullRequestRef, 'owner' | 'repo' | 'number'>, details: Pick<IGitHubPullRequest, 'baseRef' | 'baseSha' | 'headSha'>, path: string, retryFailed: boolean): IPRCommentableFileEntry {
 		const changesKey = getPullRequestChangesKey(pullRequest, details);
 		const key = `${changesKey}\n${path}`;
 		const cached = this._commentableFiles.get(key);

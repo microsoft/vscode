@@ -18628,6 +18628,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			headRef: 'feature',
 			headSha: 'head',
 			baseRef: 'main',
+			baseSha: 'base',
 			isDraft: false,
 			createdAt: new Date(0).toISOString(),
 			updatedAt: new Date(0).toISOString(),
