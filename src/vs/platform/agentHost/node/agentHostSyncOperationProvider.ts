@@ -13,8 +13,6 @@ import { AgentHostSyncOperationHandler } from './agentHostSyncOperationHandler.j
 
 export class AgentHostSyncOperationContribution extends Disposable implements IChangesetOperationContribution {
 
-	private _registry: IChangesetOperationRegistry | undefined;
-
 	constructor(
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -23,12 +21,10 @@ export class AgentHostSyncOperationContribution extends Disposable implements IC
 	}
 
 	registerHandlers(registry: IChangesetOperationRegistry): IDisposable {
-		this._registry = registry;
 		const store = new DisposableStore();
 		const getSessionState = (sessionKey: string) => this._stateManager.getSessionState(sessionKey);
-		const handler = this._instantiationService.createInstance(AgentHostSyncOperationHandler, getSessionState, (sessionKey: string) => this._onSynced(sessionKey));
+		const handler = this._instantiationService.createInstance(AgentHostSyncOperationHandler, getSessionState);
 		store.add(registry.registerChangesetOperationHandler(AgentHostSyncOperationHandler.OPERATION_SYNC, handler));
-		store.add({ dispose: () => { this._registry = undefined; } });
 		return store;
 	}
 
@@ -65,10 +61,5 @@ export class AgentHostSyncOperationContribution extends Disposable implements IC
 			scopes: [ChangesetOperationScope.Changeset],
 			status: ChangesetOperationStatus.Idle,
 		} satisfies ChangesetOperation];
-	}
-
-	private async _onSynced(sessionKey: string): Promise<void> {
-		this._registry?.onDidChangeOperations(sessionKey);
-		await this._registry?.refreshSessionGitState(sessionKey);
 	}
 }

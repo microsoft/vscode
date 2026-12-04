@@ -7,8 +7,9 @@
 //
 // Resolution order for the codex binary:
 //   1. $CODEX_BIN
-//   2. node_modules/@openai/codex-<platform>-<arch>/vendor/.../bin/codex
-//   3. `which codex`
+//   2. The platform package resolved from @openai/codex (npm and pnpm layouts)
+//   3. node_modules/@openai/codex-<platform>-<arch>/vendor/.../bin/codex
+//   4. `which codex`
 //
 // The locally installed binary's --version must match build/codex/codex-version.txt
 // unless --no-version-check is passed.
@@ -16,10 +17,12 @@
 // Generated files land in src/vs/platform/agentHost/node/codex/protocol/generated/
 
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync, statSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,7 +31,7 @@ const VERSION_FILE = path.join(REPO_ROOT, 'build', 'codex', 'codex-version.txt')
 const OUT_DIR = path.join(REPO_ROOT, 'src', 'vs', 'platform', 'agentHost', 'node', 'codex', 'protocol', 'generated');
 const FORMATTER = path.join(REPO_ROOT, 'build', 'lib', 'formatter.ts');
 
-function resolveCodexBinary() {
+function resolveCodexBinary(repoRoot = REPO_ROOT) {
 	if (process.env.CODEX_BIN) {
 		return process.env.CODEX_BIN;
 	}
@@ -43,17 +46,30 @@ function resolveCodexBinary() {
 	const key = `${process.platform}-${process.arch}`;
 	const rel = platformMap[key];
 	if (rel) {
-		const candidate = path.join(REPO_ROOT, 'node_modules', rel);
+		try {
+			const fromRepo = createRequire(path.join(repoRoot, 'package.json'));
+			const fromCodex = createRequire(fromRepo.resolve('@openai/codex/package.json'));
+			return fromCodex.resolve(rel);
+		} catch (error) {
+			if (error.code !== 'MODULE_NOT_FOUND') {
+				throw error;
+			}
+		}
+		const candidate = path.join(repoRoot, 'node_modules', rel);
 		try {
 			statSync(candidate);
 			return candidate;
-		} catch { /* fall through */ }
+		} catch (error) {
+			if (error.code !== 'ENOENT') {
+				throw error;
+			}
+		}
 	}
 	const which = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['codex'], { encoding: 'utf8' });
 	if (which.status === 0) {
 		return which.stdout.trim().split(/\r?\n/)[0];
 	}
-	throw new Error('Cannot locate codex binary. Install via `npm install` (vendors @openai/codex) or set $CODEX_BIN.');
+	throw new Error('Cannot locate codex binary. Install via `pnpm install` (vendors @openai/codex) or set $CODEX_BIN.');
 }
 
 function readBinaryVersion(bin) {
@@ -73,6 +89,28 @@ function readPinnedVersion() {
 	return readFileSync(VERSION_FILE, 'utf8').trim();
 }
 
+/** Normalize en dashes in comments without changing TypeScript tokens. */
+function normalizeCommentDashes(text) {
+	if (!text.includes('\u2013')) {
+		return text;
+	}
+	const sourceFile = ts.createSourceFile('protocol.ts', text, ts.ScriptTarget.Latest);
+	let result = text;
+	const normalize = (pos, end) => {
+		// Both characters use one UTF-16 code unit, so offsets remain valid.
+		result = result.slice(0, pos) + result.slice(pos, end).replace(/\u2013/g, '-') + result.slice(end);
+	};
+	const visit = node => {
+		ts.forEachLeadingCommentRange(text, node.pos, normalize);
+		ts.forEachTrailingCommentRange(text, node.end, normalize);
+		for (const child of node.getChildren(sourceFile)) {
+			visit(child);
+		}
+	};
+	visit(sourceFile);
+	return result;
+}
+
 function formatGeneratedTypes(files) {
 	for (let i = 0; i < files.length; i += 100) {
 		const batch = files.slice(i, i + 100);
@@ -81,7 +119,7 @@ function formatGeneratedTypes(files) {
 			throw new Error(`formatting generated protocol files failed:\n${r.stderr || r.stdout}`);
 		}
 		for (const file of batch) {
-			const formatted = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+			const formatted = normalizeCommentDashes(readFileSync(file, 'utf8').replace(/\r\n/g, '\n'));
 			writeFileSync(file, formatted);
 		}
 	}
@@ -177,4 +215,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 	main();
 }
 
-export { REPO_ROOT, OUT_DIR, VERSION_FILE, resolveCodexBinary, readBinaryVersion, readPinnedVersion, generate };
+export { REPO_ROOT, OUT_DIR, VERSION_FILE, resolveCodexBinary, readBinaryVersion, readPinnedVersion, normalizeCommentDashes, generate };

@@ -358,8 +358,8 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 			this.scopeOverridesIndicator.element.style.display = 'inline';
 			this.scopeOverridesIndicator.element.classList.add('setting-indicator');
 
-			this.scopeOverridesIndicator.label.text = '$(briefcase) ' + localize('policyLabelText', "Managed by organization");
-			const content = localize('policyDescription', "This setting is managed by your organization and its actual value cannot be changed.");
+			this.scopeOverridesIndicator.label.text = '$(briefcase) ' + localize('policyLabelText', "Managed by your organization");
+			const content = element.policyValueDescription ?? localize('policyDescription', "This setting is managed by your organization and its actual value cannot be changed.");
 			this.scopeOverridesIndicator.disposables.add(this.hoverService.setupDelayedHover(this.scopeOverridesIndicator.element, () => ({
 				...this.defaultHoverOptions,
 				content,
@@ -371,7 +371,7 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 					}
 				}],
 			}), { setupKeyboardEvents: true }));
-		} else if (element.isAgentsWindowReadOnly) {
+		} else if (element.isAgentsReadOnly) {
 			this.scopeOverridesIndicator.element.style.display = 'inline';
 			this.scopeOverridesIndicator.element.classList.add('setting-indicator');
 
@@ -575,8 +575,8 @@ export function getIndicatorsLabelAriaLabel(element: SettingsTreeSettingElement,
 	}
 
 	if (element.hasPolicyValue) {
-		ariaLabelSections.push(localize('policyDescriptionAccessible', "Managed by organization policy; setting value not applied"));
-	} else if (element.isAgentsWindowReadOnly) {
+		ariaLabelSections.push(element.policyValueDescription ?? localize('policyDescriptionAccessible', "Managed by your organization; setting value not applied"));
+	} else if (element.isAgentsReadOnly) {
 		ariaLabelSections.push(localize('agentsWindowReadOnlyAccessible', "Cannot be changed in Agents window"));
 	} else if (element.settingsTarget === ConfigurationTarget.USER_LOCAL && configurationService.isSettingAppliedForAllProfiles(element.setting.key)) {
 		ariaLabelSections.push(localize('applicationSettingDescriptionAccessible', "Setting value retained when switching profiles"));
