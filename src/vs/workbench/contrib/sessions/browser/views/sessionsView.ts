@@ -51,8 +51,8 @@ import { SessionsWindowChats } from './sessionsWindowChats.js';
 import { SessionsActivityBar } from './sessionsActivityBar.js';
 import { getInboxWorkspaceOptions, getSessionFilterActionId, getSessionFilterEnvironments, getSessionFilterOptions, ISessionFilterOption, listsQuickChatsIn, NO_LABEL_FILTER_ID, sessionFilterKey, SessionsWorktreeOpener } from './sessionsListFilters.js';
 import { ISessionLabelsService } from '../sessionLabelsService.js';
-import { SessionsViewHasLabelsContext } from './sessionLabelActions.js';
-import { SessionLabelFilterActionViewItem } from './sessionLabelFilterActionViewItem.js';
+import { ISessionsListView, ISessionsListViewState, isSameSessionsListViewState } from '../sessionsListViewsService.js';
+import { ISessionsListViewHost, SessionsListViewPickerActionViewItem, SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID } from './sessionsListViewPicker.js';
 import { AICustomizationShortcutsWidget } from '../aiCustomizationShortcutsWidget.js';
 import { AgentHostShortcutsWidget } from '../agentHostShortcutsWidget.js';
 import { Action2, IMenuService, MenuItemAction, MenuRegistry, registerAction2, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -376,6 +376,8 @@ export const ChatViewSessionsListContext = new RawContextKey<boolean>('chatViewS
 /** The `when` of the actions of the shared sessions list in the title of the Chat view. */
 export const ChatViewSessionsListTitleContext = ContextKeyExpr.and(ContextKeyExpr.equals('view', ChatViewId), ChatViewSessionsListContext, ChatContextKeys.enabled, ChatContextKeys.agentSessionsViewerVisible)!;
 export const SessionsViewCompactContext = new RawContextKey<boolean>('sessionsViewPane.compact', false);
+/** The key of the Show Archived (Done) filter's checkmark, in the context of a Sessions view. */
+const SHOW_ARCHIVED_FILTER_CONTEXT_KEY = 'sessionsViewPane.filter.showArchived';
 /** Whether Group by Workspace lists the custom groups and the workspaces under headers of their own, as the user chose. */
 export const SessionsViewSeparateGroupsAndWorkspacesContext = new RawContextKey<boolean>('sessionsViewPane.separateGroupsAndWorkspaces', DEFAULT_SEPARATE_GROUPS_AND_WORKSPACES);
 /** The label of the option of Group by Workspace that lists the custom groups and the workspaces under headers of their own. */
@@ -517,7 +519,7 @@ export interface ISessionsViewOptions extends IViewPaneOptions {
 	readonly leaveInboxWithoutChat?: boolean;
 }
 
-export class SessionsView extends ViewPane {
+export class SessionsView extends ViewPane implements ISessionsListViewHost {
 
 	private viewPaneContainer: HTMLElement | undefined;
 	private sidebarSplitViewContainer: HTMLElement | undefined;
@@ -582,6 +584,11 @@ export class SessionsView extends ViewPane {
 	private readonly windowScope: SessionsWindowScopeController;
 	private readonly windowChats: SessionsWindowChats;
 	private sessionsActivityBar: SessionsActivityBar | undefined;
+	private readonly _onDidChangeListView = this._register(new Emitter<void>());
+	readonly onDidChangeListView = this._onDidChangeListView.event;
+	/** The saved view the user last picked, which this view remembers on the device apart from views of other kinds. */
+	private selectedListView: string | undefined;
+	private readonly selectedListViewStorageKey: string;
 
 	constructor(
 		options: ISessionsViewOptions,
@@ -631,6 +638,8 @@ export class SessionsView extends ViewPane {
 		this.customizationsNavigationState = this._register(instantiationService.createInstance(CustomizationsNavigationState, this.customizationsNavigationVisible));
 		this.sessionsListRearrangeContext = SessionsListRearrangeContext.bindTo(this.scopedContextKeyService);
 		InSessionsViewContext.bindTo(this.scopedContextKeyService).set(true);
+		this.selectedListViewStorageKey = `sessionsListControl.selectedView.${this.id}`;
+		this.selectedListView = this.storageService.get(this.selectedListViewStorageKey, StorageScope.PROFILE);
 
 		// Restore persisted grouping
 		this.groupings = options.groupings?.get();
@@ -958,6 +967,7 @@ export class SessionsView extends ViewPane {
 		this.registerLabelFilters(sessionsControl);
 		this.registerScheduledFilter(sessionsControl);
 		this.registerArchivedFilter(sessionsControl);
+		this.registerListViewChanges(sessionsControl);
 		this.registerResetFiltersAction();
 		this.bindFind(sessionsControl, findWidgetContainer);
 
@@ -1088,9 +1098,9 @@ export class SessionsView extends ViewPane {
 	}
 
 	override createActionViewItem(action: IAction, options?: IDropdownMenuActionViewItemOptions): IActionViewItem | undefined {
-		const labelFilter = this.headerInTitle ? this.createLabelFilterActionViewItem(action, options) : undefined;
-		if (labelFilter) {
-			return labelFilter;
+		const viewPicker = this.headerInTitle ? this.createListViewPickerActionViewItem(action, options) : undefined;
+		if (viewPicker) {
+			return viewPicker;
 		}
 		if (this.headerInTitle && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewFilter) {
 			return this.instantiationService.createInstance(SessionsFilterActionViewItem, action, options, () => this.sessionsControl?.reportFilterMenuShown());
@@ -1133,19 +1143,98 @@ export class SessionsView extends ViewPane {
 	}
 
 	private createSessionsHeader(parent: HTMLElement, phoneLayout: boolean, disposables: DisposableStore): ISessionsHeaderElements {
-		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown(), (action, options) => this.createLabelFilterActionViewItem(action, options));
+		const header = renderSessionsHeader(parent, phoneLayout || this.headerInTitle, this.instantiationService, this.scopedContextKeyService, disposables, () => this.grouping, () => this.sessionsControl?.reportFilterMenuShown(), (action, options) => this.createListViewPickerActionViewItem(action, options));
 		this.sessionsHeaders.add(header);
 		disposables.add(toDisposable(() => this.sessionsHeaders.delete(header)));
 		this.updateHeaderLayout();
 		return header;
 	}
 
-	/** The header's label filter dropdown, which filters the view's list. */
-	private createLabelFilterActionViewItem(action: IAction, options: IBaseActionViewItemOptions | undefined): IActionViewItem | undefined {
-		const filters = this.sessionsControl?.filters;
-		return filters && action instanceof SubmenuItemAction && action.item.submenu === Menus.SessionsViewLabel
-			? this.instantiationService.createInstance(SessionLabelFilterActionViewItem, action, options, filters)
+	/** The header's dropdown of the list's saved views. */
+	private createListViewPickerActionViewItem(action: IAction, options: IBaseActionViewItemOptions | undefined): IActionViewItem | undefined {
+		return action instanceof MenuItemAction && action.id === SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID
+			? this.instantiationService.createInstance(SessionsListViewPickerActionViewItem, action, options, this)
 			: undefined;
+	}
+
+	// -- Saved views (ISessionsListViewHost) --
+
+	get selectedListViewId(): string | undefined {
+		return this.selectedListView;
+	}
+
+	getListViewState(): ISessionsListViewState | undefined {
+		const sessionsControl = this.sessionsControl;
+		return sessionsControl && {
+			grouping: this.grouping,
+			sorting: this.sorting,
+			separateGroupsAndWorkspaces: this.groupingState.separateGroupsAndWorkspaces,
+			compact: this.currentCompact,
+			showArchived: !sessionsControl.isExcludeArchived(),
+			filters: sessionsControl.filters.getSnapshot(),
+		};
+	}
+
+	showsListViewState(state: ISessionsListViewState | undefined): boolean {
+		const current = this.getListViewState();
+		const shown = state ? { ...state, grouping: this.getShownGrouping(state.grouping) } : this.getDefaultListViewState();
+		return !current || !shown || isSameSessionsListViewState(current, shown);
+	}
+
+	showListView(view: ISessionsListView | undefined): void {
+		const sessionsControl = this.sessionsControl;
+		const state = view?.state ?? this.getDefaultListViewState();
+		if (!sessionsControl || !state) {
+			return;
+		}
+		this.setGrouping(this.getShownGrouping(state.grouping));
+		this.setSorting(state.sorting);
+		this.setSeparateGroupsAndWorkspaces(state.separateGroupsAndWorkspaces);
+		this.setCompact(state.compact);
+		if (view) {
+			sessionsControl.setExcludeArchived(!state.showArchived);
+			sessionsControl.filters.applySnapshot(state.filters);
+		} else {
+			// All Sessions: every filter at its default, as Reset Filters returns them
+			sessionsControl.resetFilters();
+		}
+		this.syncFilterContextKeys(sessionsControl);
+		this.selectListView(view?.id);
+	}
+
+	selectListView(viewId: string | undefined): void {
+		this.selectedListView = viewId;
+		if (viewId === undefined) {
+			this.storageService.remove(this.selectedListViewStorageKey, StorageScope.PROFILE);
+		} else {
+			this.storageService.store(this.selectedListViewStorageKey, viewId, StorageScope.PROFILE, StorageTarget.MACHINE);
+		}
+		this._onDidChangeListView.fire();
+	}
+
+	/** How All Sessions shows them: the view's default grouping and sorting, without filters or display options. */
+	private getDefaultListViewState(): ISessionsListViewState | undefined {
+		const sessionsControl = this.sessionsControl;
+		return sessionsControl && {
+			grouping: this.getShownGrouping(this.groupings?.default ?? SessionsGrouping.Workspace),
+			sorting: SessionsSorting.Created,
+			separateGroupsAndWorkspaces: false,
+			compact: false,
+			showArchived: !sessionsControl.excludesArchivedByDefault(),
+			filters: { excluded: [], labels: [] },
+		};
+	}
+
+	/** The grouping that shows for a saved view's `grouping`: itself where the view offers and can show it, else its default. */
+	private getShownGrouping(grouping: SessionsGrouping): SessionsGrouping {
+		if (grouping === SessionsGrouping.Inbox && !this.canEnterInbox) {
+			return this.nonInboxGrouping;
+		}
+		if (this.offeredGroupings.includes(grouping)) {
+			return grouping;
+		}
+		const fallback = this.groupings?.default ?? SessionsGrouping.Workspace;
+		return this.offeredGroupings.includes(fallback) ? fallback : this.offeredGroupings[0];
 	}
 
 	showApplicationFilters(): void {
@@ -1315,11 +1404,9 @@ export class SessionsView extends ViewPane {
 		const filters = sessionsControl.filters;
 		const changed = observableSignalFromEvent(this, Event.any<unknown>(this.sessionLabelsService.onDidChange, filters.onDidChange));
 		const getSelected = () => filters.getSelectedLabels(new Set(this.sessionLabelsService.getLabels().map(label => label.id)));
-		const hasLabels = SessionsViewHasLabelsContext.bindTo(this.scopedContextKeyService);
 		this._register(autorun(reader => {
 			changed.read(reader);
 			const labels = this.sessionLabelsService.getLabels();
-			hasLabels.set(labels.length > 0);
 			if (labels.length === 0) {
 				return;
 			}
@@ -1537,9 +1624,20 @@ export class SessionsView extends ViewPane {
 		}));
 	}
 
+	/** Tells the view picker as the grouping, sorting, display or filters of the list change, as the keys of their menus do. */
+	private registerListViewChanges(sessionsControl: SessionsList): void {
+		const keys = new Set([SessionsViewGroupingContext.key, SessionsViewSortingContext.key, SessionsViewCompactContext.key, SessionsViewSeparateGroupsAndWorkspacesContext.key, SHOW_ARCHIVED_FILTER_CONTEXT_KEY]);
+		this._register(this.scopedContextKeyService.onDidChangeContext(e => {
+			if (e.affectsSome(keys)) {
+				this._onDidChangeListView.fire();
+			}
+		}));
+		this._register(sessionsControl.filters.onDidChange(() => this._onDidChangeListView.fire()));
+	}
+
 	private registerArchivedFilter(sessionsControl: SessionsList): void {
 		// Archived toggle
-		const archivedContextKey = new RawContextKey<boolean>('sessionsViewPane.filter.showArchived', !sessionsControl.isExcludeArchived());
+		const archivedContextKey = new RawContextKey<boolean>(SHOW_ARCHIVED_FILTER_CONTEXT_KEY, !sessionsControl.isExcludeArchived());
 		const archivedContextKeyInstance = archivedContextKey.bindTo(this.scopedContextKeyService);
 		this.filterContextKeys.set(archivedContextKey.key, { key: archivedContextKeyInstance, read: () => !sessionsControl.isExcludeArchived() });
 

@@ -56,6 +56,7 @@ import { IPinnedCanvasService } from '../../../browser/pinnedCanvases.js';
 import { SessionComparisonService } from '../../../browser/sessionComparisonService.js';
 import { ISessionGroupsService, SessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { ISessionLabelsService, SessionLabelsService } from '../../../browser/sessionLabelsService.js';
+import { ISessionsListViewsService, SessionsListViewsService } from '../../../browser/sessionsListViewsService.js';
 import { ISessionsWindowScopeService, SessionsWindowScopeService } from '../../../browser/sessionsWindowScope.js';
 import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../../../browser/sessionOpenTelemetryService.js';
 import { ISessionRepositoryPicker } from '../../../browser/sessionRepositoryPicker.js';
@@ -96,6 +97,7 @@ suite('Editor window sessions services', () => {
 		[ISessionSectionOrderService, SessionSectionOrderService],
 		[ISessionGroupsService, SessionGroupsService],
 		[ISessionLabelsService, SessionLabelsService],
+		[ISessionsListViewsService, SessionsListViewsService],
 		[ISessionsWindowScopeService, SessionsWindowScopeService],
 		[ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService],
 		[ISessionComparisonService, SessionComparisonService],

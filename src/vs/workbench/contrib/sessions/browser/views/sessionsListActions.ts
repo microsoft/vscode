@@ -46,6 +46,8 @@ import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsListModelService } from '../sessionsListModelService.js';
 import { ISessionsListUndoService } from '../sessionsListUndoService.js';
 import { registerSessionLabelActions } from './sessionLabelActions.js';
+import { pickSessionsListView, SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID } from './sessionsListViewPicker.js';
+import { ISessionsListViewsService } from '../sessionsListViewsService.js';
 import { IPinnedCanvasService, isPinnedCanvasOwnedBy } from '../pinnedCanvases.js';
 import { ISessionComparisonService } from '../../common/sessionComparison.js';
 import { ChatViewSessionsListTitleContext, IsWorkspaceGroupCappedContext, SessionsViewCompactContext, SessionsViewGroupingContext, SessionsViewSeparateGroupsAndWorkspacesContext, SEPARATE_GROUPS_AND_WORKSPACES_LABEL, SessionsViewSortingContext, sessionsViewOffersGrouping, EditorWindowSessionsContext, EditorWindowSessionsViewOffersInboxContext, SessionsViewFocusedContext, getActiveSessionsView, ISessionsViewLocator, openSessionsView, SessionsView, SessionsViewId } from '../views/sessionsView.js';
@@ -1094,6 +1096,29 @@ function createSessionsListActions(): DisposableStore {
 		accessor.get(ISessionsListUndoService),
 	)));
 
+	store.add(registerAction2(class SwitchSessionsListViewAction extends Action2 {
+		constructor() {
+			super({
+				id: SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID,
+				title: localize2('switchSessionsListView', "Switch Sessions View..."),
+				category: SessionsCategories.Sessions,
+				f1: true,
+				precondition: ChatContextKeys.enabled,
+			});
+		}
+
+		override async run(accessor: ServicesAccessor): Promise<void> {
+			const view = getActiveSessionsView(accessor);
+			if (view) {
+				await pickSessionsListView(view, {
+					viewsService: accessor.get(ISessionsListViewsService),
+					quickInputService: accessor.get(IQuickInputService),
+					undoService: accessor.get(ISessionsListUndoService),
+				});
+			}
+		}
+	}));
+
 	store.add(registerAction2(class ShowSessionApplicationFiltersAction extends Action2 {
 		constructor() {
 			super({
@@ -1114,6 +1139,14 @@ function createSessionsListActions(): DisposableStore {
 	];
 	for (const menu of [Menus.SidebarSessionsHeader, MenuId.ViewTitle]) {
 		const titleContext = menu === MenuId.ViewTitle ? ChatViewSessionsListTitleContext : undefined;
+		// The dropdown of saved views before New, which the Sessions view shows as SessionsListViewPickerActionViewItem
+		store.add(MenuRegistry.appendMenuItem(menu, {
+			command: { id: SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID, title: localize2('switchSessionsView', "Switch View..."), icon: Codicon.eye },
+			group: 'navigation',
+			// Before New, also the Chat view's New Chat
+			order: -2,
+			when: ContextKeyExpr.and(ChatContextKeys.enabled, titleContext),
+		}));
 		store.add(MenuRegistry.appendMenuItem(menu, {
 			submenu: Menus.SessionsViewFilter,
 			title: localize2('filterSessions', "Filter Sessions"),

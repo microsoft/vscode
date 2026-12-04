@@ -80,6 +80,7 @@ import { ISideChatPlacementService } from '../../../../../workbench/contrib/sess
 import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { getSessionGroupSectionId, ISessionGroupsService, SessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionLabelsService, SessionLabelsService } from '../../../../../workbench/contrib/sessions/browser/sessionLabelsService.js';
+import { ISessionsListViewsService, SessionsListViewsService } from '../../../../../workbench/contrib/sessions/browser/sessionsListViewsService.js';
 import { ISessionsWindowScopeService } from '../../../../../workbench/contrib/sessions/browser/sessionsWindowScope.js';
 import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
@@ -763,6 +764,7 @@ async function createSessionsListFixtureServices(context: ComponentFixtureContex
 			reg.define(ISessionsListUndoService, SessionsListUndoService);
 			reg.define(ISessionGroupsService, SessionGroupsService);
 			reg.define(ISessionLabelsService, SessionLabelsService);
+			reg.define(ISessionsListViewsService, SessionsListViewsService);
 			reg.defineInstance(ISessionsWindowScopeService, { _serviceBrand: undefined, scope: constObservable(undefined) });
 			reg.define(ISessionAgentMergeService, SessionAgentMergeService);
 			reg.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService(state.workspaces));

@@ -28,6 +28,7 @@ import { IPinnedCanvasService } from '../pinnedCanvases.js';
 import { SessionComparisonService } from '../sessionComparisonService.js';
 import { ISessionGroupsService, SessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionLabelsService, SessionLabelsService } from '../sessionLabelsService.js';
+import { ISessionsListViewsService, SessionsListViewsService } from '../sessionsListViewsService.js';
 import { ISessionsWindowScopeService, SessionsWindowScopeService } from '../sessionsWindowScope.js';
 import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../sessionOpenTelemetryService.js';
 import { ISessionRepositoryPicker } from '../sessionRepositoryPicker.js';
@@ -134,6 +135,7 @@ registerEditorWindowSessionsSingleton(ISessionOpenTelemetryService, SessionOpenT
 registerEditorWindowSessionsSingleton(ISessionSectionOrderService, SessionSectionOrderService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionGroupsService, SessionGroupsService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionLabelsService, SessionLabelsService, InstantiationType.Delayed);
+registerEditorWindowSessionsSingleton(ISessionsListViewsService, SessionsListViewsService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsWindowScopeService, SessionsWindowScopeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionAgentMergeService, SessionAgentMergeService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionsRecentWorkspacesService, SessionsRecentWorkspacesService, InstantiationType.Delayed);

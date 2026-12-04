@@ -101,6 +101,17 @@ export function sessionFilterKey(filter: SessionFilter): string {
 export const NO_LABEL_FILTER_ID = '$none';
 
 /**
+ * The filters that a saved view of the list keeps: all but the window's own pick of a workspace, an environment and a
+ * worktree, which do not carry over to other windows.
+ */
+export interface ISessionsListFilterSnapshot {
+	/** The keys of the filters set and whether each excludes its sessions, Show Only Scheduled among them. */
+	readonly excluded: readonly (readonly [string, boolean])[];
+	/** The labels whose sessions alone show, {@link NO_LABEL_FILTER_ID} among them. */
+	readonly labels: readonly string[];
+}
+
+/**
  * The action id of a filter option, which is also the name of its context key. It names built-in harnesses,
  * environments and applications. Any other, such as a remote agent host or a worktree, is named by its kind and
  * `opaqueId`, a number the caller keeps for the option, so its id stays the same as the options change.
@@ -568,10 +579,31 @@ export class SessionsListFilters extends Disposable implements ISessionsListRese
 		this.save();
 	}
 
-	/** Shows the sessions of the labels `labelIds` (and of {@link NO_LABEL_FILTER_ID} among them) alone. */
-	setSelectedLabels(labelIds: Iterable<string>): void {
+	/** The filters that a saved view of the list keeps, in a stable order. */
+	getSnapshot(): ISessionsListFilterSnapshot {
+		return {
+			excluded: [...this.excluded]
+				.filter(([key]) => key !== SessionsListFilters.RETIRED_SHOW_AUTOMATION_RUNS_KEY)
+				.sort(([a], [b]) => a.localeCompare(b)),
+			labels: [...this._labels].sort(),
+		};
+	}
+
+	/** Sets the filters a saved view keeps, keeping the window's own pick of a workspace, an environment and a worktree. */
+	applySnapshot(snapshot: ISessionsListFilterSnapshot): void {
+		// A pending migration of the retired filter is not part of a view
+		const retired = this.excluded.get(SessionsListFilters.RETIRED_SHOW_AUTOMATION_RUNS_KEY);
+		this.excluded.clear();
+		if (retired !== undefined) {
+			this.excluded.set(SessionsListFilters.RETIRED_SHOW_AUTOMATION_RUNS_KEY, retired);
+		}
+		for (const [key, excluded] of snapshot.excluded) {
+			if (key !== SessionsListFilters.RETIRED_SHOW_AUTOMATION_RUNS_KEY) {
+				this.excluded.set(key, excluded);
+			}
+		}
 		this._labels.clear();
-		for (const labelId of labelIds) {
+		for (const labelId of snapshot.labels) {
 			this._labels.add(labelId);
 		}
 		this.save();

@@ -300,7 +300,7 @@ function renderSearchHint(container: HTMLElement, hint: ISessionSearchHint, stor
 /**
  * Renders a label of a session's row: a tag in the label's color, where that color is readable on the list, and its name.
  */
-export function renderSessionLabelBadge(container: HTMLElement, label: ISessionLabel, theme: IColorTheme): void {
+function renderSessionLabelBadge(container: HTMLElement, label: ISessionLabel, theme: IColorTheme): void {
 	const badge = DOM.append(container, $('span.session-label-badge'));
 	const icon = DOM.append(DOM.append(badge, $('span.session-details-icon', { 'aria-hidden': 'true' })), $(`span${ThemeIcon.asCSSSelector(Codicon.tag)}`));
 	icon.style.color = getSessionWorkspaceCssColor(label.color, theme, [[SIDE_BAR_BACKGROUND], [editorBackground]], 'none') ?? '';

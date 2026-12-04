@@ -5876,7 +5876,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		}
 	}
 
-	private excludesArchivedByDefault(): boolean {
+	/** Whether the list leaves out archived sessions by default, as {@link SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING} says. */
+	excludesArchivedByDefault(): boolean {
 		return this.configurationService.getValue<boolean>(SESSIONS_LIST_SHOW_ARCHIVED_BY_DEFAULT_SETTING) !== true;
 	}
 

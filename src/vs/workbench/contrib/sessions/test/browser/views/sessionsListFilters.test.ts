@@ -366,6 +366,32 @@ suite('SessionsListFilters', () => {
 		});
 	});
 
+	test('a snapshot keeps the filters a saved view shows by, in a stable order, and applying it keeps the window\'s own pick of a worktree', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const filters = createFilters(storage);
+		const claude = { kind: 'harness', id: 'claude' } as const;
+		const cloud = { kind: 'environment', id: 'cloud' } as const;
+		filters.setLabelSelected('work', true);
+		filters.setLabelSelected('bug', true);
+		filters.setExcluded(claude, true);
+		filters.setScheduledOnly(true);
+		filters.setSelectedWorktree('first');
+		const snapshot = filters.getSnapshot();
+		filters.reset();
+		filters.setExcluded(cloud, true);
+		filters.setSelectedWorktree('second');
+		filters.applySnapshot(snapshot);
+		const reloaded = createFilters(storage);
+
+		assert.deepStrictEqual({
+			snapshot,
+			applied: { claude: reloaded.isExcluded(claude), cloud: reloaded.isExcluded(cloud), scheduledOnly: reloaded.isScheduledOnly(), labels: [...reloaded.getSelectedLabels(new Set(['bug', 'work']))], worktree: reloaded.getSelectedWorktree(new Set(['first', 'second'])) },
+		}, {
+			snapshot: { excluded: [[sessionFilterKey(claude), true], ['scheduledOnly', true]], labels: ['bug', 'work'] },
+			applied: { claude: true, cloud: false, scheduledOnly: true, labels: ['bug', 'work'], worktree: 'second' },
+		});
+	});
+
 	test('clearing an exclusion removes the override and restores the default after reload', () => {
 		const storage = store.add(new InMemoryStorageService());
 		const filters = createFilters(storage);
@@ -1012,6 +1038,24 @@ suite('SessionsListFilters', () => {
 			chosenInSession: false,
 			reloadedAfterChoice: false,
 			writes: 3,
+		});
+	});
+
+	test('a snapshot neither keeps nor drops a pending Show Automation Runs migration', async () => {
+		const configurationService = new MigrationConfigurationService({ [SESSIONS_LIST_SHOW_AUTOMATION_SESSIONS_SETTING]: AutomationSessionsListMode.AfterReply });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		configurationService.writable = false;
+		const storage = store.add(new InMemoryStorageService());
+		storage.store('sessionsListControl.filters', JSON.stringify([['showAutomationRuns', true]]), StorageScope.PROFILE, StorageTarget.USER);
+		const filters = createFilters(storage, configurationService);
+		await timeout(0);
+
+		const snapshot = filters.getSnapshot();
+		filters.applySnapshot({ excluded: [['scheduledOnly', true], ['showAutomationRuns', false]], labels: [] });
+
+		assert.deepStrictEqual({ snapshot, stored: JSON.parse(storage.get('sessionsListControl.filters', StorageScope.PROFILE) ?? '[]') }, {
+			snapshot: { excluded: [], labels: [] },
+			stored: [['showAutomationRuns', true], ['scheduledOnly', true]],
 		});
 	});
 

@@ -7,6 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
+import { SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID } from '../../browser/views/sessionsListViewPicker.js';
 import { Menus } from '../../browser/menus.js';
 import { SessionsGrouping } from '../../browser/views/sessionsListCommon.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -122,6 +123,36 @@ suite('Chat view sessions list title actions', () => {
 				aiDisabled: [],
 				phone: ['sessionsViewPane.collapseAllGroups'],
 				oldChatList: [],
+			});
+		} finally {
+			store.dispose();
+		}
+	});
+
+	test('the Sessions header and the Chat view title offer the dropdown of saved views first, before New, while AI is enabled', () => {
+		const store = registerSessionsListActions();
+		try {
+			const menuService = disposables.add(new MenuService(NullCommandService, new MockKeybindingService(), disposables.add(new InMemoryStorageService())));
+			const shows = (menu: MenuId, aiEnabled = true) => {
+				const contextKeyService = new ContextKeyService(new TestConfigurationService());
+				try {
+					contextKeyService.createKey('view', 'workbench.panel.chat.view.copilot');
+					ChatViewSessionsListContext.bindTo(contextKeyService).set(true);
+					ChatContextKeys.enabled.bindTo(contextKeyService).set(aiEnabled);
+					ChatContextKeys.agentSessionsViewerVisible.bindTo(contextKeyService).set(true);
+					const navigation = menuService.getMenuActions(menu, contextKeyService).find(([group]) => group === 'navigation')?.[1] ?? [];
+					const index = navigation.findIndex(action => action.id === SWITCH_SESSIONS_LIST_VIEW_COMMAND_ID);
+					return index === 0 ? 'first' : index > 0 ? 'later' : 'hidden';
+				} finally {
+					contextKeyService.dispose();
+				}
+			};
+			assert.deepStrictEqual({
+				header: { aiEnabled: shows(Menus.SidebarSessionsHeader), aiDisabled: shows(Menus.SidebarSessionsHeader, false) },
+				chatViewTitle: { aiEnabled: shows(MenuId.ViewTitle), aiDisabled: shows(MenuId.ViewTitle, false) },
+			}, {
+				header: { aiEnabled: 'first', aiDisabled: 'hidden' },
+				chatViewTitle: { aiEnabled: 'first', aiDisabled: 'hidden' },
 			});
 		} finally {
 			store.dispose();
