@@ -256,7 +256,38 @@ impl AgentHostManager {
 		}
 
 		// Need to start a new server
-		self.start_server().await
+		let marker = if let Some(dir) = self.config.backend_marker_dir.as_deref() {
+			Some(
+				agent_host_wake::mark_backend_running(dir)
+					.await
+					.map_err(CodeError::AgentHostStartupReservationFailed)?,
+			)
+		} else {
+			None
+		};
+		self.start_server(marker).await
+	}
+
+	/// Starts a backend only if none sharing its storage has reserved or started.
+	/// Returns `None` when skipped, which must not count as a successful wake.
+	pub async fn ensure_server_for_wake(self: &Arc<Self>) -> Result<Option<PathBuf>, CodeError> {
+		let _starting = self.starting.lock().await;
+		if self.is_server_running().await {
+			return Ok(None);
+		}
+		let dir = self.config.backend_marker_dir.as_deref().ok_or_else(|| {
+			CodeError::AgentHostStartupReservationFailed(std::io::Error::new(
+				std::io::ErrorKind::InvalidInput,
+				"backend marker directory is not configured",
+			))
+		})?;
+		let Some(marker) = agent_host_wake::reserve_backend_for_wake(dir)
+			.await
+			.map_err(CodeError::AgentHostStartupReservationFailed)?
+		else {
+			return Ok(None);
+		};
+		self.start_server(Some(marker)).await.map(Some)
 	}
 
 	/// Returns whether a server process is running.
@@ -286,7 +317,10 @@ impl AgentHostManager {
 
 	/// Starts the server with the latest already-downloaded version.
 	/// Only blocks on a network fetch if no version has been downloaded yet.
-	async fn start_server(self: &Arc<Self>) -> Result<PathBuf, CodeError> {
+	async fn start_server(
+		self: &Arc<Self>,
+		backend_marker: Option<agent_host_wake::BackendMarker>,
+	) -> Result<PathBuf, CodeError> {
 		// Every managed agent host gets a management listener: the
 		// listener is what makes server upgrades possible, and every
 		// AgentHostManager-managed server can be upgraded. Idempotent so
@@ -305,7 +339,7 @@ impl AgentHostManager {
 		let release_clone = release.clone();
 		tokio::spawn(async move {
 			self_clone
-				.run_server(release_clone, server_dir, opener)
+				.run_server(release_clone, server_dir, opener, backend_marker)
 				.await;
 		});
 
@@ -318,12 +352,13 @@ impl AgentHostManager {
 
 	/// Runs the server process to completion: signals readiness through
 	/// `opener`, then waits for the process to exit, carrying out kill
-	/// requests from [`Self::kill_running_server`].
+	/// requests from [`Self::kill_running_server`] and holding its reservation.
 	async fn run_server(
 		self: &Arc<Self>,
 		release: Release,
 		server_dir: PathBuf,
 		opener: BarrierOpener<Result<PathBuf, String>>,
+		_backend_marker: Option<agent_host_wake::BackendMarker>,
 	) {
 		let executable = if let Some(p) = option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH") {
 			PathBuf::from(p)
@@ -395,21 +430,6 @@ impl AgentHostManager {
 		}
 		cmd.env_remove("VSCODE_DEV");
 
-		// Held until this server process ends, including if background work is
-		// enabled only after this backend starts.
-		let _backend_marker = self.config.backend_marker_dir.as_deref().and_then(|dir| {
-			match agent_host_wake::mark_backend_running(dir) {
-				Ok(marker) => Some(marker),
-				Err(error) => {
-					warning!(
-						self.log,
-						"Failed to mark agent host backend as running: {}",
-						error
-					);
-					None
-				}
-			}
-		});
 		let mut child = match cmd.spawn() {
 			Ok(c) => c,
 			Err(e) => {
@@ -2449,6 +2469,73 @@ mod tests {
 		)
 	}
 
+	#[tokio::test]
+	async fn cancelled_backend_start_releases_its_reservation_before_download() {
+		assert!(option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH").is_none());
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let storage = dir.path().join("storage");
+		let marker = agent_host_wake::mark_backend_running(&storage)
+			.await
+			.unwrap();
+		let _latest_release = manager.latest_release.lock().await;
+		let mut start = Box::pin(manager.start_server(Some(marker)));
+		assert!(futures::poll!(&mut start).is_pending());
+		let reserved = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_none();
+		drop(start);
+		let released = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_some();
+		assert_eq!((reserved, released), (true, true));
+	}
+
+	#[tokio::test]
+	async fn failed_backend_start_releases_its_startup_reservation() {
+		assert!(option_env!("VSCODE_CLI_OVERRIDE_SERVER_PATH").is_none());
+		for scheduled in [false, true] {
+			let dir = tempfile::tempdir().unwrap();
+			let mut manager = make_test_manager(dir.path());
+			let storage = dir.path().join("storage");
+			Arc::get_mut(&mut manager)
+				.unwrap()
+				.config
+				.backend_marker_dir = Some(storage.clone());
+			let release = Release {
+				name: String::new(),
+				commit: "0123456789abcdef".into(),
+				platform: Platform::LinuxX64,
+				target: TargetKind::Server,
+				quality: Quality::Insiders,
+			};
+			std::fs::create_dir(
+				dir.path()
+					.join(get_server_folder_name(release.quality, &release.commit)),
+			)
+			.unwrap();
+			*manager.latest_release.lock().await = Some((Instant::now(), release));
+			let result = if scheduled {
+				manager.ensure_server_for_wake().await
+			} else {
+				manager.ensure_server().await.map(Some)
+			};
+			assert_eq!(
+				(
+					result.is_err(),
+					manager.is_server_running().await,
+					agent_host_wake::reserve_backend_for_wake(&storage)
+						.await
+						.unwrap()
+						.is_some(),
+				),
+				(true, false, true)
+			);
+		}
+	}
+
 	/// Installs a fake server release under `dir` whose entrypoint reports
 	/// readiness and then runs `body`, and starts it the way `start_server`
 	/// does: `run_server` owns the process until it exits, so it is spawned
@@ -2491,12 +2578,53 @@ mod tests {
 		std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
 		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
+		let marker = if let Some(dir) = manager.config.backend_marker_dir.as_deref() {
+			Some(agent_host_wake::mark_backend_running(dir).await.unwrap())
+		} else {
+			None
+		};
 		let manager = manager.clone();
-		let server =
-			tokio::spawn(async move { manager.run_server(release, server_dir, opener).await });
+		let server = tokio::spawn(async move {
+			manager
+				.run_server(release, server_dir, opener, marker)
+				.await
+		});
 		assert!(ready.wait().await.unwrap().is_ok());
 		std::fs::write(&ready_observed, b"").unwrap();
 		server
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn backend_reservation_survives_readiness_until_the_process_exits() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut manager = make_test_manager(dir.path());
+		let storage = dir.path().join("storage");
+		Arc::get_mut(&mut manager)
+			.unwrap()
+			.config
+			.backend_marker_dir = Some(storage.clone());
+		let stop = dir.path().join("stop");
+		let server = start_fake_server(
+			&manager,
+			dir.path(),
+			&format!(
+				"i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
+				stop.display()
+			),
+		)
+		.await;
+		let reserved = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_none();
+		std::fs::write(stop, b"").unwrap();
+		server.await.unwrap();
+		let released = agent_host_wake::reserve_backend_for_wake(&storage)
+			.await
+			.unwrap()
+			.is_some();
+		assert_eq!((reserved, released), (true, true));
 	}
 
 	#[cfg(unix)]

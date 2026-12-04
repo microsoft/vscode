@@ -218,9 +218,15 @@ pub async fn wait_for_idle_timeout_unless_held(
 		if !hold_open || !*hold.borrow_and_update() {
 			return;
 		}
-		// Events queued meanwhile are applied by the next countdown, which
-		// starts from zero clients as this expiry implies.
-		hold_open = hold.wait_for(|held| !*held).await.is_ok();
+		while hold_open && *hold.borrow_and_update() {
+			tokio::select! {
+				result = hold.changed() => hold_open = result.is_ok(),
+				Some(event) = events.recv() => match event {
+					ActivityEvent::Connected => active_clients += 1,
+					ActivityEvent::Disconnected => active_clients = active_clients.saturating_sub(1),
+				},
+			}
+		}
 	}
 }
 
@@ -425,7 +431,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_connection_queued_during_a_hold_prevents_idle_exit() {
+	async fn activity_is_drained_while_held_before_restarting_the_idle_timer() {
 		let (tracker, rx) = new_activity_channel();
 		let (hold_tx, hold) = watch::channel(true);
 		let sleeper = ScriptedSleeper::new(vec![true, true, true]);
@@ -436,10 +442,19 @@ mod tests {
 			&sleeper,
 		));
 		assert!(futures::poll!(&mut waiting).is_pending());
+		{
+			let guard = tracker.client_connected();
+			assert!(futures::poll!(&mut waiting).is_pending());
+			drop(guard);
+			assert!(futures::poll!(&mut waiting).is_pending());
+		}
 		let guard = tracker.client_connected();
+		assert!(futures::poll!(&mut waiting).is_pending());
 		hold_tx.send(false).unwrap();
 		assert!(futures::poll!(&mut waiting).is_pending());
+		let timers_while_connected = sleeper.calls.load(Ordering::SeqCst);
 		drop(guard);
 		waiting.await;
+		assert_eq!(timers_while_connected, 1);
 	}
 }

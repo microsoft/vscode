@@ -11,7 +11,7 @@ import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { ILogService } from '../../log/common/log.js';
 import type { AutomationState } from '../common/state/sessionState.js';
-import { AutomationOperation, AutomationTriggerKind } from '../common/state/protocol/channels-automation/state.js';
+import { AutomationOperation, AutomationTriggerKind, type AutomationEntry } from '../common/state/protocol/channels-automation/state.js';
 import { nextAutomationCronOccurrence } from '../common/automationCron.js';
 import { getAgentHostOneTimeRun } from '../common/meta/agentHostAutomationsMeta.js';
 import { defaultAgentHostStorageWriter, type IAgentHostStorageWriter } from './agentHostStorageService.js';
@@ -28,19 +28,14 @@ const PUBLISH_RETRY_DELAY_MS = 60_000;
 /** Receives the earliest time the Automation scheduler has work, or `undefined` when it has none. */
 export interface IAgentHostNextWakePublisher {
 	publish(nextWake: number | undefined): void;
+	whenIdle(): Promise<void>;
 }
 
 /**
- * Returns the earliest time, in epoch milliseconds, an Automation is due: the earliest pending schedule occurrence or
- * one-time trigger of an enabled Automation that may run. Consumed one-time triggers and manual-only Automations have
- * no pending occurrence, so they don't count.
- *
- * An occurrence before `now` was already evaluated by the running scheduler and held, for example because execution
- * isn't available without client-supplied credentials. Held work is still scheduled work: a held recurring Automation
- * contributes its next occurrence after `now`, and overdue one-time work is published only when nothing is due later,
- * so it can't hide a later deadline from the supervisor.
+ * Returns the earliest pending occurrence, retaining overdue cursors until the scheduler durably advances them.
+ * Only work explicitly held by execution readiness may yield to a later occurrence.
  */
-export function getAgentHostNextWake(catalog: AutomationState | undefined, automationsEnabled: boolean, now: number, logService: ILogService): number | undefined {
+export function getAgentHostNextWake(catalog: AutomationState | undefined, automationsEnabled: boolean, now: number, logService: ILogService, isHeld: (automation: AutomationEntry) => boolean = () => false): number | undefined {
 	if (!catalog || !automationsEnabled) {
 		return undefined;
 	}
@@ -58,18 +53,24 @@ export function getAgentHostNextWake(catalog: AutomationState | undefined, autom
 			next = Math.min(next ?? timestamp, timestamp);
 			continue;
 		}
+		const held = isHeld(automation);
 		for (const trigger of automation.definition.triggers) {
 			if (trigger.kind === AutomationTriggerKind.Schedule) {
 				try {
 					const occurrence = nextAutomationCronOccurrence(trigger.schedule.expression, trigger.schedule.timeZone, new Date(now)).getTime();
-					next = Math.min(next ?? occurrence, occurrence);
+					const candidate = held ? occurrence : timestamp;
+					next = Math.min(next ?? candidate, candidate);
 				} catch (error) {
 					logService.error(`[AgentHostNextWake] Failed to compute the next scheduled occurrence: ${toErrorMessage(error)}`);
 				}
 			} else if (trigger.kind === AutomationTriggerKind.OneTime && !getAgentHostOneTimeRun(automation)) {
 				const runAt = Date.parse(trigger.runAt);
 				if (Number.isFinite(runAt) && runAt < now) {
-					overdue = Math.min(overdue ?? runAt, runAt);
+					if (held) {
+						overdue = Math.min(overdue ?? runAt, runAt);
+					} else {
+						next = Math.min(next ?? runAt, runAt);
+					}
 				}
 			}
 		}
@@ -108,8 +109,12 @@ export class AgentHostNextWakeFile extends Disposable implements IAgentHostNextW
 	}
 
 	/** Resolves once the latest publish has been attempted. */
-	whenIdle(): Promise<void> {
-		return this._pending;
+	async whenIdle(): Promise<void> {
+		let pending: Promise<void>;
+		do {
+			pending = this._pending;
+			await pending;
+		} while (pending !== this._pending);
 	}
 
 	private async _write(): Promise<void> {
@@ -132,7 +137,7 @@ export class AgentHostNextWakeFile extends Disposable implements IAgentHostNextW
 					await this._writer.rm(temporaryPath);
 				}
 				this._logService.info(value < Date.now()
-					? `[AgentHostNextWake] Published overdue held work: ${new Date(value).toISOString()}`
+					? `[AgentHostNextWake] Published overdue work: ${new Date(value).toISOString()}`
 					: `[AgentHostNextWake] Published next wake: ${new Date(value).toISOString()}`);
 			}
 			this._written = value;

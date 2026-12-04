@@ -132,6 +132,40 @@ suite('AgentHostNextWakeFile', () => {
 			`rm ${path}`,
 		]);
 	});
+
+	test('draining publication also waits for a newer clear queued during the write', async () => {
+		const enteredWrite = new DeferredPromise<void>();
+		const releaseWrite = new DeferredPromise<void>();
+		const enteredClear = new DeferredPromise<void>();
+		const releaseClear = new DeferredPromise<void>();
+		const rename = writer.rename;
+		writer.rename = async (from, to) => {
+			await enteredWrite.complete();
+			await releaseWrite.p;
+			await rename(from, to);
+		};
+		const rm = writer.rm;
+		writer.rm = async path => {
+			if (path === resource.fsPath) {
+				await enteredClear.complete();
+				await releaseClear.p;
+			}
+			await rm(path);
+		};
+		const file = disposables.add(new AgentHostNextWakeFile(resource, new NullLogService(), writer));
+		file.publish(Date.UTC(2026, 0, 1, 1));
+		await enteredWrite.p;
+		let drained = false;
+		const draining = file.whenIdle().then(() => { drained = true; });
+		file.publish(undefined);
+		await releaseWrite.complete();
+		await enteredClear.p;
+		const completedBeforeClear = drained;
+		await releaseClear.complete();
+		await draining;
+		await file.whenIdle();
+		assert.strictEqual(completedBeforeClear, false);
+	});
 });
 
 suite('getAgentHostNextWake', () => {
@@ -185,8 +219,31 @@ suite('getAgentHostNextWake', () => {
 			},
 		};
 		assert.deepStrictEqual([
-			getAgentHostNextWake({ entries: [heldRecurring, heldOneTime] }, true, now, new NullLogService()),
-			getAgentHostNextWake({ entries: [heldOneTime] }, true, now, new NullLogService()),
+			getAgentHostNextWake({ entries: [heldRecurring, heldOneTime] }, true, now, new NullLogService(), () => true),
+			getAgentHostNextWake({ entries: [heldOneTime] }, true, now, new NullLogService(), () => true),
 		], [Date.parse('2026-01-01T01:30:00.000Z'), Date.parse('2026-01-01T00:45:00.000Z')]);
+	});
+
+	test('preserves unevaluated overdue recurring and one-time work ahead of later occurrences', () => {
+		const now = Date.parse('2026-01-01T01:00:00.000Z');
+		const recurring: AutomationEntry = {
+			...entry('recurring', '2026-01-01T00:30:00.000Z'),
+			definition: {
+				...entry('recurring', undefined).definition,
+				triggers: [{ kind: AutomationTriggerKind.Schedule, id: 'hourly', schedule: { expression: '30 * * * *', timeZone: 'UTC' } }],
+			},
+		};
+		const once: AutomationEntry = {
+			...entry('once', '2026-01-01T00:45:00.000Z'),
+			definition: {
+				...entry('once', undefined).definition,
+				triggers: [{ kind: AutomationTriggerKind.OneTime, id: 'once', runAt: '2026-01-01T00:45:00.000Z' }],
+			},
+		};
+		const later = entry('later', '2026-01-01T02:00:00.000Z');
+		assert.deepStrictEqual([recurring, once].map(automation => getAgentHostNextWake({ entries: [automation, later] }, true, now, new NullLogService())), [
+			Date.parse('2026-01-01T00:30:00.000Z'),
+			Date.parse('2026-01-01T00:45:00.000Z'),
+		]);
 	});
 });

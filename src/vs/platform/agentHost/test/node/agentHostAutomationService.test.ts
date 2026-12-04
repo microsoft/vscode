@@ -3031,7 +3031,7 @@ suite('AgentHostAutomationService', () => {
 			const service = createService({
 				createSession: async () => URI.parse(`mock:/run-${starts}`),
 				startSession: async () => { starts++; },
-			}, { publish: wake => published.push(wake) });
+			}, { publish: wake => published.push(wake), whenIdle: async () => { } });
 			await service.handleCreate(createAction('ahp-automation:/manual'));
 			await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/manual', requestId: 'manual' });
 			await service.handleCreate({
@@ -3049,7 +3049,7 @@ suite('AgentHostAutomationService', () => {
 
 	test('background wake is cleared on disable, removal and restart without changing the schedule', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		let nextWake: number | undefined;
-		const publisher: IAgentHostNextWakePublisher = { publish: wake => nextWake = wake };
+		const publisher: IAgentHostNextWakePublisher = { publish: wake => nextWake = wake, whenIdle: async () => { } };
 		const service = createService(undefined, publisher);
 		await service.handleCreate({ ...createAction(), definition: { ...definition(), triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 1 * * *', timeZone: 'UTC' } }] } });
 		const snapshots: { wake: string | undefined; next: string | undefined }[] = [];
@@ -3079,7 +3079,7 @@ suite('AgentHostAutomationService', () => {
 	test('disabling background wake clears intent before a queued catalog write completes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		let nextWake: number | undefined;
-		const service = createService(undefined, { publish: wake => nextWake = wake });
+		const service = createService(undefined, { publish: wake => nextWake = wake, whenIdle: async () => { } });
 		await service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
 		const release = new DeferredPromise<void>();
 		writeGate = release.p;
@@ -3094,6 +3094,117 @@ suite('AgentHostAutomationService', () => {
 		assert.deepStrictEqual({ whileBlocked, nextWake }, { whileBlocked: undefined, nextWake: undefined });
 	}));
 
+	for (const failure of ['storage load', 'invalid catalog']) {
+		test(`preserves background wake after ${failure} failure until explicit disable`, async () => {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+			if (failure === 'storage load') {
+				storageService = disposables.add(new class extends AgentHostStorageService {
+					override get loadError(): Error {
+						return new Error('storage could not be read');
+					}
+				}(undefined, new NullLogService()));
+			} else {
+				storageService.set('automations', { version: 1, catalog: { automations: 'invalid' } });
+			}
+			const published: (number | undefined)[] = [];
+			const service = createService(undefined, { publish: wake => published.push(wake), whenIdle: async () => { } });
+			await timeout(0);
+			service.handleAgentsChanged();
+			const beforeDisable = [...published];
+			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
+			await assert.rejects(service.handleConfigurationChanged(), /Automation storage is unavailable/);
+			assert.deepStrictEqual({ available: service.isAvailable, beforeDisable, published }, {
+				available: false,
+				beforeDisable: [],
+				published: [undefined],
+			});
+		});
+	}
+
+	test('preserves overdue background wake until its claim is durably persisted after readiness returns', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const ready = observableValue('ready', false);
+		const original = createService({ isSessionTemplateAvailable: (_template, reader) => ready.read(reader) });
+		await original.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'hourly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 * * * *', timeZone: 'UTC' } }] },
+		});
+		original.dispose();
+		await timeout(65 * 60_000);
+		const started = new DeferredPromise<void>();
+		let nextWake: number | undefined;
+		createService({
+			isSessionTemplateAvailable: (_template, reader) => ready.read(reader),
+			createSession: async () => URI.parse('mock:/durable-catch-up'),
+			startSession: async () => { await started.complete(); },
+		}, { publish: wake => nextWake = wake, whenIdle: async () => { } });
+		await timeout(0);
+		const whileHeld = nextWake;
+		const release = new DeferredPromise<void>();
+		writeGate = release.p;
+		writeFailures = 1;
+		ready.set(true, undefined);
+		await timeout(0);
+		const whileBlocked = nextWake;
+		writeGate = undefined;
+		await release.complete();
+		await timeout(0);
+		const afterFailure = nextWake;
+		await started.p;
+		assert.deepStrictEqual([whileHeld, whileBlocked, afterFailure, nextWake].map(wake => wake === undefined ? undefined : new Date(wake).toISOString()), [
+			'2026-01-01T02:00:00.000Z',
+			'2026-01-01T01:00:00.000Z',
+			'2026-01-01T01:00:00.000Z',
+			'2026-01-01T02:00:00.000Z',
+		]);
+	}));
+
+	test('drains queued catalog mutations before waiting for background wake publication', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const releasePublish = new DeferredPromise<void>();
+		let waitingForPublish = false;
+		const service = createService(undefined, {
+			publish: () => { },
+			whenIdle: async () => {
+				waitingForPublish = true;
+				await releasePublish.p;
+			},
+		});
+		const releaseCatalog = new DeferredPromise<void>();
+		writeGate = releaseCatalog.p;
+		const creating = service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
+		let drained = false;
+		const drain = service.whenIdle().then(() => { drained = true; });
+		await timeout(0);
+		const beforeCatalog = { waitingForPublish, drained };
+		writeGate = undefined;
+		await releaseCatalog.complete();
+		await creating;
+		await timeout(0);
+		const beforePublish = { waitingForPublish, drained };
+		const releaseLaterCatalog = new DeferredPromise<void>();
+		writeGate = releaseLaterCatalog.p;
+		const updating = service.handleUpdate({
+			type: ActionType.AutomationUpdateRequested,
+			resource: createAction().resource,
+			changes: { triggers: [{ id: 'later', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 2 * * *', timeZone: 'UTC' } }] },
+		});
+		await timeout(0);
+		await releasePublish.complete();
+		await timeout(0);
+		const beforeLaterCatalog = drained;
+		writeGate = undefined;
+		await releaseLaterCatalog.complete();
+		await updating;
+		await drain;
+		assert.deepStrictEqual({ beforeCatalog, beforePublish, beforeLaterCatalog, drained }, {
+			beforeCatalog: { waitingForPublish: false, drained: false },
+			beforePublish: { waitingForPublish: true, drained: false },
+			beforeLaterCatalog: false,
+			drained: true,
+		});
+	}));
+
 	test('publishes the earliest pending recurring or one-time wake and clears it when no scheduled work remains', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const published: (string | undefined)[] = [];
@@ -3101,6 +3212,7 @@ suite('AgentHostAutomationService', () => {
 			createSession: async () => URI.parse('mock:/send-now'),
 			startSession: async () => { },
 		}, {
+			whenIdle: async () => { },
 			publish: nextWake => {
 				const value = nextWake === undefined ? undefined : new Date(nextWake).toISOString();
 				if (published.length === 0 || published[published.length - 1] !== value) {

@@ -149,6 +149,7 @@ export interface IAgentHostAutomationService {
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 	handleConfigurationChanged(): Promise<void>;
 	handleAgentsChanged(): void;
+	whenIdle(): Promise<void>;
 }
 
 /**
@@ -284,10 +285,17 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 					this._scheduleNext();
 				}
 			});
-		} else {
-			// Without a catalog nothing can run, so a wake published by an earlier process is stale.
-			this._nextWake?.publish(undefined);
 		}
+	}
+
+	/** Drains catalog mutations and the wake writes they publish. */
+	async whenIdle(): Promise<void> {
+		let mutationTail: Promise<void>;
+		do {
+			mutationTail = this._mutationTail;
+			await mutationTail;
+			await this._nextWake?.whenIdle();
+		} while (mutationTail !== this._mutationTail);
 	}
 
 	get isAvailable(): boolean {
@@ -926,8 +934,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	 */
 	private _publishNextWake(): void {
 		const enabled = this._isAutomationsEnabled() && this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true;
-		if (!enabled || this._nextWakeReady) {
-			this._nextWake?.publish(getAgentHostNextWake(this._catalog, enabled, Date.now(), this._logService));
+		if (!enabled || (this._nextWakeReady && this._catalog)) {
+			this._nextWake?.publish(getAgentHostNextWake(this._catalog, enabled, Date.now(), this._logService,
+				automation => !this._systemWake.isReadyForScheduledWork.get() || !this._isExecutionAvailable(automation)));
 		}
 	}
 
@@ -953,8 +962,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		this._executionAvailabilityWatcher.clear();
 		this._scheduleTimer.clear();
 		this._nextWakeReady = true;
-		this._publishNextWake();
 		if (!this._catalog || !this._isAutomationsEnabled()) {
+			this._publishNextWake();
 			return;
 		}
 		const catalog = this._catalog;
@@ -966,6 +975,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			}
 			// Scheduled work waits until the machine is fully awake and reconnected; manual runs are never held.
 			const readyForScheduledWork = this._systemWake.isReadyForScheduledWork.read(reader);
+			this._publishNextWake();
 			this._startPendingRuns(available, readyForScheduledWork);
 			if (!readyForScheduledWork) {
 				return;
