@@ -3,11 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import type { InitializeResult } from '../../../../../platform/agentHost/common/state/protocol/common/commands.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter } from '../../../../../base/common/event.js';
-import { ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { constObservable, derived, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
@@ -22,11 +25,11 @@ import { TestExperimentTriggerTelemetryService } from '../../../../../platform/t
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
-import { IChatService } from '../../../chat/common/chatService/chatService.js';
+import { IChatModelReference, IChatService } from '../../../chat/common/chatService/chatService.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel, IResponse } from '../../../chat/common/model/chatModel.js';
 import { SessionInboxDecisionsService } from '../../browser/sessionInboxDecisionsService.js';
 import { ISessionsListModelService } from '../../browser/sessionsListModelService.js';
-import { compareInboxRows } from '../../browser/views/sessionsListHelpers.js';
+import { compareInboxRows, IInboxRowOrder } from '../../browser/views/sessionsListHelpers.js';
 import { SessionsSorting } from '../../browser/views/sessionsListCommon.js';
 import { IInboxSessionAttention, InboxNotificationPriority, ISessionAttentionService } from '../../common/sessionAttentionService.js';
 import { InboxPriorityOrder, SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_NEEDS_YOU_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING } from '../../common/sessionConfig.js';
@@ -44,13 +47,22 @@ suite('SessionInboxDecisionsService', () => {
 		lastMessage: string | undefined;
 		/** Whether loading the session's chat history never finishes. */
 		hangs?: boolean;
+		/** Whether the loaded chat is still loading its history, such as after a reconnect. */
+		historyLoading?: boolean;
+		/** Another chat of the session, with its own last message; the session's latest activity when set. */
+		peer?: { readonly resource: URI; readonly lastMessage: string };
+		/** Whether the list shows the session; hidden automation runs aren't. */
+		hidden?: boolean;
+		/** Resolves loading the session's chat history, which doesn't finish until then. */
+		load?: DeferredPromise<void>;
 	}
 
 	function createSession(id: string, lastMessage: string | undefined, status = SessionStatus.Completed): ITestSession {
 		const title = observableValue('title', `Session ${id}`);
 		const updatedAt = observableValue('updatedAt', new Date(100));
 		const lastTurnEnd = observableValue<Date | undefined>('lastTurnEnd', undefined);
-		const chat = upcastPartial<IChat>({ resource: URI.parse(`test:///chat/${id}`) });
+		const chat = upcastPartial<IChat>({ resource: URI.parse(`test:///chat/${id}`), lastTurnEnd: observableValue('chatLastTurnEnd', new Date(100)), updatedAt: observableValue('chatUpdatedAt', new Date(100)) });
+		const chats = observableValue<readonly IChat[]>('chats', [chat]);
 		const session = upcastPartial<ISession>({
 			sessionId: id,
 			title,
@@ -60,11 +72,19 @@ suite('SessionInboxDecisionsService', () => {
 			lastTurnEnd,
 			isArchived: observableValue('isArchived', false),
 			mainChat: observableValue('mainChat', chat),
+			chats,
 		});
 		return { session, title, updatedAt, lastTurnEnd, lastMessage };
 	}
 
-	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[] } = { needsYou: true, priorities: true }) {
+	function addPeerChat(session: ITestSession, lastMessage: string): void {
+		const resource = URI.parse(`test:///chat/${session.session.sessionId}/peer`);
+		session.peer = { resource, lastMessage };
+		const peer = upcastPartial<IChat>({ resource, lastTurnEnd: observableValue('peerLastTurnEnd', new Date(500)), updatedAt: observableValue('peerUpdatedAt', new Date(500)) });
+		(session.session.chats as ISettableObservable<readonly IChat[]>).set([session.session.mainChat.get(), peer], undefined);
+	}
+
+	function createFixture(sessions: readonly ITestSession[], inboxFile: string | undefined, ask: (request: IAgentDecisionsRequest) => Promise<IAgentDecisionsResult>, settings: { needsYou: boolean; priorities: boolean; inbox?: boolean; onHold?: readonly string[]; historical?: readonly string[]; ready?: boolean } = { needsYou: true, priorities: true }) {
 		// The decision settings are what experiments assign; Inbox Mode is the user's own choice.
 		const configuration = new TestExperimentConfigurationService({
 			[SESSIONS_LIST_NEEDS_YOU_SETTING]: settings.needsYou,
@@ -73,9 +93,13 @@ suite('SessionInboxDecisionsService', () => {
 		const telemetry = new TestExperimentTriggerTelemetryService();
 		const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
 		const getModel = (resource: URI) => {
-			const session = sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString());
-			const lastMessage = session?.lastMessage;
+			const peerOf = sessions.find(candidate => candidate.peer?.resource.toString() === resource.toString());
+			const session = peerOf ?? sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString());
+			const lastMessage = peerOf ? peerOf.peer?.lastMessage : session?.lastMessage;
 			return lastMessage === undefined ? undefined : upcastPartial<IChatModel>({
+				sessionResource: resource,
+				requestInProgress: observableValue('requestInProgress', false),
+				historyStatus: observableValue('historyStatus', session?.historyLoading ? { kind: 'history' as const, isLoading: true, message: 'Loading' } : undefined),
 				getRequests: () => [upcastPartial<IChatRequestModel>({
 					response: upcastPartial<IChatResponseModel>({ response: upcastPartial<IResponse>({ getFinalResponse: () => lastMessage }) }),
 				})],
@@ -84,12 +108,38 @@ suite('SessionInboxDecisionsService', () => {
 		const file = { text: inboxFile };
 		const fileChanged = store.add(new Emitter<FileChangesEvent>());
 		const requests = observableValue<readonly IAgentDecisionsRequest[]>('requests', []);
+		const ready = observableValue('ready', settings.ready ?? true);
+		const attentionLeases = observableValue('attentionLeases', 0);
 		const service = store.add(new SessionInboxDecisionsService(
-			upcastPartial<IAgentHostService>({ askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); } }),
+			upcastPartial<IAgentHostService>({
+				askDecisions: request => { requests.set([...requests.get(), request], undefined); return ask(request); },
+				initializeResult: derived(reader => ready.read(reader) ? upcastPartial<InitializeResult>({}) : undefined),
+				authenticationPending: constObservable(false),
+			}),
 			upcastPartial<ISessionsManagementService>({ onDidChangeSessions: sessionsChanged.event, getSessions: () => sessions.map(({ session }) => session) }),
-			upcastPartial<ISessionAttentionService>({ sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map((settings.historical ?? []).map(id => [id, upcastPartial<IInboxSessionAttention>({ isHistoricalCompletion: true })]))) }),
-			upcastPartial<ISessionsListModelService>({ getInboxState: (session: ISession) => settings.onHold?.includes(session.sessionId) ? { kind: 'hold' } : undefined }),
-			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: (resource: URI) => sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString())?.hangs ? new Promise(() => { }) : Promise.resolve(undefined) }),
+			upcastPartial<ISessionAttentionService>({
+				sessionAttention: observableValue<ReadonlyMap<string, IInboxSessionAttention>>('attention', new Map((settings.historical ?? []).map(id => [id, upcastPartial<IInboxSessionAttention>({ isHistoricalCompletion: true })]))),
+				acquireSessionAttention: () => {
+					attentionLeases.set(attentionLeases.get() + 1, undefined);
+					return toDisposable(() => attentionLeases.set(attentionLeases.get() - 1, undefined));
+				},
+			}),
+			upcastPartial<ISessionsListModelService>({
+				getInboxState: (session: ISession) => settings.onHold?.includes(session.sessionId) ? { kind: 'hold' } : undefined,
+				isSessionListed: (session: ISession) => !sessions.find(candidate => candidate.session === session)?.hidden,
+			}),
+			upcastPartial<IChatService>({ getSession: getModel, acquireOrLoadSession: async (resource: URI) => {
+				const session = sessions.find(candidate => candidate.session.mainChat.get().resource.toString() === resource.toString());
+				if (session?.hangs) {
+					return new Promise(() => { });
+				}
+				if (session?.load) {
+					await session.load.p;
+					const model = getModel(resource);
+					return model ? upcastPartial<IChatModelReference>({ object: model, dispose: () => { } }) : undefined;
+				}
+				return undefined;
+			} }),
 			upcastPartial<IFileService>({
 				readFile: async () => {
 					if (file.text === undefined) {
@@ -107,7 +157,7 @@ suite('SessionInboxDecisionsService', () => {
 			configuration,
 		));
 		return {
-			service, requests, sessionsChanged, telemetry,
+			service, requests, sessionsChanged, telemetry, ready, attentionLeases, configuration,
 			setInboxFile(text: string | undefined) {
 				file.text = text;
 				fileChanged.fire(upcastPartial<FileChangesEvent>({ affects: () => true }));
@@ -200,12 +250,26 @@ suite('SessionInboxDecisionsService', () => {
 		});
 	}));
 
+	test('a session inferred to need the user sorts below notifications and above other finished sessions, in both orders', () => {
+		const rows: Record<string, IInboxRowOrder> = {
+			olderNotification: { matchesPriority: false, needsInput: false, priority: InboxNotificationPriority.Next, inferredNeedsYou: false, time: 0 },
+			newerInferred: { matchesPriority: false, needsInput: false, priority: InboxNotificationPriority.Later, inferredNeedsYou: true, time: 60 * 60 * 1000 },
+			newestFinished: { matchesPriority: false, needsInput: false, priority: InboxNotificationPriority.Later, inferredNeedsYou: false, time: 90 * 60 * 1000 },
+		};
+		const order = (priorityOrder: InboxPriorityOrder) => Object.entries(rows)
+			.sort(([, a], [, b]) => compareInboxRows(a, b, SessionsSorting.Updated, priorityOrder))
+			.map(([name]) => name);
+		assert.deepStrictEqual({ headStart: order(InboxPriorityOrder.HeadStart), strict: order(InboxPriorityOrder.Strict) }, {
+			headStart: ['olderNotification', 'newerInferred', 'newestFinished'],
+			strict: ['olderNotification', 'newerInferred', 'newestFinished'],
+		});
+	});
 	test('a priority match orders first, ahead of input requests and notifications, in both orders', () => {
 		const rows = {
-			matchedLater: { matchesPriority: true, needsInput: false, priority: InboxNotificationPriority.Later, time: 1 },
-			input: { matchesPriority: false, needsInput: true, priority: InboxNotificationPriority.Now, time: 3 },
-			failingCi: { matchesPriority: false, needsInput: false, priority: InboxNotificationPriority.Now, time: 2 },
-			matchedInput: { matchesPriority: true, needsInput: true, priority: InboxNotificationPriority.Now, time: 0 },
+			matchedLater: { matchesPriority: true, needsInput: false, priority: InboxNotificationPriority.Later, inferredNeedsYou: false, time: 1 },
+			input: { matchesPriority: false, needsInput: true, priority: InboxNotificationPriority.Now, inferredNeedsYou: false, time: 3 },
+			failingCi: { matchesPriority: false, needsInput: false, priority: InboxNotificationPriority.Now, inferredNeedsYou: false, time: 2 },
+			matchedInput: { matchesPriority: true, needsInput: true, priority: InboxNotificationPriority.Now, inferredNeedsYou: false, time: 0 },
 		};
 		const order = (priorityOrder: InboxPriorityOrder) => Object.entries(rows)
 			.sort(([, a], [, b]) => compareInboxRows(a, b, SessionsSorting.Updated, priorityOrder))
@@ -304,6 +368,61 @@ suite('SessionInboxDecisionsService', () => {
 		await waitForState(fixture.service.decisions, decisions => decisions.get('recent')?.needsYou === true);
 
 		assert.strictEqual(fixture.requests.get().length, 1);
+	}));
+
+	test('waits for the host to be ready instead of pausing both questions', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createFixture([createSession('a', 'Which option?')], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }), { needsYou: true, priorities: false, ready: false });
+		await timeout(10);
+		const beforeReady = fixture.requests.get().length;
+		fixture.ready.set(true, undefined);
+		await waitForState(fixture.service.decisions, decisions => decisions.get('a')?.needsYou === true);
+
+		assert.deepStrictEqual({ beforeReady, after: fixture.requests.get().length }, { beforeReady: 0, after: 1 });
+	}));
+
+	test('asks about the latest chat of listed sessions whose history has settled', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const multiChat = createSession('multi', 'Done.');
+		addPeerChat(multiChat, 'Which branch should I use?');
+		const hidden = createSession('hidden', 'Which option?');
+		hidden.hidden = true;
+		const loading = createSession('loading', 'Old answer.');
+		loading.historyLoading = true;
+		const fixture = createFixture([multiChat, hidden, loading], undefined,
+			async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }), { needsYou: true, priorities: false });
+		await waitForState(fixture.service.decisions, decisions => decisions.has('multi'));
+		await timeout(10);
+
+		assert.deepStrictEqual({
+			messages: fixture.requests.get().map(request => request.context.kind === 'json' && !Array.isArray(request.context.value) ? request.context.value.lastMessage : undefined),
+			decided: [...fixture.service.decisions.get().keys()],
+		}, {
+			messages: ['Which branch should I use?'],
+			decided: ['multi'],
+		});
+	}));
+
+	test('drops the priorities question when priorities are turned off while history loads', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const session = createSession('a', undefined);
+		session.load = new DeferredPromise<void>();
+		const fixture = createFixture([session], '## Keyboard navigation', async () => ({ model: 'm', answers: [{ kind: 'boolean', name: 'needsYou', probability: 0.9 }] }));
+		await timeout(10);
+		fixture.configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false);
+		fixture.configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([SESSIONS_LIST_INBOX_PRIORITIES_SETTING]), affectsConfiguration: key => key === SESSIONS_LIST_INBOX_PRIORITIES_SETTING }));
+		session.lastMessage = 'Which option?';
+		session.load.complete();
+		await waitForState(fixture.service.decisions, decisions => decisions.has('a'));
+
+		assert.deepStrictEqual(fixture.requests.get().map(request => request.questions.map(question => question.name)), [['needsYou']]);
+	}));
+
+	test('tracks notifications while it asks whether sessions need the user, also without Inbox', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createFixture([], undefined, async () => ({ model: 'm', answers: [] }), { needsYou: true, priorities: false, inbox: false });
+		const withNeedsYou = fixture.attentionLeases.get();
+		fixture.configuration.setUserConfiguration(SESSIONS_LIST_NEEDS_YOU_SETTING, false);
+		fixture.configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([SESSIONS_LIST_NEEDS_YOU_SETTING]), affectsConfiguration: key => key === SESSIONS_LIST_NEEDS_YOU_SETTING }));
+
+		assert.deepStrictEqual({ withNeedsYou, without: fixture.attentionLeases.get() }, { withNeedsYou: 1, without: 0 });
 	}));
 
 	test('outside Inbox, asks only whether finished sessions need the user', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

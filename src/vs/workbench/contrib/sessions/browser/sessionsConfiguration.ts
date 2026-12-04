@@ -60,12 +60,13 @@ export const sessionsListConfigurationProperties = {
 	[SESSIONS_LIST_NEEDS_YOU_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental', 'advanced'],
-		markdownDescription: localize('sessions.list.needsYou.enabled', "Asks a Copilot decision model whether the last message of each recently finished session needs you, such as a question or a request to review that the agent didn't ask with a question prompt. Such sessions show the same icon as sessions waiting for your input, and their hover says why. In Inbox Mode (`#sessions.list.inboxEnabled#`), they are also listed as if they had a notification, unless they have one already. Sends each session's title and last message to the decision model with your Copilot account."),
+		markdownDescription: localize('sessions.list.needsYou.enabled', "Asks a Copilot decision model whether the last message of each recently finished session needs you, such as a question or a request to review that the agent didn't ask with a question prompt. Such sessions show the same icon as sessions waiting for your input, and their hover says why. In Inbox Mode (`#sessions.list.inboxEnabled#`), they are also listed above other finished sessions, but below sessions with notifications. Sends each session's title and last message to the decision model with your Copilot account."),
 		default: false,
-		// Application-wide, like the host permission it mirrors to, which reads only global layers.
+		// Application-wide, like the host permission it mirrors to, which reads only global layers. Mirrored to the ambient
+		// host, which is the one the sessions list asks, also in a remote editor window.
 		scope: ConfigurationScope.APPLICATION,
 		experiment: { mode: 'auto' },
-		agentHost: { key: NeedsYouDecisionsConfigKey, scope: AgentHostConfigurationSyncScope.Local },
+		agentHost: { key: NeedsYouDecisionsConfigKey, scope: AgentHostConfigurationSyncScope.Ambient },
 		policy: {
 			name: 'ChatSessionsDecisionModels',
 			category: PolicyCategory.InteractiveSession,
@@ -85,7 +86,7 @@ export const sessionsListConfigurationProperties = {
 		default: false,
 		scope: ConfigurationScope.APPLICATION,
 		experiment: { mode: 'auto' },
-		agentHost: { key: InboxPrioritiesDecisionsConfigKey, scope: AgentHostConfigurationSyncScope.Local },
+		agentHost: { key: InboxPrioritiesDecisionsConfigKey, scope: AgentHostConfigurationSyncScope.Ambient },
 		policyReference: { name: 'ChatSessionsDecisionModels' },
 	},
 	[SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING]: {

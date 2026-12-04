@@ -22,7 +22,7 @@ import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/te
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
-import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
+import { IChat, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IChatService } from '../../chat/common/chatService/chatService.js';
 import { ChatAgentLocation } from '../../chat/common/constants.js';
 import { IChatModel } from '../../chat/common/model/chatModel.js';
@@ -35,7 +35,6 @@ import { ISessionsListModelService } from './sessionsListModelService.js';
 
 const ANSWERS_STORAGE_KEY = 'sessions.inboxDecisions.answers';
 const MAX_STORED_ANSWERS = 200;
-/** Only the most recently updated sessions are asked about, so a long history doesn't load every chat. */
 /** The most recently updated sessions each question asks about, so a long list doesn't spend many requests. */
 const MAX_ASKED_PER_QUESTION = 30;
 const DEFAULT_RETRY_MS = 5 * 60_000;
@@ -99,6 +98,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	private readonly _running = this._register(new DisposableStore());
 	private readonly _historyRetryDue = observableSignal(this);
 	private readonly _token = cancelOnDispose(this._store);
+	/** Which questions may be asked now; read again after loading a session's history, as they can change meanwhile. */
+	private readonly _needsYouEnabled: IObservable<boolean>;
+	private readonly _prioritiesAvailable: IObservable<boolean>;
+	/** Increments with each read of `inbox.md`, so a slower, older read doesn't replace a newer one. */
+	private _focusAreasRead = 0;
 
 	constructor(
 		@IAgentHostService private readonly agentHostService: IAgentHostService,
@@ -130,12 +134,15 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			this.storageService.onDidChangeValue(StorageScope.PROFILE, PRIORITIES_HINT_DISMISSED_STORAGE_KEY, this._store),
 			() => this.storageService.getBoolean(PRIORITIES_HINT_DISMISSED_STORAGE_KEY, StorageScope.PROFILE, false));
 		const inboxEnabled = observableConfigValue(SESSIONS_LIST_INBOX_ENABLED_SETTING, false, configurationService);
-		const needsYouEnabled = observableConfigValue(SESSIONS_LIST_NEEDS_YOU_SETTING, false, configurationService);
+		const needsYouEnabled = this._needsYouEnabled = observableConfigValue(SESSIONS_LIST_NEEDS_YOU_SETTING, false, configurationService);
 		const prioritiesEnabled = observableConfigValue(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, false, configurationService);
 		// Independent of the experiment settings, so their triggers fire the same way in every arm. Whether a session needs the
 		// user shows in any grouping of the list; priorities only order Inbox.
 		const available = derived(this, reader => !chatEntitlementService.sentimentObs.read(reader).hidden && !!this.agentHostService.askDecisions);
 		const inboxAvailable = derived(this, reader => available.read(reader) && inboxEnabled.read(reader));
+		this._prioritiesAvailable = derived(this, reader => inboxAvailable.read(reader) && prioritiesEnabled.read(reader));
+		// Asking before the host has connected and signed in fails, which would pause both questions; wait until it has.
+		const ready = derived(this, reader => this.agentHostService.initializeResult.read(reader) !== undefined && !this.agentHostService.authenticationPending.read(reader));
 		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
 		const candidates = derived(this, reader => {
 			if (!available.read(reader)) {
@@ -178,6 +185,13 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			return result;
 		});
 
+		// Without Inbox, nothing else tracks notifications, which tell whether a finished session already asks for the user.
+		this._register(autorun(reader => {
+			if (available.read(reader) && needsYouEnabled.read(reader)) {
+				reader.store.add(this.sessionAttentionService.acquireSessionAttention());
+			}
+		}));
+
 		this._register(autorun(reader => {
 			if (inboxAvailable.read(reader)) {
 				this.watchInboxFile(reader);
@@ -186,28 +200,36 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 			}
 		}));
 
-		// Turning a question on can be what makes decisions available, so don't wait out an earlier failure.
+		// Turning a question on, or the host becoming ready, can be what makes decisions available, so don't wait out an
+		// earlier failure.
 		this._register(autorun(reader => {
 			needsYouEnabled.read(reader);
 			prioritiesEnabled.read(reader);
+			ready.read(reader);
 			this._resume.clear();
 			this._paused.set(false, undefined);
 		}));
 
-		// A session that could be asked about is where the arms differ: only the treatment asks. The priorities trigger doesn't
-		// wait for the user to write priorities, because the treatment invites them to.
+		// A session that could be asked about is where the arms differ: only the treatment asks. Whether a finished session
+		// has a notification is known without Inbox only while the treatment tracks notifications, so the needs-you trigger
+		// uses every finished listed session instead, the same in every arm. The priorities trigger doesn't wait for the user
+		// to write priorities, because the treatment invites them to.
 		this._register(autorun(reader => {
-			const current = candidates.read(reader);
-			if (current.some(candidate => candidate.canNeedYou)) {
+			if (!available.read(reader)) {
+				return;
+			}
+			sessionsChanged.read(reader);
+			if (this.sessionsManagementService.getSessions().some(session => !session.isArchived.read(reader) && session.status.read(reader) === SessionStatus.Completed && this.sessionsListModelService.isSessionListed(session, reader))) {
 				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_NEEDS_YOU_SETTING);
 			}
+			const current = candidates.read(reader);
 			if (current.length && inboxAvailable.read(reader)) {
 				logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, SESSIONS_LIST_INBOX_PRIORITIES_SETTING);
 			}
 		}));
 
 		this._register(autorun(reader => {
-			if (this._asking.read(reader) !== undefined || this._paused.read(reader)) {
+			if (this._asking.read(reader) !== undefined || this._paused.read(reader) || !ready.read(reader)) {
 				return;
 			}
 			const inbox = inboxAvailable.read(reader);
@@ -251,7 +273,8 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	 */
 	private getCandidate(session: ISession, reader: IReader): ICandidate | undefined {
 		const status = session.status.read(reader);
-		if (session.isArchived.read(reader) || status === SessionStatus.Untitled) {
+		// Hidden sessions, such as automation runs the list doesn't show, would only take requests from listed ones.
+		if (session.isArchived.read(reader) || status === SessionStatus.Untitled || !this.sessionsListModelService.isSessionListed(session, reader)) {
 			return undefined;
 		}
 		const attention = this.sessionAttentionService.sessionAttention.read(reader).get(session.sessionId);
@@ -284,6 +307,11 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				return;
 			}
 			this.clearHistoryRetry(session.sessionId);
+			// The settings or priorities can change while the history loads; send only what may still be asked.
+			questions = {
+				needsYou: questions.needsYou && this._needsYouEnabled.get(),
+				areas: this._prioritiesAvailable.get() && this._focusAreas.get()?.key === areasKey ? questions.areas : [],
+			};
 			// Without a last message, such as a working session's first turn, its title can still match a priority.
 			const request = buildInboxDecisionsRequest({ title, lastMessage: lastMessage ?? '' }, { needsYou: questions.needsYou && !!lastMessage, areas: questions.areas });
 			if (!request) {
@@ -313,18 +341,19 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 		}
 	}
 
+	/** The last message of the session's most recently active chat; throws while its history is still loading. */
 	private async readLastMessage(session: ISession): Promise<string | undefined> {
-		const resource = session.mainChat.get().resource;
+		const resource = getLatestChat(session).resource;
 		const loaded = this.chatService.getSession(resource);
 		if (loaded) {
-			return getLastMessage(loaded);
+			return getSettledLastMessage(loaded);
 		}
 		const reference = await this.runWithTimeout(token => this.chatService.acquireOrLoadSession(resource, ChatAgentLocation.Chat, token, 'SessionInboxDecisionsService'), HISTORY_LOAD_TIMEOUT_MS, 'loading chat history', late => late?.dispose());
 		if (!reference) {
 			throw new Error(`No chat history for ${resource.toString()}`);
 		}
 		try {
-			return getLastMessage(reference.object);
+			return getSettledLastMessage(reference.object);
 		} finally {
 			reference.dispose();
 		}
@@ -387,6 +416,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	}
 
 	private async readFocusAreas(file: URI, token: CancellationToken): Promise<void> {
+		const read = ++this._focusAreasRead;
 		let text = '';
 		try {
 			text = (await this.fileService.readFile(file, { limits: { size: INBOX_FILE_MAX_BYTES } }, token)).value.toString();
@@ -395,7 +425,7 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 				this.logService.trace(`[SessionInboxDecisions] Could not read ${file.toString()}: ${error instanceof Error ? error.message : String(error)}`);
 			}
 		}
-		if (token.isCancellationRequested) {
+		if (token.isCancellationRequested || read !== this._focusAreasRead) {
 			return;
 		}
 		const areas = parseInboxFocusAreas(text);
@@ -434,7 +464,32 @@ export class SessionInboxDecisionsService extends Disposable implements ISession
 	}
 }
 
-function getLastMessage(model: IChatModel): string | undefined {
+/** In a session with several chats, the latest activity, and so the message that may need the user, can be in any of them. */
+function getLatestChat(session: ISession): IChat {
+	let latest = session.mainChat.get();
+	let latestTime = getChatActivityTime(latest);
+	for (const chat of session.chats.get()) {
+		const time = getChatActivityTime(chat);
+		if (time > latestTime) {
+			latest = chat;
+			latestTime = time;
+		}
+	}
+	return latest;
+}
+
+function getChatActivityTime(chat: IChat): number {
+	return Math.max(chat.lastTurnEnd.get()?.getTime() ?? 0, chat.updatedAt.get()?.getTime() ?? 0);
+}
+
+/**
+ * A model that is still loading or refreshing its history, such as after a reconnect, can show an older or empty last
+ * response; asking about it would record that answer against the session's new activity.
+ */
+function getSettledLastMessage(model: IChatModel): string | undefined {
+	if (model.historyStatus?.get()?.isLoading || model.requestInProgress.get()) {
+		throw new Error(`Chat history of ${model.sessionResource.toString()} is still loading`);
+	}
 	return model.getRequests().at(-1)?.response?.response.getFinalResponse().trim() || undefined;
 }
 

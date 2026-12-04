@@ -106,8 +106,9 @@ export function computeInboxPlacements(
 		const sessionAttention = attention.get(session.sessionId);
 		placements.set(session.sessionId, {
 			section: getSessionInboxSection(session, getInboxState(session, reader), reader, sessionAttention),
-			priority: getSessionInboxPriority(session, sessionAttention, reader, decisions?.get(session.sessionId)),
+			priority: getSessionInboxPriority(session, sessionAttention, reader),
 			matchesPriority: decisions?.get(session.sessionId)?.focusArea !== undefined,
+			inferredNeedsYou: !!decisions?.get(session.sessionId)?.needsYou,
 			updatedAt: session.updatedAt.read(reader).getTime(),
 		});
 	}
@@ -544,10 +545,13 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		?? getSessionInboxSection(session, getInboxState(session), undefined, inboxAttention.get(session.sessionId));
 	const getInboxPriority = (session: ISession): InboxNotificationPriority =>
 		inboxPlacements?.get(session.sessionId)?.priority
-		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId), undefined, inboxDecisions?.get(session.sessionId));
+		?? getSessionInboxPriority(session, inboxAttention.get(session.sessionId));
 	const matchesInboxPriority = (session: ISession): boolean =>
 		inboxPlacements?.get(session.sessionId)?.matchesPriority
 		?? inboxDecisions?.get(session.sessionId)?.focusArea !== undefined;
+	const isInferredNeedsYou = (session: ISession): boolean =>
+		inboxPlacements?.get(session.sessionId)?.inferredNeedsYou
+		?? !!inboxDecisions?.get(session.sessionId)?.needsYou;
 
 	const comparisonsByGroupId = new Map(comparisons.map(comparison => [comparison.groupId, comparison]));
 	const getRenderedSessionGroup = (session: ISession): ISessionGroup | undefined => {
@@ -617,6 +621,7 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 		now,
 		labelWorkspaces,
 		matchesInboxPriority,
+		isInferredNeedsYou,
 	);
 
 	// Standalone done chats of sessions that are not done render in the Done section.
@@ -1006,6 +1011,8 @@ export function buildSessionsListModel(input: ISessionsListModelInput, precomput
 				: isSessionGroupItem(child.element) && child.element.sessions.some(matchesInboxPriority),
 			needsInput: isSessionItem(child.element) ? child.element.status.get() === SessionStatus.NeedsInput
 				: isSessionGroupItem(child.element) && child.element.sessions.some(session => session.status.get() === SessionStatus.NeedsInput),
+			inferredNeedsYou: isSessionItem(child.element) ? isInferredNeedsYou(child.element)
+				: isSessionGroupItem(child.element) && child.element.sessions.some(isInferredNeedsYou),
 			priority: isSessionItem(child.element) ? getInboxPriority(child.element)
 				: isSessionGroupItem(child.element) ? Math.min(InboxNotificationPriority.Later, ...child.element.sessions.map(session => getInboxPriority(session)))
 					: InboxNotificationPriority.Later,

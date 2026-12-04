@@ -4079,7 +4079,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			&& transport.relayClientId === undefined && !transport.relayPassive;
 	}
 
-	private async _handleAskDecisionsRequest(client: IConnectedClient, params: unknown): Promise<IAgentDecisionsResult> {
+	/** Only direct clients are served ({@link _servesDecisions}), so requests always use the host's own account. */
+	private async _handleAskDecisionsRequest(params: unknown): Promise<IAgentDecisionsResult> {
 		const validated = agentDecisionsRequestValidator.validate(params);
 		if (validated.error) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message);
@@ -4088,7 +4089,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const cts = new CancellationTokenSource();
 		const timeout = disposableTimeout(() => cts.cancel(), Math.min(validated.content.timeoutMs ?? MAX_DECISIONS_TIMEOUT_MS, MAX_DECISIONS_TIMEOUT_MS) + DECISIONS_TIMEOUT_GRACE_MS);
 		try {
-			return await this._agentService.askDecisions!(validated.content, this._config.scopedRelayCredentials ? this._getScopedAuthentication(client) : undefined, cts.token);
+			return await this._agentService.askDecisions!(validated.content, undefined, cts.token);
 		} catch (error) {
 			// Keeps the typed failure kind, so the client can back off as the service asks.
 			const data = cts.token.isCancellationRequested && isCancellationError(error) ? { kind: 'timeout' as const } : agentDecisionErrorData(error);
@@ -4675,7 +4676,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return this._handleAnswerShellAuthenticationRequest(client, params);
 		}
 		if (method === AskDecisionsExtensionMethod && this._servesDecisions(client.transport)) {
-			return this._handleAskDecisionsRequest(client, params);
+			return this._handleAskDecisionsRequest(params);
 		}
 		if (method === ReadSavedChatExtensionMethod) {
 			return this._handleReadSavedChatRequest(client, params);

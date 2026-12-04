@@ -2350,7 +2350,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._isComputerUseEnabled(),
 			this._getPolicyHelper(),
 			this._isBrowserUseEnabled(),
-			this._isModelRouterEnabled() || this._areClientDecisionsEnabled(),
+			this._isModelRouterEnabled(),
+			this._areClientDecisionsEnabled(),
 		);
 	}
 

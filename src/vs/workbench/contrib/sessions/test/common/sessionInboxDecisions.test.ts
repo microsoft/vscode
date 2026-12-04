@@ -5,11 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { SessionStatus } from '../../../../services/sessions/common/session.js';
-import { InboxNotificationPriority, InboxTab } from '../../common/sessionAttentionService.js';
-import { getSessionInboxPriority } from '../../common/sessionInbox.js';
 import { buildInboxDecisionsRequest, parseInboxFocusAreas, readInboxDecision } from '../../common/sessionInboxDecisions.js';
-import { buildTestSession } from './testSessionBuilder.js';
 
 suite('SessionInboxDecisions', () => {
 
@@ -73,26 +69,6 @@ suite('SessionInboxDecisions', () => {
 			unsure: { needsYou: false },
 			tied: { needsYou: false },
 			none: { needsYou: false },
-		});
-	});
-
-	test('only a session needing the user is raised, and only when it would wait for later', () => {
-		const completed = buildTestSession({ id: 'completed', title: 'Completed', status: SessionStatus.Completed }).session;
-		const needsInput = buildTestSession({ id: 'input', title: 'Input', status: SessionStatus.NeedsInput }).session;
-		const failingCi = { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['ci'], isHistoricalCompletion: false } as const;
-		const raising = { needsYou: true };
-		assert.deepStrictEqual({
-			undecided: getSessionInboxPriority(completed),
-			priorityMatch: getSessionInboxPriority(completed, undefined, undefined, { needsYou: false, focusArea: 'Inbox perf' }),
-			raised: getSessionInboxPriority(completed, undefined, undefined, raising),
-			needsInput: getSessionInboxPriority(needsInput, undefined, undefined, raising),
-			notification: getSessionInboxPriority(completed, failingCi, undefined, raising),
-		}, {
-			undecided: InboxNotificationPriority.Later,
-			priorityMatch: InboxNotificationPriority.Later,
-			raised: InboxNotificationPriority.Next,
-			needsInput: InboxNotificationPriority.Now,
-			notification: InboxNotificationPriority.Now,
 		});
 	});
 });

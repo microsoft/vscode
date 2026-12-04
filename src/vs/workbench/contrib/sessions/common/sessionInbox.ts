@@ -9,7 +9,6 @@ import { AgentHostPullRequestOperationId } from '../../../../platform/agentHost/
 import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from './sessionAttentionService.js';
 import { ChatInteractivity, ChatOriginKind, getGitHubPullRequestRefs, ISession, ISessionChangeset, ISessionChangesetOperation, SessionChangesetOperationScope, SessionChangesetOperationStatus, SessionStatus } from '../../../services/sessions/common/session.js';
 import { getSessionGitHubReferences } from './github/sessionGitHubReferences.js';
-import { ISessionInboxDecision } from './sessionInboxDecisions.js';
 
 export type SessionInboxState =
 	| { readonly kind: 'done' | 'untilActivity'; readonly activity: string; readonly notificationIds?: readonly string[]; readonly isHistoricalCompletion?: true }
@@ -83,14 +82,8 @@ function isNotificationAcknowledged(id: string, acknowledged: readonly string[],
 		|| id === pendingInput.notificationId && acknowledged.includes(pendingInput.provisionalId);
 }
 
-/**
- * The session's Inbox priority. A decision model's answer that the session needs the user only raises a finished
- * session that would otherwise wait for later, so it never outranks a notification or a session waiting for input.
- * A match with the user's own priorities orders rows separately; see `compareInboxRows`.
- */
-export function getSessionInboxPriority(session: ISession, attention?: IInboxSessionAttention, reader?: IReader, decision?: ISessionInboxDecision): InboxNotificationPriority {
-	const priority = attention?.priority ?? (session.status.read(reader) === SessionStatus.NeedsInput ? InboxNotificationPriority.Now : InboxNotificationPriority.Later);
-	return priority === InboxNotificationPriority.Later && decision?.needsYou ? InboxNotificationPriority.Next : priority;
+export function getSessionInboxPriority(session: ISession, attention?: IInboxSessionAttention, reader?: IReader): InboxNotificationPriority {
+	return attention?.priority ?? (session.status.read(reader) === SessionStatus.NeedsInput ? InboxNotificationPriority.Now : InboxNotificationPriority.Later);
 }
 
 export function getSessionInboxSection(session: ISession, state?: SessionInboxState, reader?: IReader, attention?: IInboxSessionAttention): SessionInboxSection {

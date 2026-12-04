@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { MODEL_ROUTER_DEFAULT_DECISION_MODEL } from '../../../../platform/agentHost/common/modelRouterConfig.js';
 import { IObservable } from '../../../../base/common/observable.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -137,6 +138,8 @@ export function buildInboxDecisionsRequest(context: IInboxDecisionContext, quest
 		? `…${context.lastMessage.slice(-MAX_LAST_MESSAGE_LENGTH)}`
 		: context.lastMessage;
 	return {
+		// The decision model that model routers use, rather than whatever the runtime defaults to.
+		model: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
 		context: { kind: 'json', value: { title: context.title, lastMessage } },
 		questions: [
 			...(questions.needsYou ? [{
