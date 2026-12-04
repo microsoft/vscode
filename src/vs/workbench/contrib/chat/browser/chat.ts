@@ -161,6 +161,12 @@ export interface IChatWidgetService {
 
 	getWidgetBySessionResource(sessionResource: URI, options?: { readonly preferInputRequests?: boolean }): IChatWidget | undefined;
 
+	/**
+	 * Shows a request of a chat with {@link IChatWidget.revealRequest}, once a widget shows the chat: a chat that
+	 * was just opened may not be bound to its widget yet. Another call replaces the one that is waiting.
+	 */
+	revealRequest(sessionResource: URI, requestId: string): void;
+
 	getWidgetsByLocations(location: ChatAgentLocation): ReadonlyArray<IChatWidget>;
 
 	/**
@@ -579,8 +585,12 @@ export interface IChatWidget {
 	readonly supportsChangingModes: boolean;
 
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined;
-	/** Scrolls `item` into view, or to `relativeTop` of the list's height, from 0 (top) to 1 (bottom), when given. */
-	reveal(item: ChatTreeItem, relativeTop?: number): void;
+	reveal(item: ChatTreeItem): void;
+	/**
+	 * Shows a request of the chat at the top of the transcript once the chat has it, reading earlier pages of its
+	 * history for it. Another call replaces the one that is waiting.
+	 */
+	revealRequest(requestId: string): void;
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;

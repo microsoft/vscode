@@ -11075,14 +11075,14 @@ suite('AgentHostChatContribution', () => {
 			const decisionChat = buildSubagentChatUri(session.toString(), 'decisions');
 
 			fire({ type: 'chat/usage', session, turnId, usage: { _meta: { modelRouted: { router: 'daily', chosenModel: 'gpt-5.4-mini' } } } } as ChatAction);
-			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', _meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat } } as ChatAction);
+			fire({ type: 'chat/toolCallStart', session, turnId, toolCallId: 'decision', toolName: 'model_router_decision', displayName: 'Model Router Decision', _meta: { toolKind: 'modelRouterDecision', subagentChatUri: decisionChat, subagentChatTurnId: 'decision-turn' } } as ChatAction);
 			fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
 			await turnPromise;
 
-			assert.deepStrictEqual(collected.flat().flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat]] : part.kind === 'toolInvocation' ? [part.toolCallId] : []), [
-				['Daily Driver picking a model', undefined],
-				['daily picked GPT-5.4 mini', undefined],
-				['daily picked GPT-5.4 mini', decisionChat],
+			assert.deepStrictEqual(collected.flat().flatMap((part): unknown[] => part.kind === 'autoModeResolution' ? [[autoModeRoutingTitle(part), part.decisionChat, part.decisionRequestId]] : part.kind === 'toolInvocation' ? [part.toolCallId] : []), [
+				['Daily Driver picking a model', undefined, undefined],
+				['daily picked GPT-5.4 mini', undefined, undefined],
+				['daily picked GPT-5.4 mini', decisionChat, 'decision-turn'],
 			]);
 		}));
 

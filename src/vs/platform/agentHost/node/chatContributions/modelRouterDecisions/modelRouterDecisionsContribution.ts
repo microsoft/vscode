@@ -40,8 +40,8 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 			// The key names the routed chat as well as the decider: chats of a session share a shaped chat URI space.
 			const chat = mintSubagentChatUri(this._chatOwnership, turn.session, turn.chat, `modelRouterDecisions:${turn.chat}:${decision.decider}`);
 			const turns = this._stateManager.getChatState(chat)?.turns;
-			// A decision's turn has the id of the turn it routed, so that turn's routing row can show its own decision.
-			const decisionTurn: Turn = { ...decision.turn, id: turns?.some(candidate => candidate.id === turn.turnId) ? `${turn.turnId}:${index}` : turn.turnId };
+			// Not the routed turn's id: a turn id names one turn of a session, whichever of its chats has it.
+			const decisionTurn: Turn = { ...decision.turn, id: toolCallId };
 			// The chat has the decision before a tool call names it, and gains it without a turn's lifecycle: nothing ran, and nothing is unread.
 			if (turns) {
 				this._stateManager.refreshChatHistory(chat, turns, [...turns, decisionTurn]);
@@ -53,7 +53,7 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 					interactivity: ChatInteractivity.ReadOnly,
 				});
 			}
-			for (const action of decisionToolCallActions(turn.turnId, toolCallId, decision, chat)) {
+			for (const action of decisionToolCallActions(turn.turnId, toolCallId, decision, chat, decisionTurn.id)) {
 				this._stateManager.dispatchServerAction(turn.chat, action);
 			}
 		});
@@ -78,10 +78,10 @@ export class ModelRouterDecisionsContribution extends Disposable implements IAge
 /**
  * The tool call that names the decisions chat in the turn a decision routed. No agent ran it as
  * a tool, so it is presentation-only. Every tool call of a decider names the same chat, which
- * the catalog records under the first of them.
+ * the catalog records under the first of them, and each names its own decision's turn of that chat.
  */
-function decisionToolCallActions(turnId: string, toolCallId: string, decision: IAgentTurnModelDecision, chat: URI): (IToolCallStartAction | IToolCallReadyAction | IToolCallCompleteAction)[] {
-	const base = { turnId, toolCallId, _meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentDescription: decision.outcome, subagentChatUri: chat }) };
+function decisionToolCallActions(turnId: string, toolCallId: string, decision: IAgentTurnModelDecision, chat: URI, decisionTurnId: string): (IToolCallStartAction | IToolCallReadyAction | IToolCallCompleteAction)[] {
+	const base = { turnId, toolCallId, _meta: toToolCallMeta({ toolKind: 'modelRouterDecision', subagentDescription: decision.outcome, subagentChatUri: chat, subagentChatTurnId: decisionTurnId }) };
 	const title = localize('modelRouterDecision.title', "{0}: {1}", decision.label, decision.outcome);
 	return [
 		{ ...base, type: ActionType.ChatToolCallStart, toolName: 'model_router_decision', displayName: localize('modelRouterDecision.name', "Model Router Decision") },

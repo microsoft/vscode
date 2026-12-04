@@ -11,7 +11,6 @@ import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEv
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { createPixelSpinner } from '../../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { Action, IAction } from '../../../../../../base/common/actions.js';
-import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
@@ -43,8 +42,7 @@ import { formatElapsedTime } from '../../../common/chatProgressFormatting.js';
 import { formatCopilotCreditsLabel } from '../../../common/chatService/chatService.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatConfiguration } from '../../../common/constants.js';
 import { AUTO_RAW_MODEL_ID, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../common/languageModels.js';
-import { isRequestVM } from '../../../common/model/chatViewModel.js';
-import { IChatWidget, IChatWidgetService, isIChatViewViewContext } from '../../chat.js';
+import { IChatWidgetService, isIChatViewViewContext } from '../../chat.js';
 import { getChatMarkdownRenderOptions } from '../chatContentMarkdownRenderer.js';
 import { getModelConfigDisplayValues, getModelConfigProperty, getModelConfigValueLabel, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../input/modelPicker/modelPickerModelConfig.js';
 import { getModelProviderLogo } from '../input/modelPicker/modelProviderIcons.js';
@@ -292,46 +290,19 @@ function createEditorOpenSubagentAction(action: IAction, chatWidgetService: ICha
 
 /**
  * Opens a subagent chat as an editor. A chat that is itself in an editor gets it beside it, so both stay in
- * view. A chat in a view gets it in the active group, as a view opens any editor: beside the active group
- * would add a group for every chat, next to an empty one when no editor was open.
+ * view. A chat in a view gets it in the active group, as a view opens any editor, unless the context asks for
+ * the side: beside the active group would add a group for every chat, next to an empty one when no editor was open.
  */
 async function openSubagentChatEditor(chatWidgetService: IChatWidgetService, context: IOpenSubagentChatContext, resource: URI): Promise<void> {
 	const parent = context.parentSessionResource ? chatWidgetService.getWidgetBySessionResource(URI.parse(context.parentSessionResource)) : undefined;
-	const widget = await chatWidgetService.openSession(resource, parent && isIChatViewViewContext(parent.viewContext) ? ACTIVE_GROUP : SIDE_GROUP, {
+	const widget = await chatWidgetService.openSession(resource, !context.toSide && parent && isIChatViewViewContext(parent.viewContext) ? ACTIVE_GROUP : SIDE_GROUP, {
 		pinned: true,
 		revealIfOpened: true,
 		title: context.title && !context.keepChatTitle ? { preferred: context.title } : undefined,
 	});
 	if (widget && context.revealRequestId) {
-		revealChatRequest(widget, context.revealRequestId);
+		chatWidgetService.revealRequest(widget.viewModel?.sessionResource ?? resource, context.revealRequestId);
 	}
-}
-
-/** How long a chat that just opened is given to load the request to show. */
-const REVEAL_REQUEST_TIMEOUT = 10_000;
-
-/** Shows a request of a chat at the top of its list, once the chat has it: a chat that just opened loads its turns first. */
-export function revealChatRequest(widget: IChatWidget, requestId: string): void {
-	const store = new DisposableStore();
-	const reveal = () => {
-		const request = widget.viewModel?.getItems().find(item => isRequestVM(item) && item.id === requestId);
-		if (request) {
-			widget.reveal(request, 0);
-			store.dispose();
-		}
-		return !!request;
-	};
-	if (reveal()) {
-		return;
-	}
-	const viewModelListener = store.add(new MutableDisposable());
-	const listen = () => { viewModelListener.value = widget.viewModel?.onDidChange(() => reveal()); };
-	listen();
-	store.add(widget.onDidChangeViewModel(() => {
-		listen();
-		reveal();
-	}));
-	store.add(disposableTimeout(() => store.dispose(), REVEAL_REQUEST_TIMEOUT));
 }
 
 class OpenSubagentChatAction extends Action2 {
@@ -891,7 +862,7 @@ export class OpenSubagentChatActionViewItem extends BaseActionViewItem {
 				link.link = {
 					...descriptor,
 					title: link.enabled
-						? localize('chat.subagent.openNestedChat', "Open subagent chat to the side: {0}", subagent.title)
+						? localize('chat.subagent.openNestedChat', "Open subagent chat: {0}", subagent.title)
 						: localize('chat.subagent.openChat.unavailable', "Subagent chat is not available yet."),
 				};
 			};

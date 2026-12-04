@@ -22,7 +22,7 @@ import { IChatWidget, IChatWidgetService } from '../../../../browser/chat.js';
 import { ChatSubagentContentPart } from '../../../../browser/widget/chatContentParts/chatSubagentContentPart.js';
 import { IChatHookPart, IChatMarkdownContent, IChatSubagentToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
-import { IChatRequestViewModel, IChatResponseViewModel, IChatViewModel, IChatViewModelChangeEvent } from '../../../../common/model/chatViewModel.js';
+import { IChatResponseViewModel, IChatViewModel } from '../../../../common/model/chatViewModel.js';
 import { ChatRequestModel, ChatResponseModelChangeReason } from '../../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
@@ -1773,38 +1773,30 @@ suite('ChatSubagentContentPart', () => {
 			});
 		}
 
-		test('a pill of a chat in a view opens the chat in the active group, at the request the pill is about', async () => {
+		test('a pill of a chat in a view opens the chat in the active group, or to the side when asked, at the request the pill is about', async () => {
 			const opened: Parameters<IChatWidgetService['openSession']>[] = [];
-			const revealed: unknown[][] = [];
-			const onDidChange = store.add(new Emitter<IChatViewModelChangeEvent>());
-			const items: Partial<IChatRequestViewModel>[] = [{ id: 'turn-1', message: undefined }];
-			const openedWidget = upcastPartial<IChatWidget>({
-				viewModel: upcastPartial<IChatViewModel>({ getItems: () => items as IChatRequestViewModel[], onDidChange: onDidChange.event }),
-				onDidChangeViewModel: Event.None,
-				reveal: (item, relativeTop) => revealed.push([item.id, relativeTop]),
-			});
+			const revealed: string[][] = [];
+			const shown = URI.parse('agent-host-copilotcli:/session?subagent=shown');
 			instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 				getWidgetBySessionResource: () => upcastPartial<IChatWidget>({ viewContext: { viewId: 'workbench.panel.chat.view.copilot' } }),
 				openSession: async (...args) => {
 					opened.push(args);
-					return openedWidget;
+					return upcastPartial<IChatWidget>({ viewModel: upcastPartial<IChatViewModel>({ sessionResource: shown }) });
 				},
+				revealRequest: (resource, requestId) => revealed.push([resource.toString(), requestId]),
 			}));
 			const context: IOpenSubagentChatContext = {
 				chatResource: 'vendor-chat:/routers/daily', parentSessionResource: 'agent-host-copilotcli:/session',
 				title: 'Daily picked its quick route', keepChatTitle: true, revealRequestId: 'turn-2',
 			};
 			const action = store.add(new Action('openSubagent', 'Open Subagent'));
-			await store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true)).action.run(context);
-			const beforeLoaded = [...revealed];
-			items.push({ id: 'turn-2', message: undefined });
-			onDidChange.fire(null);
-			onDidChange.fire(null);
+			const item = store.add(instantiationService.createInstance(OpenSubagentChatActionViewItem, context, action, {}, true));
+			await item.action.run(context);
+			await item.action.run({ ...context, toSide: true });
 
-			assert.deepStrictEqual({ groups: opened.map(([, group]) => group), beforeLoaded, revealed }, {
-				groups: [ACTIVE_GROUP],
-				beforeLoaded: [],
-				revealed: [['turn-2', 0]],
+			assert.deepStrictEqual({ groups: opened.map(([, group]) => group), revealed }, {
+				groups: [ACTIVE_GROUP, SIDE_GROUP],
+				revealed: [[shown.toString(), 'turn-2'], [shown.toString(), 'turn-2']],
 			});
 		});
 
