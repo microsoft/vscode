@@ -567,7 +567,8 @@ class AppearanceIconSearch extends Disposable {
 
 	/** Whether an operating system emoji picker may be inserting into the search. */
 	retainOnWindowBlur(): boolean {
-		return this.model.options.capabilities.emoji && dom.getActiveElement() === this.picker.searchBox.inputElement;
+		const input = this.picker.searchBox.inputElement;
+		return this.model.options.capabilities.emoji && dom.getActiveElement(input.ownerDocument) === input;
 	}
 
 	saveState(): Pick<IAppearancePanelState, 'search' | 'activeIcon'> {

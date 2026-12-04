@@ -305,7 +305,7 @@ export class Menu extends ActionBar {
 			const relatedTarget = e.relatedTarget as HTMLElement;
 			if (!isAncestor(relatedTarget, this.domNode)) {
 				// A pointer leaving the window, as for an operating system emoji picker, leaves focus in open content
-				if (!relatedTarget && isAncestor(getActiveElement(), this.getOpenContentElement() ?? null)) {
+				if (!relatedTarget && isAncestor(getActiveElement(this.domNode.ownerDocument), this.getOpenContentElement() ?? null)) {
 					e.stopPropagation();
 					return;
 				}
@@ -1030,7 +1030,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		}, 250));
 
 		this.hideScheduler = this._register(new RunOnceScheduler(() => {
-			if (this.element && (!isAncestor(getActiveElement(), this.element) && this.parentData.submenu === this.mysubmenu)) {
+			if (this.element && (!isAncestor(getActiveElement(this.element.ownerDocument), this.element) && this.parentData.submenu === this.mysubmenu)) {
 				this.parentData.parent.focus(false);
 				this.cleanupExistingSubmenu(true);
 			}
@@ -1089,7 +1089,7 @@ class SubmenuMenuActionViewItem extends BaseMenuActionViewItem {
 		}));
 
 		this._register(addDisposableListener(this.element, EventType.FOCUS_OUT, e => {
-			if (this.element && !isAncestor(getActiveElement(), this.element)) {
+			if (this.element && !isAncestor(getActiveElement(this.element.ownerDocument), this.element)) {
 				this.hideScheduler.schedule();
 			}
 		}));

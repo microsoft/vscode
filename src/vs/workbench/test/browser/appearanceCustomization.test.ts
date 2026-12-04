@@ -8,7 +8,7 @@ import * as dom from '../../../base/browser/dom.js';
 import { IKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { ContextView, ContextViewDOMPosition } from '../../../base/browser/ui/contextview/contextview.js';
 import { IMenuStyles, Menu, unthemedMenuStyles } from '../../../base/browser/ui/menu/menu.js';
-import { mainWindow } from '../../../base/browser/window.js';
+import { ensureCodeWindow, mainWindow } from '../../../base/browser/window.js';
 import { Action, IAction, Separator } from '../../../base/common/actions.js';
 import { KeyCodeUtils } from '../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
@@ -48,8 +48,8 @@ suite('AppearanceCustomization', () => {
 	const palette = ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].map(name => ({ id: `terminal.ansi${name}`, label: name }));
 	const otherColors = palette.map(color => ({ id: color.id.replace('terminal.ansi', 'terminal.ansiBright'), label: `Bright ${color.label}` }));
 
-	function setup(overrides: Partial<IAppearanceMenuOptions> = {}, layout: AppearanceCustomizationLayout = 'separate') {
-		const host = dom.append(document.body, dom.$('div'));
+	function setup(overrides: Partial<IAppearanceMenuOptions> = {}, layout: AppearanceCustomizationLayout = 'separate', container: HTMLElement = document.body) {
+		const host = dom.append(container, dom.$('div'));
 		host.style.cssText = 'position: fixed; top: 40px; left: 40px; width: 900px; height: 700px;';
 		const target = dom.append(host, dom.$('button', undefined, 'Builds'));
 		store.add(toDisposable(() => host.remove()));
@@ -814,6 +814,75 @@ suite('AppearanceCustomization', () => {
 			afterEmoji: { open: true, value: '🎉', searchFocused: true },
 			afterSecondBlur: true,
 			closed: { open: false, summaries: 1 }, patches: [{ icon: '🎉' }],
+		});
+	});
+
+	test('a standalone icon panel retains emoji insertion in its own document when the main document is active', async () => {
+		const iframe = dom.append(document.body, dom.$<HTMLIFrameElement>('iframe'));
+		store.add(toDisposable(() => iframe.remove()));
+		const targetWindow = iframe.contentWindow!;
+		ensureCodeWindow(targetWindow, 999);
+		const { controller, options, query, panel, patches } = setup({}, 'separate', targetWindow.document.body);
+		const opened = store.add(controller.show({ ...options, initialControl: 'icon' }));
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		const states: { open: boolean; searchFocused: boolean }[] = [];
+		for (const target of [targetWindow, input]) {
+			target.dispatchEvent(new FocusEvent('blur'));
+			await new Promise<void>(resolve => targetWindow.setTimeout(resolve, 0));
+			states.push({ open: !!panel(), searchFocused: targetWindow.document.activeElement === input });
+		}
+		input.dispatchEvent(new FocusEvent('focus'));
+		type(input, '🎉');
+		const inserted = { open: !!panel(), value: input.value };
+		const outside = dom.append(targetWindow.document.body, dom.$('button'));
+		outside.focus();
+		input.dispatchEvent(new FocusEvent('blur'));
+		await new Promise<void>(resolve => targetWindow.setTimeout(resolve, 0));
+		const dismissed = { open: !!panel(), externalFocused: targetWindow.document.activeElement === outside };
+		opened.dispose();
+		assert.deepStrictEqual({ states, inserted, dismissed, patches }, {
+			states: [{ open: true, searchFocused: true }, { open: true, searchFocused: true }],
+			inserted: { open: true, value: '🎉' },
+			dismissed: { open: false, externalFocused: true },
+			patches: [{ icon: '🎉' }],
+		});
+	});
+
+	test('an icon flyout retains emoji insertion in its own document when the main document is active', async () => {
+		const iframe = dom.append(document.body, dom.$<HTMLIFrameElement>('iframe'));
+		store.add(toDisposable(() => iframe.remove()));
+		const targetWindow = iframe.contentWindow!;
+		ensureCodeWindow(targetWindow, 999);
+		const { openMenu, query, item, panel, patches } = setup({}, 'separate', targetWindow.document.body);
+		const menu = openMenu();
+		store.add(menu.onDidBlur(() => menu.dispose()));
+		store.add(dom.addDisposableListener(targetWindow, dom.EventType.BLUR, () => {
+			if (!menu.retainOnWindowBlur()) {
+				menu.dispose();
+			}
+		}));
+		menu.trigger(1);
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		targetWindow.dispatchEvent(new FocusEvent('blur'));
+		input.dispatchEvent(new FocusEvent('blur'));
+		input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+		item('Rename...').dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: null }));
+		await new Promise<void>(resolve => targetWindow.setTimeout(resolve, 800));
+		const afterBlur = { open: !!panel(), searchFocused: targetWindow.document.activeElement === input };
+		input.dispatchEvent(new FocusEvent('focus'));
+		type(input, '🎉');
+		const inserted = { open: !!panel(), value: input.value };
+		const outside = dom.append(targetWindow.document.body, dom.$('button'));
+		outside.focus();
+		input.dispatchEvent(new FocusEvent('blur'));
+		await new Promise<void>(resolve => targetWindow.setTimeout(resolve, 0));
+		const dismissed = { open: !!panel(), externalFocused: targetWindow.document.activeElement === outside };
+		menu.dispose();
+		assert.deepStrictEqual({ afterBlur, inserted, dismissed, patches }, {
+			afterBlur: { open: true, searchFocused: true },
+			inserted: { open: true, value: '🎉' },
+			dismissed: { open: false, externalFocused: true },
+			patches: [{ icon: '🎉' }],
 		});
 	});
 

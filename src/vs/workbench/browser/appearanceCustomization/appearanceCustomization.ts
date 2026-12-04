@@ -284,7 +284,7 @@ class AppearanceCustomizationSession extends Disposable {
 				const focusTracker = store.add(dom.trackFocus(container));
 				store.add(focusTracker.onDidBlur(() => {
 					// Window blur is handled above; here, focus moved elsewhere in the window
-					if (!dom.isAncestor(dom.getActiveElement(), container)) {
+					if (!dom.isAncestor(dom.getActiveElement(container.ownerDocument), container)) {
 						close();
 					}
 				}));
