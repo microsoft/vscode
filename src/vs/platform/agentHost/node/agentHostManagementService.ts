@@ -7,9 +7,8 @@ import { Promises, raceTimeout } from '../../../base/common/async.js';
 import type { Event } from '../../../base/common/event.js';
 import { URI } from '../../../base/common/uri.js';
 import { ILogService } from '../../log/common/log.js';
-import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { type AuthenticateParams, type IAgentHostShutdownOptions, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry } from '../common/agent.js';
+import { type AuthenticateParams, type IAgentHostShutdownOptions, type AgentCanvasDefinitionSnapshot, type AgentProvider, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentManagedPluginRetryEntry } from '../common/agent.js';
 import { IAgentHostInspectInfo, IAgentHostManagedSettingsDiagnostics, IAgentHostManagementService, IAgentHostNetworkDiagnosticsInfo, IAgentHostNetworkFetchResult, IAgentHostProviderSessionActivity, IAgentHostSocketInfo, IAgentService, IConnectionTrackerService, type AgentHostDebugLogsArtifactKind, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, type IMissionControlOptions, type IMissionControlCredentialSealingRequest } from '../common/agentService.js';
 import { sealMissionControlCredential } from './missionControl/missionControlAuthentication.js';
 import { MissionControlEnvironment } from './missionControl/missionControlEnvironment.js';
@@ -232,48 +231,6 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 			throw new Error('Agent Host managed plugin retry is unavailable');
 		}
 		return this._runMutation(() => this._agentService.retryManagedPlugins!(provider, session, chat));
-	}
-
-	searchCustomizationMarketplace(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
-		if (!this._agentService.searchCustomizationMarketplace) {
-			return Promise.resolve({ kind: 'unavailable', reason: 'unsupported' });
-		}
-		return this._runMutation(() => this._agentService.searchCustomizationMarketplace!(provider, session, request));
-	}
-
-	listCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		if (!this._agentService.listCustomizationInstallations) {
-			throw new Error('Agent Host customization installation inventory is unavailable');
-		}
-		return this._runMutation(() => this._agentService.listCustomizationInstallations!(provider, session));
-	}
-
-	prepareCustomizationInstallation(provider: AgentProvider, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation> {
-		if (!this._agentService.prepareCustomizationInstallation) {
-			throw new Error('Agent Host customization installation preparation is unavailable');
-		}
-		return this._runMutation(() => this._agentService.prepareCustomizationInstallation!(provider, session, request));
-	}
-
-	applyCustomizationInstallation(provider: AgentProvider, request: IAgentCustomizationInstallationApplyRequest): Promise<IAgentCustomizationInstallationApplyResult | undefined> {
-		if (!this._agentService.applyCustomizationInstallation) {
-			throw new Error('Agent Host customization installation apply is unavailable');
-		}
-		return this._runMutation(() => this._agentService.applyCustomizationInstallation!(provider, request));
-	}
-
-	recoverCustomizationInstallations(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		if (!this._agentService.recoverCustomizationInstallations) {
-			throw new Error('Agent Host customization installation recovery is unavailable');
-		}
-		return this._runMutation(() => this._agentService.recoverCustomizationInstallations!(provider, session));
-	}
-
-	addMcpServerConfiguration(provider: AgentProvider, name: string, config: IMcpServerConfiguration): Promise<void> {
-		if (!this._agentService.addMcpServerConfiguration) {
-			throw new Error('Agent Host MCP server configuration is unavailable');
-		}
-		return this._runMutation(() => this._agentService.addMcpServerConfiguration!(provider, name, config));
 	}
 
 	async setSystemFullyAwake(fullyAwake: boolean): Promise<void> {

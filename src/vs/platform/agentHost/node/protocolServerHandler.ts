@@ -5,7 +5,8 @@
 
 import { createChatUriError } from '../common/agentHostChatMinting.js';
 import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, addPluginMarketplaceParamsValidator, browsePluginMarketplaceParamsValidator, installPluginParamsValidator, isPluginManagementMethod, pluginManagementScopeValidator, refreshPluginMarketplacesParamsValidator, removePluginMarketplaceParamsValidator, setPluginEnabledParamsValidator, uninstallPluginParamsValidator, type IAgentHostCustomizationManagementCommandMap } from '../common/agentHostCustomizationManagement.js';
-import { AgentHostPluginManagementCapability } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, addMcpConfigurationParamsValidator, applyCatalogParamsValidator, catalogScopeValidator, isCatalogManagementMethod, prepareCatalogParamsValidator, searchCatalogParamsValidator, type IAgentHostCatalogManagementCommandMap } from '../common/agentHostCatalogManagement.js';
 import type { IValidator } from '../../../base/common/validation.js';
 import { sandboxCertificateInstallationCapability, sandboxCertificateRefreshCapability, sandboxCertificateRemovalCapability, sandboxCertificateRotationCapability } from '../common/meta/agentSandboxCertificate.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod, sandboxCertificateParamsValidator } from '../common/sandboxCertificateProtocol.js';
@@ -680,8 +681,8 @@ export interface IProtocolServerConfig {
 	 * methods such as `vscode/removeSessionArtifact` are always available.
 	 */
 	readonly allowExtensionMethods?: boolean;
-	/** Allows only the plugin-management extension requests when general host-control methods are disabled. */
-	readonly allowPluginManagement?: boolean;
+	/** Allows plugin, catalog and MCP management independently of host control. Defaults to {@link allowExtensionMethods}. */
+	readonly allowCustomizationManagement?: boolean;
 	/**
 	 * Shuts the host process down so its launcher starts it again. Offered to
 	 * direct clients through `vscode/restartAgentHost` only when set, because
@@ -1290,6 +1291,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(!this._config.relayRoots && !this._config.scopedRelayCredentials && this._agentService.automationsSupportExistingConversation
 							? { [AgentHostScheduledChatExistingConversationCapabilityMetaKey]: true } : {}),
 						...(this._supportsPluginManagement(transport) ? { [AgentHostPluginManagementCapability]: true } : {}),
+						...(this._supportsCatalogManagement(transport) ? { [AgentHostCatalogManagementCapability]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive ? { [AgentHostWorktreeDiskUsageCapabilityMetaKey]: true } : {}),
 						...(servesClientProxy ? { [AgentHostClientProxyCapabilityMetaKey]: true } : {}),
 						...(servesClientForwarding ? { [AgentHostClientForwardingCapabilityMetaKey]: true } : {}),
@@ -4213,8 +4215,53 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return chat;
 	}
 
+	private _supportsCatalogManagement(transport: IProtocolTransport): boolean {
+		return (this._config.allowCustomizationManagement ?? this._config.allowExtensionMethods !== false)
+			&& transport.relayClientId === undefined && !transport.relayPassive
+			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
+			&& !!this._agentService.searchCustomizationMarketplace && !!this._agentService.listCustomizationInstallations
+			&& !!this._agentService.prepareCustomizationInstallation && !!this._agentService.applyCustomizationInstallation
+			&& !!this._agentService.recoverCustomizationInstallations && !!this._agentService.addMcpServerConfiguration;
+	}
+
+	private async _handleCatalogManagementRequest(client: IConnectedClient, method: keyof IAgentHostCatalogManagementCommandMap, value: unknown): Promise<unknown> {
+		if (!this._supportsCatalogManagement(client.transport)) {
+			throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Customization catalog management is unavailable');
+		}
+		switch (method) {
+			case SearchCustomizationMarketplaceMethod: {
+				const { params, session } = this._validatePluginManagementParams(searchCatalogParamsValidator, value);
+				if (!Number.isSafeInteger(params.request.limit) || params.request.limit < 1) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'limit must be a positive safe integer');
+				}
+				return this._agentService.searchCustomizationMarketplace!(params.provider, session!, params.request);
+			}
+			case ListCustomizationInstallationsMethod:
+			case RecoverCustomizationInstallationsMethod: {
+				const { params, session } = this._validatePluginManagementParams(catalogScopeValidator, value);
+				const installations = method === ListCustomizationInstallationsMethod
+					? await this._agentService.listCustomizationInstallations!(params.provider, session!)
+					: await this._agentService.recoverCustomizationInstallations!(params.provider, session!);
+				return installations.map(installation => installation.kind === 'skill'
+					? { ...installation, targetUri: installation.targetUri?.toString() } : installation);
+			}
+			case PrepareCustomizationInstallationMethod: {
+				const { params, session } = this._validatePluginManagementParams(prepareCatalogParamsValidator, value);
+				return this._agentService.prepareCustomizationInstallation!(params.provider, session!, params.request);
+			}
+			case ApplyCustomizationInstallationMethod: {
+				const { params } = this._validatePluginManagementParams(applyCatalogParamsValidator, value);
+				return this._agentService.applyCustomizationInstallation!(params.provider, params.request);
+			}
+			case AddMcpServerConfigurationMethod: {
+				const { params } = this._validatePluginManagementParams(addMcpConfigurationParamsValidator, value);
+				return this._agentService.addMcpServerConfiguration!(params.provider, params.name, params.config);
+			}
+		}
+	}
+
 	private _supportsPluginManagement(transport: IProtocolTransport): boolean {
-		return (this._config.allowPluginManagement ?? this._config.allowExtensionMethods !== false)
+		return (this._config.allowCustomizationManagement ?? this._config.allowExtensionMethods !== false)
 			&& transport.relayClientId === undefined && !transport.relayPassive
 			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
 			&& !!this._agentService.installPlugin && !!this._agentService.listPluginInstallations
@@ -4568,7 +4615,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === CompleteSavedChatContinuationExtensionMethod) {
 			return this._handleCompleteSavedChatContinuationRequest(client, params);
 		}
-		if (isPluginManagementMethod(method) && this._config.allowPluginManagement === true) {
+		if (isCatalogManagementMethod(method) && this._config.allowCustomizationManagement === true) {
+			return this._handleCatalogManagementRequest(client, method, params);
+		}
+		if (isPluginManagementMethod(method) && this._config.allowCustomizationManagement === true) {
 			return this._handlePluginManagementRequest(client, method, params);
 		}
 		// A direct client may recheck certificate status without permission to change host trust.
@@ -4579,6 +4629,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 		if (isPluginManagementMethod(method)) {
 			return this._handlePluginManagementRequest(client, method, params);
+		}
+		if (isCatalogManagementMethod(method)) {
+			return this._handleCatalogManagementRequest(client, method, params);
 		}
 
 		switch (method) {

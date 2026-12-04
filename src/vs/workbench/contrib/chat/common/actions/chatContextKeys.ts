@@ -44,6 +44,7 @@ export namespace ChatContextKeys {
 	export const isPendingRequest = new RawContextKey<boolean>('chatRequestIsPending', false, { type: 'boolean', description: localize('chatRequestIsPending', "True when the chat request item is pending in the queue.") });
 	export const itemId = new RawContextKey<string>('chatItemId', '', { type: 'string', description: localize('chatItemId', "The id of the chat item.") });
 	export const lastItemId = new RawContextKey<string[]>('chatLastItemId', [], { type: 'string', description: localize('chatLastItemId', "The id of the last chat item.") });
+	export const lastCompleteResponseId = new RawContextKey<string[]>('chatLastCompleteResponseId', [], { type: 'string', description: localize('chatLastCompleteResponseId', "The id of the last complete chat response that shows its toolbar. Scheduled and pending messages may follow it.") });
 
 	export const editApplied = new RawContextKey<boolean>('chatEditApplied', false, { type: 'boolean', description: localize('chatEditApplied', "True when the chat text edits have been applied.") });
 
