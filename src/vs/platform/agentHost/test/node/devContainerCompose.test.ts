@@ -75,6 +75,8 @@ suite('Dev Container Compose project', () => {
 		await writeFile(join(workspaceFolder, '.devcontainer', 'nextLine.yml'), 'name:\n  devcontainer\nservices: {}\n');
 		// Like the CLI, ignores files it cannot parse.
 		await writeFile(join(workspaceFolder, '.devcontainer', 'invalid.yml'), '"name": devcontainer\nservices: {\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'tagged.yml'), 'name: devcontainer\nservices:\n  app:\n    ports: !reset []\n');
+		await writeFile(join(workspaceFolder, '.devcontainer', 'shell.yml'), 'name: devcontainer\nservices:\n  app:\n    command: ["sh", "-c", "[ ! -f /x ] && ! false"]\n');
 		await writeFile(join(workspaceFolder, '.devcontainer', 'nested.yml'), 'services:\n  app:\n    "name": devcontainer\n');
 		const defaultName = `${basename(workspaceFolder).toLowerCase()}_devcontainer`;
 		assert.deepStrictEqual({
@@ -83,6 +85,8 @@ suite('Dev Container Compose project', () => {
 			folded: await get('folded.yml'),
 			nextLine: await get('nextLine.yml'),
 			invalid: await get('invalid.yml'),
+			tagged: await get('tagged.yml'),
+			shell: await get('shell.yml'),
 			nested: await get('nested.yml'),
 		}, {
 			json: 'devcontainer',
@@ -90,6 +94,8 @@ suite('Dev Container Compose project', () => {
 			folded: 'devcontainer',
 			nextLine: 'devcontainer',
 			invalid: defaultName,
+			tagged: defaultName,
+			shell: 'devcontainer',
 			nested: defaultName,
 		});
 	});

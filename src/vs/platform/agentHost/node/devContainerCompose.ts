@@ -59,14 +59,21 @@ function getComposeName(source: string): string | undefined {
 	return value?.type === 'scalar' && value.value ? value.value : undefined;
 }
 
+/** Matches a local YAML tag at the start of a node, e.g., Compose's `!reset` and `!override`, which js-yaml rejects. */
+const localYamlTag = /(?:^[ \t]*(?:-[ \t]+)*|:[ \t]+)!\w/m;
+
 async function hasComposeName(files: readonly string[]): Promise<boolean> {
 	for (const file of files) {
+		let source: string;
 		try {
-			if (getComposeName(await readFile(file, 'utf8'))) {
-				return true;
-			}
+			source = await readFile(file, 'utf8');
 		} catch {
 			// Like the CLI, ignore files it cannot read.
+			continue;
+		}
+		// The CLI ignores files that js-yaml fails to parse, e.g., with local tags.
+		if (!localYamlTag.test(source) && getComposeName(source)) {
+			return true;
 		}
 	}
 	return false;
