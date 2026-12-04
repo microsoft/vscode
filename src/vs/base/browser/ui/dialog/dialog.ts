@@ -118,7 +118,7 @@ interface IButtonMnemonic {
 	readonly offset: number | undefined;
 }
 
-const BUTTON_MNEMONIC_REGEX = /\(&&(?<parenthesized>[a-z0-9])\)|&&(?<inline>[a-z0-9])/i;
+const BUTTON_MNEMONIC_REGEX = /\(&&(?<parenthesized>[^\s&])\)|&&(?<inline>[^\s&])/;
 
 /**
  * Removes the `&&` markers from a button label and finds its access key, either inline (`&&Yes`) or in parentheses, as in translated labels (`Label(&&Y)`).
@@ -133,11 +133,11 @@ function parseButtonMnemonic(label: string): IButtonMnemonic {
 	const after = mnemonicButtonLabel(label.substring(match.index + match[0].length), true);
 	const inline = match.groups.inline;
 	if (inline) {
-		return { label: before + inline + after, key: inline.toLowerCase(), offset: before.length };
+		return { label: before + inline + after, key: inline.toLocaleLowerCase(), offset: before.length };
 	}
 
 	const parenthesized = match.groups.parenthesized;
-	return { label: `${before}(${parenthesized})${after}`, key: parenthesized.toLowerCase(), offset: before.length + 1 };
+	return { label: `${before}(${parenthesized})${after}`, key: parenthesized.toLocaleLowerCase(), offset: before.length + 1 };
 }
 
 /**
@@ -414,9 +414,11 @@ export class Dialog extends Disposable {
 					}
 				}
 				if (mnemonic.key && mnemonics.get(mnemonic.key) === index) {
-					const buttonElement = button instanceof ButtonWithDropdown ? button.primaryButton.element : button.element;
+					const buttonElement = button instanceof ButtonWithDropdown ? button.primaryButton.element
+						: button instanceof ButtonWithDescription ? button.element.querySelector<HTMLElement>('.monaco-button') ?? button.element
+							: button.element;
 					renderButtonMnemonic(buttonElement, mnemonic);
-					buttonElement.setAttribute('aria-keyshortcuts', `Alt+${mnemonic.key.toUpperCase()}`);
+					buttonElement.setAttribute('aria-keyshortcuts', `Alt+${mnemonic.key.toLocaleUpperCase()}`);
 				}
 				this._register(button.onDidClick(e => {
 					if (e) {
@@ -444,10 +446,13 @@ export class Dialog extends Disposable {
 
 				// Alt+<access key> triggers the button with that mnemonic, like native dialogs on Windows and Linux
 				if (mnemonics.size > 0 && evt.altKey && !evt.ctrlKey && !evt.shiftKey && !evt.metaKey) {
-					const index = mnemonics.get(KeyCodeUtils.toString(evt.keyCode).toLowerCase());
+					// Match the typed key like the menu bar, falling back to the key code so Latin access keys work on other layouts
+					const index = mnemonics.get(e.key.toLocaleLowerCase()) ?? mnemonics.get(KeyCodeUtils.toString(evt.keyCode).toLocaleLowerCase());
 					if (index !== undefined) {
 						EventHelper.stop(e, true);
-						onButtonClick(index);
+						if (buttonBar.buttons[index]?.enabled) {
+							onButtonClick(index);
+						}
 						return;
 					}
 				}
