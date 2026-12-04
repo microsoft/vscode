@@ -263,6 +263,33 @@ export class InteractiveFlowchartController {
 			this._boundCleanups.push(() => target.removeEventListener(type, handler));
 		};
 
+		// Clicking anywhere outside nodes/edges/inline-input/action-pill (including empty margins outside `<svg>`) clears selection.
+		add(document, 'pointerdown', (ev: Event) => {
+			const e = ev as PointerEvent;
+			if (e.button !== 0 || this._isReadOnly()) {
+				return;
+			}
+			const target = e.target as Element | null;
+			if (!target) {
+				return;
+			}
+			if (
+				target.closest('[data-mme-node-id]')
+				|| target.closest('[data-mme-edge-index]')
+				|| target.closest('[data-mme-port-node]')
+				|| target.closest('[data-mme-retarget-edge]')
+				|| target.closest('.mme-inline-input')
+				|| target.closest('.mme-edge-pill')
+			) {
+				return;
+			}
+			this._closeInlineEditor(true);
+			if (this._selection) {
+				this._selection = undefined;
+				this._renderOverlay();
+			}
+		});
+
 		add(svg, 'pointerdown', (ev: Event) => {
 			const e = ev as PointerEvent;
 			if (e.button !== 0 || this._isReadOnly()) {
@@ -653,13 +680,7 @@ export class InteractiveFlowchartController {
 		this._inlineEditor = input;
 		window.getSelection()?.removeAllRanges();
 		input.focus();
-		// Defer select() out of the synchronous dblclick turn: in Chromium, calling select() synchronously
-		// during a dblclick inside a nested iframe causes the parent frame to steal focus and select the iframe.
-		requestAnimationFrame(() => {
-			if (this._inlineEditor === input) {
-				input.select();
-			}
-		});
+		input.select();
 	}
 
 	private _closeInlineEditor(commit: boolean): void {
