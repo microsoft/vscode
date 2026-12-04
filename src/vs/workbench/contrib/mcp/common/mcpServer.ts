@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AsyncIterableProducer, raceCancellationError, Sequencer } from '../../../../base/common/async.js';
-import { encodeHex, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import * as json from '../../../../base/common/json.js';
@@ -49,66 +48,7 @@ import { ContributionEnablementState, IEnablementModel } from '../../chat/common
 import { MCP } from './modelContextProtocol.js';
 import { McpApps } from './modelContextProtocolApps.js';
 import { UriTemplate } from '../../../../base/common/uriTemplate.js';
-
-export async function hashMcpTelemetryValue(value: string, digestFn: (data: Uint8Array<ArrayBuffer>) => Promise<ArrayBuffer> = data => crypto.subtle.digest('SHA-256', data)): Promise<string> {
-	try {
-		const digest = await digestFn(new TextEncoder().encode(value));
-		return `sha256:${encodeHex(VSBuffer.wrap(new Uint8Array(digest)))}`;
-	} catch {
-		return 'redacted';
-	}
-}
-
-type ServerBootData = {
-	supportsLogging: boolean;
-	supportsPrompts: boolean;
-	supportsResources: boolean;
-	toolCount: number;
-	serverName: string;
-	serverVersion: string;
-};
-type ServerBootClassification = {
-	owner: 'connor4312';
-	comment: 'Details the capabilities of the MCP server';
-	supportsLogging: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports logging' };
-	supportsPrompts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports prompts' };
-	supportsResources: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports resource' };
-	toolCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of tools the server advertises' };
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'SHA-256 hash of the self-reported MCP server name, or redacted if hashing fails.' };
-	serverVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version of the MCP server' };
-};
-
-type ElicitationTelemetryData = {
-	serverName: string;
-	serverVersion: string;
-};
-
-type ElicitationTelemetryClassification = {
-	owner: 'connor4312';
-	comment: 'Triggered when elictation is requested';
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'SHA-256 hash of the self-reported MCP server name, or redacted if hashing fails.' };
-	serverVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version of the MCP server' };
-};
-
-export type McpServerInstallData = {
-	serverName: string;
-	source: 'gallery' | 'local';
-	scope: string;
-	success: boolean;
-	error?: string;
-	hasInputs: boolean;
-};
-
-export type McpServerInstallClassification = {
-	owner: 'connor4312';
-	comment: 'MCP server installation event tracking';
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The gallery name of the MCP server, or a SHA-256 hash for local installs (redacted if hashing fails).' };
-	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Installation source (gallery or local)' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Installation scope (user, workspace, etc.)' };
-	success: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether installation succeeded' };
-	error?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Bounded error category if installation failed.' };
-	hasInputs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server requires input configuration' };
-};
+import { ElicitationTelemetryClassification, ElicitationTelemetryData, hashMcpTelemetryValue, ServerBootClassification, ServerBootData } from './mcpTelemetry.js';
 
 type ServerBootState = {
 	state: string;

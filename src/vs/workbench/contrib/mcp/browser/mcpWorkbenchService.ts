@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { createCommandUri, IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -17,7 +16,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { FileOperationError, FileOperationResult, IFileService } from '../../../../platform/files/common/files.js';
+import { IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -42,7 +41,7 @@ import { IWorkbenchEnvironmentService } from '../../../services/environment/comm
 import { DidUninstallWorkbenchMcpServerEvent, IWorkbenchLocalMcpServer, IWorkbenchMcpManagementService, IWorkbenchMcpServerInstallResult, IWorkbencMcpServerInstallOptions, LocalMcpServerScope, REMOTE_USER_CONFIG_ID, USER_CONFIG_ID, WORKSPACE_CONFIG_ID, WORKSPACE_FOLDER_CONFIG_ID_PREFIX } from '../../../services/mcp/common/mcpWorkbenchManagementService.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { mcpConfigurationSection } from '../common/mcpConfiguration.js';
-import { hashMcpTelemetryValue, McpServerInstallClassification, McpServerInstallData } from '../common/mcpServer.js';
+import { getMcpServerInstallErrorCategory, hashMcpTelemetryValue, McpServerInstallClassification, McpServerInstallData } from '../common/mcpTelemetry.js';
 import { HasInstalledMcpServersContext, IEditableMcpServerConfiguration, IMcpConfigPath, IMcpServerEditorOptions, IMcpService, IMcpWorkbenchService, IWorkbenchMcpServer, McpCollectionProvenance, McpCollectionSortOrder, McpServerEditorTab, McpServerEnablementState, McpServerInstallState, McpServerEnablementStatus, McpServerLaunch, McpServersGalleryStatusContext } from '../common/mcpTypes.js';
 import { McpResourceFormat, WORKSPACE_ROOT_MCP_COLLECTION_ID_PREFIX, WORKSPACE_ROOT_MCP_CONFIG_FILE } from '../../../../platform/mcp/common/mcpWorkspaceConfiguration.js';
 import { ContributionEnablementState } from '../../chat/common/enablement.js';
@@ -54,56 +53,7 @@ import { IExtensionsWorkbenchService } from '../../extensions/common/extensions.
 import { autorun } from '../../../../base/common/observable.js';
 import Severity from '../../../../base/common/severity.js';
 import { ThrottledDelayer } from '../../../../base/common/async.js';
-import { McpGalleryServerUrlError, UnsupportedMcpGalleryPackageError } from '../../../../platform/mcp/common/mcpGalleryService.js';
-
-function getMcpServerInstallErrorCategory(error: unknown): string {
-	if (isCancellationError(error)) {
-		return 'canceled';
-	}
-	if (error instanceof FileOperationError) {
-		switch (error.fileOperationResult) {
-			case FileOperationResult.FILE_PERMISSION_DENIED: return 'filePermissionDenied';
-			case FileOperationResult.FILE_WRITE_LOCKED: return 'fileReadOnly';
-			case FileOperationResult.FILE_MODIFIED_SINCE: return 'fileModifiedSince';
-			case FileOperationResult.FILE_NOT_FOUND: return 'fileNotFound';
-			default: return 'fileSystemError';
-		}
-	}
-	if (error instanceof McpGalleryServerUrlError) {
-		return 'galleryServerUrlError';
-	}
-	if (error instanceof UnsupportedMcpGalleryPackageError) {
-		return 'unsupportedGalleryPackage';
-	}
-	if (error instanceof TypeError) {
-		return 'typeError';
-	}
-	if (error instanceof Error) {
-		const message = error.message;
-		if (message.startsWith('Failed to parse scanned MCP servers:')) {
-			return 'parseError';
-		}
-		if (message === 'No server package found') {
-			return 'noServerPackage';
-		}
-		if (message === 'Not supported' || message === 'Method not supported.') {
-			return 'notSupported';
-		}
-		if (message.startsWith('Invalid MCP server location')) {
-			return 'invalidLocation';
-		}
-		if (message.startsWith('Failed to install MCP server')) {
-			return 'installFailed';
-		}
-		if (message.startsWith('Unsupported MCP server package registry type:')) {
-			return 'unsupportedPackageRegistry';
-		}
-		if (message.startsWith('ENOPRO:')) {
-			return 'noFileSystemProvider';
-		}
-	}
-	return 'unknown';
-}
+import { McpGalleryServerUrlError } from '../../../../platform/mcp/common/mcpGalleryService.js';
 
 interface IMcpServerStateProvider<T> {
 	(mcpWorkbenchServer: McpWorkbenchServer): T;

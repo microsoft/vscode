@@ -35,7 +35,7 @@ import { TestContextService, TestLoggerService, TestProductService, TestStorageS
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../chat/common/languageModels.js';
 import { IMcpRegistry } from '../../common/mcpRegistryTypes.js';
 import { McpServerConnection } from '../../common/mcpServerConnection.js';
-import { hashMcpTelemetryValue, McpServer } from '../../common/mcpServer.js';
+import { McpServer } from '../../common/mcpServer.js';
 import { McpService } from '../../common/mcpService.js';
 import { McpSamplingService } from '../../common/mcpSamplingService.js';
 import { ElicitationKind, IMcpElicitationService, IMcpSamplingService, ISamplingResult, McpConnectionState, McpError, McpServerDefinition, McpServerLaunch, McpServerTransportType } from '../../common/mcpTypes.js';
@@ -998,19 +998,6 @@ suite('Workbench - MCP - McpService', () => {
 					},
 				},
 			],
-		);
-	});
-
-	test('hashMcpTelemetryValue returns redacted when digest fails', async () => {
-		assert.deepStrictEqual(
-			{
-				hashed: await hashMcpTelemetryValue('acme-internal-server'),
-				failed: await hashMcpTelemetryValue('acme-internal-server', async () => { throw new Error('Digest unavailable'); }),
-			},
-			{
-				hashed: 'sha256:de2c52762c5b1af153f5b314fde05f3bc8e48f54f52b54f656d02529c33a5625',
-				failed: 'redacted',
-			},
 		);
 	});
 });
