@@ -40,6 +40,7 @@ import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '.
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
+import { composeProjectLabel, composeServiceLabel, getDevContainerComposeProjectName } from './devContainerCompose.js';
 import { getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
 import { checked, getDevContainerCliErrorResultMessage, getDevContainerSampleVolumeLabel, IPreparedDevContainerSample, parseDevContainerErrorResult, prepareDevContainerSample } from './devContainerSamples.js';
@@ -468,7 +469,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 					workspaceSelector = ['--workspace-folder', config.workspaceFolder, ...sandbox.args];
 					sandboxEnvironment = sandbox.environment;
 				}
-				const userStateMount = config.persistUserState ? await this._getUserStateMountArgs(config.connectionId, configuration, folderContainer, tokenSource.token) : { args: [], keepExistingFolders: true };
+				const userStateMount = config.persistUserState ? await this._getUserStateMountArgs(config.connectionId, config.workspaceFolder, configuration, folderContainer, tokenSource.token) : { args: [], keepExistingFolders: true };
 				const selectorArgs = [...typeof workspaceSelector === 'string' ? ['--workspace-folder', workspaceSelector] : workspaceSelector, ...idLabelArgs];
 				if (idLabelArgs.length) {
 					workspaceSelector = selectorArgs;
@@ -843,7 +844,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	 * Mount arguments for a new container's user state volume. Existing folders in the home folders are kept when linking
 	 * unless the container is new or was stopped, so no process may be using them.
 	 */
-	private async _getUserStateMountArgs(connectionId: string, configuration: Promise<string>, folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, token: CancellationToken): Promise<{ readonly args: readonly string[]; readonly keepExistingFolders: boolean }> {
+	private async _getUserStateMountArgs(connectionId: string, workspaceFolder: string, configuration: Promise<string>, folderContainer: Lazy<Promise<IDevContainerFolderContainer>>, token: CancellationToken): Promise<{ readonly args: readonly string[]; readonly keepExistingFolders: boolean }> {
 		this._setConnectStage(connectionId, 'mount');
 		let output: string;
 		try {
@@ -872,7 +873,22 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			reason = 'listContainers';
 			// `--mount` does not substitute ${devcontainerId}, so compute the id from the labels `up` gives a new container.
 			const engine = this._getConnectionEngine(connectionId);
-			const { idLabels, states } = await this._getFolderContainerStates(folderContainer, engine, token);
+			const { idLabels, states: folderStates } = await this._getFolderContainerStates(folderContainer, engine, token);
+			let states = folderStates;
+			let composeLookupError: unknown;
+			if (!states.length && content.configuration.dockerComposeFile !== undefined) {
+				try {
+					states = await this._listComposeContainerStates(workspaceFolder, output, engine, token);
+				} catch (error) {
+					if (isCancellationError(error) || token.isCancellationRequested) {
+						throw error;
+					}
+					// The CLI runs `initializeCommand` first, which may create the Compose files or their env files. Without the lookup, add the mount as before.
+					composeLookupError = error;
+					this._logService.info(`${LOG_PREFIX} Cannot look up an existing Compose container, adding the user state volume`, error);
+					this._reportOutput(connectionId, `Cannot look up an existing Compose container, adding the user state volume: ${getErrorMessage(error)}\n`);
+				}
+			}
 			keepExistingFolders = states.some(isDevContainerRunning);
 			if (states.length) {
 				this._logService.info(`${LOG_PREFIX} Keeping existing container mounts; only new containers keep user state on a volume`);
@@ -881,7 +897,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			}
 			reason = 'volume';
 			await this._ensureUserStateVolume(idLabels, token, engine);
-			this._onDidReportUserState.fire({ connectionId, stage: 'mount', outcome: 'added', target });
+			this._onDidReportUserState.fire({ connectionId, stage: 'mount', outcome: 'added', target, ...composeLookupError ? { reason: 'composeContainer', errorMessage: sanitizeDevContainerStateErrorMessage([getErrorMessage(composeLookupError)]) } : {} });
 			return { args: ['--mount', getDevContainerStateMount(idLabels, mountTarget)], keepExistingFolders };
 		} catch (error) {
 			if (isCancellationError(error) || token.isCancellationRequested) {
@@ -1587,6 +1603,31 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/**
+	 * States of the container that `up` reuses for a Compose configuration's service. The CLI finds it by its Compose
+	 * project and service labels, so it also reuses a container without the id labels, e.g., from `docker compose up`.
+	 */
+	private async _listComposeContainerStates(workspaceFolder: string, configuration: string, engine: DevContainerEngine, token: CancellationToken): Promise<string[]> {
+		const { configPath, service, dockerComposeFile } = parseDevContainerSandboxConfiguration(configuration);
+		if (!service || dockerComposeFile === undefined) {
+			return [];
+		}
+		const serviceLabel = `${composeServiceLabel}=${service}`;
+		// Avoids reading the Compose configuration when no container has the service.
+		if (!(await this._listContainerStates([serviceLabel], engine, token)).length) {
+			return [];
+		}
+		const project = await getDevContainerComposeProjectName(workspaceFolder, configPath, dockerComposeFile, await this._resolveShellEnvironment(), async (files, envFile) => {
+			// Like the CLI, from the workspace folder. The `docker compose` plugin is Compose v2+, which supports `--profile '*'`.
+			const result = await this._runDocker(['compose', ...files.flatMap(file => ['-f', file]), ...envFile ? ['--env-file', envFile] : [], '--profile', '*', 'config'], token, engine, workspaceFolder);
+			if (result.code !== 0) {
+				throw new Error(`Cannot read the Docker Compose configuration (exit ${result.code}): ${result.stderr}`);
+			}
+			return result.stdout;
+		});
+		return this._listContainerStates([`${composeProjectLabel}=${project}`, serviceLabel], engine, token);
+	}
+
+	/**
 	 * `--id-label` arguments selecting the folder's container for each CLI call, unless it has the CLI's default labels.
 	 * Failing to find the container, including when its configuration can't be read, fails the connection, as `up` with
 	 * other labels could create a second container.
@@ -1828,14 +1869,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/** Runs a Docker CLI command with the engine's CLI, see {@link toWslcCommand} for WSLc. */
-	protected async _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker'): Promise<{ stdout: string; stderr: string; code: number }> {
+	protected async _runDocker(args: readonly string[], token: CancellationToken = CancellationToken.None, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
 		const executable = await this._getEngineExecutable(engine);
 		const environment = await this._resolveShellEnvironment();
 		if (engine === 'wslc') {
 			const command = toWslcCommand(args);
-			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token));
+			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token, cwd));
 		}
-		return this._runLocalCommand(executable, args, environment, token);
+		return this._runLocalCommand(executable, args, environment, token, cwd);
 	}
 
 	private _resolveDockerExecutable(): Promise<string | undefined> {
