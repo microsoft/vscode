@@ -290,10 +290,11 @@ suite('AppearanceCustomization', () => {
 	test('Reset to Default is spaced from its separator and the flyout edge like the last row after a separator in a stock menu', () => {
 		const { host, openMenu, panel } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		host.style.cssText += '--vscode-strokeThickness: 1px; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px;';
-		/** The space from the separator line to the row, and from the row to the bottom edge of the menu. */
+		/** The space from the separator line to the row, and from the row to the menu's inner border edge. */
 		const gaps = (separator: HTMLElement, row: HTMLElement, edge: HTMLElement) => {
 			const box = row.getBoundingClientRect();
-			return [box.top - separator.getBoundingClientRect().bottom, edge.getBoundingClientRect().bottom - box.bottom];
+			const border = parseFloat(dom.getWindow(edge).getComputedStyle(edge).borderBottomWidth);
+			return [box.top - separator.getBoundingClientRect().bottom, edge.getBoundingClientRect().bottom - border - box.bottom];
 		};
 		const stockContainer = dom.append(host, dom.$('div'));
 		store.add(new Menu(stockContainer, [store.add(new Action('first', 'First')), new Separator(), store.add(new Action('last', 'Last'))], {}, unthemedMenuStyles));
@@ -374,11 +375,111 @@ suite('AppearanceCustomization', () => {
 			return { theme, swatch, hex, search, icon };
 		});
 		const ring = [true, 'solid', '1px', 'rgb(0, 0, 255)', '-1px'];
-		// The hex color's ring is outside its fill, so it contrasts with any color
-		const outerRing = [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'];
+		// Choices keep their focus ring just outside the target; the hex header has an extra offset.
+		const outerRing = [true, 'solid', '1px', 'rgb(0, 0, 255)', '0px'];
 		assert.deepStrictEqual(actual, themes.map(theme => ({
-			theme, swatch: Array.from({ length: 8 }, () => ring), hex: outerRing, search: ring, icon: ring,
+			theme, swatch: Array.from({ length: 8 }, () => outerRing), hex: [true, 'solid', '1px', 'rgb(0, 0, 255)', '1px'], search: ring, icon: outerRing,
 		})));
+	});
+
+	test('selection uses a marker flush with the bottom edge independently of the focused choice', () => {
+		const { host, openMenu, query, queryAll, swatches, panel } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
+		host.classList.add('monaco-workbench');
+		host.style.setProperty('--vscode-inputOption-activeBorder', 'rgb(0, 128, 0)');
+		const menu = openMenu();
+		const marker = (element: HTMLElement) => {
+			const style = dom.getWindow(element).getComputedStyle(element, '::after');
+			return style.content === 'none' ? undefined : [style.width, style.height, style.bottom, style.backgroundColor, style.borderStyle];
+		};
+		const themes = ['vs-dark', 'vs', 'hc-black', 'hc-light'];
+		const actual = themes.map(theme => {
+			host.classList.remove(...themes);
+			host.classList.add(theme);
+			menu.trigger(0);
+			press(swatches()[1], 'ArrowRight', 39);
+			const color = { selected: marker(swatches()[1]), other: marker(swatches()[2]), checked: checked(swatches()) };
+			press(panel()!, 'Escape', 27);
+			menu.trigger(1);
+			const search = query<HTMLInputElement>('.icon-select-input-container input')!;
+			type(search, 'arrow');
+			const filtered = queryAll('.icon-container.current').length;
+			type(search, '');
+			const grid = query('.icon-select-icons-container')!;
+			press(search, 'ArrowDown', 40);
+			const icon = { selected: marker(query('.icon-container.current')!), other: marker(query('.icon-container:not(.current)')!), current: grid.querySelector('[aria-current="true"]')?.getAttribute('aria-label') };
+			press(panel()!, 'Escape', 27);
+			return { color, filtered, icon };
+		});
+		const selected = ['8px', '3px', '0px', 'rgb(0, 128, 0)', 'none'];
+		assert.deepStrictEqual(actual, themes.map(() => ({
+			color: { selected, other: undefined, checked: [1] },
+			filtered: 0,
+			icon: { selected, other: undefined, current: 'rocket' },
+		})));
+	});
+
+	test('choice glyphs stay centered in their square targets with room for the selection marker', () => {
+		const { openMenu, query, queryAll } = setup({ appearance: { icon: 'beaker', color: 'terminal.ansiRed' } }, 'combined');
+		const geometry = (elements: HTMLElement[]) => ({
+			centered: elements.every(element => {
+				const target = element.getBoundingClientRect();
+				const glyph = element.firstElementChild!.getBoundingClientRect();
+				return glyph.left + glyph.right === target.left + target.right && glyph.top + glyph.bottom === target.top + target.bottom;
+			}),
+			markerClearance: elements.filter(element => element.matches('[aria-checked="true"], .current')).every(element => {
+				const target = element.getBoundingClientRect();
+				const glyph = element.firstElementChild!.getBoundingClientRect();
+				const marker = dom.getWindow(element).getComputedStyle(element, '::after');
+				return target.bottom - parseFloat(marker.bottom) - parseFloat(marker.height) - glyph.bottom >= 2;
+			}),
+		});
+		const menu = openMenu();
+		menu.trigger(0);
+		const presets = geometry(queryAll('.appearance-choice'));
+		click(query('.appearance-icon-presets .appearance-more')!);
+		const icons = geometry(queryAll('.icon-container'));
+		type(query<HTMLInputElement>('.icon-select-input-container input')!, '\u{1f680}');
+		const emoji = geometry(queryAll('.icon-container'));
+		menu.dispose();
+		assert.deepStrictEqual({ presets, icons, emoji }, {
+			presets: { centered: true, markerClearance: true },
+			icons: { centered: true, markerClearance: true },
+			emoji: { centered: true, markerClearance: true },
+		});
+	});
+
+	test('the combined flyout keeps compact preset spacing and room for the icon grid focus outline', () => {
+		const { host, openMenu, query, queryAll, panel } = setup({}, 'combined');
+		host.style.cssText += '--vscode-strokeThickness: 1px; --vscode-menu-border: black; --vscode-spacing-size20: 2px; --vscode-spacing-size40: 4px;';
+		const menu = openMenu();
+		menu.trigger(0);
+		const spacing = ['black', 'initial'].map(borderColor => {
+			host.style.setProperty('--vscode-menu-border', borderColor);
+			const surface = panel()!.getBoundingClientRect();
+			const border = parseFloat(dom.getWindow(host).getComputedStyle(panel()!).borderWidth);
+			const rows = ['.appearance-swatches', '.appearance-icon-presets'].map(selector => query(selector)!.getBoundingClientRect());
+			const presets = queryAll('.appearance-icon-presets .appearance-choice').map(element => element.getBoundingClientRect());
+			return {
+				insets: [rows[0].top - surface.top - border, presets[0].left - surface.left - border, surface.right - presets.at(-1)!.right - border, surface.bottom - rows[1].bottom - border],
+				rowGap: rows[1].top - rows[0].bottom,
+				itemGaps: presets.slice(1).map((rect, index) => rect.left - presets[index].right),
+				targets: presets.map(rect => [rect.width, rect.height]),
+			};
+		});
+		click(query('.appearance-icon-presets .appearance-more')!);
+		const grid = query('.icon-select-icons-container')!;
+		const icons = queryAll('.icon-container').map(element => element.getBoundingClientRect());
+		const firstRow = icons.filter(rect => rect.top === icons[0].top);
+		const gridBox = grid.getBoundingClientRect();
+		const gridSpacing = {
+			rowGap: icons[firstRow.length].top - icons[0].bottom,
+			edgeGutters: [icons[0].left - gridBox.left, icons[0].top - gridBox.top, gridBox.right - firstRow.at(-1)!.right].every(gap => gap >= 1),
+		};
+		menu.dispose();
+		assert.deepStrictEqual({ spacing, gridSpacing }, {
+			spacing: Array.from({ length: 2 }, () => ({ insets: [4, 4, 4, 4], rowGap: 2, itemGaps: Array(9).fill(2), targets: Array.from({ length: 10 }, () => [32, 32]) })),
+			gridSpacing: { rowGap: 2, edgeGutters: true },
+		});
 	});
 
 	test('panel focus rings use the standard stroke when the host has no size tokens', function () {
@@ -512,12 +613,12 @@ suite('AppearanceCustomization', () => {
 			panelOverflow: dom.getWindow(element).getComputedStyle(element).overflow,
 			panelScrolls: element.scrollHeight > element.clientHeight + 1,
 			gridScrolls: grid.scrollHeight > grid.clientHeight,
-			gridBounded: grid.clientHeight > 0 && grid.clientHeight <= 144,
+			gridBounded: grid.clientHeight > 0 && grid.clientHeight <= 204,
 			cell: [options[0].offsetWidth, options[0].offsetHeight],
 			fixedUnchanged: fixed().every((top, index) => top === before[index]),
 		};
 		menu.dispose();
-		assert.deepStrictEqual(result, { panelOverflow: 'hidden', panelScrolls: false, gridScrolls: true, gridBounded: true, cell: [24, 24], fixedUnchanged: true });
+		assert.deepStrictEqual(result, { panelOverflow: 'hidden', panelScrolls: false, gridScrolls: true, gridBounded: true, cell: [32, 32], fixedUnchanged: true });
 	});
 
 	test('the icon flyout keeps its layout while the search changes and after an emoji is applied', () => {
@@ -539,7 +640,7 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({ searched, cleared, applied }, { searched: { ...opened }, cleared: { ...opened }, applied: { ...opened } });
 	});
 
-	test('one emoji entered in the search applies at once and clears the search, which keeps focus with the emoji active, with the menu open', () => {
+	test('one emoji entered in the search applies at once without rewriting its text or selection', () => {
 		const { openMenu, query, queryAll, panel, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
@@ -551,36 +652,39 @@ suite('AppearanceCustomization', () => {
 		type(input, '1');
 		const searched = { patches: patches.length, value: input.value };
 		type(input, ' 🚀 ');
-		const applied = { open: panel()?.dataset.appearanceProperty, value: input.value, searchFocused: dom.getActiveElement() === input, first: first().ariaLabel, current: first().getAttribute('aria-current'), active: input.getAttribute('aria-activedescendant') === first().id };
+		const applied = { open: panel()?.dataset.appearanceProperty, value: input.value, selection: [input.selectionStart, input.selectionEnd], searchFocused: dom.getActiveElement() === input, first: first().ariaLabel, current: first().getAttribute('aria-current'), active: input.getAttribute('aria-activedescendant') === first().id };
 		// Without its presentation selector, an emoji is still recognized and applied fully qualified
 		type(input, '❤');
 		const unqualified = { value: input.value, searchFocused: dom.getActiveElement() === input };
 		menu.dispose();
 		assert.deepStrictEqual({ searched, applied, unqualified, patches }, {
 			searched: { patches: 0, value: '1' },
-			applied: { open: 'icon', value: '', searchFocused: true, first: 'Emoji: 🚀', current: 'true', active: true },
-			unqualified: { value: '', searchFocused: true },
+			applied: { open: 'icon', value: ' 🚀 ', selection: [4, 4], searchFocused: true, first: 'Emoji: 🚀', current: 'true', active: true },
+			unqualified: { value: '❤', searchFocused: true },
 			patches: [{ icon: '🚀' }, { icon: '❤\uFE0F' }],
 		});
 	});
 
-	test('every emoji a picker that stays open inserts is applied, the last one winning, with the search kept focused and empty', () => {
+	test('repeated emoji commits preserve native text and selection, while a paste replaces previous commits', () => {
 		const { openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
 		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
 		input.focus();
-		const searchState = () => ({ value: input.value, searchFocused: dom.getActiveElement() === input });
+		const searchState = () => ({ value: input.value, selection: [input.selectionStart, input.selectionEnd], searchFocused: dom.getActiveElement() === input });
+		const replaceSelection = (text: string) => input.setRangeText(text, input.selectionStart!, input.selectionEnd!, 'end');
 		const compose = (emoji: string) => {
 			input.dispatchEvent(new CompositionEvent('compositionstart'));
 			input.dispatchEvent(new CompositionEvent('compositionupdate', { data: emoji }));
-			input.value = emoji;
+			replaceSelection(emoji);
 			input.dispatchEvent(new InputEvent('input', { data: emoji, inputType: 'insertCompositionText', isComposing: true, bubbles: true }));
 			input.dispatchEvent(new CompositionEvent('compositionend', { data: emoji }));
+			input.dispatchEvent(new InputEvent('input', { data: emoji, inputType: 'insertText', bubbles: true }));
 			return searchState();
 		};
 		const insert = (emoji: string) => {
-			input.value = emoji;
+			input.dispatchEvent(new Event('paste', { bubbles: true }));
+			replaceSelection(emoji);
 			input.dispatchEvent(new InputEvent('input', { data: emoji, inputType: 'insertText', bubbles: true }));
 			return searchState();
 		};
@@ -588,9 +692,8 @@ suite('AppearanceCustomization', () => {
 		const picks = [compose('🚀'), compose('🎉'), insert('🍕'), compose('🍕')];
 		const open = !!panel();
 		menu.dispose();
-		const kept = { value: '', searchFocused: true };
 		assert.deepStrictEqual({ picks, open, patches }, {
-			picks: [kept, kept, kept, kept],
+			picks: ['🚀', '🚀🎉', '🍕', '🍕🍕'].map(value => ({ value, selection: [value.length, value.length], searchFocused: true })),
 			open: true,
 			patches: [{ icon: '🚀' }, { icon: '🎉' }, { icon: '🍕' }],
 		});
@@ -615,12 +718,12 @@ suite('AppearanceCustomization', () => {
 		menu.dispose();
 		assert.deepStrictEqual({ composing, ended, patches }, {
 			composing: { open: true, patches: 0, value: '🍣' },
-			ended: { open: true, value: '' },
+			ended: { open: true, value: '🍣' },
 			patches: [{ icon: '🍣' }],
 		});
 	});
 
-	test('an emoji picker composing its emoji, after any keyword it searched for, applies it at once, and the search clears when the composition ends', () => {
+	test('an emoji picker composing its emoji, after any keyword it searched for, applies it without rewriting the composition text', () => {
 		const { openMenu, query, panel, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
@@ -632,7 +735,7 @@ suite('AppearanceCustomization', () => {
 		const searching = { patches: patches.length, value: input.value };
 		input.dispatchEvent(new CompositionEvent('compositionupdate', { data: '🚀' }));
 		type(input, '🚀');
-		// The composition's text is left alone until it ends
+		// The composition's text is left alone, including after it ends
 		const picked = { open: !!panel(), value: input.value, searchFocused: dom.getActiveElement() === input };
 		input.dispatchEvent(new CompositionEvent('compositionend', { data: '🚀' }));
 		const ended = { open: !!panel(), value: input.value, searchFocused: dom.getActiveElement() === input };
@@ -640,12 +743,12 @@ suite('AppearanceCustomization', () => {
 		assert.deepStrictEqual({ searching, picked, ended, patches }, {
 			searching: { patches: 0, value: 'rock' },
 			picked: { open: true, value: '🚀', searchFocused: true },
-			ended: { open: true, value: '', searchFocused: true },
+			ended: { open: true, value: '🚀', searchFocused: true },
 			patches: [{ icon: '🚀' }],
 		});
 	});
 
-	test('an emoji inserted after typed search text is applied, whether picked, pasted or composed', () => {
+	test('an emoji inserted after typed search text applies and subsequent typing replaces the committed text', () => {
 		const { openMenu, query, patches } = setup();
 		const menu = openMenu();
 		menu.trigger(1);
@@ -654,14 +757,23 @@ suite('AppearanceCustomization', () => {
 		type(input, 'roc');
 		input.value = 'roc🚀';
 		input.dispatchEvent(new InputEvent('input', { data: '🚀', inputType: 'insertText', bubbles: true }));
-		const inserted = input.value;
+		const inserted = { value: input.value, selection: [input.selectionStart, input.selectionEnd] };
 		type(input, 'par');
 		input.dispatchEvent(new CompositionEvent('compositionstart'));
 		input.value = 'par🎉';
 		input.dispatchEvent(new CompositionEvent('compositionend', { data: '🎉' }));
-		const composed = input.value;
+		const composed = { value: input.value, selection: [input.selectionStart, input.selectionEnd] };
+		press(input, 'r', 82);
+		input.setRangeText('rocket', input.selectionStart!, input.selectionEnd!, 'end');
+		input.dispatchEvent(new InputEvent('input', { data: 'rocket', inputType: 'insertText', bubbles: true }));
+		const searched = { value: input.value, result: query('.icon-select-icons-container [role="option"]')?.ariaLabel };
 		menu.dispose();
-		assert.deepStrictEqual({ inserted, composed, patches }, { inserted: '', composed: '', patches: [{ icon: '🚀' }, { icon: '🎉' }] });
+		assert.deepStrictEqual({ inserted, composed, searched, patches }, {
+			inserted: { value: 'roc🚀', selection: [5, 5] },
+			composed: { value: 'par🎉', selection: [5, 5] },
+			searched: { value: 'rocket', result: 'rocket' },
+			patches: [{ icon: '🚀' }, { icon: '🎉' }],
+		});
 	});
 
 	test('a standalone icon panel stays open while an emoji picker takes window focus from the search, and applies the emoji it inserts', () => {
@@ -685,7 +797,7 @@ suite('AppearanceCustomization', () => {
 		opened.dispose();
 		assert.deepStrictEqual({ searchFocused, afterBlur, afterEmoji, afterSecondBlur, closed, patches }, {
 			searchFocused: true, afterBlur: true,
-			afterEmoji: { open: true, value: '', searchFocused: true },
+			afterEmoji: { open: true, value: '🎉', searchFocused: true },
 			afterSecondBlur: true,
 			closed: { open: false, summaries: 1 }, patches: [{ icon: '🎉' }],
 		});

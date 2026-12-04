@@ -34,6 +34,8 @@ export interface IIconSelectBoxOptions {
 	readonly hoverLifecycleOptions?: IHoverLifecycleOptions;
 	/** Width and height of each icon option in pixels. Defaults to 36. */
 	readonly iconSize?: number;
+	/** Minimum spacing between icon options, with half that space at the grid edges. Defaults to zero. */
+	readonly iconGap?: number;
 	/**
 	 * Returns text options, such as an emoji typed in the search, to show before the icons that match `filter`.
 	 * `current` is the identifier passed to {@link IconSelectBox.setCurrent}. Selecting a text option fires
@@ -150,6 +152,11 @@ export class IconSelectBox extends Disposable {
 		iconsContainer.role = 'listbox';
 		iconsContainer.ariaLabel = localize('iconSelect.icons', "Icons");
 		iconsContainer.tabIndex = 0;
+		if (this.options.iconGap) {
+			iconsContainer.classList.add('spaced');
+			iconsContainer.style.gap = `${this.options.iconGap}px`;
+			iconsContainer.style.paddingBlock = `${this.options.iconGap / 2}px`;
+		}
 		this.scrollableElement = disposables.add(new DomScrollableElement(iconsContainer, {
 			useShadows: false,
 			horizontal: ScrollbarVisibility.Hidden,
@@ -324,10 +331,13 @@ export class IconSelectBox extends Disposable {
 		}
 		const { height } = this.scrollableElement.getScrollDimensions();
 		const { scrollTop } = this.scrollableElement.getScrollPosition();
-		if (element.offsetTop + this.iconContainerHeight > scrollTop + height) {
-			this.scrollableElement.setScrollPosition({ scrollTop: element.offsetTop + this.iconContainerHeight - height });
-		} else if (element.offsetTop < scrollTop) {
-			this.scrollableElement.setScrollPosition({ scrollTop: element.offsetTop });
+		const padding = (this.options.iconGap ?? 0) / 2;
+		const top = element.offsetTop - padding;
+		const bottom = element.offsetTop + this.iconContainerHeight + padding;
+		if (bottom > scrollTop + height) {
+			this.scrollableElement.setScrollPosition({ scrollTop: bottom - height });
+		} else if (top < scrollTop) {
+			this.scrollableElement.setScrollPosition({ scrollTop: top });
 		}
 	}
 
@@ -344,13 +354,14 @@ export class IconSelectBox extends Disposable {
 		this.domNode.style.width = `${dimension.width}px`;
 		this.domNode.style.height = `${dimension.height}px`;
 
-		const iconsContainerWidth = dimension.width - 30;
-		this.numberOfElementsPerRow = Math.floor(iconsContainerWidth / this.iconContainerWidth);
+		const gap = this.options.iconGap ?? 0;
+		const iconsContainerWidth = dimension.width - 30 - gap;
+		this.numberOfElementsPerRow = Math.floor((iconsContainerWidth + gap) / (this.iconContainerWidth + gap));
 		if (this.numberOfElementsPerRow === 0) {
 			throw new Error('Insufficient width');
 		}
 
-		const extraSpace = iconsContainerWidth % this.iconContainerWidth;
+		const extraSpace = iconsContainerWidth - this.numberOfElementsPerRow * this.iconContainerWidth - (this.numberOfElementsPerRow - 1) * gap;
 		const iconElementMargin = Math.floor(extraSpace / this.numberOfElementsPerRow);
 		for (const { element } of this.renderedIcons) {
 			element.style.marginRight = `${iconElementMargin}px`;
@@ -358,8 +369,8 @@ export class IconSelectBox extends Disposable {
 
 		const containerPadding = extraSpace % this.numberOfElementsPerRow;
 		if (this.iconsContainer) {
-			this.iconsContainer.style.paddingLeft = `${Math.floor(containerPadding / 2)}px`;
-			this.iconsContainer.style.paddingRight = `${Math.ceil(containerPadding / 2)}px`;
+			this.iconsContainer.style.paddingLeft = `${Math.floor(containerPadding / 2) + gap / 2}px`;
+			this.iconsContainer.style.paddingRight = `${Math.ceil(containerPadding / 2) + gap / 2}px`;
 		}
 
 		if (this.scrollableElement) {

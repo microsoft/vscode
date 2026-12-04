@@ -45,10 +45,10 @@ suite('IconSelectBox', () => {
 		});
 	});
 
-	function setup() {
+	function setup(iconGap?: number) {
 		const host = append(mainWindow.document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
-		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true }));
+		const box = disposables.add(new IconSelectBox({ icons, inputBoxStyles: unthemedInboxStyles, showIconInfo: true, iconGap }));
 		append(host, box.domNode);
 		box.layout(new Dimension(150, 260));
 		const input = box.domNode.querySelector<HTMLInputElement>('input')!;
@@ -60,6 +60,41 @@ suite('IconSelectBox', () => {
 		};
 		return { box, input, grid, search };
 	}
+
+	test('spaced icons keep vertical navigation aligned with rendered rows after resizing', () => {
+		const { box, grid } = setup(8);
+		const columns = (width: number) => {
+			box.layout(new Dimension(width, 260));
+			grid.focus();
+			box.focusFirst();
+			box.focusNextRow();
+			const options = Array.from(grid.querySelectorAll<HTMLElement>('[role="option"]'));
+			const secondRow = options.findIndex(option => option.offsetTop > options[0].offsetTop);
+			const first = options[0].getBoundingClientRect();
+			const second = options[1].getBoundingClientRect();
+			const below = options[secondRow].getBoundingClientRect();
+			return { focused: box.getFocus()[0], secondRow, horizontalGap: second.left - first.right, verticalGap: below.top - first.bottom };
+		};
+		assert.deepStrictEqual([columns(150), columns(100), columns(150)], [
+			{ focused: 2, secondRow: 2, horizontalGap: 24, verticalGap: 8 },
+			{ focused: 1, secondRow: 1, horizontalGap: -36, verticalGap: 8 },
+			{ focused: 2, secondRow: 2, horizontalGap: 24, verticalGap: 8 },
+		]);
+	});
+
+	test('spaced icons keep room for an outer focus ring when revealing the first and last rows', () => {
+		const { box, grid } = setup(8);
+		box.layout(new Dimension(150, 160));
+		const visible = () => {
+			const option = grid.querySelector<HTMLElement>('.focused')!.getBoundingClientRect();
+			const viewport = grid.getBoundingClientRect();
+			return option.top - viewport.top >= 4 && viewport.bottom - option.bottom >= 4;
+		};
+		box.focusLast();
+		const last = visible();
+		box.focusFirst();
+		assert.deepStrictEqual({ last, first: visible() }, { last: true, first: true });
+	});
 
 	test('search and grid expose the same labelled active option', () => {
 		const { box, input, grid } = setup();

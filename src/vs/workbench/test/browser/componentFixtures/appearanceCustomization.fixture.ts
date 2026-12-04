@@ -32,12 +32,12 @@ function keyDown(element: HTMLElement, key: string, keyCode: number): void {
 	element.dispatchEvent(new (dom.getWindow(element).KeyboardEvent)(dom.EventType.KEY_DOWN, { key, keyCode, bubbles: true, cancelable: true }));
 }
 
-async function render(ctx: ComponentFixtureContext, scene: Scene, layout: AppearanceCustomizationLayout): Promise<void> {
+async function render(ctx: ComponentFixtureContext, scene: Scene, layout: AppearanceCustomizationLayout, focus?: 'selected' | 'other' | 'grid'): Promise<void> {
 	const { container, disposableStore, theme } = ctx;
 	const combined = layout === 'combined';
 	const terminal = scene === 'terminal' || scene === 'terminalColor' || scene === 'terminalDefaultColor' || scene === 'mixed';
 	container.style.padding = '16px';
-	container.style.width = '620px';
+	container.style.width = combined ? '740px' : '620px';
 	container.style.height = scene === 'menu' || scene === 'mixed' || scene === 'panel' ? '220px' : scene === 'terminalColor' || scene === 'terminalDefaultColor' ? '320px' : '520px';
 	const services = createEditorServices(disposableStore, {
 		colorTheme: theme,
@@ -133,13 +133,36 @@ async function render(ctx: ComponentFixtureContext, scene: Scene, layout: Appear
 			&& (scene !== 'hexEdit' || !!container.querySelector('.appearance-color-editor.editing'))
 			&& (scene !== 'emojiSearch' || !!grid?.querySelector('.icon-select-text'));
 	}, 'Appearance customization menu did not finish rendering');
+	if (focus === 'grid') {
+		const input = container.querySelector<HTMLInputElement>('.icon-select-input-container input')!;
+		ctx.focus(input);
+		keyDown(input, 'ArrowDown', 40);
+		const grid = container.querySelector<HTMLElement>('.icon-select-icons-container')!;
+		if (!grid.matches(':focus-visible') || !grid.querySelector('.icon-container.focused:not(.current)')) {
+			throw new Error('Appearance grid did not receive focus independently of its current icon');
+		}
+	} else if (focus) {
+		const row = container.querySelector<HTMLElement>('.appearance-swatches')!;
+		const selected = row.querySelector<HTMLElement>('[aria-checked="true"]')!;
+		ctx.focus(selected);
+		if (focus === 'other') {
+			keyDown(selected, 'ArrowRight', 39);
+		}
+		const focused = row.ownerDocument.activeElement;
+		if (!(focused instanceof dom.getWindow(row).HTMLElement)
+			|| !row.contains(focused)
+			|| !focused.matches(':focus-visible')
+			|| (focused === selected) !== (focus === 'selected')) {
+			throw new Error('Appearance selection/focus scene did not reach its named state');
+		}
+	}
 }
 
-function fixture(scene: Scene, layout: AppearanceCustomizationLayout = 'separate') {
+function fixture(scene: Scene, layout: AppearanceCustomizationLayout = 'separate', focus?: 'selected' | 'other' | 'grid') {
 	return defineComponentFixture({
 		themes: ['light'],
 		additionalThemes: ['darkModern', 'darkHighContrast', 'lightHighContrast'],
-		render: ctx => render(ctx, scene, layout),
+		render: ctx => render(ctx, scene, layout, focus),
 	});
 }
 
@@ -159,9 +182,12 @@ export default defineThemedFixtureGroup({ path: 'appearanceCustomization/' }, {
 	// One Appearance item, whose flyout has a color row and an icon row, each with More below them
 	CombinedMenu: fixture('menu', 'combined'),
 	CombinedPanel: fixture('panel', 'combined'),
+	CombinedSelectedAndFocused: fixture('panel', 'combined', 'selected'),
+	CombinedSelectedBesideFocus: fixture('panel', 'combined', 'other'),
 	CombinedMoreColors: fixture('color', 'combined'),
 	CombinedHexEdit: fixture('hexEdit', 'combined'),
 	CombinedMoreIcons: fixture('icons', 'combined'),
+	CombinedIconGridFocus: fixture('icons', 'combined', 'grid'),
 	CombinedTypedEmojiSearch: fixture('emojiSearch', 'combined'),
 	CombinedTerminalMoreIcons: fixture('terminal', 'combined'),
 });

@@ -9,11 +9,11 @@
 .appearance-panel .appearance-preset-group {
 	display: flex;
 	align-items: center;
+	gap: var(--vscode-spacing-size20, 2px);
 	min-width: 0;
 }
 
 .appearance-choice {
-	box-sizing: border-box;
 	display: flex;
 	flex: none;
 	align-items: center;
@@ -23,8 +23,8 @@
 	color: var(--vscode-menu-foreground);
 	background: transparent;
 	border: none;
-	width: var(--vscode-spacing-size240, 24px);
-	height: var(--vscode-spacing-size240, 24px);
+	width: 32px;
+	height: 32px;
 	font: inherit;
 	cursor: pointer;
 }
@@ -32,6 +32,7 @@
 .appearance-choice,
 .appearance-panel .icon-select-box .icon-container {
 	position: relative;
+	box-sizing: border-box;
 	border-radius: var(--vscode-cornerRadius-small);
 }
 
@@ -43,21 +44,17 @@
 	border-radius: var(--vscode-cornerRadius-circle);
 }
 
-/* The current choice has a border; keyboard focus adds a fill, and the border moves inside the focus outline */
 .appearance-choice[aria-checked='true']::after,
 .appearance-panel .icon-container.current::after {
 	content: '';
 	position: absolute;
-	inset: 0;
-	border: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
-	border-radius: inherit;
+	bottom: 0;
+	left: calc(50% - 4px);
+	width: 8px;
+	height: 3px;
+	background: var(--vscode-inputOption-activeBorder);
+	border-radius: var(--vscode-cornerRadius-circle, 9999px);
 	pointer-events: none;
-}
-
-.appearance-choice[aria-checked='true']:focus-visible::after,
-.appearance-panel .icon-select-icons-container:focus-visible > .icon-container.current.focused::after {
-	inset: var(--vscode-spacing-size20, 2px);
-	border-radius: var(--vscode-cornerRadius-xSmall);
 }
 
 .appearance-choice:is(:hover, .hovered),
@@ -78,10 +75,10 @@
 	max-width: 100vw;
 	max-height: 100vh;
 	overflow: hidden;
-	padding: var(--vscode-spacing-size80) 0 var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size40) 0;
 	color: var(--vscode-menu-foreground);
 	background: var(--vscode-menu-background);
-	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border);
+	border: var(--vscode-strokeThickness) solid var(--vscode-menu-border, transparent);
 	border-radius: var(--vscode-cornerRadius-large);
 	box-shadow: var(--vscode-shadow-lg);
 	font-size: var(--vscode-fontSize-body1);
@@ -90,20 +87,23 @@
 	cursor: default;
 }
 
-/* Eight presets wide, and eleven icons wide */
+/* Eight 32px choices with 2px gaps and 4px edge padding, plus the border. */
 .appearance-panel.appearance-color-panel {
-	width: 210px;
+	width: 280px;
 }
 
 .appearance-panel.appearance-icon-panel {
-	width: 292px;
+	width: 280px;
 }
 
 /* Ten presets wide: the presets, Reset to Default and More of each row */
 .appearance-panel.appearance-combined-panel {
-	width: 258px;
-	padding: var(--vscode-spacing-size40) 0;
+	width: 348px;
 	border-radius: var(--vscode-cornerRadius-medium);
+}
+
+.appearance-combined-panel > .appearance-swatches {
+	margin-bottom: var(--vscode-spacing-size20, 2px);
 }
 
 .appearance-panel:focus {
@@ -117,9 +117,17 @@
 	outline-offset: calc(-1 * var(--vscode-strokeThickness, 1px));
 }
 
+/* Candidates own an outer focus boundary; selection is only the bottom marker. */
+.appearance-panel .appearance-choice:focus-visible,
+.context-view.monaco-menu-container .monaco-menu-content .appearance-panel .appearance-choice:focus-visible,
+.appearance-panel .icon-select-box .icon-select-icons-container:focus-visible > .icon-container.focused {
+	outline: var(--vscode-strokeThickness, 1px) solid var(--vscode-focusBorder);
+	outline-offset: 0;
+}
+
 .appearance-panel > :not(.appearance-footer, .appearance-icon-search),
 .appearance-panel .appearance-icon-search > :not(.appearance-icons) {
-	margin-inline: var(--vscode-spacing-size80);
+	margin-inline: var(--vscode-spacing-size40);
 }
 
 /* The combined panel's expanded section spans the panel below a full-width divider */
@@ -134,7 +142,7 @@
 }
 
 .appearance-panel.appearance-combined-panel > .appearance-color-section {
-	padding: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size40);
 }
 
 .appearance-panel.appearance-combined-panel > .appearance-icon-section {
@@ -268,12 +276,12 @@
 /* IconSelectBox insets its search and grid by 15px; pull it out so they align with the panel's other content */
 .appearance-panel .appearance-icons {
 	min-height: 0;
-	margin-inline: calc(var(--vscode-spacing-size80) - 15px);
+	margin-inline: calc(var(--vscode-spacing-size40) - 15px);
 }
 
 /* Below the divider, the search starts as far down as the hex color: IconSelectBox adds 10px above it */
 .appearance-panel.appearance-combined-panel .appearance-icons {
-	margin-top: calc(var(--vscode-spacing-size80) - 10px);
+	margin-top: calc(var(--vscode-spacing-size40) - 10px);
 }
 
 .appearance-panel.appearance-combined-panel .appearance-color-editor {
@@ -337,12 +345,6 @@
 	box-shadow: none;
 }
 
-/* High contrast has no fills: the current choice keeps an inner border, inside the hover or focus outline */
-.monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice[aria-checked='true'], .icon-container.current)::after {
-	inset: var(--vscode-spacing-size20, 2px);
-	border-radius: var(--vscode-cornerRadius-xSmall);
-}
-
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel :is(.appearance-choice, .appearance-menu-row, .icon-container):not([aria-disabled='true'], :focus-visible):is(:hover, .hovered) {
 	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
@@ -355,6 +357,7 @@
 
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .icon-select-box .icon-select-icons-container:focus-visible > .icon-container.focused {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 0;
 }
 
 .monaco-workbench:is(.hc-black, .hc-light) .appearance-panel .appearance-hex-header {

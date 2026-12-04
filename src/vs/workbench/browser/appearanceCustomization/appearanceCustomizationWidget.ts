@@ -51,7 +51,8 @@ interface IAppearanceServices {
 }
 
 /** Size of an icon option and of a preset. */
-const iconSize = 24;
+const iconSize = 32;
+const iconGap = 2;
 
 /** What a detail panel needs to show again as it was, for example after the accessible view closes it. */
 export interface IAppearancePanelState {
@@ -76,7 +77,7 @@ type AppearancePanelKind = AppearanceCustomizationProperty | 'combined';
 /** Icons offered as presets in the combined panel; More Icons searches all of them. */
 const presetIcons: readonly ThemeIcon[] = [Codicon.githubAlt, Codicon.lightbulb, Codicon.bell, Codicon.beaker, Codicon.book, Codicon.symbolMethod, Codicon.heart, Codicon.globe];
 /** Height of six rows of the icon grid. */
-const iconGridHeight = iconSize * 6;
+const iconGridHeight = (iconSize + iconGap) * 6;
 /** {@link IconSelectBox.layout} reserves this height for its search field. */
 const iconSearchHeight = 40;
 
@@ -458,6 +459,7 @@ class AppearanceIconSearch extends Disposable {
 				return id !== 'blank' && icon?.id === id ? icon : undefined;
 			},
 			iconSize,
+			iconGap,
 			inputBoxStyles: defaultInputBoxStyles,
 			placeholder: emoji ? localize('searchIconsOrEmoji', "Search icons or enter an emoji") : localize('searchIcons', "Search icons"),
 			// The placeholder already says what the search does
@@ -504,16 +506,7 @@ class AppearanceIconSearch extends Disposable {
 		}
 	}
 
-	/**
-	 * One emoji entered in the search, as an operating system emoji picker or a paste inserts it, is applied at once,
-	 * even after typed search text. The search then clears and keeps focus, with the emoji as its active option, so an
-	 * emoji picker that stays open, as the Windows one does, inserts each further emoji into it; the last one wins.
-	 *
-	 * An emoji picker may insert through a composition, so its emoji applies as soon as the composition holds it, and
-	 * the search clears when the composition ends: changing the text during a composition can lose the next insertion.
-	 * An input method's own script is still converting, perhaps to an emoji among its candidates, and is judged only
-	 * when the composition ends.
-	 */
+	/** Applies inserted emoji immediately, waiting for converting input methods to commit, without disrupting native input state. */
 	private listenForEmoji(): void {
 		const search = this.picker.searchBox;
 		const hasNonAscii = (text: string) => [...text].some(character => character.codePointAt(0)! > 0x7f);
@@ -532,10 +525,20 @@ class AppearanceIconSearch extends Disposable {
 			}
 			return true;
 		};
-		const clear = () => {
-			search.value = '';
-			this.picker.focus();
+		let replaceOnInput = false;
+		const replaceCommittedText = () => {
+			if (replaceOnInput) {
+				search.select();
+				replaceOnInput = false;
+			}
 		};
+		// Changing text or selection at commit interrupts Windows' emoji picker; wait for an ordinary edit.
+		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.KEY_DOWN, e => {
+			if (!e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete')) {
+				replaceCommittedText();
+			}
+		}));
+		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.PASTE, replaceCommittedText));
 		let composition: { converting: boolean } | undefined;
 		this._register(dom.addDisposableListener(search.inputElement, 'compositionstart', () => { composition = { converting: false }; }));
 		this._register(dom.addDisposableListener(search.inputElement, 'compositionupdate', (e: CompositionEvent) => {
@@ -546,15 +549,11 @@ class AppearanceIconSearch extends Disposable {
 		}));
 		this._register(dom.addDisposableListener(search.inputElement, 'compositionend', (e: CompositionEvent) => {
 			composition = undefined;
-			if (apply(e.data)) {
-				clear();
-			}
+			replaceOnInput = apply(e.data);
 		}));
 		this._register(dom.addDisposableListener(search.inputElement, dom.EventType.INPUT, e => {
 			if (!composition) {
-				if (apply((e as InputEvent).data)) {
-					clear();
-				}
+				replaceOnInput = apply((e as InputEvent).data);
 			} else if (!composition.converting) {
 				apply((e as InputEvent).data);
 			}

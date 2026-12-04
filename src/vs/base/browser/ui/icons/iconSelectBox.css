@@ -12,6 +12,13 @@
 	outline: 0 !important;
 }
 
+.icon-select-box .icon-select-icons-container.spaced {
+	box-sizing: border-box;
+	display: flex;
+	flex-wrap: wrap;
+	align-content: flex-start;
+}
+
 /* Cells align by their tops, since a text option's baseline differs from a codicon's */
 .icon-select-box .icon-select-icons-container > .icon-container {
 	display: inline-flex;
