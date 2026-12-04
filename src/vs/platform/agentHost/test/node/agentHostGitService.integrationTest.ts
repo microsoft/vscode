@@ -1705,6 +1705,24 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		assert.strictEqual(await svc!.hasUncommittedChanges(URI.file(dir)), false);
 	});
 
+	(hasGit ? test : test.skip)('hasUncommittedChanges with strict also reports untracked files Git hides and a working tree it cannot read', async () => {
+		const dir = initRepo();
+		cp.execFileSync('git', ['config', 'status.showUntrackedFiles', 'no'], { cwd: dir, env, stdio: 'pipe' });
+		writeFileSync(join(dir, 'hidden.txt'), 'hidden');
+		const notRepository = mkdtempSync(join(tmpdir(), 'agent-host-git-status-none-'));
+		try {
+			assert.deepStrictEqual({
+				hiddenUntracked: [await svc!.hasUncommittedChanges(URI.file(dir)), await svc!.hasUncommittedChanges(URI.file(dir), { strict: true })],
+				notRepository: [await svc!.hasUncommittedChanges(URI.file(notRepository)), await svc!.hasUncommittedChanges(URI.file(notRepository), { strict: true })],
+			}, {
+				hiddenUntracked: [false, true],
+				notRepository: [false, true],
+			});
+		} finally {
+			rmSync(notRepository, { recursive: true, force: true });
+		}
+	});
+
 	(hasGit && !isWindows ? test : test.skip)('status probes do not acquire optional index locks', async () => {
 		const dir = initRepo();
 		const fs = await import('fs/promises');

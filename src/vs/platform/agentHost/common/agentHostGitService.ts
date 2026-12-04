@@ -389,16 +389,21 @@ export interface IAgentHostGitService {
 	 * recreating the worktree.
 	 */
 	branchExists(repositoryRoot: URI, branchName: string): Promise<boolean>;
-	/** Creates a new branch and optionally checks it out while preserving the working tree. */
-	createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean }): Promise<void>;
+	/**
+	 * Creates a new branch and optionally checks it out while preserving the working tree. The branch starts at
+	 * `startPoint`, or at `HEAD` without one; with `track`, it tracks `startPoint`, a remote-tracking branch.
+	 */
+	createBranch(workingDirectory: URI, branchName: string, options?: { readonly checkout?: boolean; readonly startPoint?: string; readonly track?: boolean }): Promise<void>;
 	/** Checks out an existing local branch, throwing {@link CheckoutBlockedByLocalChangesError} when local changes would be overwritten. */
 	checkout(workingDirectory: URI, treeish: string): Promise<void>;
 	/**
 	 * Returns true when the working tree has any tracked, staged, or
 	 * untracked changes. Used by archive cleanup to skip removing a
-	 * worktree that still contains uncommitted work.
+	 * worktree that still contains uncommitted work. With `strict`, a
+	 * `git status` that fails counts as changes, and untracked files count
+	 * even where `status.showUntrackedFiles` hides them.
 	 */
-	hasUncommittedChanges(workingDirectory: URI): Promise<boolean>;
+	hasUncommittedChanges(workingDirectory: URI, options?: { readonly strict?: boolean }): Promise<boolean>;
 
 	createStash(workingDirectory: URI, options?: { readonly message?: string; readonly includeUntracked?: boolean; readonly staged?: boolean }): Promise<void>;
 
