@@ -32,7 +32,7 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { AgentSession, fixedChatOwnerRef, GITHUB_COPILOT_PROTECTED_RESOURCE, type AgentSignal, type IAgentChatContext, type IAgentNextActionPredictionChange } from '../../common/agent.js';
 import type { IAgentHostNextActionPredictionSnapshot, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
 import { AgentHostAutoReplyAnswer, AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey } from '../../common/agentHostSchema.js';
-import { isAnsweredByNextActionPrediction, isNextActionPredictionSteerMessage, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { isAnsweredByNextActionPrediction, isNextActionPredictionSteerMessage, readNextActionSuggestion, withNextActionSuggestion, withoutAnsweredByNextActionPrediction } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { normalizeCAPIBilling } from '../../common/meta/vscode/agentModelPricing.js';
 import { IAgentHostOTelService, NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
@@ -109,7 +109,8 @@ const KEPT_EVENT_TYPES = new Set(['next_action_prediction.changed', 'user_input.
 class RuntimeObserver {
 	readonly opened: IOpenedSession[] = [];
 	readonly calls: IRuntimeCall[] = [];
-	readonly sends: { readonly sessionId: string; readonly prompt: string; readonly nextActionSuggestionId?: string }[] = [];
+	/** Each SDK send, and how many calls the runtime had got before it. */
+	readonly sends: { readonly sessionId: string; readonly prompt: string; readonly afterCalls: number }[] = [];
 	/** NAP's unrestricted GitHub telemetry (`nap_*`) the runtime forwarded to the client. */
 	readonly telemetry: { readonly name: string; readonly properties: Record<string, string | undefined> }[] = [];
 
@@ -156,7 +157,7 @@ class RuntimeObserver {
 		const send = sendable.send.bind(session);
 		sendable.send = options => {
 			const sent = typeof options === 'string' ? { prompt: options } : options;
-			this.sends.push({ sessionId: session.sessionId, prompt: sent.prompt, ...(sent.nextActionSuggestionId ? { nextActionSuggestionId: sent.nextActionSuggestionId } : {}) });
+			this.sends.push({ sessionId: session.sessionId, prompt: sent.prompt, afterCalls: this.calls.length });
 			return send(options);
 		};
 	}
@@ -393,7 +394,7 @@ class LiveHost {
 		return { chat, context, sdkSessionId: created.sessionId };
 	}
 
-	/** Sends through the agent as the agent service does: the suggestion id read from the message's `_meta`. */
+	/** Sends through the agent as the agent service does: the take read from the message's `_meta`. */
 	async send(chat: URI, context: IAgentChatContext, text: string, meta?: Record<string, unknown>, ms = 300_000): Promise<string> {
 		const turnId = generateUuid();
 		const completed = new DeferredPromise<void>();
@@ -408,9 +409,9 @@ class LiveHost {
 			}
 		});
 		try {
-			const nextActionSuggestionId = readNextActionSuggestionId(meta);
+			const nextActionSuggestion = readNextActionSuggestion(meta);
 			await this.agent.chats.prepareTurn?.(chat, turnId, [this.workspace], context);
-			await this.agent.chats.sendMessage(chat, text, [this.workspace], undefined, turnId, undefined, { ...context, ...(nextActionSuggestionId ? { nextActionSuggestionId } : {}) });
+			await this.agent.chats.sendMessage(chat, text, [this.workspace], undefined, turnId, undefined, { ...context, ...(nextActionSuggestion ? { nextActionSuggestion } : {}) });
 			const result = await raceTimeout(Promise.race([completed.p.then(() => 'ok'), failure.p]), ms);
 			assert.strictEqual(result, 'ok', `The turn did not complete: ${result ?? 'timed out'}`);
 			return turnId;
@@ -581,17 +582,16 @@ class LiveHost {
 		test('sending the reply through VS Code\'s send path attributes it, and the reports land in NAP\'s outcomes', async () => {
 			const since = host.agent.observer.calls.length;
 			host.service.report(a.chat, { suggestionId: reply.id, action: 'shown' });
-			host.service.report(a.chat, { suggestionId: reply.id, action: 'taken', acceptedChars: reply.text.length });
-			// The workbench writes the id on the AHP message; the agent service reads it back for the provider.
-			await host.send(a.chat, a.context, reply.text, withNextActionSuggestionId(undefined, reply.id));
+			// The workbench writes the take on the AHP message; the provider reports it right before it sends the message.
+			await host.send(a.chat, a.context, reply.text, withNextActionSuggestion(undefined, { id: reply.id, acceptedChars: reply.text.length }));
 
-			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, outcome: c.outcome })), [
-				{ action: 'shown', id: reply.id, outcome: 'ok' },
-				{ action: 'taken', id: reply.id, outcome: 'ok' },
+			assert.deepStrictEqual(host.agent.observer.callsOf('reportInteraction', since).map(c => ({ action: c.params.action, id: c.params.suggestionId, chars: c.params.acceptedChars, outcome: c.outcome })), [
+				{ action: 'shown', id: reply.id, chars: undefined, outcome: 'ok' },
+				{ action: 'taken', id: reply.id, chars: reply.text.length, outcome: 'ok' },
 			]);
-			assert.ok(host.agent.observer.sends.some(s => s.sessionId === a.sdkSessionId && s.nextActionSuggestionId === reply.id && s.prompt === reply.text), 'The SDK send carries the suggestion id');
-			const events = await host.agent.observer.latest(a.sdkSessionId)!.session.getEvents();
-			assert.ok(events.some(e => e.type === 'user.message' && (e.data as { nextActionSuggestionId?: string }).nextActionSuggestionId === reply.id), 'The runtime keeps the id on the user message');
+			const taken = host.agent.observer.calls.findIndex(c => c.method === 'nextActionPrediction.reportInteraction' && c.params.action === 'taken');
+			const sent = host.agent.observer.sends.findIndex(s => s.sessionId === a.sdkSessionId && s.prompt === reply.text);
+			assert.ok(taken >= 0 && sent >= 0 && host.agent.observer.sends[sent].afterCalls > taken, 'The take reaches the runtime before the send');
 
 			// The runtime logs the reply by its decision's action, not the suggestion's id.
 			const outcome = await until('the outcome in the runtime\'s log', () => readJsonl(join(host.napHome, 'outcomes')).find(r => String(r.session).endsWith(a.sdkSessionId) && r.suggested === reply.text && r.outcome !== undefined), 60_000);
@@ -740,7 +740,7 @@ class LiveHost {
 			notes.harness = {
 				question: requested.map(e => e.data),
 				answer: completed.map(e => e.data),
-				steers: steers.map(e => ({ content: (e.data as { content?: string }).content, nextActionSuggestionId: (e.data as { nextActionSuggestionId?: string }).nextActionSuggestionId, noteForTheModelOnly: !!(e.data as { transformedContent?: string }).transformedContent?.includes('<system_reminder>') })),
+				steers: steers.map(e => ({ content: (e.data as { content?: string }).content, noteForTheModelOnly: !!(e.data as { transformedContent?: string }).transformedContent?.includes('<system_reminder>') })),
 				toolLabels, steerTurns: steerTurns.map(m => m.text),
 			};
 			const turns = await host.agent.chats.getMessages(c.chat, c.context);

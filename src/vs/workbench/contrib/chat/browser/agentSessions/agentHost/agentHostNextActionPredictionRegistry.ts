@@ -9,6 +9,7 @@ import { toDisposable, type IDisposable } from '../../../../../../base/common/li
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import type { URI } from '../../../../../../base/common/uri.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import type { INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 
 /** A chat-session resource the window shows, and the agent host chat behind it. */
 export interface IAgentHostNextActionPredictionBinding {
@@ -37,7 +38,7 @@ class AgentHostNextActionPredictionRegistry {
 	private readonly byResource = new ResourceMap<IAgentHostNextActionPredictionBinding>();
 	private readonly byChat = new Map<string, IAgentHostNextActionPredictionBinding>();
 	private readonly served = new ResourceMap<IAgentHostNextActionPredictionBinding>();
-	private attribution: ((resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => string | undefined) | undefined;
+	private attribution: ((resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => INextActionSuggestionTake | undefined) | undefined;
 
 	private readonly _onDidBind = new Emitter<IAgentHostNextActionPredictionBinding>();
 	readonly onDidBind = this._onDidBind.event;
@@ -101,7 +102,7 @@ class AgentHostNextActionPredictionRegistry {
 		this._onDidChangeServed.fire(resource);
 	}
 
-	registerAttribution(attribution: (resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => string | undefined): IDisposable {
+	registerAttribution(attribution: (resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind) => INextActionSuggestionTake | undefined): IDisposable {
 		this.attribution = attribution;
 		return toDisposable(() => {
 			if (this.attribution === attribution) {
@@ -110,8 +111,8 @@ class AgentHostNextActionPredictionRegistry {
 		});
 	}
 
-	/** The suggestion a message the window sends to the session came from, by the take-and-still-starts-with rule (CLIENTS.md 3.9). */
-	attributionFor(connection: IAgentConnection, resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind): string | undefined {
+	/** The take of the suggestion a message the window sends to the session came from (CLIENTS.md 3.9). */
+	attributionFor(connection: IAgentConnection, resource: URI, text: string, kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
 		return this.byResource.get(resource)?.connection === connection ? this.attribution?.(resource, text, kind) : undefined;
 	}
 }

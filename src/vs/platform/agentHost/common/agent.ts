@@ -23,6 +23,7 @@ import type { IAgentChatInputResponseMeta } from './meta/agentChatInputResponseM
 import type { AgentPermissionDecisionSource } from './meta/agentPermissionResponseMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
+import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -1189,8 +1190,8 @@ export interface IAgentChatContext {
 	 * Providers pass it to their runtime instead of presenting every message as the user's.
 	 */
 	readonly messageProvenance?: AgentMessageProvenance;
-	/** The Next Action Prediction suggestion the message of the current send came from, supplied only for that send. */
-	readonly nextActionSuggestionId?: string;
+	/** The Next Action Prediction suggestion the user took that the message of the current send came from, supplied only for that send. */
+	readonly nextActionSuggestion?: INextActionSuggestionTake;
 	/**
 	 * The VS Code chat surface the owning session was created for, from its surface
 	 * metadata. Supplied at each operation, so a runtime that replaces the chat's

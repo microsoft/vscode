@@ -12,7 +12,7 @@ import { ResourceMap } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { ILogService } from '../../../log/common/log.js';
 import type { IAgentNextActionPrediction, IAgentNextActionPredictionChange } from '../../common/agent.js';
-import { NextActionPredictionMessageSource, withNextActionPredictionSteer } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { NextActionPredictionMessageSource, withNextActionPredictionSteer, type INextActionSuggestionTake } from '../../common/meta/agentNextActionPredictionMeta.js';
 import { MessageKind, type Message } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, type IAgentHostConfiguredValue } from '../../common/agentHostSchema.js';
 import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSessionsRequest, IAgentHostNextActionPredictionSessionsResult, IAgentHostNextActionSuggestion } from '../../common/agentHostNextActionPrediction.js';
@@ -70,8 +70,8 @@ export function answeredByAssistantMessage(resultContent?: string): string {
 		: localize('nextActionPrediction.answeredByAssistant', "Answered by your assistant");
 }
 
-/** How long an answer waits for the `used` report that links it to its suggestion (CLIENTS.md 3.9). */
-export const USED_REPORT_TIMEOUT_MS = 1000;
+/** How long a send or an answer waits for the `taken` or `used` report that links it to its suggestion (CLIENTS.md 3.9). */
+export const ATTRIBUTION_REPORT_TIMEOUT_MS = 1000;
 
 /** Each of the user's settings that writes a Next Action Prediction option: its root config key and the option. */
 const nextActionPredictionOptionSettings = [
@@ -222,6 +222,8 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 	private _focusedAt: (clientId: string) => number | undefined = () => undefined;
 
 	private readonly _used = new Map<string, Promise<unknown>>();
+	/** The suggestion a client last reported `taken`, until the next send: the runtime attributes that message to it. */
+	private _taken: string | undefined;
 	private readonly _runtimeToAhp = new Map<string, IRequestLink>();
 	private readonly _ahpToRuntime = new Map<string, string>();
 
@@ -378,18 +380,40 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			...(r.reason !== undefined ? { reason: r.reason } : {}),
 			...(r.afterMs !== undefined ? { afterMs: r.afterMs } : {}),
 		};
-		const p = this._session.rpc.nextActionPrediction.reportInteraction(request)
-			.catch(error => this._logService.trace(`[NAP] report ${r.action} dropped`, error));
+		const p = this._reportInteraction(request);
 		if (r.action === 'used' && requestId) {
 			this._used.set(requestId, p);
+		} else if (r.action === 'taken') {
+			this._taken = r.suggestionId;
 		}
+	}
+
+	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
+		return this._session.rpc.nextActionPrediction.reportInteraction(request)
+			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
+	}
+
+	/**
+	 * Called right before each message the host sends the runtime. For one sent from a suggestion the user took, `taken`
+	 * reaches the runtime first, unless a client reported that take since the last send (a steer taken to edit), and the
+	 * runtime attributes the message to it. Resolves once reported, or after a second; undefined when there is nothing to
+	 * wait for.
+	 */
+	beforeSend(take: INextActionSuggestionTake | undefined): Promise<void> | undefined {
+		const taken = this._taken;
+		this._taken = undefined;
+		if (!take || take.id === taken) {
+			return undefined;
+		}
+		const report = this._reportInteraction({ suggestionId: take.id, action: 'taken', ...(take.acceptedChars !== undefined ? { acceptedChars: take.acceptedChars } : {}) });
+		return raceTimeout(report, ATTRIBUTION_REPORT_TIMEOUT_MS).then(() => undefined);
 	}
 
 	/** Answer handlers await this before returning, so `used` reaches the runtime first; it gives up after a second. */
 	async beforeAnswer(runtimeRequestId: string | undefined): Promise<void> {
 		const p = runtimeRequestId ? this._used.get(runtimeRequestId) : undefined;
 		if (p && runtimeRequestId) {
-			await raceTimeout(p, USED_REPORT_TIMEOUT_MS);
+			await raceTimeout(p, ATTRIBUTION_REPORT_TIMEOUT_MS);
 			this._used.delete(runtimeRequestId);
 		}
 	}

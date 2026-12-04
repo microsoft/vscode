@@ -11,31 +11,43 @@
 export const AgentHostNextActionPredictionCapabilityMetaKey = 'vscode.nextActionPrediction';
 
 /**
- * The Next Action Prediction suggestion a message was sent from, on an AHP `Message`'s `_meta`. The host passes it to
- * the runtime as the send's `nextActionSuggestionId`, which attributes the message to the suggestion.
+ * The Next Action Prediction suggestion a message was sent from, on an AHP `Message`'s `_meta`, and for a reply how
+ * many of its characters the user took. Right before it sends the message, the host reports the take to the runtime
+ * (`taken`), which attributes the message to the suggestion.
  */
 export const NextActionSuggestionIdMetaKey = 'copilot.nextActionSuggestionId';
+export const NextActionSuggestionAcceptedCharsMetaKey = 'copilot.nextActionSuggestionAcceptedChars';
+
+/** A suggestion the user took, as a message sent from it carries it. */
+export interface INextActionSuggestionTake {
+	readonly id: string;
+	readonly acceptedChars?: number;
+}
 
 export function supportsAgentHostNextActionPrediction(result: { readonly _meta?: Readonly<Record<string, unknown>> } | undefined): boolean {
 	return result?._meta?.[AgentHostNextActionPredictionCapabilityMetaKey] === true;
 }
 
-/** The suggestion id a message's `_meta` carries; anything but a non-empty string reads as none. */
-export function readNextActionSuggestionId(meta: Readonly<Record<string, unknown>> | undefined): string | undefined {
+/** The take a message's `_meta` carries; an id that isn't a non-empty string reads as none. */
+export function readNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined): INextActionSuggestionTake | undefined {
 	const id = meta?.[NextActionSuggestionIdMetaKey];
-	return typeof id === 'string' && id ? id : undefined;
+	if (typeof id !== 'string' || !id) {
+		return undefined;
+	}
+	const acceptedChars = meta?.[NextActionSuggestionAcceptedCharsMetaKey];
+	return { id, ...(typeof acceptedChars === 'number' ? { acceptedChars } : {}) };
 }
 
-/** `meta` with the suggestion id set, or removed when `id` is undefined; other entries are kept. */
-export function withNextActionSuggestionId(meta: Readonly<Record<string, unknown>> | undefined, id: string | undefined): Record<string, unknown> | undefined {
-	if (!id) {
-		if (!meta || meta[NextActionSuggestionIdMetaKey] === undefined) {
+/** `meta` with the take set, or removed when `take` is undefined; other entries are kept. */
+export function withNextActionSuggestion(meta: Readonly<Record<string, unknown>> | undefined, take: INextActionSuggestionTake | undefined): Record<string, unknown> | undefined {
+	const { [NextActionSuggestionIdMetaKey]: id, [NextActionSuggestionAcceptedCharsMetaKey]: acceptedChars, ...rest } = meta ?? {};
+	if (!take) {
+		if (id === undefined && acceptedChars === undefined) {
 			return meta ? { ...meta } : undefined;
 		}
-		const { [NextActionSuggestionIdMetaKey]: _removed, ...rest } = meta;
 		return Object.keys(rest).length ? rest : undefined;
 	}
-	return { ...meta, [NextActionSuggestionIdMetaKey]: id };
+	return { ...rest, [NextActionSuggestionIdMetaKey]: take.id, ...(take.acceptedChars !== undefined ? { [NextActionSuggestionAcceptedCharsMetaKey]: take.acceptedChars } : {}) };
 }
 
 /**

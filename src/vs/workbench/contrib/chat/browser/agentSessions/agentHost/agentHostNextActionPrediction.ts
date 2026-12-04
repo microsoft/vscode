@@ -14,7 +14,7 @@ import { inspectValue } from '../../../../../../platform/agentHost/common/agentH
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { isNextActionInteractionReason, type IAgentHostNextActionOutsideTranscript, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSessionsRequest, type IAgentHostNextActionPredictionSessionsResult, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
-import { supportsAgentHostNextActionPrediction, withNextActionSuggestionId } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { supportsAgentHostNextActionPrediction, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -74,7 +74,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 		session,
 		text: s.text,
 		label: localize('nap.draft.label', "Suggested by NAP"),
-		requestMetadata: withNextActionSuggestionId(undefined, s.id),
+		requestMetadata: withNextActionSuggestion(undefined, { id: s.id }),
 		...(s.reason ? { detail: s.reason } : {}),
 		...(s.externalInstruction ? { warning: localize('nap.draft.external', "Relays someone else's instruction: check it before sending") } : {}),
 		createdAt: Date.parse(s.createdAt) || Date.now(),
@@ -84,16 +84,14 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 // ---- nap-seams outcomes → reports (CLIENTS.md 6.6) -------------------------------------------
 
 /**
- * N2, the reply: what the runtime hears of a state change of the input suggestion. A take of a question's suggested
- * answer isn't reported: its answer is, with `used`. Hidden, superseded and invalidated ones the runtime ended or filters.
+ * N2, the reply: what the runtime hears of a state change of the input suggestion. A take is reported right before the
+ * message sent from it (`taken`), and a question's suggested answer with that answer (`used`). Hidden, superseded and
+ * invalidated ones the runtime ended or filters.
  */
-export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state' | 'acceptedChars'>, answers: boolean): IAgentHostNextActionPredictionReport | undefined {
+export function reportForSuggestionState(e: Pick<IChatInputSuggestionEvent, 'id' | 'state'>): IAgentHostNextActionPredictionReport | undefined {
 	switch (e.state) {
 		case 'shown':
 			return { suggestionId: e.id, action: 'shown' };
-		case 'accepted':
-		case 'partiallyAccepted':
-			return answers ? undefined : { suggestionId: e.id, action: 'taken', ...(e.acceptedChars !== undefined ? { acceptedChars: e.acceptedChars } : {}) };
 		case 'rejected':
 			return { suggestionId: e.id, action: 'dismissed', reason: 'escape' };
 		default:
@@ -292,7 +290,7 @@ class ChatEntry {
 	replyKey: string | undefined;
 	replyId: string | undefined;
 	steerId: string | undefined;
-	takenReplyId: string | undefined;
+	takenReply: INextActionSuggestionTake | undefined;
 	readonly key: string;
 	readonly unreadable = new Map<string, number>();
 
@@ -339,7 +337,7 @@ interface ISubmission {
 	readonly entry: ChatEntry;
 	readonly resource: URI;
 	readonly text: string;
-	readonly id: string;
+	readonly take: INextActionSuggestionTake;
 	readonly at: number;
 }
 
@@ -412,10 +410,10 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (s.fromDraft) {
 				return; // Drafts carry their attribution on the request itself, not the next matching message.
 			}
-			entry.takenReplyId = undefined;
+			entry.takenReply = undefined;
 			const id = !reply?.answers ? fromSuggestion : undefined;
 			if (id) {
-				this._submissions.push({ entry, resource: s.session, text: s.text, id, at: Date.now() });
+				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id, acceptedChars: s.fromSuggestion!.acceptedChars }, at: Date.now() });
 			}
 		}));
 		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
@@ -665,7 +663,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		const replyKey = replySuggestion && JSON.stringify(replySuggestion);
 		if (reply && replySuggestion && (reply.id !== entry.replyId || replyKey !== entry.replyKey)) {
 			if (reply.id !== entry.replyId) {
-				entry.takenReplyId = undefined;
+				entry.takenReply = undefined;
 			}
 			entry.replyId = reply.id;
 			entry.replyKey = replyKey;
@@ -677,7 +675,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			entry.replyId = undefined;
 			entry.replyKey = undefined;
-			entry.takenReplyId = undefined;
+			entry.takenReply = undefined;
 		}
 
 		// N3, the steer.
@@ -749,11 +747,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const answers = entry.suggestions.find(s => s.id === id)?.answers;
 		if (!answers && entry.replyId === id && (e.state === 'accepted' || e.state === 'partiallyAccepted')) {
-			entry.takenReplyId = id;
+			entry.takenReply = { id, ...(e.acceptedChars !== undefined ? { acceptedChars: e.acceptedChars } : {}) };
 		}
-		const report = reportForSuggestionState({ ...e, id }, !!answers);
+		const report = reportForSuggestionState({ ...e, id });
 		if (report) {
-			this._report(entry, report, report.action === 'taken');
+			this._report(entry, report);
 		}
 	}
 
@@ -774,11 +772,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	}
 
 	/**
-	 * The suggestion taken into the input a message the window is sending came from (CLIENTS.md 3.9); the runtime decides
-	 * whether the message counts as its. A send the chat service accepted before the message was built carries its
-	 * submission; a queued or steering message is built first, from the reply taken into the input.
+	 * The take of the suggestion a message the window is sending came from (CLIENTS.md 3.9), which the host reports right
+	 * before it sends the message; the runtime decides whether the message counts as its. A send the chat service accepted
+	 * before the message was built carries its submission; a queued or steering message is built first, from the reply
+	 * taken into the input.
 	 */
-	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): string | undefined {
+	attributionFor(resource: URI, text: string, _kind: AgentHostNextActionPredictionSendKind): INextActionSuggestionTake | undefined {
 		const now = Date.now();
 		while (this._submissions.length && now - this._submissions[0].at > SUBMISSION_ATTRIBUTION_MS) {
 			this._submissions.shift();
@@ -789,11 +788,11 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		}
 		const recorded = this._submissions.findIndex(s => s.entry === entry && isEqual(s.resource, resource) && norm(s.text) === norm(text));
 		if (recorded >= 0) {
-			return this._submissions.splice(recorded, 1)[0].id;
+			return this._submissions.splice(recorded, 1)[0].take;
 		}
 		const current = this._suggestions.getSuggestion(resource);
-		if (current?.owner === NAP_OWNER && !current.answer && entry.takenReplyId !== undefined && entry.suggestionId(current.id) === entry.takenReplyId) {
-			return entry.takenReplyId;
+		if (current?.owner === NAP_OWNER && !current.answer && entry.takenReply !== undefined && entry.suggestionId(current.id) === entry.takenReply.id) {
+			return entry.takenReply;
 		}
 		return undefined;
 	}

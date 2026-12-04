@@ -19983,6 +19983,24 @@ Use the attached image as context.
 			assert.deepStrictEqual(published.map(change => ({ ids: change.suggestions.map(s => s.id), notify: change.notify })), [{ ids: ['restored'], notify: undefined }]);
 		});
 
+		test('a message sent from a suggestion the user took reaches the runtime right after its take, and carries no id', async () => {
+			const hub = disposables.add(new CopilotNextActionPredictionHub());
+			const order: string[] = [];
+			const { session } = await createAgentSession(disposables, {
+				nextActionPrediction: hub,
+				configureMockSession: value => {
+					(value.rpc as unknown as Record<string, unknown>).nextActionPrediction = {
+						reportInteraction: async (r: { action: string; suggestionId: string; acceptedChars?: number }) => { order.push(`${r.action} ${r.suggestionId} ${r.acceptedChars}`); },
+					};
+					const send = value.send.bind(value);
+					value.send = async request => { order.push(`send ${Object.keys(request as object).filter(k => k.startsWith('nextAction')).join()}`); return send(request); };
+				},
+			});
+			await session.send('Run the tests', undefined, 'turn-1', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { id: 'r', acceptedChars: 4 });
+			await session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } });
+			assert.deepStrictEqual(order, ['taken r 4', 'send ', 'taken s undefined', 'send ']);
+		});
+
 		test('a Next Action Prediction setting the user resets mid-session is cleared with null, and nothing is written at launch', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const updates: unknown[] = [];

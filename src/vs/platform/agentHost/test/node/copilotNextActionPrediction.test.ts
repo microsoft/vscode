@@ -21,7 +21,7 @@ import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershi
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, USED_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, type NextActionPredictionOptionConfigKey, ATTRIBUTION_REPORT_TIMEOUT_MS, type ICopilotNextActionPredictionSession } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
@@ -383,13 +383,42 @@ suite('CopilotNextActionPrediction', () => {
 			bridge.report({ suggestionId: 'r', action: 'used', requestId: 'ahp-1' });
 			let answered = false;
 			const waiting = bridge.beforeAnswer('rt-1').then(() => { answered = true; });
-			await clock.tickAsync(USED_REPORT_TIMEOUT_MS - 1);
+			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
 			assert.strictEqual(answered, false);
 			await clock.tickAsync(1);
 			await waiting;
 			assert.strictEqual(answered, true);
 			// Nothing to wait for: an answer that came from no suggestion goes at once.
 			await bridge.beforeAnswer('rt-2');
+		} finally {
+			clock.restore();
+		}
+	});
+
+	test('a send from a suggestion reports its take first, once, and waits for it a second at most', async () => {
+		const clock = useFakeTimers();
+		try {
+			const session = new FakeSession();
+			const { bridge } = createBridge(session);
+			assert.strictEqual(bridge.beforeSend(undefined), undefined);
+			const report = new DeferredPromise<void>();
+			session.reportResult = report.p;
+			let sent = false;
+			const sending = bridge.beforeSend({ id: 'r', acceptedChars: 4 })!.then(() => { sent = true; });
+			assert.deepStrictEqual(session.reports, [{ suggestionId: 'r', action: 'taken', acceptedChars: 4 }]);
+			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
+			assert.strictEqual(sent, false);
+			await clock.tickAsync(1);
+			await sending;
+			session.reportResult = Promise.resolve();
+			// A steer the user took to edit was reported taken then: its send doesn't report it again.
+			bridge.report({ suggestionId: 's', action: 'taken' });
+			assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
+			// The runtime gives the next message the take, so a send in between uses it up.
+			bridge.report({ suggestionId: 's2', action: 'taken' });
+			assert.strictEqual(bridge.beforeSend(undefined), undefined);
+			await bridge.beforeSend({ id: 's2' });
+			assert.deepStrictEqual(session.reports.map(r => r.suggestionId), ['r', 's', 's2', 's2']);
 		} finally {
 			clock.restore();
 		}

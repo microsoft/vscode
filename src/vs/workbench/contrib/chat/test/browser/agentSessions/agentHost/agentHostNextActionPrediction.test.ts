@@ -91,15 +91,14 @@ suite('AgentHostNextActionPrediction', () => {
 		const event = (state: IChatInputSuggestionEvent['state'], extra: Partial<IChatInputSuggestionEvent> = {}) => ({ id: 'r', state, ...extra });
 
 		test('N2, the reply', () => {
-			assert.deepStrictEqual(reportForSuggestionState(event('shown'), false), { suggestionId: 'r', action: 'shown' });
-			assert.strictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypingDisagreed' }), false), undefined);
-			assert.deepStrictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 12 }), false), { suggestionId: 'r', action: 'taken', acceptedChars: 12 });
-			assert.deepStrictEqual(reportForSuggestionState(event('partiallyAccepted', { acceptedChars: 3 }), false), { suggestionId: 'r', action: 'taken', acceptedChars: 3 });
-			// A question's answer is reported with `used`, not as a take.
-			assert.strictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 0 }), true), undefined);
-			assert.deepStrictEqual(reportForSuggestionState(event('rejected'), false), { suggestionId: 'r', action: 'dismissed', reason: 'escape' });
-			assert.strictEqual(reportForSuggestionState(event('superseded'), false), undefined);
-			assert.strictEqual(reportForSuggestionState(event('invalidated'), false), undefined);
+			assert.deepStrictEqual(reportForSuggestionState(event('shown')), { suggestionId: 'r', action: 'shown' });
+			assert.strictEqual(reportForSuggestionState(event('hidden', { reason: 'userTypingDisagreed' })), undefined);
+			// A take is reported right before the message sent from it.
+			assert.strictEqual(reportForSuggestionState(event('accepted', { acceptedChars: 12 })), undefined);
+			assert.strictEqual(reportForSuggestionState(event('partiallyAccepted', { acceptedChars: 3 })), undefined);
+			assert.deepStrictEqual(reportForSuggestionState(event('rejected')), { suggestionId: 'r', action: 'dismissed', reason: 'escape' });
+			assert.strictEqual(reportForSuggestionState(event('superseded')), undefined);
+			assert.strictEqual(reportForSuggestionState(event('invalidated')), undefined);
 		});
 
 		test('N3, the steer', () => {
@@ -337,7 +336,6 @@ suite('AgentHostNextActionPrediction', () => {
 			fire({ id: 'other', state: 'shown', owner: 'another.owner' });
 			assert.deepStrictEqual(reports, [
 				{ suggestionId: 'r1', action: 'shown' },
-				{ suggestionId: 'r1', action: 'taken', acceptedChars: 4 },
 				{ suggestionId: 'r1', action: 'dismissed', reason: 'escape' },
 			]);
 
@@ -359,19 +357,19 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(reports, [{ suggestionId: 'q', action: 'used', requestId: 'ahp-1' }]);
 		});
 
-		test('a send from an input the reply was taken into carries its id, whatever it says; one before any take carries none', () => {
+		test('a send from an input the reply was taken into carries its take, whatever it says; one before any take carries none', () => {
 			const { resource, connection, suggestions, push, fire } = setup();
 			push([suggestion('r', { text: 'Run the tests' })]);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'queue'), undefined);
 			fire({ state: 'partiallyAccepted', acceptedChars: 4 });
 			suggestions.submit.fire({ session: resource, requestId: 'other-question', text: 'Blue', kind: 'answer', host: 'chatView' });
 			// A queued message is built before the chat service accepts it: from the services' state. The runtime decides.
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please', 'queue'), 'r');
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), 'r');
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'run the tests please', 'queue'), { id: 'r', acceptedChars: 4 });
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'something else', 'queue'), { id: 'r', acceptedChars: 4 });
 			// A send is accepted first: its submission carries the suggestion.
 			suggestions.submit.fire({ session: resource, requestId: 'x', text: 'Run the tests', kind: 'send', host: 'chatView', fromSuggestion: { id: suggestions.getSuggestion(resource)!.id, owner: NAP_OWNER, acceptedChars: 13 } });
 			suggestions.current.delete(resource);
-			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), 'r');
+			assert.deepStrictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), { id: 'r', acceptedChars: 13 });
 			assert.strictEqual(agentHostNextActionPredictionRegistry.attributionFor(connection, resource, 'Run the tests', 'send'), undefined);
 		});
 
@@ -467,10 +465,10 @@ suite('AgentHostNextActionPrediction', () => {
 			local.fire({ state: 'accepted' });
 			local.drafts.takeForEditing(local.drafts.getDrafts(remote.resource)[0].id, 'chatView', URI.parse('vscode-chat-input:composer'));
 			assert.deepStrictEqual(hosts.map(host => host.reports.map(r => [r.suggestionId, r.action])), [
-				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['reply', 'taken']],
+				[['steer', 'notificationSkipped'], ['reply', 'shown']],
 				[['steer', 'notificationSkipped'], ['reply', 'shown'], ['steer', 'taken']],
 			]);
-			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited', 'queue')), ['reply', undefined]);
+			assert.deepStrictEqual(hosts.map(host => registry.attributionFor(host.connection, host.resource, 'edited', 'queue')), [{ id: 'reply' }, undefined]);
 			assert.strictEqual(registry.attributionFor(remote.connection, local.resource, 'edited', 'queue'), undefined);
 			remote.push([]);
 			assert.deepStrictEqual(hosts.map(host => [local.suggestions.getSuggestion(host.resource)?.text, local.drafts.getDrafts(host.resource).length]), [['reply 0', 1], [undefined, 0]]);

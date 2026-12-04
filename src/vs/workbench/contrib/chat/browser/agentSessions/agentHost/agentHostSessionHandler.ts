@@ -188,7 +188,7 @@ import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubag
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
 import { agentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
-import { isAnsweredByNextActionPrediction, readNextActionSuggestionId, withNextActionSuggestionId, withoutAnsweredByNextActionPrediction } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { isAnsweredByNextActionPrediction, readNextActionSuggestion, withNextActionSuggestion, withoutAnsweredByNextActionPrediction, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
 /**
@@ -2674,19 +2674,19 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/** A pending message's suggestion, decided once when this window queues it: re-syncs must not change the message. */
-	private readonly _nextActionSuggestionByPendingId = new Map<string, string | null>();
+	private readonly _nextActionSuggestionByPendingId = new Map<string, INextActionSuggestionTake | null>();
 
 	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
 	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, kind: 'steer' | 'queue', known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-		let id = this._nextActionSuggestionByPendingId.get(pendingId);
-		if (id === undefined) {
-			id = readNextActionSuggestionId(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text, kind)) ?? null;
-			this._nextActionSuggestionByPendingId.set(pendingId, id);
+		let take = this._nextActionSuggestionByPendingId.get(pendingId);
+		if (take === undefined) {
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, sessionResource, text, kind)) ?? null;
+			this._nextActionSuggestionByPendingId.set(pendingId, take);
 			if (this._nextActionSuggestionByPendingId.size > 256) {
 				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
 			}
 		}
-		return id ? withNextActionSuggestionId(metadata, id) : metadata;
+		return take ? withNextActionSuggestion(metadata, take) : metadata;
 	}
 
 	/**
@@ -4037,8 +4037,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
-		const metadata = request.isSystemInitiated || readNextActionSuggestionId(request.metadata) ? request.metadata
-			: withNextActionSuggestionId(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message, 'send'));
+		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
+			: withNextActionSuggestion(request.metadata, agentHostNextActionPredictionRegistry.attributionFor(this._config.connection, request.sessionResource, request.message, 'send'));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
