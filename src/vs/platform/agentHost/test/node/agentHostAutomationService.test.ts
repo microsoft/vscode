@@ -3074,6 +3074,44 @@ suite('AgentHostAutomationService', () => {
 		});
 	}
 
+	test('preserves overdue background wake until its claim is durably persisted after readiness returns', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const ready = observableValue('ready', false);
+		const original = createService({ isSessionTemplateAvailable: (_template, reader) => ready.read(reader) });
+		await original.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'hourly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 * * * *', timeZone: 'UTC' } }] },
+		});
+		original.dispose();
+		await timeout(65 * 60_000);
+		const started = new DeferredPromise<void>();
+		let nextWake: number | undefined;
+		createService({
+			isSessionTemplateAvailable: (_template, reader) => ready.read(reader),
+			createSession: async () => URI.parse('mock:/durable-catch-up'),
+			startSession: async () => { await started.complete(); },
+		}, { publish: wake => nextWake = wake, whenIdle: async () => { } });
+		await timeout(0);
+		const whileHeld = nextWake;
+		const release = new DeferredPromise<void>();
+		writeGate = release.p;
+		writeFailures = 1;
+		ready.set(true, undefined);
+		await timeout(0);
+		const whileBlocked = nextWake;
+		writeGate = undefined;
+		await release.complete();
+		await timeout(0);
+		const afterFailure = nextWake;
+		await started.p;
+		assert.deepStrictEqual([whileHeld, whileBlocked, afterFailure, nextWake].map(wake => wake === undefined ? undefined : new Date(wake).toISOString()), [
+			'2026-01-01T02:00:00.000Z',
+			'2026-01-01T01:00:00.000Z',
+			'2026-01-01T01:00:00.000Z',
+			'2026-01-01T02:00:00.000Z',
+		]);
+	}));
+
 	test('drains queued catalog mutations before waiting for background wake publication', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const releasePublish = new DeferredPromise<void>();

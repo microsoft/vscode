@@ -219,8 +219,31 @@ suite('getAgentHostNextWake', () => {
 			},
 		};
 		assert.deepStrictEqual([
-			getAgentHostNextWake({ entries: [heldRecurring, heldOneTime] }, true, now, new NullLogService()),
-			getAgentHostNextWake({ entries: [heldOneTime] }, true, now, new NullLogService()),
+			getAgentHostNextWake({ entries: [heldRecurring, heldOneTime] }, true, now, new NullLogService(), () => true),
+			getAgentHostNextWake({ entries: [heldOneTime] }, true, now, new NullLogService(), () => true),
 		], [Date.parse('2026-01-01T01:30:00.000Z'), Date.parse('2026-01-01T00:45:00.000Z')]);
+	});
+
+	test('preserves unevaluated overdue recurring and one-time work ahead of later occurrences', () => {
+		const now = Date.parse('2026-01-01T01:00:00.000Z');
+		const recurring: AutomationEntry = {
+			...entry('recurring', '2026-01-01T00:30:00.000Z'),
+			definition: {
+				...entry('recurring', undefined).definition,
+				triggers: [{ kind: AutomationTriggerKind.Schedule, id: 'hourly', schedule: { expression: '30 * * * *', timeZone: 'UTC' } }],
+			},
+		};
+		const once: AutomationEntry = {
+			...entry('once', '2026-01-01T00:45:00.000Z'),
+			definition: {
+				...entry('once', undefined).definition,
+				triggers: [{ kind: AutomationTriggerKind.OneTime, id: 'once', runAt: '2026-01-01T00:45:00.000Z' }],
+			},
+		};
+		const later = entry('later', '2026-01-01T02:00:00.000Z');
+		assert.deepStrictEqual([recurring, once].map(automation => getAgentHostNextWake({ entries: [automation, later] }, true, now, new NullLogService())), [
+			Date.parse('2026-01-01T00:30:00.000Z'),
+			Date.parse('2026-01-01T00:45:00.000Z'),
+		]);
 	});
 });
