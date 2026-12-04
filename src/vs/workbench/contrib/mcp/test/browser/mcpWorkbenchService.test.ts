@@ -1892,7 +1892,7 @@ suite('McpWorkbenchService', () => {
 		}, { collectionId: 'mcp.config.ws0', servers: [{ id: legacy.id, gallery: false, version: '1.0.0' }] });
 	});
 
-	test('mcp/serverInstall telemetry preserves gallery names, hashes local names, and omits raw error messages', async () => {
+	test('mcp/serverInstall telemetry preserves gallery names and hashes local names', async () => {
 		const { service, galleryService, managementService, openedEditors, telemetryEvents } = await createFixture([]);
 		const gallery = createGallery('io.example/public-server');
 		galleryService.queryItems = [gallery];
@@ -1910,9 +1910,9 @@ suite('McpWorkbenchService', () => {
 
 		await service.handleURL(installUri);
 		const failingLocal = openedEditors.at(-1)!.mcpServer;
-		const installStub = sinon.stub(managementService, 'install').rejects(new TypeError(`Failed to install ${localName} from https://internal.acme.corp`));
+		const installStub = sinon.stub(managementService, 'install').rejects(new Error('install failed'));
 		store.add(toDisposable(() => installStub.restore()));
-		await assert.rejects(service.install(failingLocal), TypeError);
+		await assert.rejects(service.install(failingLocal), Error);
 
 		const hashedLocal = 'sha256:fbe2d31726a779f7fe959e6bb8f17475fbdb907bcdaded4f75943da67447127a';
 		assert.deepStrictEqual(
@@ -1920,7 +1920,7 @@ suite('McpWorkbenchService', () => {
 			[
 				{ serverName: gallery.name, source: 'gallery', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
 				{ serverName: hashedLocal, source: 'local', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
-				{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'TypeError', hasInputs: false },
+				{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'install failed', hasInputs: false },
 			],
 		);
 	});

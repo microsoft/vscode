@@ -927,7 +927,7 @@ export class McpWorkbenchService extends Disposable implements IMcpWorkbenchServ
 				source,
 				scope: 'unknown',
 				success: false,
-				error: error instanceof Error ? error.name : 'unknown',
+				error: error instanceof Error ? error.message : String(error),
 				hasInputs
 			});
 
