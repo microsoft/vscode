@@ -186,6 +186,8 @@ suite('Markdown editor initial state', () => {
 			richLinksEnabled: true,
 			highlightActiveBlock: false,
 			renderWhitespace: true,
+			mathEnabled: true,
+			mathMacros: { '\\RR': '\\mathbb{R}' },
 			lineBreak: '\r\n' as const,
 			zoomPercent: 120,
 			documentReadonly: false,
@@ -205,6 +207,22 @@ suite('Markdown editor initial state', () => {
 });
 
 suite('Markdown editor configuration', () => {
+	test('forwards math enablement and the current macro definitions', async () => {
+		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '$\\RR$' });
+		const config = vscode.workspace.getConfiguration('markdown.math', document.uri);
+		const previousEnabled = config.inspect('enabled')?.globalValue;
+		const previousMacros = config.inspect('macros')?.globalValue;
+		try {
+			await config.update('enabled', false, vscode.ConfigurationTarget.Global);
+			await config.update('macros', { '\\RR': '\\mathbb{R}' }, vscode.ConfigurationTarget.Global);
+			const { mathEnabled, mathMacros } = getMarkdownEditorConfiguration(document, false);
+			assert.deepStrictEqual({ mathEnabled, mathMacros }, { mathEnabled: false, mathMacros: { '\\RR': '\\mathbb{R}' } });
+		} finally {
+			await config.update('macros', previousMacros, vscode.ConfigurationTarget.Global);
+			await config.update('enabled', previousEnabled, vscode.ConfigurationTarget.Global);
+		}
+	});
+
 	test('forwards Markdown preview typography settings with clamping and fallbacks', async () => {
 		const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: '# Title' });
 		const previewConfig = vscode.workspace.getConfiguration('markdown.preview', document);
