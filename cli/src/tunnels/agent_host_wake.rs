@@ -165,7 +165,7 @@ impl WakeState {
 /// deadline never gets more than one waker. Returns `None` if another supervisor holds it.
 fn try_acquire_observer(file: &Path) -> std::io::Result<Option<FileLock>> {
 	let parent = file.parent().expect("next-wake file has a parent");
-	std::fs::create_dir_all(parent)?;
+	create_wake_directory(parent)?;
 	let lock = std::fs::OpenOptions::new()
 		.read(true)
 		.write(true)
@@ -176,6 +176,17 @@ fn try_acquire_observer(file: &Path) -> std::io::Result<Option<FileLock>> {
 		Lock::Acquired(lock) => Ok(Some(lock)),
 		Lock::AlreadyLocked(_) => Ok(None),
 	}
+}
+
+fn create_wake_directory(dir: &Path) -> std::io::Result<()> {
+	let mut builder = std::fs::DirBuilder::new();
+	builder.recursive(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::DirBuilderExt;
+		builder.mode(0o700);
+	}
+	builder.create(dir)
 }
 
 /// Prefix of the markers that backends hold next to the next-wake file.
@@ -201,7 +212,7 @@ impl Drop for BackendMarker {
 /// it if the supervisor dies without removing it.
 pub fn mark_backend_running(dir: &Path) -> std::io::Result<BackendMarker> {
 	static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-	std::fs::create_dir_all(dir)?;
+	create_wake_directory(dir)?;
 	let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 	let path = dir.join(format!(
 		"{BACKEND_MARKER_PREFIX}{}-{id}.lock",
@@ -799,5 +810,30 @@ mod tests {
 		drop(second);
 		assert!(!any_backend_running(dir.path()).unwrap());
 		assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn wake_markers_create_private_storage_ancestors() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let dir = tempfile::tempdir().unwrap();
+		for owner in ["backend", "observer"] {
+			let file = next_wake_file(&dir.path().join(owner));
+			let parent = file.parent().unwrap();
+			if owner == "backend" {
+				drop(mark_backend_running(parent).unwrap());
+			} else {
+				drop(try_acquire_observer(&file).unwrap());
+			}
+			for ancestor in parent.ancestors().take_while(|path| *path != dir.path()) {
+				assert_eq!(
+					std::fs::metadata(ancestor).unwrap().permissions().mode() & 0o077,
+					0,
+					"new storage directory must be owner-only: {}",
+					ancestor.display()
+				);
+			}
+		}
 	}
 }
