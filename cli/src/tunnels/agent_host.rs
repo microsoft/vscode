@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -57,6 +58,11 @@ pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for the server to signal readiness.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Max error output lines kept to explain why a server exited before it was ready.
+const STARTUP_ERROR_LINES: usize = 20;
+/// Max time to read the rest of the error output of a server that exited
+/// before it was ready. Its descendants can keep the pipe open.
+const STARTUP_ERROR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Environment variable carrying the path of the management control
 /// socket the CLI is listening on. Read by the agent host server at
 /// startup; its presence is what tells the server that it has a managing
@@ -235,7 +241,7 @@ impl AgentHostManager {
 							.wait()
 							.await
 							.unwrap()
-							.map_err(CodeError::ServerDownloadError);
+							.map_err(CodeError::AgentHostServerStartFailed);
 					}
 				} else {
 					// Still starting up, wait for it
@@ -245,7 +251,7 @@ impl AgentHostManager {
 						.wait()
 						.await
 						.unwrap()
-						.map_err(CodeError::ServerDownloadError);
+						.map_err(CodeError::AgentHostServerStartFailed);
 				}
 			}
 		}
@@ -299,7 +305,7 @@ impl AgentHostManager {
 			.wait()
 			.await
 			.unwrap()
-			.map_err(CodeError::ServerDownloadError)
+			.map_err(CodeError::AgentHostServerStartFailed)
 	}
 
 	/// Runs the server process to completion: signals readiness through
@@ -399,6 +405,9 @@ impl AgentHostManager {
 		tokio::pin!(startup_deadline);
 
 		let mut ready = false;
+		// Explains why the server exited if it does so before it's ready, such
+		// as the dynamic loader's errors when the system's libraries are too old.
+		let mut startup_errors = VecDeque::with_capacity(STARTUP_ERROR_LINES);
 		loop {
 			tokio::select! {
 				Ok(Some(l)) = stdout.next_line() => {
@@ -419,6 +428,7 @@ impl AgentHostManager {
 				}
 				Ok(Some(l)) = stderr.next_line() => {
 					debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+					push_startup_error(&mut startup_errors, l);
 				}
 				_ = &mut startup_deadline, if !ready => {
 					if self.config.github_environment.is_some() {
@@ -438,8 +448,16 @@ impl AgentHostManager {
 				}
 				e = child.wait() => {
 					info!(self.log, "[{} process]: exited: {:?}", commit_prefix, e);
+					// The exit can be observed before the last lines it wrote are read.
+					let _ = tokio::time::timeout(STARTUP_ERROR_DRAIN_TIMEOUT, async {
+						while let Ok(Some(l)) = stderr.next_line().await {
+							debug!(self.log, "[{} stderr]: {}", commit_prefix, l);
+							push_startup_error(&mut startup_errors, l);
+						}
+					})
+					.await;
 					if let Some(o) = opener.take() {
-						o.open(Err(format!("Server exited before ready: {e:?}")));
+						o.open(Err(format_exit_before_ready(&e, &startup_errors)));
 					}
 					// Child has already exited; don't store it in `running`,
 					// otherwise the manager would be wedged with a dead child
@@ -1055,6 +1073,35 @@ fn json_response<T: Serialize>(status: u16, body: &T) -> Response<HyperBody> {
 		.unwrap()
 }
 
+/// Keeps the last [`STARTUP_ERROR_LINES`] lines of a starting server's error output.
+fn push_startup_error(lines: &mut VecDeque<String>, line: String) {
+	if lines.len() == STARTUP_ERROR_LINES {
+		lines.pop_front();
+	}
+	lines.push_back(line);
+}
+
+/// Describes a server that exited before it was ready with its exit status
+/// and error output, which clients show to explain the failure.
+fn format_exit_before_ready(
+	status: &std::io::Result<std::process::ExitStatus>,
+	errors: &VecDeque<String>,
+) -> String {
+	let status = match status {
+		Ok(status) => status.to_string(),
+		Err(e) => e.to_string(),
+	};
+	if errors.is_empty() {
+		format!("it exited before it was ready ({status})")
+	} else {
+		let output = errors.iter().map(String::as_str).collect::<Vec<_>>();
+		format!(
+			"it exited before it was ready ({status}). Error output:\n{}",
+			output.join("\n")
+		)
+	}
+}
+
 // ---- HTTP/WebSocket proxy ---------------------------------------------------
 
 /// Proxies an incoming HTTP/WebSocket request to the agent host's Unix socket.
@@ -1066,9 +1113,10 @@ pub async fn handle_request(
 		Ok(p) => p,
 		Err(e) => {
 			error!(manager.log, "Error starting agent host: {:?}", e);
+			// Clients show the body to explain the failure, so it's readable rather than debug output.
 			return Ok(Response::builder()
 				.status(503)
-				.body(full_body(format!("Error starting agent host: {e:?}")))
+				.body(full_body(e.to_string()))
 				.unwrap());
 		}
 	};
@@ -2406,6 +2454,27 @@ mod tests {
 		)
 	}
 
+	/// Installs a fake server release under `dir` whose entrypoint is `script`.
+	#[cfg(unix)]
+	fn install_fake_server(dir: &Path, script: &str) -> (Release, PathBuf) {
+		use std::os::unix::fs::PermissionsExt;
+
+		let release = Release {
+			name: String::new(),
+			commit: "0123456789abcdef".to_string(),
+			platform: Platform::LinuxX64,
+			target: TargetKind::Server,
+			quality: Quality::Insiders,
+		};
+		let server_dir = dir.join("server-install");
+		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
+		std::fs::create_dir_all(&bin_dir).unwrap();
+		let entrypoint = bin_dir.join(release.quality.server_entrypoint());
+		std::fs::write(&entrypoint, script).unwrap();
+		std::fs::set_permissions(&entrypoint, std::fs::Permissions::from_mode(0o755)).unwrap();
+		(release, server_dir)
+	}
+
 	/// Installs a fake server release under `dir` whose entrypoint reports
 	/// readiness and then runs `body`, and starts it the way `start_server`
 	/// does: `run_server` owns the process until it exits, so it is spawned
@@ -2422,30 +2491,15 @@ mod tests {
 		dir: &Path,
 		body: &str,
 	) -> tokio::task::JoinHandle<()> {
-		use std::os::unix::fs::PermissionsExt;
-
-		let release = Release {
-			name: String::new(),
-			commit: "0123456789abcdef".to_string(),
-			platform: Platform::LinuxX64,
-			target: TargetKind::Server,
-			quality: Quality::Insiders,
-		};
-		let server_dir = dir.join("server-install");
-		let bin_dir = server_dir.join(SERVER_FOLDER_NAME).join("bin");
-		std::fs::create_dir_all(&bin_dir).unwrap();
-		let script = bin_dir.join(release.quality.server_entrypoint());
 		let ready_observed = dir.join("ready-observed");
-		std::fs::write(
-			&script,
-			format!(
+		let (release, server_dir) = install_fake_server(
+			dir,
+			&format!(
 				"#!/bin/sh\necho 'Agent host server listening on test'\n{body}\n\
 				 i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n",
 				ready_observed.display()
 			),
-		)
-		.unwrap();
-		std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+		);
 
 		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
 		let manager = manager.clone();
@@ -2454,6 +2508,27 @@ mod tests {
 		assert!(ready.wait().await.unwrap().is_ok());
 		std::fs::write(&ready_observed, b"").unwrap();
 		server
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn server_exiting_before_ready_reports_its_error_output() {
+		let dir = tempfile::tempdir().unwrap();
+		let manager = make_test_manager(dir.path());
+		let (release, server_dir) = install_fake_server(
+			dir.path(),
+			"#!/bin/sh\necho 'starting' \
+			 \necho 'Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found' >&2\
+			 \nexit 127\n",
+		);
+		let (mut ready, opener) = new_barrier::<Result<PathBuf, String>>();
+		manager.run_server(release, server_dir, opener).await;
+		assert_eq!(
+			ready.wait().await.unwrap(),
+			Err("it exited before it was ready (exit status: 127). Error output:\n\
+				 Error relocating /server/node: _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm: symbol not found"
+				.to_string())
+		);
 	}
 
 	#[cfg(unix)]
