@@ -41,6 +41,7 @@ import { ActionType } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri, ChatInputAnswerState, ChatInputResponseKind, MessageKind, ResponsePartKind } from '../../common/state/sessionState.js';
 import type { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from '../../node/agentHostClientCommandsRegistry.js';
 import type { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { registerAgentHostCoreServices, registerAgentHostHostServices } from '../../node/agentHostServices.js';
@@ -260,6 +261,7 @@ function createLiveAgent(store: DisposableStore, home: string, rootConfiguration
 		[ITelemetryService, Object.assign(Object.create(NullTelemetryService) as ITelemetryService, { telemetryLevel: TelemetryLevel.USAGE })],
 		[IByokLmBridgeRegistry, new NullByokLmBridgeRegistry()],
 		[IAgentHostClientConnectionService, store.add(new AgentHostClientConnectionService())],
+		[IAgentHostClientCommandsRegistry, new AgentHostClientCommandsRegistry(false)],
 	);
 	const foundation = createAgentServiceFoundation({
 		services, owned: store, logService, productService,
