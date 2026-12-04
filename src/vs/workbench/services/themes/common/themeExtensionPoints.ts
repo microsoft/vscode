@@ -12,7 +12,7 @@ import { ExtensionData, IThemeExtensionPoint, migrateThemeSettingsId } from './w
 
 import { Event, Emitter } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable } from '../../../../base/common/lifecycle.js';
 import { Extensions, IExtensionFeatureMarkdownRenderer, IExtensionFeaturesRegistry, IRenderedData } from '../../extensionManagement/common/extensionFeatures.js';
 import { IExtensionManifest } from '../../../../platform/extensions/common/extensions.js';
 import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
@@ -166,11 +166,11 @@ export interface IThemeData {
 	location?: URI;
 }
 
-export class ThemeRegistry<T extends IThemeData> implements IDisposable {
+export class ThemeRegistry<T extends IThemeData> extends Disposable {
 
 	private extensionThemes: T[];
 
-	private readonly onDidChangeEmitter = new Emitter<ThemeChangeEvent<T>>();
+	private readonly onDidChangeEmitter = this._register(new Emitter<ThemeChangeEvent<T>>());
 	public readonly onDidChange: Event<ThemeChangeEvent<T>> = this.onDidChangeEmitter.event;
 
 	constructor(
@@ -179,17 +179,13 @@ export class ThemeRegistry<T extends IThemeData> implements IDisposable {
 		private idRequired = false,
 		private builtInTheme: T | undefined = undefined
 	) {
+		super();
 		this.extensionThemes = [];
 		this.initialize();
 	}
 
-	dispose() {
-		this.themesExtPoint.setHandler(() => { });
-		this.onDidChangeEmitter.dispose();
-	}
-
 	private initialize() {
-		this.themesExtPoint.setHandler((extensions, delta) => {
+		this._register(this.themesExtPoint.setHandler((extensions, delta) => {
 			const previousIds: { [key: string]: T } = {};
 
 			const added: T[] = [];
@@ -210,7 +206,7 @@ export class ThemeRegistry<T extends IThemeData> implements IDisposable {
 			}
 			const removed = Object.values(previousIds);
 			this.onDidChangeEmitter.fire({ themes: this.extensionThemes, added, removed });
-		});
+		}));
 	}
 
 	private onThemes(extensionData: ExtensionData, extensionLocation: URI, themeContributions: IThemeExtensionPoint[], resultingThemes: T[] = [], log?: ExtensionMessageCollector): T[] {
