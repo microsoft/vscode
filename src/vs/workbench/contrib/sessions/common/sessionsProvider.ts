@@ -552,6 +552,8 @@ export interface ISessionsProvider {
 	 * own latency budget; it carries no provider-specific policy.
 	 */
 	resolveSessionResource?(resource: URI, reason?: SessionResourceResolveReason): Promise<URI | undefined>;
+	/** Optionally selects the conversation for an explicit open from Automations History. */
+	resolveAutomationHistoryResource?(resource: URI): Promise<URI | undefined>;
 	/**
 	 * Optional. Prepares a known session for opening or restoration; it may already be visible.
 	 * Startup restoration invokes this only for the active session.

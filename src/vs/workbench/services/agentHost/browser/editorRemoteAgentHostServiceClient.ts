@@ -228,6 +228,12 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	get browsePluginMarketplace() { return this._protocolClient?.browsePluginMarketplace; }
 	get removePluginMarketplace() { return this._protocolClient?.removePluginMarketplace; }
 	get refreshPluginMarketplaces() { return this._protocolClient?.refreshPluginMarketplaces; }
+	get searchCustomizationMarketplace() { return this._protocolClient?.searchCustomizationMarketplace; }
+	get listCustomizationInstallations() { return this._protocolClient?.listCustomizationInstallations; }
+	get prepareCustomizationInstallation() { return this._protocolClient?.prepareCustomizationInstallation; }
+	get applyCustomizationInstallation() { return this._protocolClient?.applyCustomizationInstallation; }
+	get recoverCustomizationInstallations() { return this._protocolClient?.recoverCustomizationInstallations; }
+	get addMcpServerConfiguration() { return this._protocolClient?.addMcpServerConfiguration; }
 
 	// ---- IAgentHostService local-only surface (stubs) -----------------------
 

@@ -13,6 +13,7 @@ import { ObjectTreeModel } from '../../../../browser/ui/tree/objectTreeModel.js'
 import { ITreeNode, ITreeRenderer } from '../../../../browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../browser/window.js';
 import { timeout } from '../../../../common/async.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../common/errors.js';
 import { Emitter, Event } from '../../../../common/event.js';
 import { SetMap } from '../../../../common/map.js';
 import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
@@ -793,6 +794,49 @@ suite('CompressibleObjectTree', function () {
 		]);
 
 		assert.deepStrictEqual(getRowsTextContent(container), ['0', '10', '11', '12', '1', '2']);
+	});
+
+	test('drops sticky nodes that do not fit in a short tree', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '100px';
+
+		const unexpectedErrors: unknown[] = [];
+		const previousHandler = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(e => unexpectedErrors.push(e));
+
+		const tree = ds.add(new CompressibleObjectTree<number>('test', container, new Delegate(), [new Renderer()], {
+			enableStickyScroll: true,
+		}));
+		try {
+			tree.layout(100);
+			tree.setChildren(null, [{
+				element: 0,
+				children: [
+					{ element: 1 },
+					{ element: 2 },
+					{ element: 3 },
+					{ element: 4 },
+					{ element: 5 },
+					{ element: 6 },
+				]
+			}]);
+
+			const stickyText = () => container.querySelector<HTMLElement>('.monaco-tree-sticky-row')?.textContent;
+			tree.scrollTop = 1;
+			const stickyInTallTree = stickyText();
+			// The max sticky widget height (40% of 40px) is now smaller than a single row
+			tree.layout(40);
+			const stickyInShortTree = stickyText();
+
+			assert.deepStrictEqual({ stickyInTallTree, stickyInShortTree, unexpectedErrors }, {
+				stickyInTallTree: '0',
+				stickyInShortTree: undefined,
+				unexpectedErrors: [],
+			});
+		} finally {
+			setUnexpectedErrorHandler(previousHandler);
+		}
 	});
 
 	test('compressed', () => {

@@ -140,7 +140,11 @@ suite('Automations modal table', () => {
 		services.stub(IMenuService, menuService);
 		let agentDrafts = 0;
 		const openedRuns: string[] = [];
-		const widget = store.add(services.createInstance(TestAutomationsModalWidget, container, async () => { agentDrafts++; }, async resource => { openedRuns.push(resource.toString()); }));
+		const runOpened = new DeferredPromise<void>();
+		const widget = store.add(services.createInstance(TestAutomationsModalWidget, container, async () => { agentDrafts++; }, async resource => {
+			openedRuns.push(resource.toString());
+			await runOpened.complete();
+		}));
 		widget.layout();
 		const click = (label: string) => {
 			const button = [...container.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === label);
@@ -161,7 +165,7 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, names, openContextMenu, historyServices, openedRuns, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, editDialogs, updates, errors, runs, click, names, openContextMenu, historyServices, openedRuns, runOpened: runOpened.p, failures, dispatch, agentDrafts: () => agentDrafts };
 	}
 
 	test('row context menu deletes the clicked automation through the existing guarded command', async () => {
@@ -243,7 +247,7 @@ suite('Automations modal table', () => {
 	});
 
 	test('details history filters exact automation identity, switches scope and opens the exact run session', async () => {
-		const { container, automations, historyServices, openedRuns, widget } = setup();
+		const { container, automations, historyServices, openedRuns, runOpened, widget } = setup();
 		const first = createTestSession('Alpha run', { resourceId: 'local/run', status: SessionStatus.Completed }).session;
 		const other = createTestSession('Bravo run', { resourceId: 'remote/run', status: SessionStatus.Completed }).session;
 		historyServices.sessions.sessions = [first, other];
@@ -260,8 +264,7 @@ suite('Automations modal table', () => {
 		rows()[1].click();
 		const secondScope = history();
 		container.querySelector<HTMLElement>('.automations-modal-history .monaco-list-row')!.click();
-		await Promise.resolve();
-		await Promise.resolve();
+		await runOpened;
 		const globalMarkAllRead = container.querySelector('.automations-modal-history .automations-mark-all-read');
 		container.querySelector<HTMLElement>('.automations-modal-history .monaco-list')!.focus();
 		automations.automations.set(automations.automations.get().filter(automation => automation.id !== 'bravo'), undefined);
