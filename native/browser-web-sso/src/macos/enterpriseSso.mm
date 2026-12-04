@@ -87,7 +87,7 @@ Napi::Object ToObject(Napi::Env env, const SsoError &error) {
 	return object;
 }
 
-void CallCompletion(Napi::Env env, Napi::Function callback, SsoCompletion *data) {
+void CallCompletion(Napi::Env env, Napi::Function callback, std::nullptr_t *, SsoCompletion *data) {
 	std::unique_ptr<SsoCompletion> completion(data);
 	if (!env || !callback) {
 		return;
