@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
@@ -36,6 +36,7 @@ import { IAuthenticationAccessService } from '../../../../../services/authentica
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent, type IAuthenticationGetSessionsOptions } from '../../../../../services/authentication/common/authentication.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelSourceRegistrar, AgentHostModelSourceStatusService, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
@@ -216,6 +217,8 @@ interface IFakeLanguageModels {
 	readonly keys: Map<string, string>;
 	/** Groups whose models failed to list, as `vendor/group`. */
 	readonly failedGroups?: Set<string>;
+	/** When set, reading a group's key waits for this. */
+	keyGate?: Promise<void>;
 }
 
 function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGroups: Event<readonly ILanguageModelsProviderGroup[]> = Event.None) {
@@ -233,6 +236,7 @@ function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGro
 			return models.metadata.get(identifier);
 		}
 		override async resolveLanguageModelsProviderGroupApiKey(vendor: string, group: string): Promise<string | undefined> {
+			await models.keyGate;
 			return models.keys.get(`${vendor}/${group}`);
 		}
 	};
@@ -502,6 +506,31 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
+	test('delivers the key to a source it registered again while an earlier read of the key was pending', async () => {
+		const { connection, root, models, changeGroups } = createRegistrar();
+		await timeout(0);
+		const keyRead = new DeferredPromise<void>();
+		models.keyGate = keyRead.p;
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
+		await timeout(0);
+		// The user changes the group while its key is being read: the source is registered again, and the host asks for the key of the new definition.
+		changeGroups(() => {
+			models.groups[0] = { ...models.groups[0], models: ['gpt-x', 'gpt-y'].map(id => ({ id, url: PUBLIC_URL, toolCalling: true })) };
+			models.metadata.set('customendpoint/Example/gpt-y', metadataOf('customendpoint', 'gpt-y'));
+		});
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
+		await timeout(0);
+		keyRead.complete();
+		await timeout(0);
+
+		assert.deepStrictEqual({ actions: connection.actions.map(action => action.type), keys: connection.keys.map(key => key.token) }, {
+			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRegisterRequested],
+			// The earlier read was for the definition that was replaced, so the host gets the key once.
+			keys: ['key-1'],
+		});
+	});
+
 	test('signs an Azure group without a key in with the Copilot extension\'s Microsoft account, renewing the token before its lease ends', () => runWithFakedTimers({ startTime: 0 }, async () => {
 		const azureId = getByokModelSourceId('copilotcli', { vendor: 'azure', group: 'Foundry' });
 		const azureModels = (): IFakeLanguageModels => ({
@@ -607,6 +636,63 @@ suite('AgentHostModelSourceRegistrar', () => {
 			serving: [false, true, false],
 			// A relay could read the keys.
 			relayed: { prompts: 0, actions: 0, serving: false },
+		});
+	});
+});
+
+suite('ConnectionModelSourceRegistrar', () => {
+
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('registers, replaces and removes the sources of its own format, and leaves a source of another format alone', async () => {
+		interface INote { readonly name: string; readonly text: string }
+		const NOTES_FORMAT = 'example.test/notes@1';
+		const noteFormat: IModelSourceFormat<INote> = {
+			format: NOTES_FORMAT,
+			getId: (provider, note) => `notes/${provider}/${note.name}`,
+			ownsId: id => id.startsWith('notes/'),
+			getDisplayName: note => note.name,
+			getDefinition: note => ({ text: note.text }),
+			getDefinitionKey: note => note.text,
+			getHostDefinitionKey: definition => typeof definition.text === 'string' ? definition.text : undefined,
+		};
+		const other: ModelSource = { id: SOURCE_ID, provider: 'copilotcli', displayName: 'Example', registration: { format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: { models: [] } }, state: { kind: ModelSourceStatus.Ready } };
+		const root = store.add(new FakeRootSubscription({
+			agents: [
+				{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: [{ format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT }, { format: NOTES_FORMAT }] } } },
+				// An agent that doesn't take the format gets no source.
+				{ provider: 'other', displayName: 'Other', description: '', models: [], capabilities: { modelSourceRegistration: { formats: [{ format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT }] } } },
+			],
+			activeSessions: 0,
+			modelSources: [other],
+		}));
+		const connection = new FakeConnection(root, AgentHostClientConnectionKind.SSH);
+		const registrar = store.add(new ConnectionModelSourceRegistrar(connection, noteFormat, new NullLogService()));
+		const ids = () => (root.value.modelSources ?? []).map(modelSource => modelSource.id);
+
+		registrar.update({ sources: [{ name: 'a', text: 'one' }, { name: 'b', text: 'one' }], removeAll: false });
+		await timeout(0);
+		const registered = ids();
+		// The user changes `a` and removes `b`.
+		registrar.update({ sources: [{ name: 'a', text: 'two' }], removeAll: false, isRemoved: id => id === 'notes/copilotcli/b' });
+		await timeout(0);
+		const changed = (root.value.modelSources ?? []).map(modelSource => [modelSource.id, modelSource.registration?.definition]);
+		registrar.update({ sources: [], removeAll: true });
+		await timeout(0);
+
+		assert.deepStrictEqual({ registered, changed, remaining: ids(), retentions: connection.retentions, actions: connection.actions.map(action => [action.type, action.modelSourceId]) }, {
+			registered: [SOURCE_ID, 'notes/copilotcli/a', 'notes/copilotcli/b'],
+			changed: [[SOURCE_ID, { models: [] }], ['notes/copilotcli/a', { text: 'two' }]],
+			remaining: [SOURCE_ID],
+			// A remote host keeps a source only while a window that registered it is connected.
+			retentions: [ModelSourceRetentionPolicy.ContributingClient, ModelSourceRetentionPolicy.ContributingClient, ModelSourceRetentionPolicy.ContributingClient],
+			actions: [
+				[ActionType.RootModelSourceRegisterRequested, 'notes/copilotcli/a'],
+				[ActionType.RootModelSourceRegisterRequested, 'notes/copilotcli/b'],
+				[ActionType.RootModelSourceRemoved, 'notes/copilotcli/b'],
+				[ActionType.RootModelSourceRegisterRequested, 'notes/copilotcli/a'],
+				[ActionType.RootModelSourceRemoved, 'notes/copilotcli/a'],
+			],
 		});
 	});
 });

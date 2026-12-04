@@ -5,7 +5,6 @@
 
 import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { hash } from '../../../../../../base/common/hash.js';
@@ -17,11 +16,8 @@ import { AgentHostClientConnectionKind } from '../../../../../../platform/agentH
 import { CUSTOM_ENDPOINT_BYOK_VENDOR, findCustomEndpointModelSettings, resolveCustomEndpointRuntimeEndpoint, type CustomEndpointRuntimeEndpointResolution, type ICustomEndpointModelSettings } from '../../../../../../platform/agentHost/common/byokCustomEndpoint.js';
 import { ANTHROPIC_BYOK_ENDPOINT, GEMINI_BYOK_ENDPOINT, getGeminiByokModelId, getOllamaByokEndpoint, getOpenAIByokEndpoint, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT, OPENROUTER_BYOK_ENDPOINT, resolveAzureRuntimeEndpoint, resolveCustomOAIRuntimeEndpoint, XAI_BYOK_ENDPOINT } from '../../../../../../platform/agentHost/common/byokVendorEndpoints.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, MAX_BYOK_ENDPOINTS_MODELS, getByokEndpointsCredentialResource, getByokEndpointsDefinitionKey, getByokModelSourceId, isByokModelSourceId, parseByokModelSourceId, readByokEndpointsDefinition, type IByokEndpoint, type IByokEndpointModel, type IByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
-import { ModelSourceAuthRequiredReason, ModelSourceRetentionPolicy, ModelSourceStatus, type ModelSource, type RootState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { RootModelSourceRegisterRequestedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
-import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { ModelSourceAuthRequiredReason, ModelSourceStatus, type ModelSource } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
-import { ROOT_STATE_URI } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -38,6 +34,7 @@ import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../..
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { getLanguageModelSecretStorageKey, getModelContextWindowTotal, ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
+import { ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
 
 // #region Served models
 
@@ -421,7 +418,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 
 	static readonly ID = 'workbench.contrib.agentHostModelSourceRegistrar';
 
-	private readonly _connections = this._register(new DisposableMap<IAgentConnection, ConnectionModelSourceRegistrar>());
+	private readonly _connections = this._register(new DisposableMap<IAgentConnection, ByokConnectionModelSourceRegistrar>());
 	private readonly _prompted = new Set<string>();
 	private _sources: readonly IByokModelSource[] = [];
 	private _configurationReady = false;
@@ -565,7 +562,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			}
 			let registrar = this._connections.get(connection);
 			if (!registrar) {
-				registrar = new ConnectionModelSourceRegistrar(connection, {
+				registrar = new ByokConnectionModelSourceRegistrar(connection, {
 					resolveCredential: source => this._resolveCredential(source),
 					wasReplaced: (source, accountId) => this._replacedAccountIds.get(groupKey(source.vendor, source.group))?.has(accountId) === true,
 					onDidChangeServedModels: () => this._publishServedModels(),
@@ -583,7 +580,7 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 				sources: consent === HostConsent.Allowed ? sources : consent === HostConsent.Denied ? [] : undefined,
 				// Only this installation's windows use the local host, and the policy and setting are theirs too.
 				removeAll: isLocal && !allowed,
-				removedGroups: consent === HostConsent.Allowed ? removedGroups : new Set(),
+				...(consent === HostConsent.Allowed && removedGroups.size ? { isRemoved: id => isRemovedGroup(id, removedGroups) } : {}),
 			});
 		}
 		this._publishServedModels();
@@ -686,84 +683,57 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 	}
 }
 
+/** Whether a registration ID is the source of one of `groups`, by {@link groupKey}: the groups the user just removed from the configuration. */
+function isRemovedGroup(id: string, groups: ReadonlySet<string>): boolean {
+	const parsed = parseByokModelSourceId(id);
+	return !!parsed && groups.has(groupKey(parsed.vendor, parsed.group));
+}
+
 /** A source's credential: an API key, or a sign-in token the host may use for `expiresIn` seconds. */
 interface IModelSourceCredential {
 	readonly token: string;
 	readonly expiresIn?: number;
 }
 
-interface IDesiredModelSource {
-	/** The request that registers the source. */
-	readonly request: RootModelSourceRegisterRequestedAction;
-	readonly source: IByokModelSource;
-}
-
-interface IConnectionModelSourceUpdate {
-	/** The sources to register, or `undefined` until the user decides whether this host may have them. */
-	readonly sources: readonly IByokModelSource[] | undefined;
-	/** Whether to remove every BYOK model source, because no window of the user may register any. */
-	readonly removeAll: boolean;
-	/** The groups, by {@link groupKey}, that the user just removed from the configuration. */
-	readonly removedGroups: ReadonlySet<string>;
-}
-
-interface IConnectionModelSourceDelegate {
+interface IByokConnectionModelSourceDelegate {
 	resolveCredential(source: IByokModelSource): Promise<IModelSourceCredential | undefined>;
 	/** Whether `accountId` names a key of the group the user replaced. */
 	wasReplaced(source: IByokModelSource, accountId: string): boolean;
 	onDidChangeServedModels(): void;
 }
 
-/** The model sources and credential deliveries of this window on one agent host connection. */
-class ConnectionModelSourceRegistrar extends Disposable {
+const byokModelSourceFormat: IModelSourceFormat<IByokModelSource> = {
+	format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT,
+	getId: (provider, source) => getByokModelSourceId(provider, source),
+	ownsId: isByokModelSourceId,
+	getDisplayName: source => source.group,
+	getDefinition: source => source.definition,
+	getDefinitionKey: source => source.definitionKey,
+	getHostDefinitionKey: definition => {
+		try {
+			return getByokEndpointsDefinitionKey(readByokEndpointsDefinition(definition));
+		} catch {
+			return undefined;
+		}
+	},
+};
 
-	/** This window's copy of each source it registered, or found registered differently, so a local change can be told apart. */
-	private readonly _known = new Map<string, IDesiredModelSource>();
-	/**
-	 * The definition key of each source this window registered, or registered again, since it connected or last
-	 * reconnected. Another client's update makes that client the only contributor, so this window registers again
-	 * once the host has its definition.
-	 */
-	private readonly _contributed = new Map<string, string>();
-	/** Sources another client removed after this window registered them. Not added back until a reconnect or a local change. */
-	private readonly _removedElsewhere = new Set<string>();
-	/** The definition key of each source the host declined; not registered again until it changes. */
-	private readonly _rejected = new Map<string, string>();
-	/**
-	 * Sources this window asked to register until the host both confirms the request and publishes the source.
-	 * A host may confirm first: a confirmed request is the one in {@link _contributed}.
-	 */
-	private readonly _inFlight = new Set<string>();
-	/** Removals this window dispatched whose echo hasn't arrived. */
-	private readonly _removing = new Set<string>();
+/** The BYOK model sources and credential deliveries of this window on one agent host connection. */
+class ByokConnectionModelSourceRegistrar extends ConnectionModelSourceRegistrar<IByokModelSource> {
+
 	/** The delivery of each source's key in progress, until it is sent or given up. */
 	private readonly _delivering = new Map<string, object>();
 	/** The renewal of each source's credential that the host holds as a lease, before the lease ends. */
 	private readonly _renewals = this._register(new DisposableMap<string>());
-	private _sources: readonly IByokModelSource[] | undefined;
-	private _removeAll = false;
 	private _servedModels: ReadonlySet<string> = new Set();
 	private _serving = false;
 
 	constructor(
-		private readonly _connection: IAgentConnection,
-		private readonly _delegate: IConnectionModelSourceDelegate,
-		private readonly _logService: ILogService,
+		connection: IAgentConnection,
+		private readonly _delegate: IByokConnectionModelSourceDelegate,
+		logService: ILogService,
 	) {
-		super();
-		this._register(this._connection.rootState.onDidChange(() => this._sync()));
-		// A snapshot follows connecting and every reconnect, when a client registers its sources again to be counted.
-		if (this._connection.rootState.onDidApplySnapshot) {
-			this._register(this._connection.rootState.onDidApplySnapshot(() => {
-				// A confirmed request whose source the snapshot lacks is registered again.
-				for (const id of this._contributed.keys()) {
-					this._inFlight.delete(id);
-				}
-				this._contributed.clear();
-				this._removedElsewhere.clear();
-				this._sync();
-			}));
-		}
+		super(connection, byokModelSourceFormat, logService);
 	}
 
 	/** The language model identifiers of the models the host has ready from this window's sources. */
@@ -776,127 +746,28 @@ class ConnectionModelSourceRegistrar extends Disposable {
 		return this._serving;
 	}
 
-	update({ sources, removeAll, removedGroups }: IConnectionModelSourceUpdate): void {
-		this._sources = sources;
-		this._removeAll = removeAll;
-		this._removeGroups(removedGroups);
-		this._sync();
+	protected override _onDidFindRegistered(existing: ModelSource, entry: IDesiredModelSource<IByokModelSource>): void {
+		this._deliverCredential(existing, entry);
 	}
 
-	/** Removes, for every client, the sources of groups the user removed from the configuration. */
-	private _removeGroups(removedGroups: ReadonlySet<string>): void {
-		const root = this._connection.rootState.value;
-		if (!removedGroups.size || !root || root instanceof Error) {
-			return;
-		}
-		for (const modelSource of root.modelSources ?? []) {
-			const parsed = parseByokModelSourceId(modelSource.id);
-			if (parsed && removedGroups.has(groupKey(parsed.vendor, parsed.group))) {
-				this._remove(modelSource.id);
-			}
-		}
+	protected override _onWillRegister(id: string): void {
+		this._stopDelivering(id);
 	}
 
-	private _remove(id: string): void {
-		if (this._removing.has(id)) {
-			return;
-		}
-		this._forget(id);
-		this._removing.add(id);
-		this._connection.dispatch(ROOT_STATE_URI, { type: ActionType.RootModelSourceRemoved, modelSourceId: id });
+	protected override _onDidForget(id: string): void {
+		this._stopDelivering(id);
 	}
 
-	private _sync(): void {
-		const root = this._connection.rootState.value;
-		if (!root || root instanceof Error || this._store.isDisposed) {
-			return;
-		}
-		const current = new Map((root.modelSources ?? []).map(modelSource => [modelSource.id, modelSource]));
-		for (const id of [...this._removing]) {
-			if (!current.has(id)) {
-				this._removing.delete(id);
-			}
-		}
-		for (const id of [...this._inFlight]) {
-			if (this._contributed.has(id) && current.has(id)) {
-				this._inFlight.delete(id);
-			}
-		}
-		for (const [id, definitionKey] of [...this._contributed]) {
-			const existing = current.get(id);
-			if (this._inFlight.has(id) || (existing && getDefinitionKey(existing) === definitionKey)) {
-				continue;
-			}
-			this._contributed.delete(id);
-			if (!existing) {
-				this._removedElsewhere.add(id);
-			}
-		}
-		if (this._removeAll) {
-			for (const id of current.keys()) {
-				if (isByokModelSourceId(id)) {
-					this._remove(id);
-				}
-			}
-		}
-		if (!this._sources) {
-			this._updateServedModels(new Map(), current);
-			return;
-		}
-		const desired = this._desiredModelSources(root, this._sources);
-		for (const id of [...this._known.keys()]) {
-			if (!desired.has(id)) {
-				this._forget(id);
-			}
-		}
-		for (const [id, entry] of desired) {
-			const { definitionKey } = entry.source;
-			if (this._rejected.get(id) === definitionKey || this._inFlight.has(id) || this._removing.has(id)) {
-				continue;
-			}
-			const existing = current.get(id);
-			const known = this._known.get(id);
-			const changedLocally = known !== undefined && (known.request.provider !== entry.request.provider || known.source.definitionKey !== definitionKey);
-			if (!existing) {
-				// Another client removed it: add it back only after a reconnect, or when the user changes it here.
-				if (this._removedElsewhere.has(id) && !changedLocally) {
-					continue;
-				}
-				this._dispatchModelSource(entry);
-				continue;
-			}
-			if (!isSameModelSource(existing, entry)) {
-				// Another client has a different definition. Replacing it here, unless the user changed the source here,
-				// would make the two replace each other's indefinitely.
-				if (changedLocally) {
-					this._dispatchModelSource(entry);
-				} else if (!known) {
-					this._known.set(id, entry);
-				}
-				continue;
-			}
-			// Registering the unchanged source again keeps its status and key, and counts this window as a contributor.
-			if (this._contributed.get(id) !== definitionKey) {
-				this._dispatchModelSource(entry);
-				continue;
-			}
-			this._known.set(id, entry);
-			this._deliverCredential(existing, entry);
-		}
+	protected override _onDidSync(desired: ReadonlyMap<string, IDesiredModelSource<IByokModelSource>>, current: ReadonlyMap<string, ModelSource>): void {
 		this._updateServedModels(desired, current);
 	}
 
-	private _forget(id: string): void {
-		this._known.delete(id);
-		this._contributed.delete(id);
-		this._removedElsewhere.delete(id);
-		this._rejected.delete(id);
-		this._inFlight.delete(id);
+	private _stopDelivering(id: string): void {
 		this._delivering.delete(id);
 		this._renewals.deleteAndDispose(id);
 	}
 
-	private _updateServedModels(desired: ReadonlyMap<string, IDesiredModelSource>, current: ReadonlyMap<string, ModelSource>): void {
+	private _updateServedModels(desired: ReadonlyMap<string, IDesiredModelSource<IByokModelSource>>, current: ReadonlyMap<string, ModelSource>): void {
 		const served = new Set<string>();
 		let serving = false;
 		for (const [id, entry] of desired) {
@@ -904,8 +775,8 @@ class ConnectionModelSourceRegistrar extends Disposable {
 			const existing = current.get(id);
 			if (!existing) {
 				// This window registers it, unless the host declined it or another client removed it.
-				serving ||= this._rejected.get(id) !== source.definitionKey && !this._removedElsewhere.has(id);
-			} else if (isSameModelSource(existing, entry)) {
+				serving ||= !this._wasRejected(entry) && !this._wasRemovedElsewhere(id);
+			} else if (this._isSameModelSource(existing, entry)) {
 				switch (existing.state.kind) {
 					case ModelSourceStatus.Ready:
 						for (const identifier of source.modelIdentifiers.values()) {
@@ -931,64 +802,6 @@ class ConnectionModelSourceRegistrar extends Disposable {
 		}
 	}
 
-	private _desiredModelSources(root: RootState, sources: readonly IByokModelSource[]): Map<string, IDesiredModelSource> {
-		const desired = new Map<string, IDesiredModelSource>();
-		// The local host is shared by this user's windows, so its sources outlive the window that registered them.
-		const retention = this._connection.clientConnectionKind === AgentHostClientConnectionKind.Local ? ModelSourceRetentionPolicy.Host : ModelSourceRetentionPolicy.ContributingClient;
-		for (const agent of root.agents) {
-			if (!agent.capabilities?.modelSourceRegistration?.formats.some(info => info.format === BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT)) {
-				continue;
-			}
-			for (const source of sources) {
-				const id = getByokModelSourceId(agent.provider, source);
-				desired.set(id, {
-					source,
-					request: {
-						type: ActionType.RootModelSourceRegisterRequested,
-						modelSourceId: id,
-						provider: agent.provider,
-						displayName: source.group,
-						registration: { format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: source.definition },
-						retention,
-					},
-				});
-			}
-		}
-		return desired;
-	}
-
-	private _dispatchModelSource(entry: IDesiredModelSource): void {
-		const { request, source } = entry;
-		const id = request.modelSourceId;
-		this._known.set(id, entry);
-		this._removedElsewhere.delete(id);
-		this._contributed.delete(id);
-		this._delivering.delete(id);
-		this._renewals.deleteAndDispose(id);
-		this._inFlight.add(id);
-		const isCurrent = () => this._known.get(id) === entry;
-		this._connection.dispatchConfirmed(ROOT_STATE_URI, this._connection.rootState, request, CancellationToken.None).then(envelope => {
-			if (!isCurrent()) {
-				return;
-			}
-			if (envelope.rejectionReason) {
-				this._logService.warn(`[AgentHostModelSourceRegistrar] The agent host declined the BYOK provider group ${request.displayName}: ${envelope.rejectionReason}`);
-				this._inFlight.delete(id);
-				this._rejected.set(id, source.definitionKey);
-			} else {
-				// The request stays in flight until the host publishes the source, if it hasn't yet.
-				this._contributed.set(id, source.definitionKey);
-			}
-			this._sync();
-		}, error => {
-			if (isCurrent()) {
-				// The next root state update, such as a reconnect, registers it again.
-				this._inFlight.delete(id);
-			}
-			this._logService.warn(`[AgentHostModelSourceRegistrar] Failed to register the BYOK provider group ${request.displayName}: ${toErrorMessage(error)}`);
-		});
-	}
-
 	/**
 	 * Sends the group's key when the host needs it, as the source's state
 	 * allows, or renews this window's credential that the host holds as a
@@ -996,13 +809,13 @@ class ConnectionModelSourceRegistrar extends Disposable {
 	 * from another window or device that the user didn't replace here, and only
 	 * for a host definition that sends it nowhere this window's copy doesn't.
 	 */
-	private _deliverCredential(existing: ModelSource, entry: IDesiredModelSource, renew = false): void {
+	private _deliverCredential(existing: ModelSource, entry: IDesiredModelSource<IByokModelSource>, renew = false): void {
 		const { source } = entry;
 		const resource = getByokEndpointsCredentialResource(source.definition)?.resource;
 		const wanted = (modelSource: ModelSource) => renew
 			? holdsOwnCredential(modelSource, source.accountId)
 			: needsCredential(modelSource, source.accountId, accountId => this._delegate.wasReplaced(source, accountId));
-		if (resource === undefined || this._delivering.has(existing.id) || !wanted(existing) || !canSendKey(existing, entry)) {
+		if (resource === undefined || this._delivering.has(existing.id) || !wanted(existing) || !this._canSendKey(existing, entry)) {
 			return;
 		}
 		const delivery = {};
@@ -1015,8 +828,8 @@ class ConnectionModelSourceRegistrar extends Disposable {
 				return;
 			}
 			// Another client may have changed the source, or revoked its key, while the key was read.
-			const latest = this._currentModelSource(existing.id);
-			if (!latest || !canSendKey(latest, entry) || !wanted(latest)) {
+			const latest = this._getCurrentModelSource(existing.id);
+			if (!latest || !this._canSendKey(latest, entry) || !wanted(latest)) {
 				return;
 			}
 			await this._connection.authenticate({
@@ -1044,16 +857,22 @@ class ConnectionModelSourceRegistrar extends Disposable {
 
 	private _renew(id: string): void {
 		this._renewals.deleteAndDispose(id);
-		const existing = this._currentModelSource(id);
-		const entry = this._known.get(id);
+		const existing = this._getCurrentModelSource(id);
+		const entry = this._getKnown(id);
 		if (existing && entry) {
 			this._deliverCredential(existing, entry, true);
 		}
 	}
 
-	private _currentModelSource(id: string): ModelSource | undefined {
-		const root = this._connection.rootState.value;
-		return root && !(root instanceof Error) ? root.modelSources?.find(modelSource => modelSource.id === id) : undefined;
+	/**
+	 * Whether this window may send its key for the host's copy of a source: the
+	 * same agent, format, and definition as this window's, so the key reaches no
+	 * endpoint this window's copy doesn't send it to, and the same credential
+	 * resource.
+	 */
+	private _canSendKey(existing: ModelSource, entry: IDesiredModelSource<IByokModelSource>): boolean {
+		const resource = getByokEndpointsCredentialResource(entry.source.definition)?.resource;
+		return resource !== undefined && this._isSameModelSource(existing, entry) && existing.credentialResource?.resource === resource;
 	}
 }
 
@@ -1090,41 +909,4 @@ function needsCredential(existing: ModelSource, accountId: string | undefined, w
 function holdsOwnCredential(existing: ModelSource, accountId: string | undefined): boolean {
 	return accountId !== undefined && existing.accountId === accountId
 		&& (existing.state.kind === ModelSourceStatus.Ready || existing.state.kind === ModelSourceStatus.Starting);
-}
-
-/**
- * Whether this window may send its key for the host's copy of a source: the
- * same agent, format, and definition as this window's, so the key reaches no
- * endpoint this window's copy doesn't send it to, and the same credential
- * resource.
- */
-function canSendKey(existing: ModelSource, entry: IDesiredModelSource): boolean {
-	const resource = getByokEndpointsCredentialResource(entry.source.definition)?.resource;
-	return resource !== undefined && isSameModelSource(existing, entry) && existing.credentialResource?.resource === resource;
-}
-
-/** Whether the host's source has this window's registration: the same agent, format, and definition. */
-function isSameModelSource(existing: ModelSource, { request, source }: IDesiredModelSource): boolean {
-	return existing.provider === request.provider && getDefinitionKey(existing) === source.definitionKey;
-}
-
-const definitionKeys = new WeakMap<object, string | undefined>();
-
-/** The definition key of a host's copy of a source, or `undefined` when it has no definition in this window's format. */
-function getDefinitionKey(modelSource: ModelSource): string | undefined {
-	const registration = modelSource.registration;
-	if (registration?.format !== BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT || typeof registration.definition !== 'object' || registration.definition === null) {
-		return undefined;
-	}
-	// Root state replaces a source's objects when it changes, so a definition's key is computed once.
-	if (!definitionKeys.has(registration.definition)) {
-		let key: string | undefined;
-		try {
-			key = getByokEndpointsDefinitionKey(readByokEndpointsDefinition(registration.definition));
-		} catch {
-			key = undefined;
-		}
-		definitionKeys.set(registration.definition, key);
-	}
-	return definitionKeys.get(registration.definition);
 }
