@@ -8,7 +8,7 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, IObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { AgentHostAuthenticationRecovery, AgentHostAuthTokenCache } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostAuth.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -611,7 +611,7 @@ interface IRemoteAgentRegistrationHarness {
 	_connections: Map<string, {
 		readonly agents: DisposableMap<string, DisposableStore>;
 		readonly store: DisposableStore;
-		readonly extensionHost?: IExtensionRemoteAgentHost;
+		readonly extensionHost: IObservable<IExtensionRemoteAgentHost | undefined>;
 	}>;
 	_connectionCustomizations: { get(address: string): IRemoteAgentHostConnectionCustomization | undefined };
 	_chatSessionsService: {
@@ -793,7 +793,7 @@ suite('Remote Agent Host chat session contribution', () => {
 		const connectionStore = store.add(new DisposableStore());
 		const agents = store.add(new DisposableMap<string, DisposableStore>());
 		const harness = Object.create(RemoteAgentHostContribution.prototype) as IRemoteAgentRegistrationHarness;
-		harness._connections = new Map([[address, { agents, store: connectionStore, extensionHost }]]);
+		harness._connections = new Map([[address, { agents, store: connectionStore, extensionHost: constObservable(extensionHost) }]]);
 		harness._connectionCustomizations = {
 			get: address => createCloudSandboxConnectionCustomization(address, sandboxService),
 		};

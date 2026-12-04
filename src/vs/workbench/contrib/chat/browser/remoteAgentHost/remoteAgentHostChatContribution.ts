@@ -8,7 +8,7 @@ import { CancellationError, isCancellationError, onUnexpectedError } from '../..
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../base/common/objects.js';
-import { autorun, constObservable, ISettableObservable, observableFromEvent, runOnChange } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, ISettableObservable, observableFromEvent, observableValue, runOnChange } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { equalsIgnoreCase } from '../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -162,6 +162,7 @@ class ConnectionState extends Disposable {
 	readonly authTokenCache = new AgentHostAuthTokenCache();
 	readonly authRecovery: AgentHostAuthenticationRecovery;
 	readonly authenticationPending: ISettableObservable<boolean>;
+	readonly extensionHost: ISettableObservable<IExtensionRemoteAgentHost | undefined>;
 	prepareSession: RemoteAgentHostSessionPreparation | undefined;
 	/** Set for hosts whose sessions the editor window lists itself. */
 	sessionList: AgentHostSessionListStore | undefined;
@@ -170,12 +171,12 @@ class ConnectionState extends Disposable {
 		address: string,
 		readonly name: string | undefined,
 		readonly connection: IAgentConnection,
-		/** The registration of a host that an extension registered, which says how its agents are presented. */
-		readonly extensionHost: IExtensionRemoteAgentHost | undefined,
+		extensionHost: IExtensionRemoteAgentHost | undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IRemoteAgentHostAuthenticationService authenticationService: IRemoteAgentHostAuthenticationService,
 	) {
 		super();
+		this.extensionHost = observableValue(this, extensionHost);
 		this.authRecovery = instantiationService.createInstance(AgentHostAuthenticationRecovery);
 		this.authenticationPending = this._register(authenticationService.acquire(address)).object;
 		this.authenticationPending.set(true, undefined);
@@ -322,11 +323,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			if (existing) {
 				const nameChanged = existing.name !== connectionInfo.name;
 				const clientIdChanged = existing.connection.clientId !== connectionInfo.clientId;
-				const presentationChanged = !hasSamePresentation(existing.extensionHost, this._getExtensionHost(connectionInfo.address));
-
-				// If the name, clientId or presentation changed, tear down and re-register
-				if (nameChanged || clientIdChanged || presentationChanged) {
-					this._logService.info(`[RemoteAgentHost] Reconnecting contribution for ${connectionInfo.address}: oldClientId=${existing.connection.clientId}, newClientId=${connectionInfo.clientId}, nameChanged=${nameChanged}, presentationChanged=${presentationChanged}`);
+				if (nameChanged || clientIdChanged) {
+					this._logService.info(`[RemoteAgentHost] Reconnecting contribution for ${connectionInfo.address}: oldClientId=${existing.connection.clientId}, newClientId=${connectionInfo.clientId}, nameChanged=${nameChanged}`);
 					const oldClientId = existing.connection.clientId;
 					this._connections.deleteAndDispose(connectionInfo.address);
 					this._setupConnection(connectionInfo);
@@ -348,6 +346,11 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 								err => this._logService.warn('[RemoteAgentHost] Terminal reconnection failed', err)
 							);
 						}
+					}
+				} else {
+					const extensionHost = this._getExtensionHost(connectionInfo.address);
+					if (!hasSamePresentation(existing.extensionHost.get(), extensionHost)) {
+						existing.extensionHost.set(extensionHost, undefined);
 					}
 				}
 			} else {
@@ -474,7 +477,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const vendor = sessionType;
 
 		const hostLabel = configuredName || address;
-		const presentation = getRemoteAgentPresentation(agent, hostLabel, connState.extensionHost);
+		const presentation = getRemoteAgentPresentation(agent, hostLabel, connState.extensionHost.get());
 		const { agentLabel, displayName } = presentation;
 
 		// Per-agent working directory cache, scoped to the agent store lifetime
@@ -499,8 +502,10 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const isNewSession = (sessionResource: URI): boolean => this._workingDirectoryResolver.isNewSession(sessionResource);
 		const customization = this._connectionCustomizations.get(address);
 
-		if (connState.sessionList) {
-			const listController = agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false, presentation.icon));
+		const listController = connState.sessionList
+			? agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false, presentation.icon))
+			: undefined;
+		if (listController) {
 			agentStore.add(this._chatSessionsService.registerChatSessionItemController(sessionType, listController));
 			agentStore.add(listController.onDidMoveChat(({ from, to }) => this._movedChatEditors.retarget(from.chat, to.chat).catch(onUnexpectedError)));
 			// Local workspace folders do not exist on the host, so let it choose the directory.
@@ -514,7 +519,10 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			displayName,
 			description: agent.description,
 			inputPlaceholder: customization?.inputPlaceholder?.(agent.provider),
-			icon: presentation.icon?.id,
+			get icon() {
+				return getRemoteAgentPresentation(agent, hostLabel, connState.extensionHost.get()).icon?.id;
+			},
+			onDidChangeAvailability: Event.fromObservableLight(connState.extensionHost),
 			hideFromSessionTypePicker: !this._isSessionsWindow && isCloudSandboxConnectionAddress(address),
 			canDelegate: true,
 			requiresCustomModels: true,
@@ -632,6 +640,11 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		}));
 		agentStore.add(customization?.registerChatSessionContentProvider?.(sessionType, sessionHandler)
 			?? this._chatSessionsService.registerChatSessionContentProvider(sessionType, sessionHandler));
+		agentStore.add(runOnChange(connState.extensionHost, extensionHost => {
+			const { icon, hideResponseIdentity } = getRemoteAgentPresentation(agent, hostLabel, extensionHost);
+			sessionHandler.updatePresentation(icon, hideResponseIdentity);
+			listController?.setIcon(icon);
+		}));
 
 		// Language model provider.
 		// Order matters: `updateModels` must be called after

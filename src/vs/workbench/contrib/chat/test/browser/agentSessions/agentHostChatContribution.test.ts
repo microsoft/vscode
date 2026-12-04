@@ -158,6 +158,7 @@ import { AgentHostSnapshotController } from '../../../browser/agentSessions/agen
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { TestChatEntitlementService, TestFileService } from '../../../../../test/common/workbenchTestServices.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { isResourceEditorInput, ITextDiffEditorPane, IUntypedEditorInput } from '../../../../../common/editor.js';
 import { WorkspaceHasVirtualContentContext } from '../../../../../common/contextkeys.js';
 import { IResourceEditorInput } from '../../../../../../platform/editor/common/editor.js';
@@ -165,7 +166,16 @@ import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { MockLabelService } from '../../../../../services/label/test/common/mockLabelService.js';
 import { IAgentHostFileSystemService } from '../../../../../services/agentHost/common/agentHostFileSystemService.js';
-import { IRemoteAgentHostService, NullRemoteAgentHostService } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IRemoteAgentHostService, NullRemoteAgentHostService, RemoteAgentHostConnectionStatus, WorkspaceRemoteAgentHostsSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
+import { ExtensionRemoteAgentHostsService, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
+import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { IAICustomizationWorkspaceService } from '../../../common/aiCustomizationWorkspaceService.js';
+import { RemoteAgentHostContribution } from '../../../browser/remoteAgentHost/remoteAgentHostChatContribution.js';
+import { IRemoteAgentHostAuthenticationService, RemoteAgentHostAuthenticationService } from '../../../browser/remoteAgentHost/remoteAgentHostAuthentication.js';
+import { IRemoteAgentHostConnectionCustomizationService } from '../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
+import { RemoteAgentHostLogForwarder } from '../../../browser/remoteAgentHost/remoteAgentHostLogForwarder.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IWorkingCopyService } from '../../../../../services/workingCopy/common/workingCopyService.js';
@@ -906,6 +916,12 @@ class MockChatAgentService extends mock<IChatAgentService>() {
 		this.registeredAgents.set(data.id, { data, impl: agentImpl });
 		return toDisposable(() => this.registeredAgents.delete(data.id));
 	}
+
+	override updateAgent(id: string, metadata: IChatAgentData['metadata']): void {
+		const agent = this.registeredAgents.get(id);
+		assert.ok(agent);
+		agent.data.metadata = { ...agent.data.metadata, ...metadata };
+	}
 }
 
 class MockCommandService extends mock<ICommandService>() {
@@ -1287,6 +1303,7 @@ function createTestServices(disposables: DisposableStore, workingDirectoryResolv
 	instantiationService.stub(IAgentHostSessionWorkingDirectoryResolver, {
 		registerResolver: () => toDisposable(() => { }),
 		resolve: sessionResource => workingDirectoryResolver?.resolve(sessionResource),
+		resolveRequested: sessionResource => workingDirectoryResolver?.resolve(sessionResource),
 		isNewSession: sessionResource => workingDirectoryResolver?.isNewSession?.(sessionResource) ?? sessionResource.path.substring(1).startsWith('new-'),
 		resolveCreation: sessionResource => workingDirectoryResolver?.resolveCreation?.(sessionResource),
 	});
@@ -22151,6 +22168,91 @@ suite('AgentHostChatContribution', () => {
 			const cancelAction = agentHostService.dispatchedActions.find(d => d.action.type === 'chat/turnCancelled');
 			assert.ok(cancelAction, 'Should dispatch session/turnCancelled');
 		});
+
+		test('keeps an active remote turn streaming when an extension changes host presentation', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { instantiationService, agentHostService, chatAgentService, chatSessionContributions, chatSessionItemControllers } = createTestServices(disposables);
+			const address = 'localhost:8445';
+			const name = 'Test Host';
+			const sessionType = remoteAgentHostSessionTypeId(agentHostAuthority(address), 'copilot');
+			const sessionUri = AgentSession.uri('copilot', 'remote-active-turn');
+			agentHostService.addSession({ session: sessionUri, startTime: 1000, modifiedTime: 2000, summary: 'Active session' });
+			agentHostService.sessionStates.set(sessionUri.toString(), makeSessionStateWithActiveTurn(sessionUri.toString()));
+			agentHostService.setRootState({ agents: [{ provider: 'copilot', displayName: 'Copilot', description: 'test', models: [] }], activeSessions: 1 });
+
+			const extensionHosts = disposables.add(instantiationService.createInstance(ExtensionRemoteAgentHostsService));
+			instantiationService.stub(IExtensionRemoteAgentHostsService, extensionHosts);
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [WorkspaceRemoteAgentHostsSettingId]: [{ address, name }] }));
+			instantiationService.stub(IRemoteAgentHostService, {
+				connections: [upcastPartial({ address, name, clientId: agentHostService.clientId, status: RemoteAgentHostConnectionStatus.connected })],
+				configuredEntries: [],
+				onDidChangeConnections: Event.None,
+				onDidChangeDisplayName: Event.None,
+				getConnection: () => agentHostService,
+			});
+			instantiationService.stub(IRemoteAgentHostConnectionCustomizationService, { get: () => undefined });
+			instantiationService.stub(IRemoteAgentHostAuthenticationService, new RemoteAgentHostAuthenticationService());
+			instantiationService.stub(IAgentHostAdvertisedAuthenticationResolver, { takePendingSessionRemovals: () => [] });
+			instantiationService.stub(IEditorGroupsService, {});
+			instantiationService.stub(IFileDialogService, {});
+			instantiationService.stub(IAICustomizationWorkspaceService, {});
+			instantiationService.stubInstance(RemoteAgentHostLogForwarder, upcastPartial<RemoteAgentHostLogForwarder>({ dispose() { } }));
+
+			const providers = new Map<string, IChatSessionContentProvider>();
+			instantiationService.stub(IChatSessionsService, 'registerChatSessionContentProvider', (type: string, provider: IChatSessionContentProvider) => {
+				providers.set(type, provider);
+				return toDisposable(() => providers.delete(type));
+			});
+			disposables.add(instantiationService.createInstance(RemoteAgentHostContribution));
+			const provider = providers.get(sessionType);
+			const controller = chatSessionItemControllers.find(entry => entry.type === sessionType)?.controller;
+			const contribution = chatSessionContributions.find(entry => entry.type === sessionType);
+			assert.ok(provider && controller && contribution);
+			const session = await provider.provideChatSessionContent(URI.from({ scheme: sessionType, path: '/remote-active-turn' }), CancellationToken.None);
+			disposables.add(session);
+			assert.strictEqual(session.isCompleteObs?.get(), false);
+			await controller.refresh(CancellationToken.None);
+
+			const itemIcons: (ThemeIcon | URI | undefined)[] = [];
+			disposables.add(controller.onDidChangeChatSessionItems(delta => itemIcons.push(delta.addedOrUpdated?.[0]?.iconPath)));
+			const registration = disposables.add(extensionHosts.registerHost({
+				extensionId: 'publisher.test', extensionDisplayName: 'Test Extension', address, name,
+				icon: ThemeIcon.fromId('beaker'), hideAgentIdentityInResponses: true,
+			}));
+
+			assert.strictEqual(session.isCompleteObs?.get(), false, 'Changing presentation must keep the active turn open');
+			assert.deepStrictEqual({
+				sameProvider: providers.get(sessionType) === provider,
+				pickerIcon: contribution.icon,
+				agentMetadata: chatAgentService.registeredAgents.get(sessionType)?.data.metadata,
+				itemIcons,
+			}, {
+				sameProvider: true,
+				pickerIcon: 'beaker',
+				agentMetadata: { themeIcon: ThemeIcon.fromId('beaker'), hideResponseIdentity: true },
+				itemIcons: [ThemeIcon.fromId('beaker')],
+			});
+
+			agentHostService.fireAction({
+				channel: sessionUri.toString(),
+				action: { type: ActionType.ChatDelta, turnId: 'turn-active', partId: 'md-active', content: ' and more' },
+				serverSeq: 1,
+				origin: undefined,
+			});
+			await timeout(10);
+			assert.ok(session.progressObs?.get().some(part => part.kind === 'markdownContent' && part.content.value === ' and more'));
+
+			registration.dispose();
+			assert.deepStrictEqual({
+				complete: session.isCompleteObs?.get(),
+				pickerIcon: contribution.icon,
+				hideIdentity: chatAgentService.registeredAgents.get(sessionType)?.data.metadata.hideResponseIdentity,
+			}, { complete: false, pickerIcon: 'copilot', hideIdentity: undefined });
+			agentHostService.fireAction({
+				channel: sessionUri.toString(), action: chatTurnComplete('turn-active', 0), serverSeq: 2, origin: undefined,
+			});
+			await timeout(10);
+			assert.strictEqual(session.isCompleteObs?.get(), true);
+		}));
 
 		test('streams new text deltas into progressObs after reconnection', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { sessionHandler, agentHostService } = createContribution(disposables);
