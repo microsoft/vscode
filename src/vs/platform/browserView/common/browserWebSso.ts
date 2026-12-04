@@ -6,7 +6,6 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { isObject } from '../../../base/common/types.js';
-import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 /** Validated web SSO request headers, keyed by lowercase header name. */
 export type WebSsoHeaders = Readonly<Record<string, string>>;
@@ -36,14 +35,13 @@ export interface IPlatformWebSsoProvider extends IDisposable {
 	acquire(url: string, token: CancellationToken): Promise<IPlatformWebSsoOutcome>;
 }
 
-export const IBrowserWebSsoMainService = createDecorator<IBrowserWebSsoMainService>('browserWebSsoMainService');
+/** Enables operating system web sign-in in the integrated browser. Registered by the workbench, read by the main process at startup. */
+export const BrowserOsSingleSignOnSettingId = 'workbench.browser.osSingleSignOn.enabled';
 
 /**
- * Obtains Microsoft Entra web single sign-on headers from the operating system for sign-in navigations in the integrated browser.
+ * Obtains Microsoft Entra web single sign-on credentials from the operating system for sign-in navigations in the integrated browser.
  */
-export interface IBrowserWebSsoMainService {
-	readonly _serviceBrand: undefined;
-	readonly enabled: boolean;
+export interface IBrowserWebSso {
 	registerView(webContentsId: number, isEligible: () => boolean): IDisposable;
 	isEligible(webContentsId: number | undefined): boolean;
 	/** Whether `url` is a sign-in URL that the operating system reports as handling single sign-on. */

@@ -7,22 +7,20 @@ import { CancellationToken } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
-import { isMacintosh, isWindows } from '../../../base/common/platform.js';
+import { isWindows } from '../../../base/common/platform.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../log/common/log.js';
-import { IBrowserWebSsoMainService, defaultSsoUrls, describeSignInRequest, formatSsoUrlPatterns, IPlatformWebSsoProvider, ISsoUrlPattern, IWebSsoCredentials, matchesSsoUrlPatterns, parseSsoUrlPatterns } from '../common/browserWebSso.js';
+import { IBrowserWebSso, defaultSsoUrls, describeSignInRequest, formatSsoUrlPatterns, IPlatformWebSsoProvider, ISsoUrlPattern, IWebSsoCredentials, matchesSsoUrlPatterns, parseSsoUrlPatterns } from '../common/browserWebSso.js';
+import { BrowserSessionSso } from './browserSessionSso.js';
 import { MacEnterpriseSsoProvider, readMacSsoUrls } from './macEnterpriseSsoProvider.js';
 import { readWindowsSsoUrls, WindowsWebSsoProvider } from './windowsWebSsoProvider.js';
 
 /**
- * Obtains Microsoft Entra web SSO headers from the operating system: the Windows web account API on Windows, and the
- * Microsoft Enterprise SSO plug-in on macOS. The platform provider is created on the first sign-in request.
+ * Obtains Microsoft Entra web SSO credentials from the operating system: the Windows web account API on Windows, and
+ * the Microsoft Enterprise SSO plug-in on macOS. Only created on those platforms, when the setting enables it; the
+ * platform provider is created on the first sign-in request.
  */
-export class BrowserWebSsoMainService extends Disposable implements IBrowserWebSsoMainService {
-
-	declare readonly _serviceBrand: undefined;
-
-	readonly enabled = isWindows || isMacintosh;
+export class BrowserWebSso extends Disposable implements IBrowserWebSso {
 
 	private readonly views = new Map<number, () => boolean>();
 	private provider: Promise<IPlatformWebSsoProvider> | undefined;
@@ -37,17 +35,22 @@ export class BrowserWebSsoMainService extends Disposable implements IBrowserWebS
 		this._register(toDisposable(() => this.views.clear()));
 	}
 
+	/** Starts adding credentials to the sign-in requests of eligible views in an Electron session, while `isEnabled` holds. */
+	attachSession(electronSession: Electron.Session, isEnabled: () => boolean): BrowserSessionSso {
+		return new BrowserSessionSso(electronSession, this, isEnabled, this.logService);
+	}
+
 	registerView(webContentsId: number, isEligible: () => boolean): IDisposable {
 		this.views.set(webContentsId, isEligible);
 		return toDisposable(() => this.views.delete(webContentsId));
 	}
 
 	isEligible(webContentsId: number | undefined): boolean {
-		return this.enabled && webContentsId !== undefined && this.views.get(webContentsId)?.() === true;
+		return webContentsId !== undefined && this.views.get(webContentsId)?.() === true;
 	}
 
 	async isSsoUrl(url: string): Promise<boolean> {
-		return this.enabled && matchesSsoUrlPatterns(url, await this.getSsoUrlPatterns());
+		return matchesSsoUrlPatterns(url, await this.getSsoUrlPatterns());
 	}
 
 	async acquireSsoCredentials(url: string, token: CancellationToken): Promise<IWebSsoCredentials> {

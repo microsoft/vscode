@@ -28,6 +28,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { BROWSER_FILE_SCHEMES, BrowserRemoteProxyEnabledSettingId, BrowserDimOverlaySettingId, getLocalFileBrowserViewSession, IBrowserViewModel, IBrowserViewWorkbenchService } from '../../common/browserView.js';
 import { BrowserNewTabPlacementSettingId, BrowserUserAgentSettingId, getDefaultBrowserUserAgent } from '../browserViewWorkbenchService.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { BrowserOsSingleSignOnSettingId } from '../../../../../platform/browserView/common/browserWebSso.js';
 import { workbenchConfigurationNodeBase } from '../../../../common/configuration.js';
 import { isLocalhostAuthority, isAllInterfacesAuthority } from '../../../../../platform/url/common/trustedDomains.js';
 import { IConfigurationService, isConfigured } from '../../../../../platform/configuration/common/configuration.js';
@@ -1033,6 +1034,16 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				"The user agent used by the Integrated Browser. Device emulation overrides this value."
 			),
 			scope: ConfigurationScope.WINDOW,
+		},
+		[BrowserOsSingleSignOnSettingId]: {
+			type: 'boolean',
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			markdownDescription: localize(
+				{ comment: ['This is the description for a setting.'], key: 'browser.osSingleSignOn.enabled' },
+				"When enabled, the Integrated Browser signs in to Microsoft Entra sites with the work or school account of the operating system, on Windows and macOS. Requires a restart."
+			),
 		},
 		[BrowserDimOverlaySettingId]: {
 			type: 'boolean',

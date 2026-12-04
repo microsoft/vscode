@@ -8,7 +8,7 @@ import { DeferredPromise } from '../../../../base/common/async.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { IBrowserWebSsoMainService, IWebSsoCredentials, matchesSsoUrlPatterns, parseSsoUrlPatterns } from '../../common/browserWebSso.js';
+import { IBrowserWebSso, IWebSsoCredentials, matchesSsoUrlPatterns, parseSsoUrlPatterns } from '../../common/browserWebSso.js';
 import { BrowserSessionSso } from '../../electron-main/browserSessionSso.js';
 
 type BeforeHandler = (details: Electron.OnBeforeSendHeadersListenerDetails, callback: (response: Electron.BeforeSendResponse) => void) => void;
@@ -33,7 +33,7 @@ suite('BrowserSessionSso', () => {
 			onErrorOccurred: () => { },
 		});
 		const patterns = parseSsoUrlPatterns(['https://login.microsoftonline.com']);
-		const ssoService = upcastPartial<IBrowserWebSsoMainService>({
+		const ssoService = upcastPartial<IBrowserWebSso>({
 			isEligible: id => eligible && id === 7,
 			isSsoUrl: async value => matchesSsoUrlPatterns(value, patterns),
 			acquireSsoCredentials: async requested => { calls.push(requested); return result; },

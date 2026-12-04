@@ -6,7 +6,7 @@
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../base/common/errors.js';
 import { ILogService } from '../../log/common/log.js';
-import { IBrowserWebSsoMainService, mergeRequestCookies, removeRequestCookies, WebSsoCookies } from '../common/browserWebSso.js';
+import { IBrowserWebSso, mergeRequestCookies, removeRequestCookies, WebSsoCookies } from '../common/browserWebSso.js';
 
 /**
  * Adds operating system sign-in credentials to sign-in navigations of an Electron session: headers, and cookies in the
@@ -20,7 +20,7 @@ export class BrowserSessionSso {
 
 	constructor(
 		electronSession: Electron.Session,
-		private readonly ssoService: IBrowserWebSsoMainService,
+		private readonly ssoService: IBrowserWebSso,
 		private readonly isEnabled: () => boolean,
 		private readonly logService: ILogService,
 	) {

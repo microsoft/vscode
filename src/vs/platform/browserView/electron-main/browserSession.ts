@@ -25,9 +25,8 @@ import { IInstantiationService } from '../../instantiation/common/instantiation.
 import { localize } from '../../../nls.js';
 import { IAgentNetworkFilterService } from '../../networkFilter/common/networkFilterService.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
-import { IBrowserWebSsoMainService } from '../common/browserWebSso.js';
 import { BrowserSessionSso } from './browserSessionSso.js';
-import { ILogService } from '../../log/common/log.js';
+import { BrowserWebSso } from './browserWebSso.js';
 
 /**
  * Holds an Electron session along with its storage scope and unique browser
@@ -297,6 +296,7 @@ export class BrowserSession {
 	private readonly _permissions: BrowserSessionPermissions;
 	private _networkFilterEnabled = false;
 	private _sandboxNetworkRestrictions?: ISandboxNetworkRestrictions;
+	private _osWebSso: BrowserSessionSso | undefined;
 	sandboxSessionId?: string;
 
 	setSandboxNetworkRestrictions(sessionId: string, restrictions: ISandboxNetworkRestrictions): void {
@@ -330,8 +330,6 @@ export class BrowserSession {
 		@IAgentNetworkFilterService private readonly agentNetworkFilterService: IAgentNetworkFilterService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IProtocolMainService private readonly protocolMainService: IProtocolMainService,
-		@IBrowserWebSsoMainService private readonly webSsoService: IBrowserWebSsoMainService,
-		@ILogService logService: ILogService,
 	) {
 		this._trust = new BrowserSessionTrust(this);
 		this._history = new BrowserSessionHistory(this);
@@ -339,9 +337,6 @@ export class BrowserSession {
 		this._permissions = new BrowserSessionPermissions(this);
 		this.updateNetworkFilter();
 		this.configure();
-		if (this.webSsoService.enabled) {
-			new BrowserSessionSso(electronSession, webSsoService, () => this.isOsWebSsoEnabled, logService);
-		}
 		BrowserSession.knownSessions.add(electronSession);
 		BrowserSession._bySession.set(electronSession, this);
 		BrowserSession._byId.set(id, new WeakRef(this));
@@ -358,8 +353,13 @@ export class BrowserSession {
 		return this._network && (BrowserSession._remoteFileAccess.get(this._network.authority)?.caseSensitive ?? true);
 	}
 
-	get isOsWebSsoEnabled(): boolean {
-		return this.webSsoService.enabled && !this.network;
+	/**
+	 * Starts adding operating system sign-in credentials to this session's sign-in requests. Sessions on a remote
+	 * network never receive them: their traffic leaves from another machine, which the credentials would present as
+	 * this device.
+	 */
+	enableOsWebSso(webSso: BrowserWebSso): void {
+		this._osWebSso ??= webSso.attachSession(this.electronSession, () => !this._network);
 	}
 
 	/** The options that select this session. */
