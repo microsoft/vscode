@@ -48357,7 +48357,7 @@ suite('AgentService (node dispatcher)', () => {
 		registerTestAgentProvider(localService, disposables.add(new MockAgent('copilot')));
 		const clone = URI.file('/repo');
 		const session = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [clone] });
-		const chat = URI.parse(buildDefaultChatUri(session.toString()));
+		const chat = URI.parse(getStateManager(localService).getDefaultChat(session.toString())!);
 		const alone = await localService.isCheckoutInUseByOthers(chat, clone);
 		const other = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [URI.joinPath(clone, 'src')] });
 		const withOther = await localService.isCheckoutInUseByOthers(chat, clone);
