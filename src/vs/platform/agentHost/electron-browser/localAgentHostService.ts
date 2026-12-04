@@ -198,6 +198,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	readonly clientConnectionKind = AgentHostClientConnectionKind.Local;
 	readonly supportsConversationImport = true;
 	get resourceUris() { return this._protocolClient?.resourceUris ?? identityAgentHostResourceUriMapper; }
+	get openChatMessageSearch() { return this._protocolClient?.openChatMessageSearch; }
 
 	private readonly _clientStore = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _managementConnection = this._register(new LocalAgentHostManagementConnection());

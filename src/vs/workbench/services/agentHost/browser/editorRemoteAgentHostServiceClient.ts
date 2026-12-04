@@ -87,6 +87,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	get clientConnectionKind() { return this._protocolClient?.clientConnectionKind; }
 	get connectionAvailable(): IObservable<boolean> { return this._protocolClient?.connectionAvailable ?? constObservable(false); }
 	get resourceUris() { return this._protocolClient?.resourceUris ?? identityAgentHostResourceUriMapper; }
+	get openChatMessageSearch() { return this._protocolClient?.openChatMessageSearch; }
 	private readonly _noopRootState: IAgentSubscription<RootState> = {
 		value: undefined,
 		verifiedValue: undefined,

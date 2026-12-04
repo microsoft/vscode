@@ -40,6 +40,8 @@ import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper
 import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemProvider.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../common/agentHostChatProviders.js';
 import { agentHostStateReceiveLimits } from '../../common/agentHostChannel.js';
+import { searchChatMessages } from '../../common/chatMessageSearch.js';
+import { type SearchCapability, SearchCompletionReason, SearchLifecycleStatus, SearchResultKind, SearchTargetKind } from '../../common/state/protocol/channels-search/state.js';
 import { negotiateAgentHostProtocolVersion } from '../../common/agentHostProtocolCompatibility.js';
 import { AgentHostPermissionMode, AgentHostResourceIdentity, AgentHostResourcePermissionError, IAgentHostResourceService, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../../common/agentHostResourceService.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
@@ -448,7 +450,7 @@ suite('AgentHostProtocolClient', () => {
 		return createClientForIdentity('test.example:1234', transport, permissionService, loadEstimator, logService, configurationService, clientId, clientInfo);
 	}
 
-	async function connectClient(client: AgentHostProtocolClient, transport: TestProtocolTransport, meta?: Record<string, unknown>): Promise<void> {
+	async function connectClient(client: AgentHostProtocolClient, transport: TestProtocolTransport, meta?: Record<string, unknown>, search?: SearchCapability): Promise<void> {
 		const connectPromise = client.connect();
 		while (transport.sentMessages.length === 0) {
 			await Promise.resolve();
@@ -457,7 +459,7 @@ suite('AgentHostProtocolClient', () => {
 		transport.fireMessage({
 			jsonrpc: '2.0',
 			id: sent.id,
-			result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: meta },
+			result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: meta, search },
 		});
 		await connectPromise;
 	}
@@ -3460,6 +3462,65 @@ suite('AgentHostProtocolClient', () => {
 			state: { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', uri: 'https://example.test/preview' },
 		});
 	});
+
+	test('searches only advertised chat targets and releases the channel after streamed results', async () => {
+		const unsupported = createClient();
+		await connectClient(unsupported.client, unsupported.transport, undefined, { targets: [SearchTargetKind.FileText] });
+		assert.strictEqual(unsupported.client.openChatMessageSearch, undefined);
+		const { client, transport } = createClient();
+		await connectClient(client, transport, undefined, { targets: [SearchTargetKind.ChatMessages] });
+		const chat = URI.parse('custom-chat://example/opaque');
+		const query = { text: 'map', matchCase: true, maxResults: 4 };
+		const result = searchChatMessages(client.openChatMessageSearch!, [chat], query, CancellationToken.None);
+		await timeout(0);
+		const create = transport.sentMessages.findLast(message => hasKey(message, { method: true }) && message.method === 'createSearch');
+		assert.ok(create && hasKey(create, { id: true, params: true }) && hasKey(create.params, { channel: true }));
+		const channel = create.params.channel;
+		const targets = [{ kind: SearchTargetKind.ChatMessages, chats: [chat.toString()] }];
+		assert.deepStrictEqual(create.params, { channel, query: { ...query, targets } });
+		transport.fireMessage({ jsonrpc: '2.0', id: create.id, result: {} });
+		await timeout(0);
+		const subscribe = transport.sentMessages.findLast(message => hasKey(message, { method: true }) && message.method === 'subscribe');
+		assert.ok(subscribe && hasKey(subscribe, { id: true }));
+		const hit = { kind: SearchResultKind.ChatMessage, resource: chat.toString(), title: 'Side chat', turnId: 'old', match: { text: 'map', highlights: [{ rangeStart: 0, rangeEnd: 3 }] } };
+		transport.fireWireMessage({ jsonrpc: '2.0', id: subscribe.id, result: { snapshot: { resource: channel, fromSeq: 1, state: { query: { ...query, targets }, results: [], lifecycle: { status: SearchLifecycleStatus.Running } } } } });
+		transport.fireWireMessage({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 2, action: { type: ActionType.SearchResultsChanged, results: [{ ...hit, resource: 'other-chat:/outside' }, hit] } } });
+		transport.fireWireMessage({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 3, action: { type: ActionType.SearchLifecycleChanged, lifecycle: { status: SearchLifecycleStatus.Completed, reason: SearchCompletionReason.Exhausted } } } });
+		const state = await result;
+		assert.deepStrictEqual({ hits: state.results, released: transport.sentMessages.at(-1) }, {
+			hits: [hit], released: { jsonrpc: '2.0', method: 'unsubscribe', params: { channel } },
+		});
+	});
+
+	for (const stop of ['cancel before acknowledgement', 'cancel', 'disconnect'] as const) {
+		test(`a running chat search settles on ${stop} without waiting for another result`, async () => {
+			const { client, transport } = createClient();
+			await connectClient(client, transport, undefined, { targets: [SearchTargetKind.ChatMessages] });
+			const token = disposables.add(new CancellationTokenSource());
+			const search = searchChatMessages(client.openChatMessageSearch!, [URI.parse('ahp-chat:/side')], { text: 'absent' }, token.token);
+			const rejected = assert.rejects(search);
+			await timeout(0);
+			const request = transport.sentMessages.findLast(message => hasKey(message, { method: true }) && message.method === 'createSearch');
+			assert.ok(request && hasKey(request, { id: true }));
+			if (stop === 'cancel before acknowledgement') {
+				token.cancel();
+				await rejected;
+				transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
+				await timeout(0);
+				assert.deepStrictEqual(transport.sentMessages.filter(m => hasKey(m, { method: true }) && (m.method === 'subscribe' || m.method === 'unsubscribe')).map(m => hasKey(m, { method: true }) && m.method), ['unsubscribe']);
+				return;
+			}
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: {} });
+			await timeout(0);
+			if (stop === 'cancel') {
+				token.cancel();
+			} else {
+				transport.fireClose();
+			}
+			await rejected;
+			assert.deepStrictEqual(client.getActiveSubscriptions().filter(sub => sub.kind === StateComponents.Search), []);
+		});
+	}
 
 	test('preserves JSON-RPC error code and data', async () => {
 		const { client, transport } = createClient();

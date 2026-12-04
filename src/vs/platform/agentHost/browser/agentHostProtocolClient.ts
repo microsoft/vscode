@@ -81,6 +81,7 @@ import { getOlderHostDefaultChat, getOlderHostSkillCompletion } from './agentHos
 import { MessageAttachmentKind, SessionSummary, ROOT_STATE_URI, StateComponents, isAhpRootChannel, isAhpChatChannel, isSessionChatArchived, isSessionStatusRead, type AgentInfo, type ClientPluginCustomization, type SessionState, type Message, type RootState } from '../common/state/sessionState.js';
 import type { AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import { ChatMoveDestinationKind } from '../common/state/protocol/channels-chat/commands.js';
+import { SearchTargetKind, type SearchState } from '../common/state/protocol/channels-search/state.js';
 import { normalizeLegacyActionEnvelope } from '../common/state/legacyProtocolCompatibility.js';
 import { getAgentHostClientProtocolVersions } from '../common/agentHostProtocolCompatibility.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../common/agentHostChatProviders.js';
@@ -850,6 +851,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._armReconnectDeadline(next.reconnect);
 		}
 		if (next.kind === AgentHostClientState.Reconnecting || next.kind === AgentHostClientState.Closed) {
+			this._subscriptionManager.failSearchSubscriptions(transportLostError(this._address));
 			this._devContainerService.connectionClosed();
 		}
 		this._connectionAvailable.set(next.kind === AgentHostClientState.Connected, undefined);
@@ -2026,6 +2028,34 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 
 	getSubscriptionUnmanaged<T>(_kind: StateComponents, resource: URI): IAgentSubscription<T> | undefined {
 		return this._subscriptionManager.getSubscriptionUnmanaged<T>(resource);
+	}
+
+	get openChatMessageSearch(): IAgentConnection['openChatMessageSearch'] {
+		if (!this._connectionAvailable.get() || !this.initializeResult.get()?.search?.targets.includes(SearchTargetKind.ChatMessages)) {
+			return undefined;
+		}
+		return async (chats, query, token) => {
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
+			if (this._state.kind !== AgentHostClientState.Connected || !this.initializeResult.get()?.search?.targets.includes(SearchTargetKind.ChatMessages)) {
+				throw new Error('Chat message search is unavailable on this connection');
+			}
+			if (!chats.length) {
+				throw new Error('Chat message search requires at least one chat');
+			}
+			const transport = this._transport;
+			const resource = URI.from({ scheme: 'ahp-search', path: `/${generateUuid()}` });
+			await this._sendRequest('createSearch', { channel: resource.toString(), query: { ...query, targets: [{ kind: SearchTargetKind.ChatMessages, chats: chats.map(chat => chat.toString()) }] } });
+			if (!this._connectionAvailable.get() || transport !== this._transport) {
+				throw transportLostError(this._address);
+			}
+			if (token.isCancellationRequested) {
+				this.unsubscribe(resource);
+				throw new CancellationError();
+			}
+			return this.getSubscription<SearchState>(StateComponents.Search, resource, 'chatMessageSearch');
+		};
 	}
 
 	async fetchTurns(chat: URI, cursor: string): Promise<void> {

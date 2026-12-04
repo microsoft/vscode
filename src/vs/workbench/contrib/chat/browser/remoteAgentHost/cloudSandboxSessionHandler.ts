@@ -62,6 +62,7 @@ class PromotableCloudSandboxChatSession extends Disposable implements IChatSessi
 
 	get history() { return this._source.history; }
 	get ownsHistoryRequestIds() { return this._source.ownsHistoryRequestIds; }
+	get searchHistory() { return this._source.searchHistory; }
 	readonly loadOlderHistory = async () => { await this._source.loadOlderHistory?.(); };
 	readonly loadDeferredResponse = async (id: string) => {
 		if (!this._source.loadDeferredResponse) {
@@ -203,6 +204,7 @@ class CloudSandboxChatSessionReference extends Disposable implements IChatSessio
 	get ownsHistoryRequestIds() { return this._session.ownsHistoryRequestIds; }
 	get loadOlderHistory() { return this._session.loadOlderHistory; }
 	get loadDeferredResponse() { return this._session.loadDeferredResponse; }
+	get searchHistory() { return this._session.searchHistory; }
 	get olderHistoryCursor() { return this._session.olderHistoryCursor; }
 	get olderHistoryUnavailable() { return this._session.olderHistoryUnavailable; }
 	get preserveHistoryItemIdentity() { return this._session.preserveHistoryItemIdentity; }

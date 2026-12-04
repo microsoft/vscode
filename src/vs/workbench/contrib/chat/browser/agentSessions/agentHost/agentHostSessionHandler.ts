@@ -86,6 +86,8 @@ import type { IComputerUseActivationCard } from '../../../../../../platform/agen
 import { getComputerUseActivationAnswers, isComputerUseActivationAccepted, readComputerUseActivationCard, readComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { IAgentSubscription, observableFromSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ChatTruncatedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
+import { searchChatMessages } from '../../../../../../platform/agentHost/common/chatMessageSearch.js';
+import { SearchCompletionReason, SearchLifecycleStatus, SearchResultKind } from '../../../../../../platform/agentHost/common/state/protocol/channels-search/state.js';
 import { CompletionItemKind as AhpCompletionItemKind, ContentEncoding, type CompletionItem as AhpCompletionItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { BackgroundWorkKind, ConfirmationOptionKind, CustomizationType, JsonPrimitive, McpServerAuthRequiredState, McpServerStatus, SessionInputRequestKind, SessionLifecycle, TerminalClaimKind, ToolCallContributorKind, ToolResultContentType, type ConfirmationOption, type ProtectedResourceMetadata, type SessionActiveClient, type SessionInputRequest, type SessionToolClientExecutionRequest, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { compareProtocolVersions } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
@@ -851,6 +853,18 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 	readonly olderHistoryUnavailable = derived(this, reader =>
 		!this._fetchTurns && this._chatState.read(reader).read(reader)?.turnsNextCursor !== undefined);
 
+	readonly searchHistory: NonNullable<IChatSession['searchHistory']> = (query, token) => {
+		const openSearch = this._getChatMessageSearch();
+		const chat = this._chatState.get().get();
+		if (!openSearch || !chat || this._store.isDisposed) {
+			return undefined;
+		}
+		return searchChatMessages(openSearch, [URI.parse(chat.resource)], query, token).then(state => ({
+			turnIds: state.results.flatMap(hit => hit.kind === SearchResultKind.ChatMessage ? [hit.turnId] : []),
+			status: state.lifecycle.status !== SearchLifecycleStatus.Completed ? 'failed' : state.lifecycle.reason === SearchCompletionReason.LimitReached ? 'limited' : 'complete',
+		}));
+	};
+
 	async loadOlderHistory(): Promise<void> {
 		const chat = this._chatState.get().get();
 		if (!this._fetchTurns || !chat || chat.turnsNextCursor === undefined || this._store.isDisposed) {
@@ -962,6 +976,7 @@ class AgentHostChatSession extends Disposable implements IChatSession {
 		refreshChat: (() => Promise<void>) | undefined,
 		private readonly _fetchTurns: IAgentConnection['fetchTurns'],
 		private readonly _fetchDeferredTurns: IAgentConnection['fetchDeferredTurns'],
+		private readonly _getChatMessageSearch: () => IAgentConnection['openChatMessageSearch'],
 		private readonly _forkSession: NonNullable<IChatSession['forkSession']>,
 		private readonly _renameSession: ((title: string, token: CancellationToken) => Promise<void>),
 		transferredState: IChatSession['transferredState'],
@@ -2181,6 +2196,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					: undefined,
 				this._config.connection.fetchTurns ? (chat, cursor) => this._config.connection.fetchTurns!(chat, cursor) : undefined,
 				this._config.connection.fetchDeferredTurns ? (chat, id) => this._config.connection.fetchDeferredTurns!(chat, id) : undefined,
+				() => this._config.connection.openChatMessageSearch,
 				(request: IChatSessionRequestHistoryItem | undefined, token: CancellationToken, options?: IChatSessionForkOptions) => {
 					if (!this._getSessionState(resolvedSession.toString())) {
 						throw new Error('Cannot fork session before the initial request');

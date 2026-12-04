@@ -6,18 +6,19 @@
 import assert from 'assert';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event as BaseEvent } from '../../../../../../base/common/event.js';
+import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { createRegExp } from '../../../../../../base/common/strings.js';
-import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { upcastDeepPartial, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ChatTreeItem } from '../../../browser/chat.js';
 import { IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
 import { ChatFindModel } from '../../../browser/widget/chatFind/chatFindModel.js';
 import { ChatFindWidget, computeRevealScrollTop, findMatchRangesInDom, IChatFindHost, openAncestorDisclosures, rangesEqual, shouldCaptureFocusBeforeShow } from '../../../browser/widget/chatFind/chatFindWidget.js';
-import { IChatModel } from '../../../common/model/chatModel.js';
-import { IChatRequestViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatHistorySearchResult, IChatModel } from '../../../common/model/chatModel.js';
+import { IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 
 suite('ChatFindWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -174,7 +175,7 @@ suite('ChatFindWidget', () => {
 				await timeout(0);
 			}
 			const label = (expected: string) => retry(async () => assert.strictEqual(count.textContent, expected), 10, 100);
-			return { ...fixture, activeModel, transcriptVisible, cursor, unavailable, notInTree, content, reads, reveals, prepend, loadOlderHistory, finish, label };
+			return { ...fixture, items, templates, activeModel, transcriptVisible, cursor, unavailable, notInTree, content, reads, reveals, prepend, loadOlderHistory, finish, label };
 		}
 
 		test('searches pages in order with the current options and stops at the first matching page', async () => {
@@ -327,6 +328,49 @@ suite('ChatFindWidget', () => {
 			deferredResponseIds.set(new Set(), undefined);
 			await label('No results');
 			assert.deepStrictEqual(reads, []);
+		});
+
+		test('a host hit opens just its turn; a superseded query cannot move the viewport', async () => {
+			const { widget, items, templates, activeModel, prepend, reads, reveals, label } = createPagedWidget();
+			prepend('44', 'A different old prompt');
+			const reply = (id: string, text?: string) => upcastDeepPartial<IChatResponseViewModel>({
+				id, requestId: '45', setVote: () => { }, model: { isDeferred: text === undefined },
+				response: { value: text ? [{ kind: 'markdownContent', content: new MarkdownString(text) }] : [] },
+			});
+			items.push(reply('deferred-45'));
+			const deferred = observableValue<ReadonlySet<string>>('replies', new Set(['44', '45']));
+			const searches = new Map<string, DeferredPromise<IChatHistorySearchResult>>();
+			const released: string[] = [];
+			activeModel.set(upcastPartial<IChatModel>({
+				deferredResponseIds: deferred,
+				searchHistory: (query, token) => {
+					const search = new DeferredPromise<IChatHistorySearchResult>();
+					searches.set(query.text, search);
+					store.add(token.onCancellationRequested(() => released.push(query.text)));
+					return search.p;
+				},
+				loadDeferredResponse: async id => {
+					reads.push(id);
+					const value = document.createElement('div');
+					value.textContent = 'second';
+					templates.set('answer-45', upcastPartial<IChatListItemTemplate>({ value }));
+					items.splice(items.length - 1, 1, reply('answer-45', value.textContent));
+					deferred.set(new Set([...deferred.get()].filter(other => other !== id)), undefined);
+				},
+			}), undefined);
+			widget.show('first');
+			await label('Searching…');
+			widget.show('second');
+			await searches.get('first')!.complete({ turnIds: ['44'], status: 'complete' });
+			await searches.get('second')!.complete({ turnIds: ['45'], status: 'limited' });
+			await label('1 of 1+');
+			assert.deepStrictEqual({ reads, reveals, cancelled: released.includes('first') }, { reads: ['45'], reveals: ['deferred-45', 'answer-45'], cancelled: true });
+			widget.show('missing');
+			await searches.get('missing')!.complete({ turnIds: [], status: 'failed' });
+			await label('Search incomplete');
+			widget.find(false);
+			await searches.get('missing')!.complete({ turnIds: [], status: 'complete' });
+			await label('No results');
 		});
 
 		test('counts a page before the tree refresh and reveals only the still-active occurrence afterward', async () => {

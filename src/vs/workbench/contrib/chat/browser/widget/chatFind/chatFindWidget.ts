@@ -25,7 +25,8 @@ import { IKeybindingService } from '../../../../../../platform/keybinding/common
 import { localize } from '../../../../../../nls.js';
 import { ISimpleFindResultCount, SimpleFindWidget } from '../../../../codeEditor/browser/find/simpleFindWidget.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
-import { IChatModel } from '../../../common/model/chatModel.js';
+import { type IChatHistorySearchResult, IChatModel } from '../../../common/model/chatModel.js';
+import { isResponseVM } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem, IChatCodeBlockInfo, IChatFindController } from '../../chat.js';
 import { IChatListItemTemplate } from '../chatListRenderer.js';
 import { CodeBlockPart } from '../chatContentParts/codeBlockPart.js';
@@ -266,6 +267,8 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	private readonly _searchDelayer = this._register(new Delayer<void>(SEARCH_DEBOUNCE_DELAY));
 	private readonly _codeDecorations = new Map<CodeBlockPart, IEditorDecorationsCollection>();
 	private readonly _historyInterest = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _hostSearch = this._register(new MutableDisposable<DisposableStore>());
+	private _hostSearchStatus: 'searching' | IChatHistorySearchResult['status'] | undefined;
 	private readonly _historyListeners = this._register(new DisposableStore());
 	private _historyReadFailed = false;
 	private _pendingTreeReveal: IChatFindMatch | undefined;
@@ -336,6 +339,8 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 					this._pendingSearch = undefined;
 				} else if (this._isModelStale()) {
 					this._scheduleSearch();
+				} else if (this.visible && host.activeModel?.get()?.deferredResponseIds?.get().size) {
+					this.findFirst();
 				} else {
 					this._scheduleRecompute();
 				}
@@ -368,7 +373,13 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 			this._lastFocusedElement = this._targetWindow.document.activeElement as HTMLElement | undefined;
 			const model = this.host.activeModel?.get();
 			if (model?.deferredResponseIds) {
-				this._historyListeners.add(runOnChange(model.deferredResponseIds, () => this._scheduleRecompute()));
+				this._historyListeners.add(runOnChange(model.deferredResponseIds, (ids, previous) => {
+					if (this.visible && this.host.transcriptVisible?.get() !== false && [...ids].some(id => !previous.has(id))) {
+						this.findFirst();
+					} else {
+						this._scheduleRecompute();
+					}
+				}));
 			}
 			if (model?.olderHistoryCursor) {
 				this._historyListeners.add(runOnChange(model.olderHistoryCursor, () => {
@@ -434,6 +445,10 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		}
 		const { matches, activeIndex } = this._model;
 		const atBoundary = !matches.length || (previous ? activeIndex === 0 : activeIndex === matches.length - 1);
+		if (atBoundary && this._hostSearchStatus === 'failed' && !matches.length) {
+			this.findFirst();
+			return;
+		}
 		if (atBoundary && matches.length < MAX_FIND_MATCHES && this._seekOlder(matches.at(-1), previous)) {
 			return;
 		}
@@ -561,6 +576,8 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	private _cancelSearchInterest(): void {
 		this._pendingTreeReveal = undefined;
 		this._historyInterest.clear();
+		this._hostSearch.clear();
+		this._hostSearchStatus = undefined;
 		this._historyReadFailed = false;
 		this._recomputeDelayer.cancel();
 		this._revealScheduler.clear();
@@ -571,10 +588,49 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	private _search(): void {
 		this._cancelSearchInterest();
 		this._model.setQuery(this.inputValue, this._currentFindOptions());
+		this._startHostSearch();
 		this._navigateToActive();
 		if (!this._model.activeMatch) {
 			this._seekOlder();
 		}
+	}
+
+	private _startHostSearch(): void {
+		const model = this.host.activeModel?.get();
+		const deferred = model?.deferredResponseIds?.get();
+		if (!model?.searchHistory || !deferred?.size || !this._model.query || this._model.isInvalidRegex) {
+			return;
+		}
+		const token = cancelOnDispose(this._hostSearch.value = new DisposableStore());
+		const search = model.searchHistory({ text: this._model.query, ...this._model.options, maxResults: MAX_FIND_MATCHES }, token);
+		if (!search) {
+			this._hostSearch.clear();
+			return;
+		}
+		this._hostSearchStatus = 'searching';
+		void this.updateResultCount();
+		search.then(result => {
+			if (token.isCancellationRequested) {
+				return;
+			}
+			const counts = new Map<string, number>();
+			for (const id of result.turnIds) {
+				if (deferred.has(id)) {
+					counts.set(id, (counts.get(id) ?? 0) + 1);
+				}
+			}
+			this._hostSearchStatus = result.status;
+			const hadMatch = !!this._model.activeMatch;
+			this._model.setHistoryMatches(counts);
+			if (!hadMatch) {
+				this._navigateToActive();
+			}
+		}, () => {
+			if (!token.isCancellationRequested) {
+				this._hostSearchStatus = 'failed';
+				void this.updateResultCount();
+			}
+		});
 	}
 
 	private _scheduleRecompute(): void {
@@ -593,9 +649,11 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 
 	/** Returns whether newly available text already satisfied the search for its first hit. */
 	private _refreshLoadedMatches(): boolean {
-		const hadMatch = !!this._model.activeMatch;
+		const previous = this._model.activeMatch;
 		this._model.recompute();
-		if (!hadMatch && this._model.activeMatch) {
+		const active = this._model.activeMatch;
+		const resolved = previous?.itemKind === 'turn' && active?.itemKind === 'response' ? this._findItemForMatch(active) : undefined;
+		if (active && (!previous || (previous.itemKind === 'turn' && isResponseVM(resolved) && resolved.requestId === previous.turnId))) {
 			this._historyInterest.clear();
 			this._navigateToActive();
 			void this.updateResultCount();
@@ -611,6 +669,9 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 
 	/** A pending provider read is shared with the transcript; only this widget's interest is cancelled. */
 	private _seekOlder(boundary?: IChatFindMatch, previous = false): boolean {
+		if (this._hostSearchStatus) {
+			return false;
+		}
 		if (this._historyInterest.value) {
 			return true;
 		}
@@ -708,21 +769,22 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		const cursor = model?.olderHistoryCursor;
 		const hasOlder = cursor?.get() !== undefined;
 		const unavailable = model?.olderHistoryUnavailable?.get();
-		const searching = !!this._historyInterest.value;
-		const hasDeferred = !!model?.deferredResponseIds?.get().size;
-		const incomplete = !!this._model.query && (searching || this._historyReadFailed || !!unavailable || hasOlder || hasDeferred || (!!model?.loadOlderHistory && !cursor));
+		const searching = !!this._historyInterest.value || this._hostSearchStatus === 'searching';
+		const failed = this._historyReadFailed || this._hostSearchStatus === 'failed' || this._model.hasUnlocatedHistoryMatches;
+		const hasDeferred = !this._hostSearchStatus && !!model?.deferredResponseIds?.get().size;
+		const incomplete = !!this._model.query && (searching || failed || this._hostSearchStatus === 'limited' || !!unavailable || hasOlder || hasDeferred || (!!model?.loadOlderHistory && !cursor));
 		const resultCount = this._model.matches.length;
 		let status: string | undefined;
 		if (searching) {
 			status = localize('chat.find.searchingHistory', "Searching…");
-		} else if (this._historyReadFailed && resultCount) {
+		} else if (failed && resultCount) {
 			status = localize('chat.find.partialAfterFailure', "{0} of {1}+ (search incomplete)", this._model.activeIndex + 1, resultCount);
 		} else if (!resultCount && incomplete) {
 			status = localize('chat.find.searchIncomplete', "Search incomplete");
 		}
 		return {
 			resultIndex: this._model.activeIndex, resultCount, incomplete, status,
-			canRetry: !searching && !unavailable && hasOlder && !!model?.loadOlderHistory,
+			canRetry: this._hostSearchStatus === 'failed' || (!searching && !unavailable && hasOlder && !!model?.loadOlderHistory),
 		};
 	}
 
@@ -769,7 +831,39 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 			return;
 		}
 		this.host.reveal(item);
+		if (match.itemKind === 'turn') {
+			this._revealHistoryTurn(match);
+			return;
+		}
 		this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, () => this._revealActiveMatch(match));
+	}
+
+	private _revealHistoryTurn(match: Extract<IChatFindMatch, { itemKind: 'turn' }>): void {
+		this._completeSettle();
+		const model = this.host.activeModel?.get();
+		if (!model?.deferredResponseIds?.get().has(match.turnId)) {
+			return;
+		}
+		const search = this._hostSearch.value;
+		if (!model.loadDeferredResponse || !search) {
+			this._historyReadFailed = true;
+			void this.updateResultCount();
+			return;
+		}
+		this._historyReadFailed = false;
+		model.loadDeferredResponse(match.turnId).then(() => {
+			if (search.isDisposed || !this._model.isActiveOccurrence(match)) {
+				return;
+			}
+			if (!this._refreshLoadedMatches()) {
+				this._scheduleRepaint();
+			}
+		}, () => {
+			if (!search.isDisposed && this._model.isActiveOccurrence(match)) {
+				this._historyReadFailed = true;
+				void this.updateResultCount();
+			}
+		});
 	}
 
 	private _getRevealableItem(match: IChatFindMatch): ChatTreeItem | undefined {
@@ -928,7 +1022,7 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 	 * content following the response body) so their occurrence is not counted against the body.
 	 */
 	private _locateMatchRoots(match: IChatFindMatch, template: IChatListItemTemplate | undefined): HTMLElement[] {
-		if (match.partIndex >= 0) {
+		if (match.partIndex !== undefined && match.partIndex >= 0) {
 			const partRoot = template?.renderedParts?.[match.partIndex]?.domNode;
 			if (partRoot) {
 				return [partRoot];
@@ -944,6 +1038,9 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 
 	/** Locates the active match's DOM range within its rendered content part (or the whole row as a fallback). */
 	private _locateMatch(match: IChatFindMatch, regex?: RegExp): LocatedMatch | undefined {
+		if (match.itemKind === 'turn') {
+			return undefined;
+		}
 		const template = this.host.getTemplateDataForRequestId(match.itemId);
 		const roots = this._locateMatchRoots(match, template);
 		if (!roots.length) {

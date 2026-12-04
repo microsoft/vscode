@@ -13,6 +13,8 @@ import { ActionEnvelope, ActionType, type AutomationAction, type AutomationRunAc
 import { automationReducer, automationRunReducer, changesetReducer, chatReducer, annotationsReducer, rootReducer, sessionReducer } from './sessionReducers.js';
 import { terminalReducer } from './protocol/reducers.js';
 import { canvasReducer } from './protocol/channels-canvas/reducer.js';
+import { searchReducer } from './protocol/channels-search/reducer.js';
+import type { SearchState } from './protocol/channels-search/state.js';
 import type { CanvasState } from './protocol/channels-canvas/state.js';
 import type { RootAction, SessionAction as IProtocolSessionAction, ChatAction as IProtocolChatAction, TerminalAction } from './protocol/action-origin.generated.js';
 import type { AnnotationsState, AutomationRunState, AutomationState, ChangesetState, ChatState, RootState, SessionState, TerminalState } from './protocol/state.js';
@@ -738,6 +740,28 @@ export class AutomationRunSubscription extends BaseAgentSubscription<AutomationR
 	}
 }
 
+class SearchStateSubscription extends BaseAgentSubscription<SearchState> {
+
+	constructor(private readonly _resource: string, clientId: string, log: (msg: string) => void) {
+		super(clientId, log);
+	}
+
+	protected override _applyReducer(state: SearchState, action: StateAction): SearchState {
+		switch (action.type) {
+			case ActionType.SearchQueryChanged:
+			case ActionType.SearchResultsChanged:
+			case ActionType.SearchLifecycleChanged:
+				return searchReducer(state, action, this._log);
+			default:
+				return state;
+		}
+	}
+
+	protected override _isRelevantEnvelope(envelope: ActionEnvelope): boolean {
+		return envelope.channel === this._resource && envelope.action.type.startsWith('search/') && !envelope.rejectionReason;
+	}
+}
+
 // --- Changeset State Subscription --------------------------------------------
 
 /** Server-authoritative subscription to an advertised canvas resource. */
@@ -856,7 +880,7 @@ export class ChangesetStateSubscription extends BaseAgentSubscription<ChangesetS
 	}
 }
 
-type ManagedSubscription = SessionStateSubscription | ChatStateSubscription | TerminalStateSubscription | ChangesetStateSubscription | AnnotationsStateSubscription | AutomationCatalogSubscription | AutomationRunSubscription | CanvasStateSubscription;
+type ManagedSubscription = SessionStateSubscription | ChatStateSubscription | TerminalStateSubscription | ChangesetStateSubscription | AnnotationsStateSubscription | AutomationCatalogSubscription | AutomationRunSubscription | CanvasStateSubscription | SearchStateSubscription;
 
 // --- Annotations State Subscription ------------------------------------------
 
@@ -1428,6 +1452,14 @@ export class AgentSubscriptionManager extends Disposable {
 		}
 	}
 
+	failSearchSubscriptions(error: Error): void {
+		for (const { kind, sub } of this._subscriptions.values()) {
+			if (kind === StateComponents.Search) {
+				sub.setError(error);
+			}
+		}
+	}
+
 	private _createSubscription(kind: StateComponents, key: string): ManagedSubscription {
 		switch (kind) {
 			case StateComponents.Session:
@@ -1446,6 +1478,8 @@ export class AgentSubscriptionManager extends Disposable {
 				return new AutomationRunSubscription(key, this._clientId, this._log);
 			case StateComponents.Canvas:
 				return new CanvasStateSubscription(key, this._clientId, this._log);
+			case StateComponents.Search:
+				return new SearchStateSubscription(key, this._clientId, this._log);
 			case StateComponents.Root:
 				throw new Error('_createSubscription: root subscription is managed separately');
 			default:

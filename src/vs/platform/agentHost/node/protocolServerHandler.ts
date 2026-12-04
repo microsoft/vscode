@@ -22,7 +22,7 @@ import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
 import { disposableTimeout, raceCancellationError, raceTimeout, SequencerByKey } from '../../../base/common/async.js';
-import { cancelOnDispose, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { cancelOnDispose, type CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { lstat, realpath, stat } from 'fs/promises';
 import { parseSessionDbUri } from '../common/sessionDbUri.js';
 import { parsePendingEditContentUri } from '../common/pendingEditContentUri.js';
@@ -79,7 +79,7 @@ import { ChatMoveDestinationKind, ChatSourceKind } from '../common/state/protoco
 import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import type { CommandMap } from '../common/state/protocol/messages.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
-import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
+import { ChatInteractivity, MessageAttachmentKind, SearchTargetKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
 import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction } from '../common/state/sessionActions.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
 import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
@@ -87,6 +87,7 @@ import { agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../com
 import { ChannelRecoveryKind, type ChannelFlowControl, type ResumedChannelSubscription } from '../common/state/protocol/common/state.js';
 import { AgentHostConnectionChannels } from './agentHostConnectionChannels.js';
 import { ChatHistoryView, ChatSnapshotTooLargeError, getChatTurnRange } from './chatHistoryView.js';
+import { ChatMessageSearch, ChatSearchBudget, isChatSearchChannel } from './chatMessageSearch.js';
 import { DEFAULT_MAX_REASSEMBLY_BYTES } from '../common/webPubSub/chunking.js';
 import { getAgentHostSupportedProtocolVersions, negotiateAgentHostProtocolVersion } from '../common/agentHostProtocolCompatibility.js';
 import { VSCODE_UPGRADE_METHOD, type UnsupportedProtocolVersionErrorDataEx } from '../common/state/protocolUpgrade.js';
@@ -123,7 +124,7 @@ import { ROOT_STATE_URI, isAhpRootChannel, isAhpAutomationCatalogChannel, isAhpR
 import { getArtifactChangeOwner } from './shared/sessionArtifacts.js';
 import type { IProtocolServer, IProtocolTransport } from '../common/state/sessionTransport.js';
 import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
-import { AgentHostStateManager } from './agentHostStateManager.js';
+import { AgentHostStateManager, type IRetainedChatState } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
@@ -531,6 +532,7 @@ interface IConnectedClient {
 	 * the same logical channel collapse to one entry.
 	 */
 	readonly subscriptions: Map<string, ChannelSubscription>;
+	readonly searches: DisposableMap<string, ChatMessageSearch>;
 	expiredChatViews?: Map<string, ChatHistoryView>;
 	readonly channels: AgentHostConnectionChannels;
 	readonly knownSessionSummaries: Set<string>;
@@ -614,7 +616,7 @@ interface IGraceClientRecord {
  * whatever URI form the client sent.
  */
 function classifyChannel(channel: string): ChannelSubscription | undefined {
-	if (channel.startsWith('ahp-tcp:')) {
+	if (channel.startsWith('ahp-tcp:') || isChatSearchChannel(channel)) {
 		return undefined;
 	}
 	const mcpLogs = parseMcpServerLogsChannel(channel);
@@ -764,6 +766,7 @@ export interface IProtocolServerGitHubEnvironment {
 export class ProtocolServerHandler extends Disposable implements IAgentHostClientConnectionSource {
 	// Different listeners backed by the same host service share socket and write capacity.
 	private static readonly _tcpBudgets = new WeakMap<IAgentService, AgentHostTcpBudget>();
+	private static readonly _searchBudgets = new WeakMap<IAgentService, ChatSearchBudget>();
 
 	/**
 	 * Per-client records keyed by clientId. Holds both connected clients
@@ -1216,6 +1219,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			isReconnect: this._clientConnections.hasSeenClient(params.clientId),
 			telemetryConnectionActive: false,
 			subscriptions: new Map(),
+			searches: disposables.add(new DisposableMap()),
 			channels: this._connectionChannels.get(transport)!,
 			knownSessionSummaries: new Set(),
 			pendingAuthenticationSubscriptions: new Set(),
@@ -1339,6 +1343,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				terminalCommandPrefix: this._config.terminalCommandPrefix,
 				telemetry: this._config.otlpLogEmitter ? { logs: OTLP_LOGS_CHANNEL_TEMPLATE } : undefined,
 				automations: this._config.relayRoots || this._config.scopedRelayCredentials ? undefined : this._agentService.automationCapabilities,
+				...(!this._config.relayRoots ? { search: { targets: [SearchTargetKind.ChatMessages] } } : {}),
 				...(this._supportsMultipleChatProviders(negotiated) ? { multipleChatProviders: {} } : {}),
 				tcpConnections: this._supportsTcpConnections(transport) ? {} : undefined,
 			};
@@ -1643,6 +1648,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			isReconnect,
 			telemetryConnectionActive: false,
 			subscriptions: new Map(),
+			searches: disposables.add(new DisposableMap()),
 			channels: this._connectionChannels.get(transport)!,
 			knownSessionSummaries: new Set(),
 			pendingAuthenticationSubscriptions: new Set(),
@@ -1814,7 +1820,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const missing = [...new Set([
 			...params.subscriptions,
 			...(params.windows?.items.map(item => item.channel) ?? []),
-		].filter(channel => channel.startsWith('ahp-tcp:')))];
+		].filter(channel => channel.startsWith('ahp-tcp:') || isChatSearchChannel(channel)))];
 		const negotiatedWindows = new Map<string, ChannelFlowControl>();
 		for (const item of params.windows?.items ?? []) {
 			if (!params.subscriptions.includes(item.channel) || negotiatedWindows.has(item.channel) || views?.has(item.channel)
@@ -2251,6 +2257,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _releaseClientSubscriptions(client: IConnectedClient, record: IActiveClientRecord, retainRoot = false): void {
+		client.searches.clearAndDisposeAll();
 		client.channels.clear();
 		for (const sub of client.subscriptions.values()) {
 			if (retainRoot && sub.kind === ChannelKind.State && isAhpRootChannel(sub.uri)) {
@@ -2551,6 +2558,51 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * which are handled during the handshake phase).
 	 */
 	private readonly _requestHandlers: RequestHandlerMap = {
+		createSearch: async (client, { channel, query }) => {
+			if (this._config.relayRoots) {
+				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Chat search is unavailable');
+			}
+			const checkAuthorization = this._captureRelayAuthorization(client);
+			const credentials = this._config.scopedRelayCredentials ? this._getScopedAuthentication(client) : undefined;
+			const checkConnection = () => {
+				checkAuthorization();
+				const record = this._clients.get(client.clientId);
+				if (client.disposables.isDisposed || record?.state !== 'active' || !record.connections.includes(client)) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Search connection is no longer active');
+				}
+			};
+			let budget = ProtocolServerHandler._searchBudgets.get(this._agentService);
+			if (!budget) {
+				budget = new ChatSearchBudget();
+				ProtocolServerHandler._searchBudgets.set(this._agentService, budget);
+			}
+			budget.claim(channel, client.clientId);
+			const search = new ChatMessageSearch(query, client.clientId, budget, {
+				authorize: chats => this._authorizeSearchChats(client, chats, checkConnection),
+				withChat: (chat, token, check, read) => this._withSearchChat(chat, token, check, read, credentials),
+				send: (action, origin) => {
+					try {
+						checkConnection();
+					} catch {
+						client.searches.deleteAndDispose(channel);
+						return -1;
+					}
+					const envelope = this._stateManager.createServerActionEnvelope(channel, action);
+					this._sendAction(client, { ...envelope, origin });
+					return envelope.serverSeq;
+				},
+			}, () => client.searches.deleteAndDispose(channel), () => budget.release(channel));
+			client.searches.set(channel, search);
+			try {
+				await search.prepare();
+				return {};
+			} catch (error) {
+				if (client.searches.get(channel) === search) {
+					client.searches.deleteAndDispose(channel);
+				}
+				throw error;
+			}
+		},
 		createTcpConnection: async (client, params) => {
 			if (!this._supportsTcpConnections(client.transport)) {
 				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not available to relay clients: createTcpConnection');
@@ -2558,6 +2610,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return client.channels.tcp.create(params);
 		},
 		subscribe: async (client, params) => {
+			if (isChatSearchChannel(params.channel)) {
+				return { snapshot: this._searchBaseline(client, params.channel) };
+			}
 			if (params.channel.startsWith('ahp-tcp:')) {
 				return client.channels.tcp.subscribe(params);
 			}
@@ -3034,6 +3089,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (!result.snapshot) {
 				return result;
 			}
+			if (isChatSearchChannel(result.snapshot.resource)) {
+				return { snapshot: this._searchBaseline(client, result.snapshot.resource) };
+			}
 			const sub = this._chatSubscribeResults.get(result);
 			if (sub && client.subscriptions.get(sub.uri) !== sub) {
 				throw new SubscriptionCancelledError(sub.uri);
@@ -3199,7 +3257,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const handler = this._requestHandlers.hasOwnProperty(method) ? this._requestHandlers[method as RequestMethod] : undefined;
 		if (client.transport.relayPassive && !new Set([
 			'authenticate', 'subscribe', 'listSessions', 'listChats', 'listModels', 'listAgents',
-			'resolveSessionConfig', 'sessionConfigCompletions', 'completions', 'fetchTurns', 'fetchDeferredTurns',
+			'resolveSessionConfig', 'sessionConfigCompletions', 'completions', 'fetchTurns', 'fetchDeferredTurns', 'createSearch',
 			'resourceList', 'resourceRead', 'resourceResolve',
 		]).has(method) && (handler || client.transport.relayClientId === undefined || !this._config.extension?.requests.get(method)?.readOnly)) {
 			client.transport.send(jsonRpcError(id, JsonRpcErrorCodes.InvalidRequest, readOnlyConnectionMessage));
@@ -3295,7 +3353,92 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		});
 	}
 
+	private _searchBaseline(client: IConnectedClient, channel: string): IStateSnapshot {
+		const search = client.searches.get(channel);
+		if (!search) {
+			throw new ProtocolError(AhpErrorCodes.NotFound, 'Search not found');
+		}
+		return { resource: channel, state: search.subscribe(), fromSeq: this._stateManager.serverSeq };
+	}
+
+	private async _authorizeSearchChats(client: IConnectedClient, chats: readonly string[], checkConnection: () => void): Promise<() => void> {
+		checkConnection();
+		const owners = await this._chatOwnership.findCataloguedChatOwners(chats);
+		const materialized = new Set<string>();
+		return () => {
+			checkConnection();
+			for (const chat of chats) {
+				const owner = owners.get(chat);
+				const liveOwner = this._chatOwnership.getChatOwner(chat);
+				if (liveOwner !== undefined) {
+					materialized.add(chat);
+				}
+				const stillOwned = liveOwner !== undefined ? liveOwner === owner : !materialized.has(chat) || this._chatOwnership.findRetainedChatOwner(chat) === owner;
+				if (!owner || !stillOwned || !this._isSessionVisible(client, owner) || !this._isChannelVisible(client, chat)
+					|| (client.legacyChatUris && !this._isChatShownToLegacyClient(chat, owner)) || this._stateManager.isDataOnlySession(owner)) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Chat is not available for search');
+				}
+				const summary = this._stateManager.getSessionSummary(owner) ?? this._stateManager.getSurfacedSessionSummary(owner);
+				if ((this._config.sessionSummaryFilter && (!summary || !this._config.sessionSummaryFilter(summary)))
+					|| this._stateManager.getChatState(chat)?.interactivity === ChatInteractivity.Hidden
+					|| summary?.chats?.some(item => item.resource === chat && item.interactivity === ChatInteractivity.Hidden)) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Chat is not available for search');
+				}
+			}
+		};
+	}
+
+	private async _withSearchChat(chat: string, token: CancellationToken, check: () => void, read: (state: IRetainedChatState, checkChat: () => void) => Promise<void>, credentials: IAgentHostCredentialSource | undefined): Promise<void> {
+		check();
+		const resource = URI.parse(chat);
+		const reader = generateUuid();
+		const lease = toDisposable(() => this._agentService.unsubscribe(resource, reader));
+		const cancellation = token.onCancellationRequested(() => lease.dispose());
+		try {
+			// A separate ref pins a cold restore without changing a client's chat subscription or delivery mode.
+			await this._agentService.subscribe(resource, reader, () => {
+				try {
+					check();
+					return true;
+				} catch {
+					return false;
+				}
+			}, credentials);
+			check();
+			const state = this._stateManager.getChatState(chat);
+			if (!state || !this._stateManager.getSnapshot(chat)) {
+				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Chat is not available for search');
+			}
+			const valid = this._stateManager.captureChatValidity(chat);
+			await read(state, () => {
+				check();
+				if (!valid()) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Chat is no longer available for search');
+				}
+			});
+		} finally {
+			cancellation.dispose();
+			lease.dispose();
+		}
+	}
+
+	private _dispatchSearchAction(client: IConnectedClient, params: DispatchActionParams): number {
+		this._captureRelayAuthorization(client)();
+		const search = client.searches.get(params.channel);
+		if (!search) {
+			throw new ProtocolError(AhpErrorCodes.NotFound, 'Search not found');
+		}
+		if (params.action.type !== ActionType.SearchQueryChanged) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Only the query may be changed on a search channel');
+		}
+		return search.changeQuery(params.action.query, { clientId: client.clientId, clientSeq: params.clientSeq });
+	}
+
 	private async _dispatchClientAction(client: IConnectedClient, params: DispatchActionParams): Promise<void> {
+		if (isChatSearchChannel(params.channel) || params.action.type.startsWith('search/')) {
+			this._dispatchSearchAction(client, params);
+			return;
+		}
 		const checkAuthorization = this._captureRelayAuthorization(client);
 		if (client.transport.relayClientId !== undefined && this._config.relayResourceRoots) {
 			return this._relayClientDispatchSequencer.queue(client.clientId, () => this._dispatchClientActionNow(client, params, checkAuthorization));
@@ -3418,6 +3561,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private async _handleDispatchActionRequest(client: IConnectedClient, params: DispatchActionParams): Promise<{ serverSeq: number }> {
+		if (isChatSearchChannel(params.channel) || params.action.type.startsWith('search/')) {
+			return { serverSeq: this._dispatchSearchAction(client, params) };
+		}
 		if (!this._stateManager.getSnapshot(params.channel)) {
 			return { serverSeq: -1 };
 		}
@@ -5504,6 +5650,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * and tears down the agent-service refcount for state channels.
 	 */
 	private _removeSubscription(client: IConnectedClient, channel: string): void {
+		if (isChatSearchChannel(channel)) {
+			client.searches.deleteAndDispose(channel);
+			return;
+		}
 		client.expiredChatViews?.delete(channel);
 		client.channels.remove(channel);
 		const classified = classifyChannel(channel);

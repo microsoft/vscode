@@ -77,6 +77,7 @@ import { type IProtocolTransport } from '../../../../../../platform/agentHost/co
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { IAgentCreateChatRequestOptions, IAgentCreateSessionConfig, IAgentHostService, IAgentSessionMetadata, AgentHostMcpToolRoutingEnabledSettingId, AgentSession } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CanvasState } from '../../../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
+import { SearchCompletionReason, SearchLifecycleStatus, SearchResultKind, SearchTargetKind, type SearchState } from '../../../../../../platform/agentHost/common/state/protocol/channels-search/state.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import type { ChatInputRequestWithPlanReview } from '../../../../../../platform/agentHost/common/agentHostPlanReview.js';
 import { buildMcpResourceUri } from '../../../../../../platform/agentHost/common/mcpResourceUri.js';
@@ -287,6 +288,7 @@ class ControlledPeerTransport extends Disposable implements IProtocolTransport {
 type SeededSessionState = SessionState & Partial<Pick<ISessionWithDefaultChat, 'turns' | 'activeTurn' | 'steeringMessage' | 'queuedMessages' | 'draft'>>;
 
 class MockAgentHostService extends mock<IAgentHostService>() {
+	override openChatMessageSearch: IAgentHostService['openChatMessageSearch'];
 	declare readonly _serviceBrand: undefined;
 
 	override resourceUris = identityAgentHostResourceUriMapper;
@@ -23221,6 +23223,33 @@ suite('AgentHostChatContribution', () => {
 				initial: { prompt: 'newest', fetches: 0 }, calls: [[chat, 'first cursor'], [chat, 'first cursor'], [chat, 'second cursor']],
 				cursors: ['first cursor', 'second cursor', undefined], afterRetry: 2, requests: ['oldest', 'older', 'newest'], retained: true,
 			});
+		});
+
+		test('Find scopes its search to this advertised chat, not its session or a sibling chat', async () => {
+			const { sessionHandler, agentHostService } = createContribution(disposables);
+			const backend = AgentSession.uri('copilot', 'search');
+			const resource = URI.from({ scheme: 'agent-host-copilot', path: '/search' });
+			const chat = 'ahp-chat:/opaque/17';
+			const summary: SessionSummary = { resource: backend.toString(), provider: 'copilot', title: 'Find', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString() };
+			const defaultChat = createDefaultChatSummary(summary, chat);
+			agentHostService.sessionStates.set(backend.toString(), { ...createSessionState(summary), lifecycle: SessionLifecycle.Ready, defaultChat: chat, chats: [defaultChat, createDefaultChatSummary(summary, 'ahp-chat:/opaque/18')] });
+			agentHostService.chatStates.set(chat, createChatState(defaultChat));
+			const session = disposables.add(await sessionHandler.provideChatSessionContent(resource, CancellationToken.None));
+			const query = { text: 'map', matchCase: true, isRegex: false, wholeWord: true, maxResults: 4 };
+			assert.strictEqual(session.searchHistory?.(query, CancellationToken.None), undefined);
+			const targets: string[] = [];
+			let releases = 0;
+			agentHostService.openChatMessageSearch = async (chats, options) => {
+				targets.push(...chats.map(uri => uri.toString()));
+				const value: SearchState = {
+					query: { ...options, targets: [{ kind: SearchTargetKind.ChatMessages, chats: targets }] },
+					results: [{ kind: SearchResultKind.ChatMessage, resource: chat, turnId: 'old', title: 'Find', match: { text: 'map', highlights: [{ rangeStart: 0, rangeEnd: 3 }] } }],
+					lifecycle: { status: SearchLifecycleStatus.Completed, reason: SearchCompletionReason.LimitReached },
+				};
+				return { object: { value, verifiedValue: value, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None }, dispose: () => { releases++; } };
+			};
+			const result = await session.searchHistory?.(query, CancellationToken.None);
+			assert.deepStrictEqual({ targets, result, releases }, { targets: [chat], result: { turnIds: ['old'], status: 'limited' }, releases: 1 });
 		});
 
 		test('opens a deferred reply in place using the advertised chat, sharing reads and allowing an explicit retry', async () => {
